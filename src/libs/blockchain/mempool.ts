@@ -1464,8 +1464,9 @@ export default class Mempool {
         const unseenTransactions = unseenCandidates.filter(tx => {
             // blockNumber is unsigned and copied into an integer column as
             // the peer sent it: one Postgres refuses fails the insert of
-            // every tx merged with it. The reference block is the signed one;
-            // the peer's own value beside the tx is replaced by it.
+            // every tx merged with it (the stored row takes this node's round,
+            // see the insert). The reference block is the signed one; the
+            // peer's own value beside the tx is replaced by it.
             const peerColumns = tx as unknown as { blockNumber?: unknown; reference_block?: unknown }
             const signedReference = signedReferenceBlock(tx)
             if (!isInt4(peerColumns.blockNumber) || signedReference === null) {
@@ -1704,12 +1705,17 @@ export default class Mempool {
             if (validTransactions.length > 0) {
                 // The peer's own timestamp, nonce and reference block are
                 // unsigned: the row takes the signed ones, which the validator
-                // checked Postgres reads, as addTransaction does.
+                // checked Postgres reads, as addTransaction does. The block the
+                // row is queued for is unsigned too and is this node's to say,
+                // as it is at RPC and gossip intake: the round this merge
+                // serves, which the next pool read takes. The upsert below
+                // writes it on a row this node already holds as well.
                 const rows = validTransactions.map(tx => ({
                     ...tx,
                     timestamp: tx.content.timestamp,
                     nonce: tx.content.nonce,
                     reference_block: signedReferenceBlock(tx),
+                    blockNumber,
                 }))
                 try {
                     const { inserted } = await chunkedInsert(
