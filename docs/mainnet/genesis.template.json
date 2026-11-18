@@ -49,6 +49,9 @@
     "instantMessagingBinding": {
       "activationHeight": 0
     },
+    "genesisTxBinding": {
+      "activationHeight": 0
+    },
     "nativeSendBinding": {
       "activationHeight": 0
     },

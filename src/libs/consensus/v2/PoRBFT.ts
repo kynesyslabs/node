@@ -918,7 +918,9 @@ async function mergeAndOrderMempools(
     // first gives up what the per-sender cap leaves out, as every peer's
     // merge does with the same txs. What stays queued past the cap (our own
     // relay txs, our locked block's txs) is left out of the round, so the
-    // round's pool is the one peers holding the same txs keep.
+    // round's pool is the one peers holding the same txs keep. Before the
+    // cap counts a sender's rows, the pool gives up the genesis rows this
+    // block does not take (genesisTxBinding).
     const capped = blockCapsActive(blockRef)
     // Seat transactions the background re-judge refused leave here, before
     // the round reads its pool and never during it. Under the commit lock
@@ -931,6 +933,7 @@ async function mergeAndOrderMempools(
                 blockRef,
                 new Set(prevote?.open ? prevote.inputs.orderedTransactions : []),
             )
+            await Mempool.dropGenesisRows(blockRef)
             if (capped) await Mempool.capPoolSenders(blockRef)
             const pool = await Mempool.getMempool(blockRef)
             return capped ? holdSendersToCap(pool) : pool

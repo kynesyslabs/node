@@ -687,6 +687,21 @@ export type TxTypeAllowListConfig = BaseForkConfig
 export type InstantMessagingBindingConfig = BaseForkConfig
 
 /**
+ * `genesisTxBinding` fork: a `genesis` transaction belongs to block 0, which
+ * every node builds from its own genesis file. A node holds every later
+ * block to that rule, at admission and at apply. Block 0 is built as before.
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. From that block on a round neither selects nor offers a `genesis`
+ * row a pool holds from before, and the pool removes it; the choice rests on
+ * the block and the row's type alone, so every member makes the same one.
+ * Dormant by default (`activationHeight: null`), so a node carrying
+ * the code applies existing history exactly as before; a chain started from
+ * genesis with this build sets it to 0. No payload beyond the base.
+ */
+export type GenesisTxBindingConfig = BaseForkConfig
+
+/**
  * `blockCaps` fork: bounds what one block takes from the pool and what one
  * sender holds in it.
  *
@@ -769,6 +784,7 @@ export type ForkConfig =
     | NetworkGovernanceConfig
     | TxTypeAllowListConfig
     | InstantMessagingBindingConfig
+    | GenesisTxBindingConfig
     | NativeSendBindingConfig
     | CanonicalAddressesConfig
     | FeeBindingConfig
@@ -810,6 +826,7 @@ export type ForkName =
     | "networkGovernance"
     | "txTypeAllowList"
     | "instantMessagingBinding"
+    | "genesisTxBinding"
     | "nativeSendBinding"
     | "canonicalAddresses"
     | "feeBinding"
@@ -854,6 +871,7 @@ export interface ForkConfigByName {
     networkGovernance: NetworkGovernanceConfig
     txTypeAllowList: TxTypeAllowListConfig
     instantMessagingBinding: InstantMessagingBindingConfig
+    genesisTxBinding: GenesisTxBindingConfig
     nativeSendBinding: NativeSendBindingConfig
     canonicalAddresses: CanonicalAddressesConfig
     feeBinding: FeeBindingConfig
@@ -1100,6 +1118,13 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A fee-free instantMessaging transaction (no edits) is merged and applied only " +
             "when a validator staked at the tip signed it.",
     },
+    genesisTxBinding: {
+        // Dormant by default: a missing genesis entry hydrates from here, so a
+        // running chain keeps applying its history as before. A chain launched
+        // from genesis with this build sets 0.
+        activationHeight: null,
+        description: "A genesis transaction belongs to block 0 only.",
+    },
     nativeSendBinding: {
         // Dormant by default: it changes which transactions a block applies,
         // and a missing genesis entry hydrates from here. A mainnet genesis
@@ -1295,6 +1320,7 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         networkGovernance: { ...DEFAULT_FORK_CONFIG.networkGovernance },
         txTypeAllowList: { ...DEFAULT_FORK_CONFIG.txTypeAllowList },
         instantMessagingBinding: { ...DEFAULT_FORK_CONFIG.instantMessagingBinding },
+        genesisTxBinding: { ...DEFAULT_FORK_CONFIG.genesisTxBinding },
         nativeSendBinding: { ...DEFAULT_FORK_CONFIG.nativeSendBinding },
         canonicalAddresses: { ...DEFAULT_FORK_CONFIG.canonicalAddresses },
         feeBinding: { ...DEFAULT_FORK_CONFIG.feeBinding },

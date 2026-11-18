@@ -22,7 +22,7 @@ import {
     verifyAdmissionEdits,
 } from "./validation/editBinding"
 import { checkTxAdmissible } from "./validation/txAdmission"
-import { clientTxTypeRefusal } from "./validation/txTypes"
+import { clientTxTypeRefusal, genesisTxRefusal } from "./validation/txTypes"
 import {
     admissionRefusal,
     transactionRowRefusal,
@@ -176,6 +176,16 @@ function pendingHeight(): number {
     return (getSharedState.lastBlockNumber ?? 0) + 1
 }
 
+/**
+ * Whether block `height` takes no `genesis` transaction (`genesisTxBinding`):
+ * judged from the tip the block is applied on, as admission and apply judge
+ * it. The pool decides on this and the row's type alone, so every member
+ * reads the same pool for a block whatever its own rows are.
+ */
+function genesisBoundFor(height: number): boolean {
+    return isForkActive("genesisTxBinding", height - 1)
+}
+
 export default class Mempool {
     public static lock = new Mutex()
 
@@ -188,6 +198,11 @@ export default class Mempool {
     /**
      * Returns the mempool. If `blockNumber` is not provided, returns all transactions.
      * When `blockNumber` is transaction past from a previous block number are included.
+     *
+     * With `blockNumber` this is the pool a round selects from and offers
+     * peers, so under `genesisTxBinding` it leaves out the `genesis` rows a
+     * node may still hold from before the fork: block `blockNumber` takes
+     * none (see dropGenesisRows, which removes them).
      *
      * @param blockNumber - The block number to filter by
      */
@@ -206,9 +221,38 @@ export default class Mempool {
             }
         }
 
-        return (await this.repo.find(options)) as (Transaction & {
+        const rows = (await this.repo.find(options)) as (Transaction & {
             reference_block: number
         })[]
+        return blockNumber && genesisBoundFor(blockNumber)
+            ? rows.filter(tx => genesisTxRefusal(tx) === null)
+            : rows
+    }
+
+    /**
+     * Removes the `genesis` rows from the pool when block `height` takes none
+     * (`genesisTxBinding`), and returns how many went. A node can hold such
+     * rows from before the fork, in the database across a restart too; they
+     * are removed after each block, by the startup clean and when a round
+     * begins.
+     */
+    public static async dropGenesisRows(
+        height: number = pendingHeight(),
+    ): Promise<number> {
+        if (!genesisBoundFor(height)) return 0
+        const res = await this.repo
+            .createQueryBuilder()
+            .delete()
+            .from(MempoolTx)
+            .where("\"content\"->>'type' = :type", { type: "genesis" })
+            .execute()
+        const removed = res.affected ?? 0
+        if (removed > 0) {
+            log.warning(
+                `[Mempool.dropGenesisRows] Removed ${removed} genesis tx(s): block ${height} takes none`,
+            )
+        }
+        return removed
     }
 
     /**
@@ -1098,6 +1142,8 @@ export default class Mempool {
             .execute()
         recordDropped(returnedHashes(res.raw), "reference_block_expired", blockNumber)
         const aged = await this.pruneExpiredByAge(Date.now(), true)
+        // The next block is applied on this one.
+        await this.dropGenesisRows(blockNumber + 1)
         return { included, expired: (res.affected ?? 0) + aged }
     }
 
@@ -1326,9 +1372,14 @@ export default class Mempool {
             })
         }
         const slots = [...incoming.values()]
-        const held = await this.listPendingBySenders([
-            ...new Set(slots.map(slot => slot.sender)),
-        ])
+        // A `genesis` row the pending block does not take (see getMempool)
+        // is not counted, so the sender ranks here as on a member without it.
+        const leftOut = genesisBoundFor(pendingHeight())
+        const held = (
+            await this.listPendingBySenders([
+                ...new Set(slots.map(slot => slot.sender)),
+            ])
+        ).filter(slot => !(leftOut && slot.type === "genesis"))
         // The node's own relay txs past the cap stay queued, as do the txs
         // of a locked block; the round leaves them out (see holdSendersToCap).
         const keep = this.lockedHashes()
@@ -1831,6 +1882,11 @@ export default class Mempool {
         staleRemoved: number
         executedRemoved: number
     }> {
+        const lastBlock = await Chain.getLastBlockNumber()
+        // Rows the database kept across a restart that the next block does
+        // not take.
+        await this.dropGenesisRows(lastBlock + 1)
+
         const all = await this.repo.find({
             select: ["hash", "reference_block"],
         })
@@ -1839,7 +1895,6 @@ export default class Mempool {
             return { staleRemoved: 0, executedRemoved: 0 }
         }
 
-        const lastBlock = await Chain.getLastBlockNumber()
         const cutoff = deepWindowCutoff(lastBlock)
 
         const staleHashes: string[] = []
