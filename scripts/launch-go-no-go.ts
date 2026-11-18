@@ -214,6 +214,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "xmProofBinding",
     "storageFeeSettlement",
     "referenceBlockRoom10",
+    "executedTxsOnly",
     "l2psSettlement",
     "tlsnVerified",
     "keylessWeb2Identity",

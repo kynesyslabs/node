@@ -635,6 +635,26 @@ export type KeylessWeb2IdentityConfig = BaseForkConfig
 export type PeerlistFloorConfig = BaseForkConfig
 
 /**
+ * `executedTxsOnly` fork: a block no longer lists a pooled transaction
+ * whose reference block has left the window, or whose nonce another
+ * transaction has used. Both are dropped without a record. Without the fork
+ * the forger lists them as failed (the first kind while inside the deep
+ * window).
+ *
+ * From it, the forger leaves both kinds out of the block and drops them from
+ * its pool, sync refuses a block that lists one, and after each block a node
+ * drops the pooled transactions whose reference block is behind the window
+ * of the next block. Their status goes from pending to unknown.
+ *
+ * Activation at H applies to block H and later; the forger's filters read
+ * the block they prepare (tip + 1). Dormant by default (`activationHeight:
+ * null`): it changes which transactions a block contains, and a missing
+ * genesis entry hydrates from here. A chain launched from genesis with this
+ * build sets 0. No payload beyond the base.
+ */
+export type ExecutedTxsOnlyConfig = BaseForkConfig
+
+/**
  * `networkGovernance` fork: admits and applies the two network-upgrade
  * transactions, `networkUpgrade` and `networkUpgradeVote`.
  *
@@ -862,6 +882,7 @@ export type ForkName =
     | "storageFeeSettlement"
     | "referenceBlockRoom10"
     | "nftValidatorGating"
+    | "executedTxsOnly"
     | "tlsnVerified"
     | "keylessWeb2Identity"
     | "peerlistFloor"
@@ -908,6 +929,7 @@ export interface ForkConfigByName {
     storageFeeSettlement: StorageFeeSettlementConfig
     referenceBlockRoom10: ReferenceBlockRoom10Config
     nftValidatorGating: NftValidatorGatingConfig
+    executedTxsOnly: ExecutedTxsOnlyConfig
     tlsnVerified: TlsnVerifiedConfig
     keylessWeb2Identity: KeylessWeb2IdentityConfig
     peerlistFloor: PeerlistFloorConfig
@@ -1286,6 +1308,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "an NFT proof and 0 DEM, a challenge evicts a seat whose NFT moved, seat " +
             "transactions pay no gas and a vote counts one per seat.",
     },
+    executedTxsOnly: {
+        // Dormant by default: it changes which transactions a block lists,
+        // and a missing genesis entry hydrates from here. A mainnet genesis
+        // sets 0.
+        activationHeight: null,
+        description:
+            "A block no longer lists a transaction whose reference block has expired or " +
+            "whose nonce is used: it is dropped from the pool, not recorded as failed.",
+    },
     tlsnVerified: {
         // Dormant by default and without keys: a node cannot verify a
         // presentation without the notary keys the chain agreed on, and a
@@ -1367,6 +1398,7 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         storageFeeSettlement: { ...DEFAULT_FORK_CONFIG.storageFeeSettlement },
         referenceBlockRoom10: { ...DEFAULT_FORK_CONFIG.referenceBlockRoom10 },
         nftValidatorGating: { ...DEFAULT_FORK_CONFIG.nftValidatorGating },
+        executedTxsOnly: { ...DEFAULT_FORK_CONFIG.executedTxsOnly },
         tlsnVerified: { ...DEFAULT_FORK_CONFIG.tlsnVerified },
         keylessWeb2Identity: { ...DEFAULT_FORK_CONFIG.keylessWeb2Identity },
         peerlistFloor: { ...DEFAULT_FORK_CONFIG.peerlistFloor },

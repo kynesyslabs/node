@@ -33,8 +33,8 @@ import {
 } from "./validation/identityAdmission"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
 import {
-    deepWindowCutoff,
     isWithinDeepWindow,
+    poolCutoffAfter,
     referenceBlockRoomAt,
     signedReferenceBlock,
 } from "./referenceBlockWindow"
@@ -1121,8 +1121,10 @@ export default class Mempool {
     /**
      * Post-block hygiene: drop the txs the block included and anything
      * whose reference block has aged out of the deep window at the new
-     * height. Two indexed deletes, no table scan — cheap enough to run
-     * after every inserted block (see chainBlocks.insertBlock).
+     * height (under `executedTxsOnly`, out of the window of the next block:
+     * no later block lists it). Two indexed deletes, no table scan — cheap
+     * enough to run after every inserted block (see
+     * chainBlocks.insertBlock).
      */
     public static async pruneAfterBlock(
         blockNumber: number,
@@ -1137,7 +1139,7 @@ export default class Mempool {
             .createQueryBuilder()
             .delete()
             .from(MempoolTx)
-            .where("\"reference_block\" < :cutoff", { cutoff: deepWindowCutoff(blockNumber) })
+            .where("\"reference_block\" < :cutoff", { cutoff: poolCutoffAfter(blockNumber) })
             .returning("\"hash\"")
             .execute()
         recordDropped(returnedHashes(res.raw), "reference_block_expired", blockNumber)
@@ -1874,7 +1876,8 @@ export default class Mempool {
      * (5x the room of the head). Rows in the expired-but-includable band —
      * outside the inclusion window isReferenceBlockAllowed enforces on
      * inbound RPC, but inside the deep window — are retained so consensus
-     * can include them as failed.
+     * can include them as failed. Under `executedTxsOnly` no block lists
+     * them, so they are old as well (`poolCutoffAfter`).
      *
      * Executed: already committed to the chain.
      */
@@ -1895,7 +1898,7 @@ export default class Mempool {
             return { staleRemoved: 0, executedRemoved: 0 }
         }
 
-        const cutoff = deepWindowCutoff(lastBlock)
+        const cutoff = poolCutoffAfter(lastBlock)
 
         const staleHashes: string[] = []
         const survivorHashes: string[] = []

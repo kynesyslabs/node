@@ -83,6 +83,7 @@ SUITE_FILES=(
     src/libs/blockchain/mempool.receive.test.ts
     src/libs/blockchain/mempool.rowLimits.test.ts
     src/libs/blockchain/mempool.txTypes.test.ts
+    src/libs/blockchain/referenceBlockWindow.test.ts
     src/libs/blockchain/routines/Sync.mergePeerlist.test.ts
     src/libs/blockchain/routines/Sync.orphanRollback.test.ts
     src/libs/blockchain/routines/Sync.verification.test.ts

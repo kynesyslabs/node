@@ -38,6 +38,7 @@ import type {
     ReferenceBlockRoom10Config,
     KeylessWeb2IdentityConfig,
     PeerlistFloorConfig,
+    ExecutedTxsOnlyConfig,
     SignatureDomainConfig,
     TlsnProofEnforcementConfig,
     UnpinnedCommitteeConfig,
@@ -474,6 +475,10 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.referenceBlockRoom10 =
                 config as ReferenceBlockRoom10Config
             return
+        case "executedTxsOnly":
+            getSharedState.forkConfig.executedTxsOnly =
+                config as ExecutedTxsOnlyConfig
+            return
         case "tlsnVerified":
             getSharedState.forkConfig.tlsnVerified = config as TlsnVerifiedConfig
             return
@@ -666,6 +671,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as StorageFeeSettlementConfig
         case "referenceBlockRoom10":
             return base as ReferenceBlockRoom10Config
+        case "executedTxsOnly":
+            return base as ExecutedTxsOnlyConfig
         case "tlsnVerified":
             return validateTlsnVerifiedEntry(base, entry)
         case "keylessWeb2Identity":

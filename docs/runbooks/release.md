@@ -1079,19 +1079,30 @@ this restart is a fallback there.
     The settlement record and proof cover transfers only. An L2PS message
     row signed by an older node still fails, since it cannot be opened.
 - From `v1.0.0-rc.17`:
-  - Two new forks, both at height 0 in the mainnet set (35 forks at 0):
-    `genesisTxBinding` and `zkProofBudget`. Under `genesisTxBinding` a
-    transaction of type `genesis` belongs to block 0: it is refused at
-    admission and at apply in any later block, and a pool drops such rows
-    before a round. Rows merged from peers are queued for the local round,
-    not for the block number the sending node gave them. Under
-    `zkProofBudget` a block checks at most 8 ZK attestation proofs; an
+  - Three new forks, all at height 0 in the mainnet set (36 forks at 0):
+    `genesisTxBinding`, `zkProofBudget` and `executedTxsOnly`. A network
+    that schedules none of them applies blocks as before. A genesis for a
+    mainnet chain id drafted before this release needs the three entries
+    (the node refuses one that leaves a fork it knows undeclared), and its
+    hashes and fork schedule digest change with them.
+  - `genesisTxBinding`: a transaction of type `genesis` belongs to block 0:
+    it is refused at admission and at apply in any later block, and a pool
+    drops such rows before a round. Rows merged from peers are queued for
+    the local round, not for the block number the sending node gave them.
+  - `zkProofBudget`: a block checks at most 8 ZK attestation proofs; an
     attestation past the limit fails without a proof check, spends its nonce
     and can be sent again with a new nonce while its Merkle root is current.
-    A network that schedules neither applies blocks as before. A genesis for
-    a mainnet chain id drafted before this release needs both entries (the
-    node refuses one that leaves a fork it knows undeclared), and its hashes
-    and fork schedule digest change with them.
+  - `executedTxsOnly`: a pooled transaction whose reference block has left
+    the window, or whose nonce another transaction used first, is no longer
+    written into a block as failed
+    (`TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE`, `TX_NONCE_INVALID_LOW`):
+    nodes drop it from their pools and `getTransactionStatus` goes from
+    `pending` to `dropped` or `unknown`, never `failed`. Sync refuses a
+    block at or above the fork height that lists one. An L2PS settlement
+    batch that waits past its window is dropped the same way, and the
+    aggregator plans its transfers again more than 51 blocks after it sent
+    the batch (five times the 10-block window, plus one), where before it
+    did so once a block listed the batch as failed.
 
 ## Known limits
 

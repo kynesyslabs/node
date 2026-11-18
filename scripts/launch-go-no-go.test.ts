@@ -971,7 +971,7 @@ describe("checkLaunch", () => {
         expect(MAINNET_FORKS).toContain("tlsnVerified")
         expect(MAINNET_FORKS).not.toContain("tlsnDisabled")
         expect(LAUNCH_DORMANT_FORKS).toContain("tlsnDisabled")
-        expect(MAINNET_FORKS).toHaveLength(35)
+        expect(MAINNET_FORKS).toHaveLength(36)
     })
 
     describe("validators seated by NFT at block 0", () => {
@@ -1169,6 +1169,10 @@ describe("checkLaunch", () => {
 
     it("launches with the peerlist floor and pool refresh", () => {
         expect(MAINNET_FORKS).toContain("peerlistFloor")
+    })
+
+    it("launches with blocks that list only executed transactions", () => {
+        expect(MAINNET_FORKS).toContain("executedTxsOnly")
     })
 
     it("is NO-GO on chain ids 0, 1, 1337 and 31337", () => {
