@@ -135,6 +135,9 @@
     "peerlistFloor": {
       "activationHeight": 0
     },
+    "zkProofBudget": {
+      "activationHeight": 0
+    },
     "atomicWork": {
       "activationHeight": null
     },

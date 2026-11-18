@@ -218,6 +218,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "tlsnVerified",
     "keylessWeb2Identity",
     "peerlistFloor",
+    "zkProofBudget",
 ]
 
 /**

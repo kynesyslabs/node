@@ -92,7 +92,7 @@ Where the node uses it:
 
 Checked by hand: recomputing steps 1 to 4 outside the node (Python,
 `sort_keys`, compact separators) on `testing/devnet/genesis.devnet.json` gives
-the data hash the tool prints, `bb672b88…54b0741f`.
+the data hash the tool prints, `67d95e94…6b2c22f3`.
 
 ### Genesis block hash (block 0 hash)
 
@@ -150,9 +150,9 @@ hash and the block 0 hash.
 Measured on this commit (the devnet file, not mainnet's):
 
 ```
-genesis block hash:  1bf42791b45d91e5d6ad09e50ba07bee952ee73142989e771b3c8d5be58be241
-genesis data hash:   bb672b8824101838c51f7c396d921947be2d69ada5e026fdf5c51a7a54b0741f
-fork schedule digest: 49e37fba014fe35aa733bc1cf61fdaf089fc178e69163e0781a347a97c33780d (chain id 1337)
+genesis block hash:  d3cdad6df923112f22006bf064994e6f3836210eea5b0445e7111ace5b4c9b6d
+genesis data hash:   67d95e9439a3ece20e8ebe8e36a549cd2caefd765e37df31905a45046b2c22f3
+fork schedule digest: 9f4b23ac65f2aa58897de4986c6fec2e1575696dfa72a1df97b8ab1ff98e11d8 (chain id 1337)
 ```
 
 ## Publication
