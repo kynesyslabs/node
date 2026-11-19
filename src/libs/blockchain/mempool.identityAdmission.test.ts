@@ -99,6 +99,8 @@ const IdentityManager = (await import("./gcr/gcr_routines/identityManager")).def
 const { EthosApiClient } = await import("@/libs/identity/tools/ethos")
 const { Twitter } = await import("@/libs/identity/tools/twitter")
 const {
+    noteOffers,
+    offerOrder,
     settleIdentityQuorum,
     sittingOutSince,
     IDENTITY_TX_MAX_BYTES,
@@ -471,23 +473,27 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                 expect(insertedRows).toEqual([])
             })
 
-            it("decides each attempt at a height as the members holding the txs do when shares of txs come ahead of one a quorum holds", async () => {
+            it("decides the first merge at a height as the members holding the txs do when shares of txs come ahead of one a quorum holds, and counts the same in a second", async () => {
                 // Each of the three members holds, in its pool's order,
                 // three shares of txs and then x. This node's own check
                 // refuses them all.
                 const [f1, f2, f3] = ["0xq-f1", "0xq-f2", "0xq-f3"].map(aShare)
                 const x = ethosTx("0xq-x", 9999)
                 for (const attempt of [1, 2]) {
+                    // This node's merge begins: it holds none of them.
+                    offerOrder(101, [], new Map())
                     for (const member of MEMBERS) {
                         await Mempool.receive([...f1, ...f2, ...f3, x], false, { from: member, round: 101 })
                     }
                     // Each member vouched for the first share alone, as it
                     // does on its own pool: those have their quorum and are
                     // pooled here from copies, and the rest sit the round
-                    // out here as they do where they are held.
+                    // out here as they do where they are held. A second
+                    // merge at the height counts the same, is given the
+                    // same copies, and forges with none of them.
                     const { adopt, sitsOut } = settleIdentityQuorum(101, COMMITTEE, 3)
                     expect([attempt, adopt.map(t => t.hash)]).toEqual([attempt, f1.map(t => t.hash)])
-                    expect(f1.some(sitsOut)).toBe(false)
+                    expect([attempt, f1.some(sitsOut), f1.every(sitsOut)]).toEqual([attempt, attempt > 1, attempt > 1])
                     expect([...f2, ...f3, x].every(sitsOut)).toBe(true)
                 }
                 expect(insertedRows).toEqual([])
@@ -920,8 +926,10 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                 // merges what the others send and reply with, settles, and
                 // holds what it forges from to the cap. One record of the
                 // vouches serves every member: each notes the same from the
-                // same requests. Gives the hashes each member forges from.
+                // same requests, and each begins one merge an attempt.
+                // Gives the hashes each member forges from.
                 const attempt = async (members: Member[], quorum: number) => {
+                    offerOrder(101, [], new Map())
                     const requests: Record<string, string> = {}
                     for (const who of members) {
                         await as(who, async () => {
@@ -998,6 +1006,69 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                     expect(expected).toContain("0xx")
                     expect(await attempt(members, 7)).toEqual(members.map(() => expected))
                     expect(members.every(who => who.rows.some(tx => tx.hash === "0xx"))).toBe(true)
+                })
+
+                it("has all ten forge from the same txs without x in a second attempt at the height, and keeps x pooled on all ten", async () => {
+                    const members = tenMembers(7)
+                    const [withX, without] = [lowest([...others(members), x()]), lowest(others(members))]
+                    expect(without).not.toContain("0xx")
+                    expect(await attempt(members, 7)).toEqual(members.map(() => withX))
+                    expect(await attempt(members, 7)).toEqual(members.map(() => without))
+                    expect(members.every(who => who.rows.some(tx => tx.hash === "0xx"))).toBe(true)
+                    // Each member vouched for it at 101, where it sat out.
+                    expect(members.map(who => who.sittingOut.get("0xx"))).toEqual(
+                        members.map(() => ({ since: 101, vouched: 101, turns: 1 })),
+                    )
+                })
+
+                it("has all nine forge from the same txs from the second attempt at a height on, when six hold x and count a seventh voucher for it that the other three do not", async () => {
+                    // The check of the first six accepts x, and the tenth
+                    // member's request with x reaches them. The other
+                    // three, whose check refuses x, count no such vouch.
+                    const members = tenMembers(6)
+                    const [nine, tenth] = [members.slice(0, 9), members[9]]
+                    const [withX, without] = [lowest([...others(nine), x()]), lowest(others(nine))]
+                    const requests: Record<string, string> = {}
+                    for (const who of nine) {
+                        await as(who, async () => {
+                            requests[who.key] = JSON.stringify(await Mempool.getMempool(101))
+                        })
+                    }
+                    // Each member counts in a record of its own, over three
+                    // attempts at block 101: its pool vouches as its
+                    // requests carry it, it takes what the others send,
+                    // settles, and holds what it forges from to the cap.
+                    const forged: string[][][] = [[], [], []]
+                    for (const [i, who] of nine.entries()) {
+                        resetIdentityQuorum()
+                        for (const ofAttempt of forged) {
+                            await as(who, async () => {
+                                noteOffers(101, who.key, offerOrder(101, await Mempool.getMempool(101), who.sittingOut))
+                                for (const peer of nine.filter(other => other !== who)) {
+                                    await Mempool.receive(JSON.parse(requests[peer.key]), true, {
+                                        from: peer.key,
+                                        round: 101,
+                                    })
+                                }
+                                if (i < 6) await Mempool.receive([x()], true, { from: tenth.key, round: 101 })
+                                const { adopt, sitsOut } = settleIdentityQuorum(101, members.map(m => m.key), 7)
+                                if (adopt.length > 0) await Mempool.receive(adopt, false, { vouched: true })
+                                const post = await Mempool.getMempool(101)
+                                const out = new Set(post.filter(sitsOut).map(tx => tx.hash))
+                                who.sittingOut = sittingOutSince(out, who.sittingOut, 101, who.key)
+                                ofAttempt.push(
+                                    holdSendersToCap(post.filter(tx => !out.has(tx.hash))).map(tx => tx.hash).sort(),
+                                )
+                            })
+                        }
+                    }
+                    // First attempt: the six count seven vouchers and forge
+                    // with x, the three count six and forge without it.
+                    expect(forged[0]).toEqual(nine.map((_, i) => (i < 6 ? withX : without)))
+                    expect(forged[1]).toEqual(nine.map(() => without))
+                    expect(forged[2]).toEqual(nine.map(() => without))
+                    // x stays pooled where it was held, and nowhere else.
+                    expect(nine.map(who => who.rows.some(tx => tx.hash === "0xx"))).toEqual(nine.map((_, i) => i < 6))
                 })
 
                 // Four members, a quorum of 3. Each holds the sender's 64

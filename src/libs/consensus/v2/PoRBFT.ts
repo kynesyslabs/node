@@ -1047,10 +1047,14 @@ async function mergeAndOrderMempools(
         // it holds more, a peer that missed one of its requests can stop at
         // a different tx than the others until the height moves on. The bar
         // is the one the vote tally is held to (see producerCommits).
+        // The vouchers decide the first merge at a height; a later one
+        // leaves every tx of the kind out (see settleIdentityQuorum). A
+        // block a lock binds is rebuilt with its txs all the same: they
+        // stay pooled, and forgeLockedCandidate reads them by hash.
         const committee =
             manager.boundCommittee ??
             manager.shard.members.map(member => member.identity)
-        const { adopt, sitsOut } = settleIdentityQuorum(
+        const { adopt, sitsOut, later } = settleIdentityQuorum(
             blockRef,
             committee,
             Math.max(
@@ -1067,7 +1071,10 @@ async function mergeAndOrderMempools(
         postPool = postPool.filter(tx => !out.has(tx.hash))
         if (out.size > 0) {
             log.warning(
-                `[mergeAndOrderMempools] ${out.size} identity tx(s) vouched for by fewer than a quorum sit block ${blockRef} out`,
+                `[mergeAndOrderMempools] ${out.size} identity tx(s) sit block ${blockRef} out: ` +
+                    (later
+                        ? "this is not the first merge at the height"
+                        : "fewer than a quorum vouched for them"),
             )
         }
     }

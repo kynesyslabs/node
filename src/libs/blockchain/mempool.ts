@@ -449,11 +449,12 @@ export default class Mempool {
     }
 
     /**
-     * Held identity txs that fewer than a quorum of the committee vouched
-     * for in the last merge (see identityQuorum), each with the height it
-     * first sat out at and this node's vouches for it since (SatOut). They
-     * stay pooled and are offered again every round, in the place offerOrder
-     * gives them, and the round is forged without them.
+     * Held identity txs the last merge left out (see identityQuorum): fewer
+     * than a quorum of the committee vouched for them, or the merge was a
+     * later one at its height. Each with the height it first sat out at and
+     * this node's vouches for it since (SatOut). They stay pooled and are
+     * offered again every round, in the place offerOrder gives them, and
+     * the round is forged without them.
      */
     public static sittingOut: ReadonlyMap<string, SatOut> = new Map()
 

@@ -19,6 +19,9 @@ import { proofJudgedAtAdmissionOnly } from "@/libs/blockchain/validation/identit
  * decides the round, as the merged peerlist is decided from what the same
  * requests contribute. What holds when a request was not answered is at
  * the call (mergeAndOrderMempools).
+ *
+ * The vouchers decide the first merge a member begins at a height. A later
+ * merge at that height forges with none of these txs (settleIdentityQuorum).
  */
 interface RoundVouchers {
     /** Member (lower-case key) -> the hashes its merge requests vouched for. */
@@ -175,8 +178,11 @@ export function noteOffers(
  */
 export type SatOut = { since: number; vouched: number; turns: number }
 
-/** `sittingOut` as the first merge of a height found it (see offerOrder). */
-let waitedAt: { height: number; since: ReadonlyMap<string, SatOut> } | null = null
+/**
+ * `sittingOut` as the first merge of a height found it, and how many merges
+ * this node began at that height (see offerOrder).
+ */
+let waitedAt: { height: number; since: ReadonlyMap<string, SatOut>; merges: number } | null = null
 
 /**
  * `offered`, the txs this member's requests carry for the round of `height`,
@@ -196,7 +202,9 @@ let waitedAt: { height: number; since: ReadonlyMap<string, SatOut> } | null = nu
  * `sittingOut` (Mempool.sittingOut) is read at the first merge of a height
  * and used for every merge at that height: a member's vouches are counted
  * across the attempts at a height, also by a peer that missed an earlier
- * request, so its order there changes only by what arrives.
+ * request, so its order there changes only by what arrives. Reading the
+ * order begins a merge: the merges begun at a height are counted here, in
+ * memory, for settleIdentityQuorum.
  *
  * The order is this member's alone. Its requests carry it, and every node,
  * this one too, counts a member's vouches in the order that member's
@@ -209,7 +217,8 @@ export function offerOrder<T extends { hash: string }>(
     offered: readonly T[],
     sittingOut: ReadonlyMap<string, SatOut>,
 ): T[] {
-    if (waitedAt?.height !== height) waitedAt = { height, since: sittingOut }
+    if (waitedAt?.height !== height) waitedAt = { height, since: sittingOut, merges: 0 }
+    waitedAt.merges++
     const { since } = waitedAt
     const at = (tx: T) => since.get(tx.hash) ?? { since: 0, vouched: 0, turns: 0 }
     const goesLast = (tx: T) => at(tx).turns > 1
@@ -267,21 +276,32 @@ export function keepSpare(height: unknown, member: string, tx: Transaction): voi
  * over. `adopt` are the txs this node did not pool that `quorum` members of
  * `committee` vouched for. `sitsOut` tells whether a pooled tx is left out
  * of the round: its proof is judged at admission only and fewer than
- * `quorum` members vouched for it.
+ * `quorum` members vouched for it, or the merge is a later one.
+ *
+ * `later` tells that this node began a merge at `height` before this one
+ * (offerOrder). The vouchers decide the first merge at a height only: in
+ * every later one the node forges with none of these txs, as every member
+ * in a later merge does, whatever each of them counted. The txs stay pooled
+ * and are offered, counted and adopted as in a first merge, and the first
+ * merge of the next height decides again. A member counts the merges it
+ * began itself, from their start: one that starts again or joins at a later
+ * attempt decides that merge by the vouchers, and its next as the others do.
  */
 export function settleIdentityQuorum(
     height: number,
     committee: readonly string[],
     quorum: number,
-): { adopt: Transaction[]; sitsOut: (tx: Transaction) => boolean } {
+): { adopt: Transaction[]; sitsOut: (tx: Transaction) => boolean; later: boolean } {
     const round = roundAt(height)
     const members = [...new Set(committee.map(member => member.toLowerCase()))]
     const vouched = (hash: string) =>
         round !== null &&
         members.filter(member => round.by.get(member)?.has(hash)).length >= quorum
+    const later = waitedAt?.height === height && waitedAt.merges > 1
     return {
         adopt: round ? [...round.spare.values()].filter(tx => vouched(tx.hash)) : [],
-        sitsOut: tx => proofJudgedAtAdmissionOnly(tx) && !vouched(tx.hash),
+        sitsOut: tx => proofJudgedAtAdmissionOnly(tx) && (later || !vouched(tx.hash)),
+        later,
     }
 }
 

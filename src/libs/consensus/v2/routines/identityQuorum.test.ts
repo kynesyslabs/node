@@ -1,7 +1,8 @@
 /**
  * Under `identityQuorum` a round takes an identity tx whose proof only
  * admission judges when a quorum of the committee vouched for it in the
- * merge, and every member decides that from the same vouchers.
+ * merge, and every member decides that from the same vouchers. That is the
+ * first merge a member begins at a height; a later one takes none of them.
  */
 
 import { beforeEach, describe, expect, it, mock } from "bun:test"
@@ -348,18 +349,19 @@ describe("identityQuorum round", () => {
             expect(hashes(settleIdentityQuorum(HEIGHT, [A], 1).adopt)).toEqual(hashes(full))
         })
 
-        // The round as each member of the committee sees it, `attempts`
-        // times at one height: its own pool vouches, each other member's
-        // request vouches and leaves a copy of what this member's own check
-        // refused (here: what it does not hold), and the merge is settled.
-        // Gives the identity txs each member forges with.
-        const forgeSets = (pools: Record<string, unknown[]>, attempts: number) =>
+        // The round as each member of the committee sees it, in `attempts`
+        // merges at one height: its own pool vouches, in the order given,
+        // each other member's request vouches and leaves a copy of what this
+        // member's own check refused (here: what it does not hold), and the
+        // merge is settled. Gives, for the last of the merges, the identity
+        // txs each member forges with and the copies it is given to pool.
+        const merges = (pools: Record<string, unknown[]>, attempts: number) =>
             COMMITTEE.map(self => {
                 resetIdentityQuorum()
                 const own = pools[self] as never[]
-                let forged: string[] = []
+                let last = { forged: [] as string[], adopted: [] as string[] }
                 for (let attempt = 0; attempt < attempts; attempt++) {
-                    noteOffers(HEIGHT, self, own)
+                    noteOffers(HEIGHT, self, offerOrder(HEIGHT, own, new Map()))
                     for (const peer of COMMITTEE.filter(member => member !== self)) {
                         const request = JSON.parse(JSON.stringify(pools[peer])) as never[]
                         noteOffers(HEIGHT, peer, request)
@@ -368,10 +370,17 @@ describe("identityQuorum round", () => {
                         }
                     }
                     const { adopt, sitsOut } = settleIdentityQuorum(HEIGHT, COMMITTEE, QUORUM)
-                    forged = hashes([...own, ...adopt].filter(tx => !sitsOut(tx))).sort()
+                    last = {
+                        forged: hashes([...own, ...adopt].filter(tx => !sitsOut(tx))).sort(),
+                        adopted: hashes(adopt).sort(),
+                    }
                 }
-                return forged
+                return last
             })
+        const forgeSets = (pools: Record<string, unknown[]>, attempts: number) =>
+            merges(pools, attempts).map(member => member.forged)
+        const adoptSets = (pools: Record<string, unknown[]>, attempts: number) =>
+            merges(pools, attempts).map(member => member.adopted)
 
         it("has every member forge with the same txs when a quorum holds two txs and a different member refuses each", () => {
             const [x, y] = [identity("x"), identity("y")]
@@ -379,7 +388,7 @@ describe("identityQuorum round", () => {
             expect(forgeSets(pools, 1)).toEqual([["x", "y"], ["x", "y"], ["x", "y"], ["x", "y"]])
         })
 
-        it("has every member forge with the same txs at each attempt when shares of txs come ahead of those two", () => {
+        it("has every member forge with the same txs in each merge at a height when shares of txs come ahead of those two", () => {
             // A, B and C hold f1 to f3, a share of txs each, and x, which D
             // refuses; A, B and D hold g1 to g3, a share each, and y, which
             // C refuses. Each pool is in its order: the large txs first.
@@ -393,10 +402,14 @@ describe("identityQuorum round", () => {
                 [D]: [...g.flat(), y],
             }
             const f1 = hashes(f[0]).sort()
+            // A, B and C vouch for f1 and for no more, D for g1: f1 has
+            // its quorum, and D pools it from copies.
+            expect(forgeSets(pools, 1)).toEqual([f1, f1, f1, f1])
+            // A second merge at the height counts the same vouchers, so D
+            // is given the same copies, and every member forges with none.
+            expect(forgeSets(pools, 2)).toEqual([[], [], [], []])
             for (const attempts of [1, 2]) {
-                // A, B and C vouch for f1 and for no more, D for g1: f1 has
-                // its quorum, and D pools it from copies.
-                expect(forgeSets(pools, attempts)).toEqual([f1, f1, f1, f1])
+                expect(adoptSets(pools, attempts)).toEqual([[], [], [], f1])
             }
         })
 
@@ -701,7 +714,7 @@ describe("identityQuorum round", () => {
                 expect(counted).toEqual([f1AndY, f1AndY, f1AndY, f1AndY])
             })
 
-            it("has every member forge with the same txs at each attempt when each member offers in an order of its own", () => {
+            it("has every member forge with the same txs in each merge at a height when each member offers in an order of its own", () => {
                 // The pools of the test above. x sat out on A, B and C,
                 // which offer it ahead of the shares of large txs; y on D.
                 const [x, y] = [identity("x"), identity("y")]
@@ -729,8 +742,12 @@ describe("identityQuorum round", () => {
                 // share has room for after it, which is all but the last;
                 // D, whose check refuses these, pools them from copies.
                 const withX = [...hashes(f[0]).slice(0, -1), "x"].sort()
+                expect(forgeSets(offered, 1)).toEqual([withX, withX, withX, withX])
+                // In a second merge at the height D is given the same
+                // copies, and every member forges with none of them.
+                expect(forgeSets(offered, 2)).toEqual([[], [], [], []])
                 for (const attempts of [1, 2]) {
-                    expect(forgeSets(offered, attempts)).toEqual([withX, withX, withX, withX])
+                    expect(adoptSets(offered, attempts)).toEqual([[], [], [], withX])
                 }
             })
 
@@ -837,6 +854,268 @@ describe("identityQuorum round", () => {
                 it("forges it in the next round, when two shares of txs reach every member before every round", () => {
                     expect(withLoad(2 * PER_SHARE, HEIGHT).t).toBe(HEIGHT + 1)
                 })
+            })
+        })
+    })
+
+    describe("in a later merge at a height", () => {
+        // A merge begins when the member reads what it offers (offerOrder).
+        const begin = (height: number, pool: unknown[] = []) =>
+            offerOrder(height, pool as never[], new Map())
+        const again = identity("z", "zk_attestationadd")
+        const native = { hash: "n", content: { type: "native" } } as never
+
+        it("decides by the vouchers in the first merge, and leaves every tx of the kind out in each merge after it", () => {
+            // x is held here; this node's own check refused `kept`.
+            const [x, kept] = [identity("x"), identity("kept")]
+            begin(HEIGHT, [x])
+            for (const member of [A, B, C]) noteOffers(HEIGHT, member, [x, kept] as never[])
+            keepSpare(HEIGHT, B, kept)
+            const first = settleIdentityQuorum(HEIGHT, COMMITTEE, QUORUM)
+            expect([x, kept].map(first.sitsOut)).toEqual([false, false])
+            expect(hashes(first.adopt)).toEqual(["kept"])
+
+            for (const merge of [2, 3]) {
+                begin(HEIGHT, [x, kept])
+                const later = settleIdentityQuorum(HEIGHT, COMMITTEE, QUORUM)
+                expect([merge, ...[x, kept].map(later.sitsOut)]).toEqual([merge, true, true])
+                // The copy a quorum vouched for is still given to be pooled.
+                expect(hashes(later.adopt)).toEqual(["kept"])
+                // A tx whose proof apply checks again, and one that is no
+                // identity tx, are not held back.
+                expect([again, native].map(later.sitsOut)).toEqual([false, false])
+            }
+        })
+
+        it("decides by the vouchers again in the first merge of the next height", () => {
+            const x = identity("x")
+            for (const merge of [1, 2]) {
+                begin(HEIGHT, [x])
+                for (const member of [A, B, C]) noteOffers(HEIGHT, member, [x] as never[])
+                expect([merge, settleIdentityQuorum(HEIGHT, COMMITTEE, QUORUM).sitsOut(x)]).toEqual([merge, merge > 1])
+            }
+            state.lastBlockNumber = HEIGHT
+            begin(HEIGHT + 1, [x])
+            // Two vouch for it: it sits out. A third: it does not.
+            for (const member of [A, B]) noteOffers(HEIGHT + 1, member, [x] as never[])
+            expect(settleIdentityQuorum(HEIGHT + 1, COMMITTEE, QUORUM).sitsOut(x)).toBe(true)
+            noteOffers(HEIGHT + 1, C, [x] as never[])
+            expect(settleIdentityQuorum(HEIGHT + 1, COMMITTEE, QUORUM).sitsOut(x)).toBe(false)
+        })
+
+        it("counts a merge from its start: one that began and was not settled was the first", () => {
+            const x = identity("x")
+            begin(HEIGHT, [x])
+            begin(HEIGHT, [x])
+            for (const member of [A, B, C]) noteOffers(HEIGHT, member, [x] as never[])
+            expect(settleIdentityQuorum(HEIGHT, COMMITTEE, QUORUM).sitsOut(x)).toBe(true)
+        })
+
+        it("takes a merge for the first when the node recorded none at the height: after a restart, or when it joins late", () => {
+            const x = identity("x")
+            begin(HEIGHT, [x])
+            begin(HEIGHT, [x])
+            resetIdentityQuorum()
+            begin(HEIGHT, [x])
+            for (const member of [A, B, C]) noteOffers(HEIGHT, member, [x] as never[])
+            expect(settleIdentityQuorum(HEIGHT, COMMITTEE, QUORUM).sitsOut(x)).toBe(false)
+        })
+
+        it("records a tx a later merge leaves out as sitting the height out, so the next height offers it first", () => {
+            const [n, x] = [identity("n"), identity("x")]
+            begin(HEIGHT, [n, x])
+            for (const member of [A, B, C]) noteOffers(HEIGHT, member, [x] as never[])
+            expect(settleIdentityQuorum(HEIGHT, COMMITTEE, QUORUM).sitsOut(x)).toBe(false)
+            const first = sittingOutSince([], new Map(), HEIGHT, A)
+            begin(HEIGHT, [n, x])
+            expect(settleIdentityQuorum(HEIGHT, COMMITTEE, QUORUM).sitsOut(x)).toBe(true)
+            const record = sittingOutSince(["x"], first, HEIGHT, A)
+            expect([...record]).toEqual([["x", { since: HEIGHT, vouched: HEIGHT, turns: 1 }]])
+            state.lastBlockNumber = HEIGHT
+            expect(hashes(offerOrder(HEIGHT + 1, [n, x] as never[], record))).toEqual(["x", "n"])
+        })
+
+        describe("on a committee of ten with a quorum of 7", () => {
+            const TEN = Array.from({ length: 10 }, (_, i) => "0x" + (0xa0 + i).toString(16).repeat(32))
+            const NINE = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+            const ALL = [...NINE, 9]
+            type Tx = { hash: string }
+            // The request `from` sends `to`, given what `from` offers.
+            type Sends = (from: number, to: number, offered: Tx[]) => Tx[]
+            const everyOffer: Sends = (_from, _to, offered) => offered
+
+            // Ten members, each a process of its own: before a member takes
+            // a step, the module is put back as that member's own steps so
+            // far left it. `accepts` tells whether a member's own check
+            // accepts a tx.
+            const committee = (accepts: (member: number, hash: string) => boolean) => {
+                const pools = TEN.map(() => new Map<string, Tx>())
+                const records: ReadonlyMap<string, SatOut>[] = TEN.map(() => new Map())
+                const ran: Array<Array<() => unknown>> = TEN.map(() => [])
+                const as = <T>(member: number, height: number, step: () => T): T => {
+                    const atHeight = () => {
+                        state.lastBlockNumber = height - 1
+                        return step()
+                    }
+                    resetIdentityQuorum()
+                    for (const earlier of ran[member]) earlier()
+                    ran[member].push(atHeight)
+                    return atHeight()
+                }
+                // One attempt at `height` by `members`, each taking the
+                // steps of a merge: it offers its pool and vouches for it,
+                // takes the request each of `senders` sends it, pooling
+                // what its check accepts and keeping a copy of the rest,
+                // and settles. Gives the txs each of `members` forges with.
+                const attempt = (height: number, members: number[], sends: Sends = everyOffer, senders = members) => {
+                    const offered = new Map<number, Tx[]>()
+                    for (const member of members) {
+                        const pool = [...pools[member].values()]
+                        const record = records[member]
+                        offered.set(
+                            member,
+                            as(member, height, () => {
+                                const own = offerOrder(height, pool, record)
+                                noteOffers(height, TEN[member], own as never[])
+                                return own
+                            }),
+                        )
+                    }
+                    for (const to of members) {
+                        for (const from of senders.filter(sender => sender !== to)) {
+                            const request: Tx[] = JSON.parse(JSON.stringify(sends(from, to, offered.get(from) ?? [])))
+                            const refused = request.filter(tx => !pools[to].has(tx.hash) && !accepts(to, tx.hash))
+                            as(to, height, () => {
+                                noteOffers(height, TEN[from], request as never[])
+                                for (const tx of refused) keepSpare(height, TEN[from], tx as never)
+                            })
+                            for (const tx of request) if (accepts(to, tx.hash)) pools[to].set(tx.hash, tx)
+                        }
+                    }
+                    return members.map(member => {
+                        const held = [...pools[member].values()]
+                        const before = records[member]
+                        const settled = as(member, height, () => {
+                            const { adopt, sitsOut } = settleIdentityQuorum(height, TEN, 7)
+                            const pool = [...held, ...adopt.filter(tx => !hashes(held).includes(tx.hash))] as Tx[]
+                            const out = pool.filter(tx => sitsOut(tx as never))
+                            return { pool, out, record: sittingOutSince(hashes(out), before, height, TEN[member]) }
+                        })
+                        for (const tx of settled.pool) pools[member].set(tx.hash, tx)
+                        records[member] = settled.record
+                        return hashes(settled.pool.filter(tx => !settled.out.includes(tx))).sort()
+                    })
+                }
+                // A member that starts again holds its pool and no record.
+                const restart = (member: number) => {
+                    ran[member] = []
+                    records[member] = new Map()
+                }
+                const holders = (hash: string) => ALL.filter(member => pools[member].has(hash))
+                return { pools, records, attempt, restart, holders }
+            }
+            // How many of the members forge with the same txs, at most.
+            const agreeing = (forged: string[][]) => {
+                const count = new Map<string, number>()
+                for (const txs of forged) count.set(txs.join(), (count.get(txs.join()) ?? 0) + 1)
+                return Math.max(...count.values())
+            }
+
+            // x, a tx of the kind, and z, one whose proof apply checks again
+            // and which every member holds.
+            const x = identity("x") as Tx
+            const z = identity("z", "zk_attestationadd") as Tx
+            const seeded = (accepts: (member: number) => boolean, holdX: number[]) => {
+                const ten = committee((member, hash) => hash !== "x" || accepts(member))
+                for (const member of ALL) ten.pools[member].set("z", z)
+                for (const member of holdX) ten.pools[member].set("x", x)
+                return ten
+            }
+            const SIX = [0, 1, 2, 3, 4, 5]
+            // Every member's request arrives as it was offered. The tenth
+            // member's, which has x, reaches the members `to` with it.
+            const xOfTenthReaches =
+                (to: number[]): Sends =>
+                (from, receiver, offered) =>
+                    from === 9 ? (to.includes(receiver) ? [x] : []) : offered
+            const withX = (members: number[]) => NINE.map(member => (members.includes(member) ? ["x", "z"] : ["z"]))
+            const WITHOUT = NINE.map(() => ["z"])
+
+            it("has every member forge with the same txs from the second merge at a height on, when six of nine counted a quorum for a tx in the first and three did not", () => {
+                // The check of the first six accepts x; the other three
+                // refuse it and keep the copies the six send.
+                const ten = seeded(member => SIX.includes(member), SIX)
+                const toTheSix = xOfTenthReaches(SIX)
+                // First merge: the six count seven vouchers, the three six.
+                const first = ten.attempt(HEIGHT, NINE, toTheSix, ALL)
+                expect(first).toEqual(withX(SIX))
+                expect(agreeing(first)).toBe(6)
+                for (const merge of [2, 3]) {
+                    const later = ten.attempt(HEIGHT, NINE, toTheSix, ALL)
+                    expect([merge, later]).toEqual([merge, WITHOUT])
+                    expect(agreeing(later)).toBe(9)
+                }
+                // x stays pooled where it was held, and nowhere else.
+                expect(ten.holders("x")).toEqual(SIX)
+
+                // The next height decides again: its first merge by the
+                // vouchers, the one after it without x.
+                expect(ten.attempt(HEIGHT + 1, NINE, toTheSix, ALL)).toEqual(withX(SIX))
+                expect(ten.attempt(HEIGHT + 1, NINE, toTheSix, ALL)).toEqual(WITHOUT)
+                expect(ten.holders("x")).toEqual(SIX)
+            })
+
+            it("forges with a tx a quorum vouched for in the first merge, without it in a second at that height, and with it at the next height", () => {
+                // Seven hold x; the check of the other three refuses it.
+                const SEVEN = [...SIX, 6]
+                const ten = seeded(member => SEVEN.includes(member), SEVEN)
+                const everyone = ALL.map(() => ["x", "z"])
+                expect(ten.attempt(HEIGHT, ALL)).toEqual(everyone)
+                // The three pooled it from the copies they kept.
+                expect(ten.holders("x")).toEqual(ALL)
+                expect(ten.attempt(HEIGHT, ALL)).toEqual(ALL.map(() => ["z"]))
+                expect(ten.holders("x")).toEqual(ALL)
+                // Each member vouched for it at the height it sat out, once.
+                expect(ALL.map(member => ten.records[member].get("x"))).toEqual(
+                    ALL.map(() => ({ since: HEIGHT, vouched: HEIGHT, turns: 1 })),
+                )
+                expect(ten.attempt(HEIGHT + 1, ALL)).toEqual(everyone)
+                expect(ALL.map(member => ten.records[member].size)).toEqual(ALL.map(() => 0))
+            })
+
+            it("has a member whose first merge at a height is a later attempt decide by the vouchers, and every member leave the txs out in the attempt after", () => {
+                // Every member's check accepts x, and all nine hold it. The
+                // first `started` of them start again after the first
+                // attempt, so the second attempt is their first merge.
+                for (const [started, agree] of [[1, 8], [2, 7], [3, 6]]) {
+                    const ten = seeded(() => true, NINE)
+                    expect(ten.attempt(HEIGHT, NINE)).toEqual(withX(NINE))
+                    const again = NINE.slice(0, started)
+                    for (const member of again) ten.restart(member)
+                    const second = ten.attempt(HEIGHT, NINE)
+                    expect([started, second]).toEqual([started, withX(again)])
+                    expect([started, agreeing(second)]).toEqual([started, agree])
+                    expect([started, ten.attempt(HEIGHT, NINE)]).toEqual([started, WITHOUT])
+                }
+            })
+
+            it("has a member that joins at a later attempt forge with what a quorum vouches for there, alone, and all forge with it at the next height", () => {
+                // Six hold x. The seventh member's check refuses it; it
+                // takes no part in the first attempt, and in the second the
+                // tenth member's request with x reaches it alone.
+                const ten = seeded(member => SIX.includes(member), SIX)
+                const others = NINE.filter(member => member !== 6)
+                expect(ten.attempt(HEIGHT, others, xOfTenthReaches([]), [...others, 9])).toEqual(others.map(() => ["z"]))
+                const second = ten.attempt(HEIGHT, NINE, xOfTenthReaches([6]), ALL)
+                expect(second).toEqual(withX([6]))
+                expect(agreeing(second)).toBe(8)
+                // It pooled x from a copy. In its second merge it leaves x
+                // out as the others do.
+                expect(ten.holders("x")).toEqual([...SIX, 6])
+                expect(ten.attempt(HEIGHT, NINE, xOfTenthReaches([6]), ALL)).toEqual(WITHOUT)
+                // Seven of the nine now vouch for x: at the next height
+                // every member counts a quorum without the tenth's vouch.
+                expect(ten.attempt(HEIGHT + 1, NINE, xOfTenthReaches([]), ALL)).toEqual(withX(NINE))
             })
         })
     })

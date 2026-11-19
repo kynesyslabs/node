@@ -73,6 +73,12 @@ const { forgeLockedCandidate } = await import("src/libs/consensus/v2/PoRBFT")
 const { __resetRoundState: resetRoundState } = await import(
     "src/libs/consensus/v2/commitLock/roundState"
 )
+const {
+    __resetIdentityQuorum: resetIdentityQuorum,
+    noteOffers,
+    offerOrder,
+    settleIdentityQuorum,
+} = await import("src/libs/consensus/v2/routines/identityQuorum")
 
 spyOn(chain, "getLastBlockHash").mockResolvedValue(PARENT)
 spyOn(GCR, "getAccountNonces").mockResolvedValue({})
@@ -168,6 +174,7 @@ beforeEach(() => {
     existingCandidate = null
     fetched.locks = []
     resetRoundState()
+    resetIdentityQuorum()
 })
 
 afterEach(() => {
@@ -203,6 +210,44 @@ describe("rebuilding a locked block with an identity tx this node's own check re
         ])
         expect(receives[1].options).toEqual({ rebuild: true, vouched: true })
         expect([...pool.keys()].sort()).toEqual(["id1", "t1"])
+    })
+
+    describe("in a later merge at the height, which forges a fresh block without the tx", () => {
+        // A quorum vouched for id1. The first merge at the height forges
+        // with it; this attempt's merge is the second, and leaves it out.
+        const id1 = () => tx("id1", "identity")
+        beforeEach(() => {
+            offerOrder(HEIGHT, [], new Map())
+            for (const member of ["a", "b", "c"]) noteOffers(HEIGHT, member, [id1()] as never[])
+            expect(settleIdentityQuorum(HEIGHT, COMMITTEE, 3).sitsOut(id1() as never)).toBe(false)
+            offerOrder(HEIGHT, [], new Map())
+            expect(settleIdentityQuorum(HEIGHT, COMMITTEE, 3).sitsOut(id1() as never)).toBe(true)
+        })
+
+        it("rebuilds a block with a proof of lock that has the tx, from the pool of a member that holds it", async () => {
+            pool.set("id1", id1())
+            fetched.locks = [reportedLock(LOCKED, ["t1", "id1"], holder([]))]
+
+            const candidate = await forgeLockedCandidate(HEIGHT, true, ROUND + 10, COMMITTEE)
+
+            expect(candidate?.block.hash).toBe(LOCKED)
+            expect(candidate?.txs.txs.map(t => t.hash)).toEqual(["t1", "id1"])
+            expect(candidate?.txs.held).toEqual([])
+            expect(asked).toEqual([])
+            expect([...pool.keys()].sort()).toEqual(["id1", "t1"])
+        })
+
+        it("rebuilds it from the copy served to a member whose own check refuses the tx, and pools the tx as vouched", async () => {
+            fetched.locks = [reportedLock(LOCKED, ["t1", "id1"], holder([id1()]))]
+
+            const candidate = await forgeLockedCandidate(HEIGHT, true, ROUND + 10, COMMITTEE)
+
+            expect(candidate?.block.hash).toBe(LOCKED)
+            expect(candidate?.txs.txs.map(t => t.hash)).toEqual(["t1", "id1"])
+            expect(prevoted).toEqual([LOCKED])
+            expect(receives.filter(r => r.options.vouched).map(r => r.hashes)).toEqual([["id1"]])
+            expect([...pool.keys()].sort()).toEqual(["id1", "t1"])
+        })
     })
 
     it("pools nothing of a served list that does not rebuild the proven block", async () => {
