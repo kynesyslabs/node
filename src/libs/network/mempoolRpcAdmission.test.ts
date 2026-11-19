@@ -76,6 +76,14 @@ describe("handleMempool sender gate", () => {
         expect(contributePeerlist).toHaveBeenCalledTimes(1)
     })
 
+    it("passes on who sent the request and for which round, so its identity txs count as vouched for", async () => {
+        await ServerHandlers.handleMempool(envelope([{ hash: "0x1" }]), STAKED)
+        expect(receive.mock.calls[0]).toEqual([[{ hash: "0x1" }], true, { from: STAKED, round: 5 }])
+        receive.mockClear()
+        await ServerHandlers.handleMempool([{ hash: "0x1" }], STAKED)
+        expect(receive.mock.calls[0]).toEqual([[{ hash: "0x1" }], true, { from: STAKED }])
+    })
+
     it("keeps the plain-list form working for an eligible validator", async () => {
         const res = await ServerHandlers.handleMempool([{ hash: "0x1" }], STAKED)
         expect(res.result).toBe(200)

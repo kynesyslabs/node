@@ -50,15 +50,21 @@ interface Tx {
 const mempool = new Map<string, Tx>()
 const received: Tx[][] = []
 const receiveOptions: unknown[] = []
+// Hashes this node's identity check refuses: not pooled, and handed to the
+// caller's `held` when it gives one (see mempool.identityAdmission.test.ts).
+const ownCheckRefuses = new Set<string>()
 jest.mock("src/libs/blockchain/mempool", () => ({
     __esModule: true,
     default: {
         getTransactionsByHashes: async (hashes: string[]) =>
             hashes.filter(h => mempool.has(h)).map(h => structuredClone(mempool.get(h))),
-        receive: async (txs: Tx[], _returnDiff?: boolean, options?: unknown) => {
+        receive: async (txs: Tx[], _returnDiff?: boolean, options?: { held?: Map<string, Tx> }) => {
             received.push(txs)
             receiveOptions.push(options)
-            for (const tx of txs) mempool.set(tx.hash, structuredClone(tx))
+            for (const tx of txs) {
+                if (ownCheckRefuses.has(tx.hash)) options?.held?.set(tx.hash, tx)
+                else mempool.set(tx.hash, structuredClone(tx))
+            }
             return { success: true, mempool: [] }
         },
     },
@@ -130,6 +136,7 @@ beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "demos-candidate-"))
     sharedState.identityFile = path.join(dir, ".demos_identity")
     mempool.clear()
+    ownCheckRefuses.clear()
     received.length = 0
     receiveOptions.length = 0
     for (const k of Object.keys(nonces)) delete nonces[k]
@@ -433,5 +440,62 @@ describe("rebuilding a block's transactions", () => {
         expect(
             await rebuildTransactions(10, { ...inputs([]), previousHash: "other" }, []),
         ).toBeNull()
+    })
+
+    describe("with a served tx this node's identity check refuses", () => {
+        const serving = (identity: string, calls: string[][]) => ({
+            identity,
+            call: async (req: any) => {
+                const hashes: string[] = req.params[0].data.hashes
+                calls.push(hashes)
+                return { result: 200, response: hashes.map(h => tx(h, 2)) }
+            },
+        })
+
+        beforeEach(() => {
+            mempool.set("t1", tx("t1", 1))
+            ownCheckRefuses.add("t2")
+        })
+        afterEach(() => {
+            delete sharedState.forkConfig
+        })
+
+        it("cannot rebuild the block before identityQuorum, and asks every member that reported it", async () => {
+            const calls: string[][] = []
+            const sources = [serving("a", calls), serving("b", calls)]
+            expect(await rebuildTransactions(10, inputs(["t1", "t2"]), sources as any)).toBeNull()
+            expect(calls).toEqual([["t2"], ["t2"]])
+            expect(receiveOptions).toEqual([{ rebuild: true }, { rebuild: true }])
+            expect(mempool.has("t2")).toBe(false)
+        })
+
+        it("takes the served copy under identityQuorum, in the block's order, without pooling it or asking again", async () => {
+            sharedState.forkConfig = { identityQuorum: { activationHeight: 0 } }
+            const calls: string[][] = []
+            const sources = [serving("a", calls), serving("b", calls)]
+            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), sources as any)
+            expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
+            expect(rebuilt?.txs.every(t => t.blockNumber === 10)).toBe(true)
+            expect(rebuilt?.held.map(t => t.hash)).toEqual(["t2"])
+            expect(calls).toEqual([["t2"]])
+            expect(mempool.has("t2")).toBe(false)
+        })
+
+        it("keeps nothing aside when the block is rebuilt from the pool alone", async () => {
+            sharedState.forkConfig = { identityQuorum: { activationHeight: 0 } }
+            mempool.set("t2", tx("t2", 2))
+            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [])
+            expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
+            expect(rebuilt?.held).toEqual([])
+        })
+
+        it("judges the block at its height: a fork that starts later keeps nothing aside", async () => {
+            sharedState.forkConfig = { identityQuorum: { activationHeight: 11 } }
+            const calls: string[][] = []
+            expect(
+                await rebuildTransactions(10, inputs(["t1", "t2"]), [serving("a", calls)] as any),
+            ).toBeNull()
+            expect(receiveOptions).toEqual([{ rebuild: true }])
+        })
     })
 })

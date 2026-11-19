@@ -30,7 +30,7 @@ mock.module("src/libs/consensus/v2/commitLock/candidate", () => ({
             },
         ],
     }),
-    rebuildTransactions: async () => ({ txs: [], failedTxs: [], nonce: {} }),
+    rebuildTransactions: async () => ({ txs: [], failedTxs: [], nonce: {}, held: [] }),
 }))
 
 const { CosignTimestampError, checkCosignTimestamp } = await import(

@@ -31,6 +31,7 @@ import {
     IDENTITY_ADMISSION_TIMEOUT_MS,
     checkIdentityAdmission,
 } from "./validation/identityAdmission"
+import { proofJudgedAtAdmissionOnly } from "./validation/identityProofKind"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
 import {
     isWithinDeepWindow,
@@ -39,6 +40,7 @@ import {
     signedReferenceBlock,
 } from "./referenceBlockWindow"
 import { blockCapsActiveForPendingBlock } from "@/forks/blockCapsGate"
+import { identityQuorumActive } from "@/forks/identityQuorumGate"
 import { l2psGateRefusal, l2psOff } from "@/forks/l2psGate"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
 import { tlsnDisabled, tlsnDisabledRefusal } from "@/forks/tlsnDisabledGate"
@@ -52,6 +54,7 @@ import {
     seatPoolRefusal,
 } from "src/features/staking/seatAdmission"
 import { oversizeTxRefusal } from "../consensus/v2/routines/blockCaps"
+import { keepSpare, noteOffer } from "../consensus/v2/routines/identityQuorum"
 import { lockedTransactionHashes } from "../consensus/v2/commitLock/lockStore"
 import type { StakingTxResult } from "src/libs/network/routines/transactions/handleStakingTx"
 import { roundTxHashes } from "../consensus/v2/routines/roundTxs"
@@ -121,6 +124,27 @@ export interface ReceiveOptions {
      * was voted with them and cannot be rebuilt without them.
      */
     rebuild?: boolean
+    /**
+     * The authenticated member whose merge request carried the txs, and the
+     * block its round forges. Under identityQuorum the request vouches for
+     * the identity txs in it (see consensus/v2/routines/identityQuorum).
+     */
+    from?: string
+    round?: unknown
+    /**
+     * A quorum of the committee vouched for the txs' identity proofs: they
+     * are pooled without this node's own check of them. So are the txs of
+     * a block that has a proof of lock, once it is rebuilt (see `held`).
+     */
+    vouched?: boolean
+    /**
+     * With `rebuild`, under identityQuorum: takes the txs that pass every
+     * check but this node's own check of their identity proof, by hash,
+     * instead of dropping them. None of them is pooled here: the caller
+     * pools them (`vouched`) once the rebuilt block has the hash its proof
+     * of lock was verified for, and drops them otherwise.
+     */
+    held?: Map<string, Transaction>
 }
 
 const AGE_SWEEP_MIN_INTERVAL_MS = 2_000
@@ -412,6 +436,28 @@ export default class Mempool {
         const keep = this.lockedHashes(height)
         for (const hash of roundTxHashes(height)) keep.add(hash)
         return keep
+    }
+
+    /**
+     * The hashes the per-sender cap neither evicts nor counts at `height`:
+     * the kept txs (see keptHashes) and, under identityQuorum, the identity
+     * txs whose proof only admission judges, among the pooled `slots` and
+     * the arriving `txs`. Every member reads the kind from the signed
+     * content, so it keeps the rest of their sender's txs as a member that
+     * holds none of them does. The round holds them to the cap after the
+     * merge, once it is settled which of them it forges with.
+     */
+    private static async capExempt(
+        height: number,
+        slots: ReadonlyArray<{ hash: string; type?: unknown }>,
+        txs: readonly Transaction[] = [],
+    ): Promise<Set<string>> {
+        const keep = this.keptHashes(height)
+        if (!identityQuorumActive(height)) return keep
+        const hashes = slots.filter(slot => slot.type === "identity").map(slot => slot.hash)
+        const rows = hashes.length > 0 ? await this.getTransactionsByHashes(hashes) : []
+        const outside = [...rows, ...txs].filter(tx => proofJudgedAtAdmissionOnly(tx as Transaction))
+        return new Set([...keep, ...outside.map(tx => tx.hash)])
     }
 
     /** Under blockCaps, why no block can take `tx` (see oversizeTxRefusal), or null. */
@@ -1397,7 +1443,7 @@ export default class Mempool {
         // The node's own relay txs past the cap stay queued, as do the txs
         // of a locked block and of the running round's lists; the round's
         // own judgement leaves them out (see holdSendersToCap).
-        const keep = this.keptHashes()
+        const keep = await this.capExempt(pendingHeight(), held, txs)
         for (const slot of held) {
             if (isOwnRelay(slot.sender, slot.type)) keep.add(slot.hash)
         }
@@ -1439,6 +1485,7 @@ export default class Mempool {
      * our lock binds at `height`. The round still leaves them out of what
      * it exchanges and forges from (holdSendersToCap), as every peer does.
      * The txs of a running round's lists stay as well (see keptHashes).
+     * What capExempt names under identityQuorum stays too, and is offered.
      */
     public static async capPoolSenders(
         height: number = pendingHeight(),
@@ -1448,7 +1495,7 @@ export default class Mempool {
             `SELECT "hash", LOWER("content"->>'from') AS sender, "content"->>'nonce' AS nonce, "content"->>'type' AS type FROM "mempooltx" WHERE LOWER("content"->>'from') IN (SELECT LOWER("content"->>'from') FROM "mempooltx" GROUP BY 1 HAVING COUNT(*) > $1)`,
             [limit],
         )
-        const keep = this.keptHashes(height)
+        const keep = await this.capExempt(height, rows)
         const slots: SenderSlot[] = rows.map(
             (row: SenderSlot & { type?: unknown }) => {
                 if (isOwnRelay(row.sender, row.type)) keep.add(row.hash)
@@ -1489,6 +1536,25 @@ export default class Mempool {
                           pool.filter(tx => tx.blockNumber <= blockNumber),
                       )
                     : pool.filter(tx => tx.blockNumber === blockNumber),
+            }
+        }
+
+        // Under identityQuorum a member's request vouches for the identity
+        // txs it carries, whether this node holds, pools or refuses them.
+        // Judged at the round the request names, which can be one past the
+        // block this node prepares.
+        const offeredBy =
+            typeof options.from === "string" &&
+            options.from !== "" &&
+            typeof options.round === "number" &&
+            identityQuorumActive(options.round)
+                ? options.from
+                : null
+        if (offeredBy !== null) {
+            for (const tx of incoming) {
+                if (typeof tx?.hash === "string" && proofJudgedAtAdmissionOnly(tx)) {
+                    noteOffer(options.round, offeredBy, tx.hash)
+                }
             }
         }
 
@@ -1718,8 +1784,10 @@ export default class Mempool {
         }
 
         // Proofs are checked concurrently so that provider latency is paid
-        // once per merge rather than once per identity transaction.
-        {
+        // once per merge rather than once per identity transaction. Txs a
+        // quorum of the committee vouched for (identityQuorum) are not
+        // judged again here.
+        if (!options.vouched) {
             const verdicts = await Promise.all(
                 validTransactions.map(tx =>
                     checkIdentityAdmission(
@@ -1736,6 +1804,15 @@ export default class Mempool {
                     log.error(
                         `[Mempool.receive] Rejecting tx ${tx.hash}: ${verdict.reason}`,
                     )
+                    // Kept aside: the round takes it if a quorum vouches.
+                    if (offeredBy !== null) {
+                        keepSpare(options.round, offeredBy, tx)
+                    }
+                    if (options.rebuild && options.held && proofJudgedAtAdmissionOnly(tx)) {
+                        // Pending, as its row would be stored.
+                        tx.status = TRANSACTION_STATUS.PENDING
+                        options.held.set(tx.hash, tx)
+                    }
                     return
                 }
                 proofChecked.push(tx)
