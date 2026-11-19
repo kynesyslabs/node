@@ -83,7 +83,12 @@ import { endRoundTxs } from "./routines/roundTxs"
 import { LAST_PHASE, TX_SET_PHASE } from "./types/validationStatusTypes"
 import { blockCapsActive } from "@/forks/blockCapsGate"
 import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
-import { noteOffer, settleIdentityQuorum } from "./routines/identityQuorum"
+import {
+    noteOffers,
+    offerOrder,
+    settleIdentityQuorum,
+    sittingOutSince,
+} from "./routines/identityQuorum"
 import { proofJudgedAtAdmissionOnly } from "src/libs/blockchain/validation/identityProofKind"
 import { identityQuorumActive } from "@/forks/identityQuorumGate"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
@@ -970,8 +975,12 @@ async function mergeAndOrderMempools(
     // Under identityQuorum the identity txs whose proof only admission judges
     // go out whatever their sender holds, since offering one is vouching for
     // it: the rest goes out as a member that holds none of them sends it.
+    // The ones that sat an earlier round out go out first, or last once two
+    // of this member's vouches brought them no quorum, so the order it vouches
+    // in does not leave one behind what arrived after it (see offerOrder).
     const vouching = identityQuorumActive(blockRef)
     const uncapped = vouching ? proofJudgedAtAdmissionOnly : () => false
+    const waiting = Mempool.sittingOut
     const preMempool = await withLockMutex(() =>
         Mempool.lock.runExclusive(async () => {
             const prevote = latestPrevote()
@@ -982,9 +991,9 @@ async function mergeAndOrderMempools(
             await Mempool.dropGenesisRows(blockRef)
             if (capped) await Mempool.capPoolSenders(blockRef)
             const pool = await Mempool.getMempool(blockRef)
-            if (!capped) return pool
+            if (!capped) return offerOrder(blockRef, pool, waiting)
             const rest = new Set(holdSendersToCap(pool.filter(tx => !uncapped(tx))).map(tx => tx.hash))
-            return pool.filter(tx => rest.has(tx.hash) || uncapped(tx))
+            return offerOrder(blockRef, pool.filter(tx => rest.has(tx.hash) || uncapped(tx)), waiting)
         }),
     )
 
@@ -1006,14 +1015,9 @@ async function mergeAndOrderMempools(
             ),
     )
 
-    // Our own pool vouches for its identity txs, as each peer's request does.
-    if (vouching) {
-        for (const tx of outboundPool) {
-            if (proofJudgedAtAdmissionOnly(tx)) {
-                noteOffer(blockRef, getSharedState.publicKeyHex, tx.hash)
-            }
-        }
-    }
+    // Our own pool vouches for its identity txs as each peer's request does:
+    // by the rows our requests carry.
+    if (vouching) noteOffers(blockRef, getSharedState.publicKeyHex, outboundPool)
 
     // Merge with peers
     await mergeMempools(outboundPool, shard, blockRef)
@@ -1038,8 +1042,11 @@ async function mergeAndOrderMempools(
         // caller's pool, and a release on the secretary's timeout does not
         // wait for a slow member's requests: in such a round members can
         // count different vouchers for a tx, and the next round's requests
-        // vouch again. The bar is the one the vote tally is held to (see
-        // producerCommits).
+        // vouch again. A member vouches for one share of its txs of the
+        // kind, in the order its requests carry them (see noteOffers): while
+        // it holds more, a peer that missed one of its requests can stop at
+        // a different tx than the others until the height moves on. The bar
+        // is the one the vote tally is held to (see producerCommits).
         const committee =
             manager.boundCommittee ??
             manager.shard.members.map(member => member.identity)
@@ -1056,6 +1063,7 @@ async function mergeAndOrderMempools(
             postPool = await Mempool.getMempool(blockRef)
         }
         const out = new Set(postPool.filter(sitsOut).map(tx => tx.hash))
+        Mempool.sittingOut = sittingOutSince(out, waiting, blockRef, getSharedState.publicKeyHex)
         postPool = postPool.filter(tx => !out.has(tx.hash))
         if (out.size > 0) {
             log.warning(

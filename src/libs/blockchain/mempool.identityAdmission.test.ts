@@ -94,18 +94,21 @@ mock.module("src/libs/consensus/v2/types/secretaryManager", () => ({
     },
 }))
 
-const Mempool = (await import("./mempool")).default
+const { default: Mempool, EXEMPT_READ_HASHES } = await import("./mempool")
 const IdentityManager = (await import("./gcr/gcr_routines/identityManager")).default
 const { EthosApiClient } = await import("@/libs/identity/tools/ethos")
 const { Twitter } = await import("@/libs/identity/tools/twitter")
 const {
     settleIdentityQuorum,
+    sittingOutSince,
+    IDENTITY_TX_MAX_BYTES,
     SPARE_BYTES_PER_SENDER,
     __resetIdentityQuorum: resetIdentityQuorum,
 } = await import("../consensus/v2/routines/identityQuorum")
 const identityQuorumGate = await import("@/forks/identityQuorumGate")
 const { proofJudgedAtAdmissionOnly } = await import("./validation/identityProofKind")
 const { holdSendersToCap, txWireBytes } = await import("./mempoolLimits")
+const { storedRow } = await import("./mempoolRow")
 
 function identityTx(hash: string, method: string, payload: unknown) {
     return {
@@ -417,18 +420,24 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                 expect(ethosScore).not.toHaveBeenCalled()
             })
 
-            it("pools a tx from the copy of a sender that had room for it, and no tx whose copy no sender had room for", async () => {
-                // A copy takes `bytes` as the request carries it.
-                const sized = (hash: string, bytes: number) => {
-                    const tx = { ...ethosTx(hash, 9999), pad: "" }
-                    tx.pad = "0".repeat(bytes - txWireBytes(tx))
-                    return tx
-                }
-                // The first member's own request takes its whole share. The
-                // other two have theirs for `late`; `wide` is over a share.
-                const late = ethosTx("0xq-late", 9999)
-                const wide = sized("0xq-wide", SPARE_BYTES_PER_SENDER + 1)
-                await offer(sized("0xq-own", SPARE_BYTES_PER_SENDER), MEMBERS[0])
+            // A copy takes `bytes` as the request carries it.
+            const sized = (hash: string, bytes: number, score = 9999) => {
+                const tx = { ...ethosTx(hash, score), pad: "" }
+                tx.pad = "0".repeat(bytes - txWireBytes(tx))
+                return tx
+            }
+
+            // One tx is held to the size limit, so a share takes several:
+            // the txs at the limit that fill one, `name.0`, `name.1`, ...
+            const MOST = IDENTITY_TX_MAX_BYTES
+            const aShare = (name: string) =>
+                Array.from({ length: SPARE_BYTES_PER_SENDER / MOST }, (_, i) => sized(`${name}.${i}`, MOST))
+
+            it("pools a tx at the size limit from a voucher's copy, and counts no vouch of a member past its share", async () => {
+                // `late` is as large as a tx may be; `wide` is a byte
+                // over, so no request vouches for it.
+                const late = sized("0xq-late", MOST)
+                const wide = sized("0xq-wide", MOST + 1)
                 for (const member of MEMBERS) {
                     await offer(late, member)
                     await offer(wide, member)
@@ -436,14 +445,321 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                 expect(insertedRows).toEqual([])
                 const { adopt, sitsOut } = settleIdentityQuorum(101, COMMITTEE, 3)
                 expect(adopt.map(t => t.hash)).toEqual(["0xq-late"])
-                expect(sitsOut(wide)).toBe(false)
-                expect(settleIdentityQuorum(101, COMMITTEE, 1).adopt.map(t => t.hash)).toEqual([
-                    "0xq-own",
-                    "0xq-late",
-                ])
+                expect(sitsOut(late)).toBe(false)
+                expect(sitsOut(wide)).toBe(true)
 
                 await Mempool.receive(adopt, false, { vouched: true })
                 expect(insertedRows.map(r => r.hash)).toEqual(["0xq-late"])
+
+                // In the next round the first member's request carries txs
+                // of its own ahead of `late`, which take its whole share:
+                // it vouches for those alone, and `late` is a vouch short.
+                insertedRows = []
+                const own = aShare("0xq-own")
+                await Mempool.receive([...own, late], false, {
+                    from: MEMBERS[0],
+                    round: 102,
+                })
+                for (const member of MEMBERS.slice(1)) await offer(late, member, 102)
+                const next = settleIdentityQuorum(102, COMMITTEE, 3)
+                expect(next.adopt).toEqual([])
+                expect(next.sitsOut(late)).toBe(true)
+                expect(settleIdentityQuorum(102, COMMITTEE, 1).adopt.map(t => t.hash)).toEqual([
+                    ...own.map(t => t.hash),
+                    "0xq-late",
+                ])
+                expect(insertedRows).toEqual([])
+            })
+
+            it("decides each attempt at a height as the members holding the txs do when shares of txs come ahead of one a quorum holds", async () => {
+                // Each of the three members holds, in its pool's order,
+                // three shares of txs and then x. This node's own check
+                // refuses them all.
+                const [f1, f2, f3] = ["0xq-f1", "0xq-f2", "0xq-f3"].map(aShare)
+                const x = ethosTx("0xq-x", 9999)
+                for (const attempt of [1, 2]) {
+                    for (const member of MEMBERS) {
+                        await Mempool.receive([...f1, ...f2, ...f3, x], false, { from: member, round: 101 })
+                    }
+                    // Each member vouched for the first share alone, as it
+                    // does on its own pool: those have their quorum and are
+                    // pooled here from copies, and the rest sit the round
+                    // out here as they do where they are held.
+                    const { adopt, sitsOut } = settleIdentityQuorum(101, COMMITTEE, 3)
+                    expect([attempt, adopt.map(t => t.hash)]).toEqual([attempt, f1.map(t => t.hash)])
+                    expect(f1.some(sitsOut)).toBe(false)
+                    expect([...f2, ...f3, x].every(sitsOut)).toBe(true)
+                }
+                expect(insertedRows).toEqual([])
+
+                // At the next height the pools hold x alone.
+                for (const member of MEMBERS) await offer(x, member, 102)
+                expect(settleIdentityQuorum(102, COMMITTEE, 3).adopt).toEqual([x])
+            })
+
+            describe("the size of an identity tx whose proof only admission judges", () => {
+                // The pool as the merge reads it: what it took so far.
+                const poolHolds = () => {
+                    (Mempool as any).repo = {
+                        find: jest.fn(async () => insertedRows.map(r => ({ hash: r.hash }))),
+                    }
+                }
+
+                describe("in the merge", () => {
+                    beforeEach(poolHolds)
+
+                    it("takes one at the limit and refuses one a byte over, which no request then vouches for", async () => {
+                        const fits = sized("0xs-fits", MOST, 1450)
+                        const over = sized("0xs-over", MOST + 1, 1450)
+                        for (const member of MEMBERS) {
+                            await Mempool.receive([fits, over], false, { from: member, round: 101 })
+                        }
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-fits"])
+                        const { adopt, sitsOut } = settleIdentityQuorum(101, COMMITTEE, 3)
+                        expect(adopt).toEqual([])
+                        expect(sitsOut(fits)).toBe(false)
+                        expect(sitsOut(over)).toBe(true)
+                        expect(logError).toHaveBeenCalledWith(
+                            `[Mempool.receive] Rejecting tx 0xs-over: Identity transaction is ${MOST + 1} bytes as sent, over the limit of ${MOST}`,
+                        )
+                    })
+
+                    it("holds a reply's txs, which name no sender, to the same limit", async () => {
+                        await Mempool.receive([sized("0xs-fits", MOST, 1450), sized("0xs-over", MOST + 1, 1450)])
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-fits"])
+                    })
+
+                    // The row a merged tx reads back as: the table's columns,
+                    // pending, the signed timestamp and nonce as text.
+                    const mergedRow = (tx: any) => ({
+                        hash: tx.hash,
+                        timestamp: String(tx.content.timestamp),
+                        content: tx.content,
+                        signature: tx.signature,
+                        ed25519_signature: null,
+                        status: "pending",
+                        blockNumber: tx.blockNumber,
+                        extra: tx.extra,
+                        nonce: "0",
+                        reference_block: tx.reference_block,
+                    })
+                    // A claim as a request can carry it, without the columns
+                    // the merge fills in, so its row is larger than the copy
+                    // sent. `measure` of it is `bytes`.
+                    const bare = (hash: string, bytes: number, measure: (tx: any) => number, score = 1450) => {
+                        const tx = ethosTx(hash, score)
+                        delete tx.status
+                        tx.signature = { type: "ed25519", data: "ab".repeat(64) }
+                        tx.content.timestamp = 1_800_000_000_000
+                        tx.extra = { pad: "" }
+                        tx.extra.pad = "0".repeat(bytes - measure(tx))
+                        return tx
+                    }
+                    const rowBytes = (tx: any) => txWireBytes(mergedRow(tx))
+                    // status, timestamp, nonce and ed25519_signature, as JSON members.
+                    const FILLED_IN = 84
+
+                    it("refuses one at the limit as sent whose row is larger, which no request then vouches for", async () => {
+                        const grows = bare("0xs-grows", MOST, txWireBytes)
+                        const unproven = bare("0xs-grows-unproven", MOST, txWireBytes, 9999)
+                        expect(txWireBytes(grows)).toBe(MOST)
+                        expect(rowBytes(grows)).toBe(MOST + FILLED_IN)
+                        for (const member of MEMBERS) {
+                            await offer(grows, member)
+                            await offer(unproven, member)
+                        }
+                        await Mempool.receive([bare("0xs-grows-reply", MOST, txWireBytes)])
+                        expect(insertedRows).toEqual([])
+                        const { adopt, sitsOut } = settleIdentityQuorum(101, COMMITTEE, 1)
+                        expect(adopt).toEqual([])
+                        expect(sitsOut(grows)).toBe(true)
+                        expect(logError).toHaveBeenCalledWith(
+                            `[Mempool.receive] Rejecting tx 0xs-grows: Identity transaction is ${MOST + FILLED_IN} bytes as stored, over the limit of ${MOST}`,
+                        )
+                    })
+
+                    it("takes one whose row is at the limit, counts its vouchers, and adopts it where its own check refuses it", async () => {
+                        const fits = bare("0xs-row", MOST, rowBytes)
+                        const unproven = bare("0xs-row-unproven", MOST, rowBytes, 9999)
+                        expect(txWireBytes(fits)).toBe(MOST - FILLED_IN)
+                        // Each in a round of its own.
+                        for (const member of MEMBERS) await offer(fits, member)
+                        for (const member of MEMBERS) await offer(unproven, member, 102)
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-row"])
+                        expect(settleIdentityQuorum(101, COMMITTEE, 3).sitsOut(fits)).toBe(false)
+                        const { adopt } = settleIdentityQuorum(102, COMMITTEE, 3)
+                        expect(adopt).toEqual([unproven])
+                        await Mempool.receive(adopt, false, { vouched: true })
+                        // What the merge inserted reads back at the limit.
+                        expect(insertedRows.map(storedRow)).toEqual([mergedRow(fits), mergedRow(unproven)])
+                        expect(insertedRows.map(r => txWireBytes(storedRow(r)))).toEqual([MOST, MOST])
+                        // And the row vouches when its holders send it on.
+                        resetIdentityQuorum()
+                        for (const member of MEMBERS) await offer(mergedRow(unproven), member)
+                        expect(settleIdentityQuorum(101, COMMITTEE, 3).sitsOut(unproven)).toBe(false)
+                    })
+
+                    it("keeps one at the limit that its own check refuses, and pools it once a quorum vouched", async () => {
+                        const edge = sized("0xs-edge", MOST)
+                        const over = sized("0xs-wide", MOST + 1)
+                        for (const member of MEMBERS) {
+                            await offer(edge, member)
+                            await offer(over, member)
+                        }
+                        expect(insertedRows).toEqual([])
+                        const { adopt } = settleIdentityQuorum(101, COMMITTEE, 3)
+                        expect(adopt).toEqual([edge])
+                        await Mempool.receive(adopt, false, { vouched: true })
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-edge"])
+                    })
+
+                    it("still takes one over the limit that a block with a proof of lock, or a quorum's vouch, decided", async () => {
+                        await Mempool.receive([sized("0xs-locked", MOST + 1, 1450)], false, { rebuild: true })
+                        await Mempool.receive([sized("0xs-vouched", MOST + 1)], false, { vouched: true })
+                        await Mempool.receive([bare("0xs-locked-row", MOST, txWireBytes)], false, { rebuild: true })
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-locked", "0xs-vouched", "0xs-locked-row"])
+                    })
+
+                    it("does not hold other transactions to it", async () => {
+                        const transfer = { ...ethosTx("0xs-native", 1450), pad: "0".repeat(MOST) }
+                        transfer.content = { ...transfer.content, type: "native", data: ["native", {}] }
+                        await offer(transfer, MEMBERS[0])
+                        await offer({ ...zkAttestationTx("0xs-zk"), pad: "0".repeat(MOST) }, MEMBERS[0])
+                        expect(insertedRows.map(r => r.hash)).toContain("0xs-native")
+                        expect(logError).not.toHaveBeenCalledWith(expect.stringContaining("over the limit"))
+                    })
+
+                    it("takes one over the limit, as before, while the fork is off", async () => {
+                        gateFollowsSchedule()
+                        getSharedState.forkConfig.identityQuorum.activationHeight = null
+                        await offer(sized("0xs-request", MOST + 1, 1450), MEMBERS[0])
+                        await Mempool.receive([sized("0xs-reply", MOST + 1, 1450)])
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-request", "0xs-reply"])
+                    })
+
+                    it("takes one whose row is over the limit, as before, while the fork is off", async () => {
+                        gateFollowsSchedule()
+                        getSharedState.forkConfig.identityQuorum.activationHeight = null
+                        await offer(bare("0xs-request", MOST, txWireBytes), MEMBERS[0])
+                        await Mempool.receive([bare("0xs-reply", MOST, txWireBytes)])
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-request", "0xs-reply"])
+                        expect(insertedRows.map(r => txWireBytes(storedRow(r)))).toEqual([
+                            MOST + FILLED_IN,
+                            MOST + FILLED_IN,
+                        ])
+                    })
+
+                    it("judges the fork where the vouch is judged: at the round a request names when this node records it", async () => {
+                        gateFollowsSchedule()
+                        getSharedState.forkConfig.identityQuorum.activationHeight = 102
+                        // Block 101 is not under the fork, block 102 is.
+                        await offer(sized("0xs-next", MOST + 1, 1450), MEMBERS[0], 102)
+                        expect(insertedRows).toEqual([])
+                        await offer(sized("0xs-now", MOST + 1, 1450), MEMBERS[0], 101)
+                        // A round this node keeps no record of does not put
+                        // the limit on a block before the fork.
+                        await offer(sized("0xs-far", MOST + 1, 1450), MEMBERS[0], 5000)
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-now", "0xs-far"])
+                    })
+                })
+
+                describe("at RPC and gossip intake", () => {
+                    let stored: Array<Record<string, any>>
+                    // The row a pooled tx reads back as, which is what a
+                    // merge request then carries.
+                    const pooledRow = (tx: any) => ({
+                        hash: tx.hash,
+                        timestamp: String(tx.content.timestamp),
+                        content: tx.content,
+                        signature: tx.signature,
+                        ed25519_signature: null,
+                        status: tx.status,
+                        blockNumber: 101,
+                        extra: null,
+                        nonce: "0",
+                        reference_block: tx.reference_block,
+                    })
+                    // A valid claim, as a client submits it, whose row takes `bytes`.
+                    const claim = (hash: string, bytes: number, status = "pending") => {
+                        const tx = ethosTx(hash, 1450)
+                        tx.status = status
+                        delete tx.blockNumber
+                        tx.signature = { type: "ed25519", data: "ab".repeat(64) }
+                        tx.content.timestamp = 1_800_000_000_000
+                        tx.content.pad = ""
+                        tx.content.pad = "0".repeat(bytes - txWireBytes(pooledRow(tx)))
+                        return tx
+                    }
+                    const rpc = (tx: any) =>
+                        Mempool.addTransactionWithLock({ ...tx }, undefined, { origin: "rpc" })
+
+                    beforeEach(async () => {
+                        stored = []
+                        ;(Mempool.addTransactionWithLock as any).mockRestore()
+                        ;(Mempool as any).repo = {
+                            find: async () => [],
+                            exists: async () => false,
+                            save: async (saved: Record<string, any>) => (stored.push(saved), saved),
+                        }
+                        const chain = (await import("./chain")).default as any
+                        chain.checkTxExists = async () => false
+                        const caps = spyOn(Mempool, "checkAdmission").mockResolvedValue({ evict: [] })
+                        restores.push(() => caps.mockRestore())
+                    })
+
+                    it("pools one whose row is at the limit, from a client and from the tx topic", async () => {
+                        expect(txWireBytes(pooledRow(claim("0xs-rpc", MOST)))).toBe(MOST)
+                        expect(await rpc(claim("0xs-rpc", MOST))).toEqual({ confirmationBlock: 101, error: "" })
+                        expect(await gossip(claim("0xs-gossip", MOST))).toMatchObject({ accepted: true })
+                        expect(stored.map(r => r.hash)).toEqual(["0xs-rpc", "0xs-gossip"])
+                        // What was saved reads back as that row.
+                        expect(storedRow(stored[0])).toEqual(pooledRow(claim("0xs-rpc", MOST)))
+                        expect(stored.map(r => txWireBytes(storedRow(r)))).toEqual([MOST, MOST])
+                        // The row a member then sends is taken by the merge.
+                        poolHolds()
+                        await offer(pooledRow(claim("0xs-rpc", MOST)), MEMBERS[0])
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-rpc"])
+                    })
+
+                    it("refuses one whose row is a byte over, from a client and from the tx topic", async () => {
+                        const reason = `Identity transaction is ${MOST + 1} bytes as stored, over the limit of ${MOST}`
+                        expect(await rpc(claim("0xs-rpc", MOST + 1))).toEqual({ confirmationBlock: null, error: reason })
+                        expect(await gossip(claim("0xs-gossip", MOST + 1))).toEqual({ accepted: false, reason })
+                        expect(stored).toEqual([])
+                    })
+
+                    it("refuses one whose row is larger on the members that take it from a merge request", async () => {
+                        // Their row is pending, whatever status the entry
+                        // node stored with it.
+                        const short = (hash: string) => claim(hash, MOST, "")
+                        expect(txWireBytes(pooledRow(short("0xs-rpc")))).toBe(MOST)
+                        const reason = `Identity transaction is ${MOST + "pending".length} bytes as stored, over the limit of ${MOST}`
+                        expect(await rpc(short("0xs-rpc"))).toEqual({ confirmationBlock: null, error: reason })
+                        expect(await gossip(short("0xs-gossip"))).toEqual({ accepted: false, reason })
+                        expect(stored).toEqual([])
+                    })
+
+                    it("refuses one over the limit as it arrives, whatever its row takes", async () => {
+                        // A field the row has no column for.
+                        const wide = (hash: string) => {
+                            const tx = { ...claim(hash, 4096), note: "" }
+                            tx.note = "0".repeat(MOST + 1 - txWireBytes(tx))
+                            return tx
+                        }
+                        const reason = `Identity transaction is ${MOST + 1} bytes as sent, over the limit of ${MOST}`
+                        expect(await rpc(wide("0xs-rpc"))).toEqual({ confirmationBlock: null, error: reason })
+                        expect(await gossip(wide("0xs-gossip"))).toEqual({ accepted: false, reason })
+                        expect(stored).toEqual([])
+                    })
+
+                    it("pools one over the limit, as before, while the fork is off", async () => {
+                        gateFollowsSchedule()
+                        getSharedState.forkConfig.identityQuorum.activationHeight = null
+                        expect((await rpc(claim("0xs-rpc", MOST + 1))).error).toBe("")
+                        expect(await gossip(claim("0xs-gossip", MOST + 1))).toMatchObject({ accepted: true })
+                        expect(stored.map(r => r.hash)).toEqual(["0xs-rpc", "0xs-gossip"])
+                    })
+                })
             })
 
             it("counts a member's vouch for a tx this node already holds", async () => {
@@ -515,18 +831,21 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
             })
 
             describe("the sender cap, with a tx of the sender that some members' checks accept", () => {
-                // A member of the committee: its pool, and the score its
-                // provider reports. x claims 1450, so a member's check
-                // accepts it where the provider reports that.
+                // A member of the committee: its pool, what it recorded of
+                // earlier rounds, and the score its provider reports. x
+                // claims 1450, so a member's check accepts it where the
+                // provider reports that.
                 type Member = {
                     key: string
                     rows: any[]
                     reports: number
+                    sittingOut: ReadonlyMap<string, { since: number; vouched: number; turns: number }>
                 }
                 const member = (i: number, accepts: boolean, rows: any[]): Member => ({
                     key: "0x" + (0xa0 + i).toString(16).repeat(32),
                     rows,
                     reports: accepts ? 1450 : 1200,
+                    sittingOut: new Map(),
                 })
                 const x = () => {
                     const tx = ethosTx("0xx", 1450)
@@ -581,6 +900,7 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                 }
                 const as = async <T>(who: Member, work: () => Promise<T>): Promise<T> => {
                     self = who
+                    Mempool.sittingOut = who.sittingOut
                     ethosScore.mockResolvedValue({ score: who.reports, profileId: 77 })
                     const result = await work()
                     pool()
@@ -590,6 +910,7 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                 beforeEach(() => {
                     getSharedState.forkConfig.blockCaps.activationHeight = 0
                     ;(Mempool as any).repo = poolOfSelf
+                    restores.push(() => (Mempool.sittingOut = new Map()))
                 })
 
                 // One attempt at block 101 with every request and reply
@@ -634,6 +955,7 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                             if (adopt.length > 0) await Mempool.receive(adopt, false, { vouched: true })
                             const post = await Mempool.getMempool(101)
                             const out = new Set(post.filter(sitsOut).map(tx => tx.hash))
+                            who.sittingOut = sittingOutSince(out, who.sittingOut, 101, who.key)
                             forged.push(
                                 holdSendersToCap(post.filter(tx => !out.has(tx.hash))).map(tx => tx.hash).sort(),
                             )
@@ -702,6 +1024,45 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                     expect(expected).not.toContain("0xo73")
                     expect(await attempt(members, 3)).toEqual(members.map(() => expected))
                     expect(members.map(who => who.rows.length)).toEqual([65, 65, 65, 65])
+                })
+
+                it("has a member that recorded nothing of earlier rounds forge from the same txs as one that recorded x sitting out", async () => {
+                    // x sat block 100 out. The first member recorded that;
+                    // the second was restarted, or joined the committee.
+                    const members = fourMembers()
+                    members[0].sittingOut = new Map([["0xx", { since: 100, vouched: 100, turns: 1 }]])
+                    const expected = lowest(others(members.slice(0, 1)))
+                    expect(await attempt(members, 3)).toEqual(members.map(() => expected))
+                    // Both vouched for x at 101, and it sat out again.
+                    expect(members.map(who => who.sittingOut.get("0xx"))).toEqual([
+                        { since: 100, vouched: 101, turns: 2 },
+                        { since: 101, vouched: 101, turns: 1 },
+                        undefined,
+                        undefined,
+                    ])
+                })
+
+                it("reads the kind of a pool's identity txs a few thousand hashes a query, each hash once", async () => {
+                    // One sender holds two reads' worth of rows and one more.
+                    const count = 2 * EXEMPT_READ_HASHES + 1
+                    const slots = Array.from({ length: count }, (_, n) => ({
+                        hash: `0xo${n}`,
+                        sender: "0xsender",
+                        nonce: String(n + 1),
+                        type: "identity",
+                    }))
+                    const reads: string[][] = []
+                    ;(Mempool as any).repo = {
+                        query: async () => slots,
+                        find: async (options: any) => {
+                            reads.push(options.where.hash.value)
+                            return (options.where.hash.value as string[]).map(hash => other(hash, 1))
+                        },
+                        delete: async () => undefined,
+                    }
+                    expect(await Mempool.capPoolSenders(101)).toHaveLength(count - 64)
+                    expect(reads.map(read => read.length)).toEqual([EXEMPT_READ_HASHES, EXEMPT_READ_HASHES, 1])
+                    expect(reads.flat()).toEqual(slots.map(slot => slot.hash))
                 })
             })
         })

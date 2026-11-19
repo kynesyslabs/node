@@ -32,6 +32,7 @@ import {
     checkIdentityAdmission,
 } from "./validation/identityAdmission"
 import { proofJudgedAtAdmissionOnly } from "./validation/identityProofKind"
+import { mergeRowValues } from "./mempoolRow"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
 import {
     isWithinDeepWindow,
@@ -54,7 +55,12 @@ import {
     seatPoolRefusal,
 } from "src/features/staking/seatAdmission"
 import { oversizeTxRefusal } from "../consensus/v2/routines/blockCaps"
-import { keepSpare, noteOffer } from "../consensus/v2/routines/identityQuorum"
+import {
+    identitySizeRefusal,
+    keepSpare,
+    noteOffers,
+    type SatOut,
+} from "../consensus/v2/routines/identityQuorum"
 import { lockedTransactionHashes } from "../consensus/v2/commitLock/lockStore"
 import type { StakingTxResult } from "src/libs/network/routines/transactions/handleStakingTx"
 import { roundTxHashes } from "../consensus/v2/routines/roundTxs"
@@ -153,6 +159,10 @@ const AGE_SWEEP_MIN_INTERVAL_MS = 2_000
 // A try reads every held tx under the mempool lock, and gossip brings every
 // peer's submissions here; the others are refused as full, as before.
 const MEMPOOL_GOSSIP_EVICT_INTERVAL_MS = 1_000
+
+// Most hashes capExempt names in one read: a statement takes a limited
+// number of bind parameters.
+export const EXEMPT_READ_HASHES = 5_000
 
 /**
  * System relay transaction types: node-generated txs that carry no
@@ -439,6 +449,15 @@ export default class Mempool {
     }
 
     /**
+     * Held identity txs that fewer than a quorum of the committee vouched
+     * for in the last merge (see identityQuorum), each with the height it
+     * first sat out at and this node's vouches for it since (SatOut). They
+     * stay pooled and are offered again every round, in the place offerOrder
+     * gives them, and the round is forged without them.
+     */
+    public static sittingOut: ReadonlyMap<string, SatOut> = new Map()
+
+    /**
      * The hashes the per-sender cap neither evicts nor counts at `height`:
      * the kept txs (see keptHashes) and, under identityQuorum, the identity
      * txs whose proof only admission judges, among the pooled `slots` and
@@ -455,7 +474,11 @@ export default class Mempool {
         const keep = this.keptHashes(height)
         if (!identityQuorumActive(height)) return keep
         const hashes = slots.filter(slot => slot.type === "identity").map(slot => slot.hash)
-        const rows = hashes.length > 0 ? await this.getTransactionsByHashes(hashes) : []
+        const rows: MempoolTx[] = []
+        for (let from = 0; from < hashes.length; from += EXEMPT_READ_HASHES) {
+            const part = hashes.slice(from, from + EXEMPT_READ_HASHES)
+            rows.push(...(await this.getTransactionsByHashes(part)))
+        }
         const outside = [...rows, ...txs].filter(tx => proofJudgedAtAdmissionOnly(tx as Transaction))
         return new Set([...keep, ...outside.map(tx => tx.hash)])
     }
@@ -464,6 +487,29 @@ export default class Mempool {
     private static blockSizeRefusal(tx: Transaction): string | null {
         if (!blockCapsActiveForPendingBlock()) return null
         return oversizeTxRefusal(tx, isForkActive("osDenomination", pendingHeight()))
+    }
+
+    /**
+     * Under identityQuorum, why RPC and gossip intake do not pool `tx` (see
+     * identitySizeRefusal), or null. Measured as it arrived, as the row
+     * addTransaction stores, which this node's merge requests carry, and as
+     * the row a member stores from such a request.
+     */
+    private static identityRowRefusal(tx: Transaction, blockRef?: number): string | null {
+        if (!identityQuorumActive(pendingHeight())) return null
+        let timestamp: unknown = tx.content?.timestamp
+        try {
+            timestamp = BigInt(timestamp as number)
+        } catch {
+            // The insert throws on it too.
+        }
+        const own = {
+            ...tx,
+            timestamp,
+            nonce: tx.content?.nonce,
+            blockNumber: blockRef ?? this.nextBlockRef(),
+        }
+        return identitySizeRefusal(tx, [own, mergeRowValues(own)])
     }
 
     /**
@@ -887,7 +933,9 @@ export default class Mempool {
         if (featureOff !== null) {
             return { confirmationBlock: null, error: featureOff }
         }
-        const oversize = this.blockSizeRefusal(transaction)
+        const oversize =
+            this.blockSizeRefusal(transaction) ??
+            this.identityRowRefusal(transaction, blockRef)
         if (oversize !== null) {
             return { confirmationBlock: null, error: oversize }
         }
@@ -1550,13 +1598,17 @@ export default class Mempool {
             identityQuorumActive(options.round)
                 ? options.from
                 : null
-        if (offeredBy !== null) {
-            for (const tx of incoming) {
-                if (typeof tx?.hash === "string" && proofJudgedAtAdmissionOnly(tx)) {
-                    noteOffer(options.round, offeredBy, tx.hash)
-                }
-            }
-        }
+        if (offeredBy !== null) noteOffers(options.round, offeredBy, incoming)
+        // Under the fork the merge takes no identity tx whose copy is over
+        // the size limit (see identitySizeRefusal). Judged where the vouch
+        // is: at the round the request names when that is one past the
+        // block this node prepares, else at that block. The txs of a rebuilt
+        // block and the ones a quorum vouched for are decided already.
+        const pending = pendingHeight()
+        const sizeBar =
+            !options.rebuild &&
+            !options.vouched &&
+            identityQuorumActive(options.round === pending + 1 ? pending + 1 : pending)
 
         // INFO: Transactions not to send back back
         const noSendBackTxs = new Map<string, string>()
@@ -1578,7 +1630,8 @@ export default class Mempool {
         // first, since the chain lookup below queries by the hash.
         const unseenCandidates = incoming.filter(tx => {
             if (existingHashes[tx.hash]) return false
-            const unstorable = this.permanentRefusal(tx)
+            const unstorable =
+                this.permanentRefusal(tx) ?? (sizeBar ? identitySizeRefusal(tx) : null)
             if (unstorable !== null) {
                 log.error(
                     `[Mempool.receive] Rejecting tx ${String(tx?.hash).slice(0, 80)}: ${unstorable}`,
@@ -1853,11 +1906,10 @@ export default class Mempool {
                 // row is queued for is unsigned too and is this node's to say,
                 // as it is at RPC and gossip intake: the round this merge
                 // serves, which the next pool read takes. The upsert below
-                // writes it on a row this node already holds as well.
+                // writes it on a row this node already holds as well. The size
+                // check measured the signed values.
                 const rows = validTransactions.map(tx => ({
-                    ...tx,
-                    timestamp: tx.content.timestamp,
-                    nonce: tx.content.nonce,
+                    ...mergeRowValues(tx),
                     reference_block: signedReferenceBlock(tx),
                     blockNumber,
                 }))
