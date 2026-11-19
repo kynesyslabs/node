@@ -1162,6 +1162,15 @@ this restart is a fallback there.
   - A node without the fork and a node with it do not form a block
     together from the activation height, so every validator must run this
     release before that height (mainnet: before block 0).
+  - New fork `identityQuorum`, at height 0 in the mainnet set. A block
+    takes an identity transaction whose proof is checked only at admission
+    (a cross-chain signature, a web2 post, a provider score) only when a
+    quorum of the committee holds it; with fewer it waits in the pool, is
+    offered again every round, and is left out of the block. One that has
+    reached only its entry validator when a round starts waits one more
+    block: the other members receive it in that round's merge and hold it
+    from the next round on. A mainnet genesis must declare the fork, and the
+    fork-schedule digest changes with it.
 
 ## Known limits
 

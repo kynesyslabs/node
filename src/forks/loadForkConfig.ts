@@ -47,6 +47,7 @@ import type {
     Web2ProofBindingConfig,
     XmProofBindingConfig,
     ZkProofBudgetConfig,
+    IdentityQuorumConfig,
 } from "./forkConfig"
 import { NON_MAINNET_CHAIN_IDS } from "./forkConfig"
 import { tlsnVerifiedParamsOf, tlsnVerifiedProblems } from "./tlsnVerifiedPayload"
@@ -501,6 +502,10 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "releasedTxSet":
             getSharedState.forkConfig.releasedTxSet = config as ReleasedTxSetConfig
             return
+        case "identityQuorum":
+            getSharedState.forkConfig.identityQuorum =
+                config as IdentityQuorumConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -694,6 +699,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as ZkEnrollmentBindingConfig
         case "releasedTxSet":
             return base as ReleasedTxSetConfig
+        case "identityQuorum":
+            return base as IdentityQuorumConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive
