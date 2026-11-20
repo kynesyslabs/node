@@ -1113,6 +1113,32 @@ this restart is a fallback there.
     `identity_commitments` (two columns, two unique indexes). Run `bun run
     migration:run` before starting the node; it refuses to boot with a
     migration pending.
+- From the release that adds the fork `releasedTxSet` (at height 0 in the
+  mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"releasedTxSet": { "activationHeight": 0 }` for a
+    chain that starts on this release, or `null` to keep the earlier
+    behaviour. It applies only where `blockCaps` and `nonceIntegrity` are
+    active.
+  - Under the fork a round has one more step. After the mempool merge each
+    committee member judges its pool as before and reports phase 4; the
+    secretary answers with the ordered transaction hashes of the block it
+    judged, and every member forges that list. A member that lacks a listed
+    transaction asks the committee for it (`getTxsByHashes`) and admits it
+    through its own checks; a member that cannot forge the list signs
+    nothing in that attempt, and the round's log says
+    `Cannot forge the transaction list released for block N`.
+  - The log line `Block N: forging the M released txs; our own pool gave K`
+    means this validator's pool differed from the secretary's when the
+    round forged. Now and then is normal (a transaction that arrived during
+    the round). On every round, check this validator's connections to the
+    rest of the committee: its pool keeps differing from the secretary's.
+  - A transaction that reaches the secretary only after it judged its pool
+    waits for the next block. No change for clients: no transaction format,
+    RPC method or block field changes.
+  - A node without the fork and a node with it do not form a block
+    together from the activation height, so every validator must run this
+    release before that height (mainnet: before block 0).
 
 ## Known limits
 
