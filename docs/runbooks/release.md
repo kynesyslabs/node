@@ -1125,9 +1125,25 @@ this restart is a fallback there.
     secretary answers with the ordered transaction hashes of the block it
     judged, and every member forges that list. A member that lacks a listed
     transaction asks the committee for it (`getTxsByHashes`) and admits it
-    through its own checks; a member that cannot forge the list signs
-    nothing in that attempt, and the round's log says
-    `Cannot forge the transaction list released for block N`.
+    through its own checks. The transactions of a round's lists stay pooled
+    and are served from memory until the round ends, whatever a merge
+    brings for their senders meanwhile.
+  - A member that cannot forge the list prevotes only a block its commit
+    lock binds. With no such block it signs nothing in that attempt: its
+    log says `Cannot forge the transaction list released for block N`, and
+    the line before names the reason. It still reports its last phase, so
+    the round ends without the secretary's 30 s wait, and the report names
+    the listed transactions it could not forge.
+  - The secretary's log then says `<member> could not forge K tx(s) of the
+    list for block N`, and its next list at that height leaves those
+    transactions out (`our list leaves out K pooled tx(s)`). They stay
+    pooled for later blocks. Seen for the same transactions on several
+    validators, compare their admission of that transaction type (for an
+    identity transaction, whether each validator can fetch its proof).
+    A transaction that only some validators accept can cost one extra
+    attempt at a height where the validator that accepted it is the
+    secretary and so chooses the list. The identity admission change,
+    merged separately, removes the usual source of such transactions.
   - The log line `Block N: forging the M released txs; our own pool gave K`
     means this validator's pool differed from the secretary's when the
     round forged. Now and then is normal (a transaction that arrived during
