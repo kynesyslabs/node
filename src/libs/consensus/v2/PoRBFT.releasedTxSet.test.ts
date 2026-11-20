@@ -234,6 +234,7 @@ beforeEach(() => {
     candidate = null
     removeFromPool.mockClear()
     resetRoundTxs()
+    realReleasedTxSet.__resetOwnListReleases()
     getSharedState.setShardSizeFromGenesis(4)
     getSharedState.lastBlockNumber = HEAD
     getSharedState.lastBlockHash = "hash-7"
@@ -476,5 +477,64 @@ describe("the list the secretary makes at a height it tries again", () => {
         await consensusRoutine()
 
         expect(manager.ownTxSet).toEqual([a1.hash, a2.hash, b1.hash])
+    }, 30000)
+})
+
+describe("the block the secretary forges at a height it tries again", () => {
+    /** One attempt as the secretary; returns what it forged and what it released. */
+    async function attempt(n: number) {
+        candidate = null
+        openRound(getSharedState.publicKeyHex, NOW + n)
+        await consensusRoutine()
+        return { forged: candidate?.content.ordered_transactions as string[], released: manager.ownTxSet }
+    }
+
+    it("holds the list of its pool for two attempts, then no transaction, and its pool is left as it was", async () => {
+        getSharedState.forkConfig = forks(RULE)
+        const ownList = [a1.hash, a2.hash, b1.hash]
+        const forged: string[][] = []
+        const releasedLists: (string[] | null)[] = []
+
+        // Each attempt is a round of its own, with a later secretary timestamp
+        for (let n = 0; n < 4; n++) {
+            const made = await attempt(n)
+            forged.push(made.forged)
+            releasedLists.push(made.released)
+        }
+
+        expect(forged).toEqual([ownList, ownList, [], []])
+        // What a member reporting phase 4 is answered with is what we forged
+        expect(releasedLists).toEqual(forged)
+        expect(reported).toEqual([1, 3, 4, 1, 3, 4, 1, 3, 4, 1, 3, 4])
+        expect(removeFromPool.mock.calls.every(([hashes]) => hashes.length === 0)).toBe(true)
+    }, 30000)
+
+    it("leaves out what a member could not forge on the second attempt, and holds no transaction on the third", async () => {
+        getSharedState.forkConfig = forks(RULE)
+
+        const first = await attempt(0)
+        // A member's last report of the first attempt named a2
+        noteUntakenTxs(HEIGHT, [a2.hash])
+        const second = await attempt(1)
+        const third = await attempt(2)
+
+        expect(first.forged).toEqual([a1.hash, a2.hash, b1.hash])
+        expect(second.forged).toEqual([a1.hash, b1.hash])
+        expect(third.forged).toEqual([])
+        expect(third.released).toEqual([])
+    }, 30000)
+
+    it("is what another secretary releases when we are a member at that height again", async () => {
+        getSharedState.forkConfig = forks(RULE)
+        for (let n = 0; n < 3; n++) await attempt(n)
+        expect(candidate.content.ordered_transactions).toEqual([])
+
+        // Only the list we release ourselves is counted: a member forges what it is given
+        candidate = null
+        released = [a1.hash, a2.hash, b1.hash]
+        openRound(SECRETARY, NOW + 3)
+        await consensusRoutine()
+
+        expect(candidate.content.ordered_transactions).toEqual(released)
     }, 30000)
 })

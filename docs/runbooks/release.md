@@ -1152,6 +1152,13 @@ this restart is a fallback there.
   - A transaction that reaches the secretary only after it judged its pool
     waits for the next block. No change for clients: no transaction format,
     RPC method or block field changes.
+  - A height is tried again only when an attempt ended without a block.
+    The secretary's second list at a height already leaves out what a
+    member reported it could not forge of the first. After two attempts
+    with the list of its own pool, the secretary releases the empty list
+    for that height (`releasing the empty list` in its log): the block
+    then holds no transaction, and the pooled ones wait for the next
+    height. The count is kept by the node that releases, in memory.
   - A node without the fork and a node with it do not form a block
     together from the activation height, so every validator must run this
     release before that height (mainnet: before block 0).

@@ -224,6 +224,40 @@ export function withoutUntaken<T extends { hash: string }>(
 }
 
 /**
+ * How many times the secretary releases the list of its own pool at one
+ * height. A height is tried again only when an attempt ended without a
+ * block. The second list already leaves out what a member reported it
+ * could not forge of the first (see withoutUntaken). After this many, the
+ * secretary releases the empty list, which every member can forge whatever
+ * its pool holds: the block then takes no transaction, and the pooled ones
+ * wait for the next height. Members take the empty list like any other, so
+ * this needs no agreement between them.
+ * Counted in memory, on the node that releases: a restarted secretary, or
+ * another member acting as secretary, starts again.
+ */
+export const OWN_LIST_RELEASES_PER_HEIGHT = 2
+let ownListReleases = { height: -1, count: 0 }
+
+/** The list the secretary releases for `height`, given what its pool gave. */
+export function listToRelease(height: number, own: string[]): string[] {
+    if (ownListReleases.height !== height) {
+        ownListReleases = { height, count: 0 }
+    }
+    if (own.length === 0) return own
+    ownListReleases.count += 1
+    if (ownListReleases.count <= OWN_LIST_RELEASES_PER_HEIGHT) return own
+    log.warning(
+        `[releasedTxSet] Block ${height}: ${OWN_LIST_RELEASES_PER_HEIGHT} lists were released at this height without a block; releasing the empty list`,
+    )
+    return []
+}
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export function __resetOwnListReleases(): void {
+    ownListReleases = { height: -1, count: 0 }
+}
+
+/**
  * The transactions a round found failed, which leave this member's pool
  * with the block: the ones its own judgement failed, whichever list the
  * block is forged from, and the ones the released list's judgement failed.
@@ -243,6 +277,8 @@ export interface ReleasedSetRound {
     ownTxSet: string[] | null
     /** The round's list: our own if we are the secretary, else as received. */
     resolveTxSet(): string[] | null
+    /** Whether this member releases the round's list. */
+    checkIfWeAreSecretary?(): boolean
 }
 
 /**
@@ -257,7 +293,8 @@ export interface ReleasedSetRound {
  * Otherwise the released list is rebuilt from the rows this node holds and
  * the committee (`sources`, read after the phase, the secretary first).
  * Transactions of the member's own pool that the list leaves out stay
- * pooled.
+ * pooled. The secretary records the list it releases (see listToRelease),
+ * and forges that one like every member.
  *
  * `txs` is null when no list arrived or the member cannot forge it; the
  * caller decides what the attempt still signs.
@@ -270,8 +307,10 @@ export async function takeReleasedSet(
     sources: () => Peer[],
 ): Promise<TakenSet> {
     const ownSet = own.txs.map(tx => tx.hash)
-    round.ownTxSet = ownSet
-    holdRoundTxs(height, ownSet, own.txs)
+    round.ownTxSet = round.checkIfWeAreSecretary?.()
+        ? listToRelease(height, ownSet)
+        : ownSet
+    holdRoundTxs(height, round.ownTxSet, own.txs)
     await reportPhase()
 
     const released = round.resolveTxSet()

@@ -82,8 +82,17 @@ mockBoth("libs/blockchain/mempool", () => ({
 }))
 
 const mempoolLimits = await import("src/libs/blockchain/mempoolLimits")
-const { failedOfRound, rebuildReleasedSet, sameTxSet, takeReleasedSet, withoutUntaken, RELEASED_SET_MIN_CALL_MS } =
-    await import("./releasedTxSet")
+const releasedTxSet = await import("./releasedTxSet")
+const {
+    OWN_LIST_RELEASES_PER_HEIGHT,
+    RELEASED_SET_MIN_CALL_MS,
+    failedOfRound,
+    listToRelease,
+    rebuildReleasedSet,
+    sameTxSet,
+    takeReleasedSet,
+    withoutUntaken,
+} = releasedTxSet
 const { heldRoundTxs, noteUntakenTxs, resetRoundTxs, roundTxHashes } = await import("./roundTxs")
 
 const HEIGHT = 101
@@ -421,6 +430,74 @@ describe("the list a member takes for the round", () => {
     it("is none when no list arrived, with nothing to name", async () => {
         const taken = await takeReleasedSet(HEIGHT, judged(a1), round(null), async () => null, () => [])
         expect(taken).toEqual({ txs: null, untaken: [] })
+    })
+})
+
+describe("the list the secretary releases at a height it tries again", () => {
+    const judged = (...txs: any[]) => ({ txs, failedTxs: [], nonce: {} }) as any
+
+    function secretaryRound() {
+        const r = {
+            ownTxSet: null as string[] | null,
+            resolveTxSet: () => r.ownTxSet,
+            checkIfWeAreSecretary: () => true,
+        }
+        return r
+    }
+
+    beforeEach(() => {
+        releasedTxSet.__resetOwnListReleases()
+    })
+
+    it("is the list of its own pool for the first attempts, then the empty list", () => {
+        const own = [a1.hash, b1.hash]
+        for (let attempt = 1; attempt <= OWN_LIST_RELEASES_PER_HEIGHT; attempt++) {
+            expect(listToRelease(HEIGHT, own)).toEqual(own)
+        }
+        expect(listToRelease(HEIGHT, own)).toEqual([])
+        expect(listToRelease(HEIGHT, own)).toEqual([])
+    })
+
+    it("is the list of its own pool again at the next height", () => {
+        const own = [a1.hash]
+        for (let attempt = 0; attempt <= OWN_LIST_RELEASES_PER_HEIGHT; attempt++) {
+            listToRelease(HEIGHT, own)
+        }
+        expect(listToRelease(HEIGHT + 1, own)).toEqual(own)
+    })
+
+    it("does not count an attempt whose own list was empty", () => {
+        for (let attempt = 0; attempt < 5; attempt++) listToRelease(HEIGHT, [])
+        expect(listToRelease(HEIGHT, [a1.hash])).toEqual([a1.hash])
+    })
+
+    it("the secretary forges the empty list it releases, and its transactions stay pooled", async () => {
+        hold(a1, b1)
+        const own = judged(a1, b1)
+        for (let attempt = 1; attempt <= OWN_LIST_RELEASES_PER_HEIGHT; attempt++) {
+            expect((await takeReleasedSet(HEIGHT, own, secretaryRound(), async () => null, () => [])).txs).toBe(own)
+        }
+
+        resetRoundTxs()
+        const r = secretaryRound()
+        const taken = await takeReleasedSet(HEIGHT, own, r, async () => null, () => [])
+
+        expect(r.ownTxSet).toEqual([])
+        expect(taken).toEqual({ txs: expect.objectContaining({ txs: [] }), untaken: [] })
+        expect(pool.has(a1.hash)).toBe(true)
+        expect(pool.has(b1.hash)).toBe(true)
+        // It released no transaction, so its round holds none
+        expect(roundTxHashes(HEIGHT).size).toBe(0)
+    })
+
+    it("a member records the list of its own pool on every attempt", async () => {
+        hold(a1)
+        const own = judged(a1)
+        for (let attempt = 0; attempt < OWN_LIST_RELEASES_PER_HEIGHT + 2; attempt++) {
+            const r = { ownTxSet: null as string[] | null, resolveTxSet: () => [a1.hash], checkIfWeAreSecretary: () => false }
+            expect((await takeReleasedSet(HEIGHT, own, r, async () => null, () => [])).txs).toBe(own)
+            expect(r.ownTxSet).toEqual([a1.hash])
+        }
     })
 })
 
