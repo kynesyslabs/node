@@ -147,6 +147,7 @@ import {
     resetSeatAdmissionForTesting,
     seatAdmittedHere,
 } from "src/features/staking/seatAdmission"
+import { resetRoundTxs, endRoundTxs, holdRoundTxs } from "src/libs/consensus/v2/routines/roundTxs"
 
 // lastBlock=100, referenceBlockRoom=1: deep window cutoff 100 - 5*1 = 95.
 let mempoolRows: Array<{ hash: string }> = []
@@ -1113,6 +1114,76 @@ describe("Mempool per-sender cap: what stays queued past it", () => {
         mempoolRows = own
         const reply = await Mempool.receive([])
         expect(reply.mempool.map(t => t.hash).sort()).toEqual(peerKeeps)
+    })
+})
+
+describe("Mempool per-sender cap: the txs of a running round's lists", () => {
+    const SENDER = "0x" + "ab".repeat(32)
+    // The pool gathers for the block on tip 100.
+    const HEIGHT = 101
+    const fromSender = (hash: string, nonce: number) => {
+        const t = tx(hash, 100)
+        t.content = { ...t.content, from: SENDER, nonce }
+        return t
+    }
+    // 64 txs of the sender that the per-sender cap ranks ahead of the listed one.
+    const betterRanked = () => Array.from({ length: 64 }, (_, i) => fromSender(`0x00${String(i).padStart(2, "0")}`, 5))
+    const listed = { hash: "0xlisted", sender: SENDER, nonce: "5" }
+
+    beforeEach(() => {
+        resetReceiveState()
+        blockCapsOn = true
+        resetRoundTxs()
+    })
+    afterEach(() => resetRoundTxs())
+
+    it("evicts a tx no list holds when a merge brings 64 better-ranked txs of its sender", async () => {
+        heldBySender = [listed]
+        await Mempool.receive(betterRanked())
+        expect(deletedHashes).toEqual(["0xlisted"])
+    })
+
+    it("keeps a listed tx through that merge, and takes in what the merge brings", async () => {
+        heldBySender = [listed]
+        holdRoundTxs(HEIGHT, ["0xlisted"])
+        await Mempool.receive(betterRanked())
+        expect(deletedHashes).toEqual([])
+        expect(insertedRows).toHaveLength(64)
+        expect(heldBySender.some(row => row.hash === "0xlisted")).toBe(true)
+    })
+
+    it("keeps a listed tx when the round start holds every sender to the cap", async () => {
+        heldBySender = [
+            ...Array.from({ length: 64 }, (_, i) => ({ hash: `0xheld${i}`, sender: SENDER, nonce: String(i + 10) })),
+            { hash: "0xlisted", sender: SENDER, nonce: "80" },
+        ]
+        holdRoundTxs(HEIGHT, ["0xlisted"])
+        expect(await Mempool.capPoolSenders()).toEqual([])
+    })
+
+    it("does not offer a listed tx to a full pool's eviction", async () => {
+        (Mempool as any).repo.query = jest.fn(async () => [
+            { hash: "0xlisted", ts: "1", fee: { network_fee: 1 }, bytes: "10" },
+            { hash: "0xother", ts: "2", fee: { network_fee: 1 }, bytes: "10" },
+        ])
+        holdRoundTxs(HEIGHT, ["0xlisted"])
+        const candidates = await Mempool.listEvictionCandidates()
+        expect(candidates.map(c => c.hash)).toEqual(["0xother"])
+    })
+
+    it("gives the tx up to the cap again once the round has ended, or at another height", async () => {
+        heldBySender = [listed]
+        holdRoundTxs(HEIGHT, ["0xlisted"])
+        endRoundTxs(HEIGHT)
+        await Mempool.receive(betterRanked())
+        expect(deletedHashes).toEqual(["0xlisted"])
+
+        resetReceiveState()
+        blockCapsOn = true
+        heldBySender = [listed]
+        holdRoundTxs(HEIGHT + 1, ["0xlisted"])
+        await Mempool.receive(betterRanked())
+        expect(deletedHashes).toEqual(["0xlisted"])
     })
 })
 

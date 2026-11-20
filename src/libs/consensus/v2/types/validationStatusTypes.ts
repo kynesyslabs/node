@@ -61,3 +61,16 @@ export function isKnownPhase(phase: unknown): phase is number {
         Object.hasOwn(emptyValidationPhase.phases, phase as number)
     )
 }
+
+/**
+ * Under `releasedTxSet`, the phase whose greenlight carries the ordered
+ * transaction hashes the secretary judged for the round's block. A member
+ * reports it once it has judged its own pool.
+ */
+export const TX_SET_PHASE = 4
+
+/**
+ * The phase a member reports last, once it has voted or found it has
+ * nothing to vote on in this attempt. Its release ends the round.
+ */
+export const LAST_PHASE = 6

@@ -54,6 +54,7 @@ import {
 import { oversizeTxRefusal } from "../consensus/v2/routines/blockCaps"
 import { lockedTransactionHashes } from "../consensus/v2/commitLock/lockStore"
 import type { StakingTxResult } from "src/libs/network/routines/transactions/handleStakingTx"
+import { roundTxHashes } from "../consensus/v2/routines/roundTxs"
 import { MEMPOOL_MAX_NONCE_AHEAD, TRANSACTION_STATUS } from "@/utilities/constants"
 import {
     EvictionCandidate,
@@ -402,6 +403,17 @@ export default class Mempool {
         )
     }
 
+    /**
+     * Txs no eviction takes at `height`: those of our locked block and those
+     * of the lists the running round forges from (see roundTxs). A member
+     * forging the round's list fetches them from us until the round ends.
+     */
+    private static keptHashes(height: number = pendingHeight()): Set<string> {
+        const keep = this.lockedHashes(height)
+        for (const hash of roundTxHashes(height)) keep.add(hash)
+        return keep
+    }
+
     /** Under blockCaps, why no block can take `tx` (see oversizeTxRefusal), or null. */
     private static blockSizeRefusal(tx: Transaction): string | null {
         if (!blockCapsActiveForPendingBlock()) return null
@@ -421,7 +433,7 @@ export default class Mempool {
         const rows = await this.repo.query(
             `SELECT "hash", ${SIGNED_TS_SQL} AS ts, "content"->'transaction_fee' AS fee, (${STORED_BYTES_SQL}) AS bytes FROM "mempooltx" WHERE ${notOwnRelaySql()}`,
         )
-        const locked = this.lockedHashes()
+        const locked = this.keptHashes()
         return rows.filter((row: { hash: string }) => !locked.has(row.hash)).map(
             (row: { hash: string; ts: string | null; fee: unknown; bytes: string }) => ({
                 hash: row.hash,
@@ -1383,8 +1395,9 @@ export default class Mempool {
             ])
         ).filter(slot => !(leftOut && slot.type === "genesis"))
         // The node's own relay txs past the cap stay queued, as do the txs
-        // of a locked block; the round leaves them out (see holdSendersToCap).
-        const keep = this.lockedHashes()
+        // of a locked block and of the running round's lists; the round's
+        // own judgement leaves them out (see holdSendersToCap).
+        const keep = this.keptHashes()
         for (const slot of held) {
             if (isOwnRelay(slot.sender, slot.type)) keep.add(slot.hash)
         }
@@ -1425,6 +1438,7 @@ export default class Mempool {
      * which the aggregator cannot create again, and the txs of the block
      * our lock binds at `height`. The round still leaves them out of what
      * it exchanges and forges from (holdSendersToCap), as every peer does.
+     * The txs of a running round's lists stay as well (see keptHashes).
      */
     public static async capPoolSenders(
         height: number = pendingHeight(),
@@ -1434,7 +1448,7 @@ export default class Mempool {
             `SELECT "hash", LOWER("content"->>'from') AS sender, "content"->>'nonce' AS nonce, "content"->>'type' AS type FROM "mempooltx" WHERE LOWER("content"->>'from') IN (SELECT LOWER("content"->>'from') FROM "mempooltx" GROUP BY 1 HAVING COUNT(*) > $1)`,
             [limit],
         )
-        const keep = this.lockedHashes(height)
+        const keep = this.keptHashes(height)
         const slots: SenderSlot[] = rows.map(
             (row: SenderSlot & { type?: unknown }) => {
                 if (isOwnRelay(row.sender, row.type)) keep.add(row.hash)
