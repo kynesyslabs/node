@@ -121,6 +121,9 @@
     },
     "executedTxsOnly": {
       "activationHeight": 0
+    },
+    "zkEnrollmentBinding": {
+      "activationHeight": 0
     }
   },
   "balances": [

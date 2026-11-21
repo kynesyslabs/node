@@ -220,6 +220,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "keylessWeb2Identity",
     "peerlistFloor",
     "zkProofBudget",
+    "zkEnrollmentBinding",
 ]
 
 /**
