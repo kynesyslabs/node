@@ -2,10 +2,12 @@
  * `zkEnrollmentBinding` ships dormant, is scheduled at 0 by the mainnet
  * genesis template and the launch fork list, and binds from its height,
  * judged at the chain tip like the other identity forks. A provider backs a
- * commitment only while block application verifies its links.
+ * commitment only while the forks it needs are active.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+import { readFileSync } from "node:fs"
 import { DEFAULT_FORK_CONFIG, cloneDefaultForkConfig, type ForkConfigByName, type ForkName } from "@/forks/forkConfig"
+import { keylessWeb2IdentityActiveAtGenesis } from "@/forks/keylessWeb2IdentityGate"
 import { loadForkConfigFromGenesis } from "@/forks/loadForkConfig"
 import { zkEnrollmentBindingActive, zkEnrollmentProviderRefusal } from "@/forks/zkEnrollmentBindingGate"
 import { getSharedState } from "@/utilities/sharedState"
@@ -37,6 +39,8 @@ describe("zkEnrollmentBinding config", () => {
         a.zkEnrollmentBinding.activationHeight = 5
         expect(cloneDefaultForkConfig().zkEnrollmentBinding.activationHeight).toBeNull()
         expect((template.forks as any).zkEnrollmentBinding).toEqual({ activationHeight: 0 })
+        expect((template.forks as any).editBinding).toEqual({ activationHeight: 0 })
+        expect(MAINNET_FORKS).toContain("editBinding")
         expect(MAINNET_FORKS).toContain("zkEnrollmentBinding")
         expect(KNOWN_FORKS).toContain("zkEnrollmentBinding")
     })
@@ -59,10 +63,38 @@ describe("zkEnrollmentBinding config", () => {
 })
 
 describe("zkEnrollmentProviderRefusal", () => {
-    const refusal = (provider: string) =>
-        `${provider} links are not verified when a block applies them on this network, ` +
-        "so they cannot back an identity commitment"
+    beforeEach(() => scheduleAt(0, "zkEnrollmentBinding", "editBinding", "l2psSettlement"))
+
+    const refusal = (provider: string) => `${provider} identities cannot back an identity commitment on this network`
     const LINKED = ["telegram", "github", "discord", "twitter"]
+
+    it("requires account binding from its activation height for every provider", () => {
+        scheduleAt(0, ...MAINNET_FORKS)
+        scheduleAt(null, "editBinding")
+        for (const provider of [...LINKED, "domain", "nomis"]) {
+            expect(zkEnrollmentProviderRefusal(provider)).toBe("Identity commitment enrolment needs account binding")
+        }
+        scheduleAt(600, "editBinding")
+        expect(zkEnrollmentProviderRefusal("github")).toBe("Identity commitment enrolment needs account binding")
+        expect(zkEnrollmentProviderRefusal("github", 600)).toBeNull()
+        scheduleAt(0, "editBinding")
+        for (const provider of LINKED) expect(zkEnrollmentProviderRefusal(provider)).toBeNull()
+    })
+
+    it("requires l2psSettlement or l2psGate from its activation height for every provider", () => {
+        scheduleAt(0, ...MAINNET_FORKS)
+        scheduleAt(null, "l2psSettlement", "l2psGate")
+        for (const provider of [...LINKED, "domain"]) {
+            expect(zkEnrollmentProviderRefusal(provider)).toBe("Identity commitment enrolment needs account binding")
+        }
+        scheduleAt(600, "l2psSettlement")
+        expect(zkEnrollmentProviderRefusal("github")).toBe("Identity commitment enrolment needs account binding")
+        expect(zkEnrollmentProviderRefusal("github", 600)).toBeNull()
+        scheduleAt(null, "l2psSettlement")
+        scheduleAt(600, "l2psGate")
+        expect(zkEnrollmentProviderRefusal("github")).toBe("Identity commitment enrolment needs account binding")
+        expect(zkEnrollmentProviderRefusal("github", 600)).toBeNull()
+    })
 
     it("refuses every provider while none of the link forks is scheduled", () => {
         for (const provider of [...LINKED, "domain", "nomis"]) {
@@ -104,5 +136,38 @@ describe("zkEnrollmentProviderRefusal", () => {
         scheduleAt(600, "tlsnProofEnforcement", "keylessWeb2Identity", "telegramSenderBinding")
         expect(zkEnrollmentProviderRefusal("github")).toBe(refusal("github"))
         expect(zkEnrollmentProviderRefusal("github", 600)).toBeNull()
+    })
+})
+
+describe("genesis links under zkEnrollmentBinding", () => {
+    it("reads keylessWeb2Identity at block 0 from the schedule, whatever the tip, and mainnet has it at 0", () => {
+        expect(keylessWeb2IdentityActiveAtGenesis()).toBe(false)
+        scheduleAt(1, "keylessWeb2Identity")
+        expect(keylessWeb2IdentityActiveAtGenesis()).toBe(false)
+        scheduleAt(0, "keylessWeb2Identity")
+        expect(keylessWeb2IdentityActiveAtGenesis()).toBe(true)
+        getSharedState.lastBlockNumber = 0
+        expect(keylessWeb2IdentityActiveAtGenesis()).toBe(true)
+        expect((template.forks as any).keylessWeb2Identity).toEqual({ activationHeight: 0 })
+    })
+
+    it("finds web2 links in the bundled genesis snapshot, none of which records an attestationId", () => {
+        const snapshot = readFileSync(new URL("../../data/snapshot/gcr_main.jsonl", import.meta.url), "utf8")
+        let links = 0
+        const marked: string[] = []
+        for (const line of snapshot.split("\n")) {
+            if (line.trim() === "") continue
+            const row = JSON.parse(line)
+            for (const stored of Object.values(row.identities?.web2 ?? {})) {
+                for (const link of Array.isArray(stored) ? stored : []) {
+                    links++
+                    if (link !== null && typeof link === "object" && Object.hasOwn(link, "attestationId")) {
+                        marked.push(row.pubkey)
+                    }
+                }
+            }
+        }
+        expect(links).toBeGreaterThan(0)
+        expect(marked).toEqual([])
     })
 })

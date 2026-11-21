@@ -62,6 +62,7 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines.recreate.test.ts
     src/libs/blockchain/gcr/gcr_routines/hashGCR.storageRoot.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/zkRoutines.test.ts
+    src/libs/blockchain/gcr/gcr_routines/routines/zkEnrollmentBinding.test.ts
     src/libs/blockchain/gcr/handleGCR.atomic.test.ts
     src/libs/blockchain/gcr/handleGCR.failedTx.test.ts
     src/libs/blockchain/gcr/handleGCR.identityRollback.test.ts

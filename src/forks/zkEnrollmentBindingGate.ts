@@ -15,37 +15,32 @@ export function zkEnrollmentBindingActive(height = getSharedState.lastBlockNumbe
 
 /**
  * Why a commitment cannot name `provider` under the fork, or null when it
- * can. A provider qualifies only while block application verifies, by
- * itself, every link it can store for that provider, so the linked identity
- * a commitment is bound to was proven to this chain, not only stated by its
- * sender:
+ * can. Each provider needs its forks active at `height`:
  *
- * - telegram, web2 path: apply checks the bot's and the user's signatures,
- *   and under `telegramSenderBinding` that the attestation names the sender;
- * - github, discord, twitter, web2 path: apply checks only that the proof
- *   matches the hash sent with it, so they qualify only under
- *   `keylessWeb2Identity`, which closes that path for them;
- * - TLSNotary path (all four): apply verifies the notarized presentation
- *   under `tlsnVerified`; before it, `tlsnProofEnforcement` refuses the
- *   unverified claim.
+ * - telegram qualifies under `telegramSenderBinding` and `tlsnVerified` (or
+ *   `tlsnProofEnforcement`);
+ * - github, discord and twitter qualify under `keylessWeb2Identity` and
+ *   `tlsnVerified` (or `tlsnProofEnforcement`).
  *
- * Domain links and any other name never qualify. The rule reads the forks,
- * not how each stored link was made: a link stored before these forks
- * applied counts as it is.
+ * Domain links and any other name never qualify. Every provider also needs
+ * `editBinding`, and `l2psSettlement` or `l2psGate`. The rule reads the
+ * forks, not how each stored link was made: a link stored before these forks
+ * applied counts as it is, except a link whose id came over at genesis, which
+ * the enrolment check judges (zkEnrollmentFor).
  */
 export function zkEnrollmentProviderRefusal(
     provider: string,
     height = getSharedState.lastBlockNumber ?? 0,
 ): string | null {
     const active = (name: ForkName) => isForkActive(name, height)
+    if (!active("editBinding") || !(active("l2psSettlement") || active("l2psGate"))) {
+        return "Identity commitment enrolment needs account binding"
+    }
     const tlsnChecked = active("tlsnVerified") || active("tlsnProofEnforcement")
     const checked =
         provider === "telegram"
             ? tlsnChecked && active("telegramSenderBinding")
             : KEYED_WEB2_CONTEXTS.has(provider) && tlsnChecked && active("keylessWeb2Identity")
     if (checked) return null
-    return (
-        `${provider} links are not verified when a block applies them on this network, ` +
-        "so they cannot back an identity commitment"
-    )
+    return `${provider} identities cannot back an identity commitment on this network`
 }

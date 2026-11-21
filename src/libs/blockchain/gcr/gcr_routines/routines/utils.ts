@@ -6,6 +6,7 @@ import { web2UserIdLookupKey } from "@/libs/identity/web2UserId"
 import { web2CanonicalIdsActiveAtApply } from "@/forks/web2ProofBindingGate"
 import { identityCarryoverActiveAtApply } from "@/forks/identityCarryoverGate"
 import { GenesisImportedIdentity } from "@/model/entities/GenesisImportedIdentity"
+import { readState } from "../../stateReadError"
 import {
     firstConnectionKey,
     type FirstConnectionData,
@@ -39,16 +40,16 @@ export async function safeGCRSave(
  * rewarded on the source network and those points came over with the account,
  * so under identityCarryover no later link of it is a first connection.
  */
-async function carriedOverAtGenesis(
+export async function carriedOverAtGenesis(
     type: FirstConnectionType,
     data: FirstConnectionData,
 ): Promise<boolean> {
     if (!identityCarryoverActiveAtApply()) return false
     const key = firstConnectionKey(type, data)
     if (key === null) return false
-    const row = await dataSource
-        .getRepository(GenesisImportedIdentity)
-        .findOneBy({ identityKey: key })
+    const row = await readState("genesis imported identity", () =>
+        dataSource.getRepository(GenesisImportedIdentity).findOneBy({ identityKey: key }),
+    )
     return row !== null
 }
 

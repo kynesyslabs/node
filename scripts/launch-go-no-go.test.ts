@@ -1177,6 +1177,7 @@ describe("checkLaunch", () => {
 
     it("launches with one identity commitment per linked identity", () => {
         expect(MAINNET_FORKS).toContain("zkEnrollmentBinding")
+        expect(MAINNET_FORKS).toContain("editBinding")
     })
 
     it("is NO-GO on chain ids 0, 1, 1337 and 31337", () => {

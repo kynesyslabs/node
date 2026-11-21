@@ -662,8 +662,8 @@ export type ExecutedTxsOnlyConfig = BaseForkConfig
  *
  * The commitment hides which identity it stands for, so the node ties
  * enrolment to the account that sends it and to that account's own link.
- * A provider qualifies only while block application verifies every link it
- * can store for that provider (zkEnrollmentProviderRefusal). Commitments
+ * A provider qualifies only while the forks it needs are active
+ * (zkEnrollmentProviderRefusal). Commitments
  * enrolled before the fork carry no binding and count for neither limit.
  * Judged at the chain tip, the parent of the block the transaction lands in,
  * like the other identity forks. Dormant by default; a mainnet genesis sets

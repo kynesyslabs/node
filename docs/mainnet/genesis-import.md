@@ -90,6 +90,22 @@ refuses to boot on a mismatch, or when the snapshot is no longer on
 disk, so the snapshot must stay in `data/snapshot` (or
 `DEMOS_SNAPSHOT_DIR`) for the life of the node.
 
+The table also decides whether a web2 link can back a ZK identity
+commitment under `zkEnrollmentBinding`: a link counts if this chain
+verified it, not if it only came over in the snapshot. When genesis
+schedules `keylessWeb2Identity` at 0, as mainnet does, a GitHub, Discord
+or Twitter link whose key is in the table counts only when it records an
+`attestationId`, which the TLSNotary routine writes under `tlsnVerified`
+and which no snapshot link has, so the user links it again through
+TLSNotary. That add refuses an id the account already holds in the same
+form, so most users unlink the imported link first; see the consequence
+of unlinking below. A Telegram link records nothing its sender does not
+choose, so a Telegram id in the table never backs a commitment, even when
+linked again; the same holds for GitHub, Discord and Twitter ids when
+genesis schedules `keylessWeb2Identity` later than 0. Unlike an award,
+this decides stored rows, which is one more reason the restart check
+keeps every node's table equal.
+
 Consequence: unlinking an imported identity still deducts its points, as
 on testnet, and linking it again pays nothing. The points of an imported
 identity are kept only while it stays linked.
