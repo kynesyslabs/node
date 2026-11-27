@@ -476,7 +476,6 @@ describe("the award transaction", () => {
 
     beforeEach(() => {
         pinAwardSigner(SUDO)
-        ;(getSharedState as any).SUDO_PUBKEY = null
     })
 
     it("is accepted from the SUDO key with exactly the credits its data implies", async () => {
@@ -538,25 +537,6 @@ describe("the award transaction", () => {
         pinAwardSigner(null)
         expect((await verifyAdmissionEdits(award())).ok).toBe(false)
         expect((await verifyEditsAtApply(award())).ok).toBe(false)
-    })
-
-    it("is decided by genesis alone, whatever the node's own SUDO_PUBKEY says", async () => {
-        // A node configured with the signer's key still refuses when genesis names no signer.
-        pinAwardSigner(null)
-        ;(getSharedState as any).SUDO_PUBKEY = SUDO
-        expect((await verifyEditsAtApply(award())).ok).toBe(false)
-
-        // A node configured with another key still accepts what genesis allows.
-        pinAwardSigner(SUDO)
-        for (const configured of [null, "", SENDER, VICTIM]) {
-            ;(getSharedState as any).SUDO_PUBKEY = configured
-            expect((await verifyEditsAtApply(award())).ok).toBe(true)
-            expect((await verifyAdmissionEdits(award())).ok).toBe(true)
-        }
-
-        // And a transaction signed by the configured key, but not by genesis's, is refused.
-        ;(getSharedState as any).SUDO_PUBKEY = SENDER
-        expect((await verifyEditsAtApply(award({ from: SENDER, from_ed25519_address: SENDER }))).ok).toBe(false)
     })
 
     it("is refused with a credit its data does not imply", async () => {

@@ -432,7 +432,7 @@ export async function serverRpcBun() {
     server.get("/rate-limit/stats", req => {
         const allowed = isOperatorRequest({
             auth: getAuthContext(req),
-            sudoPubkey: getSharedState.SUDO_PUBKEY,
+            sudoPubkey: getSharedState.genesisSudoPubkey,
             socketAddress: server.server?.requestIP(req)?.address,
             headers: req.headers,
         })
@@ -530,7 +530,7 @@ export async function serverRpcBun() {
             const sender = authCtx.publicKey || ""
             // Only a call from the sudo key may raise the floor; any other
             // sender is refused by processPayload without touching it.
-            if (SUDO_METHODS.has(payload.method) && sender === getSharedState.SUDO_PUBKEY) {
+            if (SUDO_METHODS.has(payload.method) && sender === getSharedState.genesisSudoPubkey) {
                 const refusal = admitSudoCall(getSharedState.identityFile, authCtx.timestamp)
                 if (refusal) {
                     return jsonResponse(

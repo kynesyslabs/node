@@ -1,14 +1,15 @@
 /**
- * The key allowed to sign the incentive award transaction, committed in block 0.
+ * The key allowed to sign the incentive award transaction and to call the
+ * admin RPC, committed in block 0.
  *
  * It lives at the optional `properties.sudoPubkey` of `data/genesis.json`,
  * which block 0 embeds verbatim and hashes, next to `shardSize`. Apply decides
  * whether an award is valid from it, so every node must hold the same value by
  * construction: two validators configured differently would reach different
- * states from the same block. The per-node `SUDO_PUBKEY` setting is not used
- * for that; it only authorises the admin RPC on the node it is set on.
+ * states from the same block.
  *
- * Absent, no award transaction is accepted once `editBinding` is active.
+ * Absent, nobody may call the admin RPC, and no award transaction is accepted
+ * once `editBinding` is active.
  */
 
 const ADDRESS = /^0x[0-9a-f]{64}$/

@@ -415,8 +415,8 @@ this restart is a fallback there.
     keeps sending bytes. The GitHub and RapidAPI (Twitter) lookups behind
     web2 identity verification have the same 30 s deadline and the
     `web2MaxResponseBytes` size cap.
-  - `docker-compose.yml` passes `SUDO_PUBKEY` to the container; set it in
-    `.env` to answer the admin RPC. INSTALL gives the minimum per validator:
+  - The admin RPC answers only to the genesis `properties.sudoPubkey`; the
+    `SUDO_PUBKEY` setting is removed. INSTALL gives the minimum per validator:
     2 dedicated vCPU and 3 GB RAM. Keep host NTP synced: the rehearsal
     clock skew of 4.5 s left 0.5 s before the 5 s refusal.
   - A client whose transaction a launch gate (`l2psGate`, `tlsnDisabled`)

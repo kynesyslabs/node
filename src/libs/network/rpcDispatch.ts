@@ -84,7 +84,7 @@ export async function processPayload(
     PeerManager.getInstance().updatePeerLastSeen(sender)
 
     if (PROTECTED_ENDPOINTS.has(payload.method)) {
-        if (sender !== getSharedState.SUDO_PUBKEY) {
+        if (sender !== getSharedState.genesisSudoPubkey) {
             return {
                 result: 401,
                 response: "Unauthorized sender",
