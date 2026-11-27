@@ -76,6 +76,14 @@ export async function checkIdentityAdmission(
         return { ok: true }
     }
 
+    // An award carries an account list, not an identity proof; the award
+    // rule in editBinding decides whether it is valid. Tested here, not with
+    // isAwardPointsTx: importing editBinding into this module is a cycle.
+    const data = tx.content.data as unknown
+    if (Array.isArray(data) && data[0] === "awardPoints") {
+        return { ok: true }
+    }
+
     // The validator already tied from_ed25519_address to the signature, so it
     // stands in for the authenticated request sender the RPC path uses.
     const sender = tx.content.from_ed25519_address
