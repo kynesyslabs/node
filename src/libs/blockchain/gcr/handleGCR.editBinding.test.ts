@@ -130,6 +130,22 @@ describe("applyTransactions before the editBinding fork", () => {
         expect(out.failedTxs).toEqual([])
         expect(out.successfulTxs).toEqual([tx.hash])
     })
+
+    it("refuses an award the genesis award signer did not sign", async () => {
+        ;(getSharedState as any)._genesisSudoPubkey = PEER
+        const tx = await legit()
+        tx.content.type = "identity" as never
+        tx.content.data = ["awardPoints", [{ address: VICTIM, points: 10 }]] as never
+        tx.content.gcr_edits = [
+            { type: "identity", context: "points", isRollback: false, operation: "add", account: VICTIM, amount: 10, date: "2026-10-27T10:00:00.000Z", txhash: "" },
+        ] as never
+
+        const out = await HandleGCR.applyTransactions([tx], false)
+        ;(getSharedState as any)._genesisSudoPubkey = null
+
+        expect(out.failedTxs).toEqual([tx.hash])
+        expect(logged.join("\n")).toContain("not signed by the genesis award signer")
+    })
 })
 
 describe("applyTransactions behind the editBinding fork", () => {

@@ -64,6 +64,7 @@ import {
     derivedGasEdit,
     editBindingState,
     featureGateRefusal,
+    isAwardPointsTx,
     stakeSenderRefusal,
     verifyEditsAtApply,
     verifyNonceEditBinding,
@@ -2340,10 +2341,10 @@ export default class HandleGCR {
         if (messageBinding) {
             await HandleGCR.refuseUnboundMessages(txs, refused, tip, refuse)
         }
-        if (!active) return refused
-
         for (const tx of txs) {
             if (refused.has(tx.hash)) continue
+            // The award rule holds on either side of editBinding.
+            if (!active && !isAwardPointsTx(tx)) continue
             let verdict: Awaited<ReturnType<typeof verifyEditsAtApply>>
             try {
                 verdict = await verifyEditsAtApply(tx, {

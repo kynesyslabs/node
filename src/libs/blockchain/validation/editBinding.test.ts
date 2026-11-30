@@ -740,10 +740,11 @@ describe("who may create an award", () => {
         else delete (getSharedState as any).publicKeyHex
     })
 
-    it("is unconstrained while the fork is dormant", async () => {
+    it("needs the genesis award signer while the fork is dormant too", async () => {
         chainIs(true, null)
-        pinAwardSigner(null)
-        expect(await awardSignerProblem()).toBeNull()
+        setNodeKey(SENDER)
+        pinAwardSigner(SUDO)
+        expect(await awardSignerProblem()).toContain("does not sign with")
     })
 
     it("needs the node to sign with the genesis award signer once active", async () => {

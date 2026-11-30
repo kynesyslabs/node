@@ -243,11 +243,14 @@ describe("GCR.awardPoints behind the editBinding fork", () => {
         expect(queued).toBe(0)
     })
 
-    it("behaves as before while the fork is dormant", async () => {
+    it("refuses another signer while the fork is dormant too", async () => {
         getSharedState.forkConfig.editBinding.activationHeight = null
-        ;(getSharedState as any)._genesisSudoPubkey = null
         nodeSignsWith(OTHER)
-        expect(await award()).toMatchObject({ success: true })
-        expect(queued).toBe(1)
+        expect(await award()).toMatchObject({ success: false })
+        expect(queued).toBe(0)
+
+        const { verifyAdmissionEdits } = require("../validation/editBinding")
+        expect((await verifyAdmissionEdits(awardTx(OTHER))).ok).toBe(false)
+        expect(await verifyAdmissionEdits(awardTx(SIGNER))).toEqual({ ok: true })
     })
 })
