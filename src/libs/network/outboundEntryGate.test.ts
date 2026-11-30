@@ -51,6 +51,12 @@ mock.module("../blockchain/gcr/handleGCR", () => ({
     withDerivedFeeEdits: (tx: unknown) => tx,
 }))
 mock.module("./txSubmission", () => ({ submitValidatedTx, gossipSizeRefusal }))
+// The dry-run admission and replay claims are covered in outboundAdmission tests.
+mock.module("./outboundAdmission", () => ({
+    outboundAdmissionRefusal: async () => null,
+    claimOutboundRun: () => true,
+    releaseOutboundRun: () => undefined,
+}))
 mock.module("src/libs/gossip/GossipManager", () => ({
     __esModule: true,
     default: { isEnabled: () => gossipOn },
@@ -206,7 +212,8 @@ describe("operator off switches", () => {
 
     it("all three stay on by default", async () => {
         expect((await handleExecuteTransaction(tx("crosschainOperation", { operations: {} }), "s")).success).toBe(true)
-        expect((await handleExecuteTransaction(tx("demoswork", { steps: {} }), "s")).success).toBe(true)
+        const emptyScript = { operationOrder: [], operations: {}, steps: {} }
+        expect((await handleExecuteTransaction(tx("demoswork", emptyScript), "s")).success).toBe(true)
         expect((await handleExecuteTransaction(web2Tx({ Accept: "text/plain" }), "s")).success).toBe(true)
     })
 })

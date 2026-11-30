@@ -1,6 +1,7 @@
 import Transaction from "src/libs/blockchain/transaction"
 import getCommonValidatorSeed from "./routines/getCommonValidatorSeed"
 import Mempool from "src/libs/blockchain/mempool"
+import { recordRefusedForBlock } from "src/libs/blockchain/droppedTransactions"
 import { holdSendersToCap } from "src/libs/blockchain/mempoolLimits"
 import Block from "src/libs/blockchain/block"
 import Chain from "src/libs/blockchain/chain"
@@ -672,7 +673,8 @@ export async function consensusRoutine(): Promise<void> {
             ])
 
             // Remove the rest!
-            await Mempool.removeTransactionsByHashes(Array.from(txsToRemove))
+            const removed = await Mempool.removeTransactionsByHashes(Array.from(txsToRemove))
+            recordRefusedForBlock(failedTxsToRemove, removed, blockTxs)
 
             const finalizeEnd = Date.now()
             log.only(
@@ -1588,6 +1590,12 @@ async function updateValidatorPhase(
     // Increase retry steps to 10 to wait for the secretary to start
     const retries = phase === 1 ? 5 : 2
     const res = await manager.sendOurValidatorPhaseToSecretary(retries)
+
+    // A replaced secretary may be abstaining on its own fork schedule:
+    // start the comparison that leaves it out of the next shard.
+    if (manager.passedOverSecretaries?.size) {
+        void onShardMemberUnresponsive()
+    }
 
     preventForgingEnded(blockRef)
     log.debug(

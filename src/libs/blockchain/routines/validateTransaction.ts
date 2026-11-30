@@ -31,6 +31,7 @@ import { canonicalizeAmountToOs } from "@/forks/amountCanonical"
 import { applyGasFeeSeparation } from "@/libs/blockchain/routines/applyGasFeeSeparation"
 import ParallelNetworks from "@/libs/l2ps/parallelNetworks"
 import { checkInnerTxBalance } from "@/libs/l2ps/balanceCheck"
+import { decryptInnerTx } from "@/libs/l2ps/innerTxDecrypt"
 import { normalizePubkey, withDerivedFeeEdits } from "../gcr/handleGCR"
 import {
     derivedGasEdit,
@@ -54,6 +55,11 @@ import {
     seatRateRefusal,
 } from "src/features/staking/seatAdmission"
 import { MEMPOOL_MAX_NONCE_AHEAD } from "@/utilities/constants"
+import { txFeatureDisabledMessage } from "src/libs/network/outboundSwitches"
+import {
+    demoScriptXmRefusal,
+    xmScriptRefusal,
+} from "src/features/multichain/xmScriptShape"
 
 // INFO Cryptographically validate a transaction and calculate gas
 // REVIEW is it overkill to write an interface for the return value?
@@ -197,6 +203,14 @@ async function signWithNativeSendFeeQuote(
     return signValidityData(validityData)
 }
 
+function outboundScriptRefusal(tx: Transaction): string | null {
+    const type = tx.content?.type as string
+    const script = (tx.content?.data as unknown[] | undefined)?.[1]
+    if (type === "crosschainOperation") return xmScriptRefusal(script)
+    if (type === "demoswork") return demoScriptXmRefusal(script)
+    return null
+}
+
 async function checkAdmissionAndStructure(
     tx: Transaction,
     sender: string,
@@ -238,6 +252,31 @@ async function checkAdmissionAndStructure(
     if (featureRefusal) {
         validityData.data.message =
             "[Tx Validation] [TYPE ERROR] " + featureRefusal + "\n"
+        validityData.data.valid = false
+        validityData = await signValidityData(validityData)
+        return validityData
+    }
+
+    // This node would refuse the broadcast anyway; say so before a fee is
+    // quoted and the client signs.
+    const switchedOff = txFeatureDisabledMessage(
+        tx.content?.type,
+        (tx.content?.data as unknown[] | undefined)?.[1],
+    )
+    if (switchedOff) {
+        validityData.data.message =
+            "[Tx Validation] [FEATURE DISABLED] " + switchedOff + "\n"
+        validityData.data.valid = false
+        validityData = await signValidityData(validityData)
+        return validityData
+    }
+
+    // The entry node runs these scripts against other chains at broadcast; a
+    // script it cannot run is refused before a fee is quoted for it.
+    const scriptRefusal = outboundScriptRefusal(tx)
+    if (scriptRefusal) {
+        validityData.data.message =
+            "[Tx Validation] [STRUCTURE ERROR] " + scriptRefusal + "\n"
         validityData.data.valid = false
         validityData = await signValidityData(validityData)
         return validityData
@@ -562,7 +601,7 @@ async function checkL2PSBalance(tx: Transaction): Promise<string | null> {
             return `[Tx Validation] [BALANCE ERROR] L2PS network ${l2psUid} is not loaded on this node — cannot verify sender balance\n`
         }
 
-        const decryptedTx = await l2psInstance.decryptTx(tx as any)
+        const decryptedTx = await decryptInnerTx(l2psInstance, tx as any, "admit")
         if (!decryptedTx?.content?.from) {
             return "[Tx Validation] [BALANCE ERROR] L2PS payload decryption produced no sender — cannot verify balance\n"
         }
