@@ -480,6 +480,18 @@ describe("node-doctor checks against fake commands", () => {
             })
         })
 
+        it("fails a TRUSTED_PROXIES entry the node would skip", () => {
+            const result = proxyTrust({ TRUSTED_PROXIES: "172.16.0.0/12,proxy.internal" }, { ...node([]), caddy: {} })
+            expect(result.line).toStartWith("FAIL proxy trust: TRUSTED_PROXIES entries proxy.internal are not IP addresses")
+            expect(result.fails).toBe(1)
+        })
+
+        it("warns instead of passing when ss is missing", () => {
+            const result = proxyTrust({}, node([rpcOn()]))
+            expect(result.line).toStartWith("WARN proxy trust: skipped the host proxy check: ss is not installed")
+            expect(result).toMatchObject({ fails: 0, warns: 1 })
+        })
+
         it("warns when XFF_MODE=off ignores the trusted proxies", () => {
             const result = proxyTrust({ XFF_MODE: "off", TRUSTED_PROXIES: "10.0.0.5" })
             expect(result.line).toStartWith("WARN proxy trust: XFF_MODE=off ignores TRUSTED_PROXIES")

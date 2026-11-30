@@ -974,8 +974,8 @@ check_github_token() {
 # port from the docker gateway). A proxy on the same host is loopback and
 # skips the limits. Trusting a range the RPC is also reachable from lets a
 # client there pick its own address.
-host_web_listener() { # prints the first of :443/:80 something listens on
-	command -v ss &>/dev/null || return 1
+host_web_listener() { # prints the first of :443/:80 something listens on; 1 none, 2 no ss
+	command -v ss &>/dev/null || return 2
 	local state recvq sendq local_addr rest
 	while read -r state recvq sendq local_addr rest; do
 		[[ "${local_addr}" =~ :(443|80)$ ]] && { printf '%s' "${BASH_REMATCH[1]}"; return 0; }
@@ -994,6 +994,21 @@ for p in (services.get("node", {}).get("ports") or []):
 print(("caddy" if "caddy" in services else "-") + " " + (public or "-"))
 PY
 
+# The TRUSTED_PROXIES entries the node cannot parse: it logs and skips each.
+read -r -d '' PROXY_ENTRIES_PY <<'PY'
+import ipaddress, sys
+bad = []
+for e in sys.argv[1].split(","):
+    e = e.strip()
+    if not e:
+        continue
+    try:
+        ipaddress.ip_network(e, strict=False) if "/" in e else ipaddress.ip_address(e)
+    except ValueError:
+        bad.append(e)
+print(" ".join(bad))
+PY
+
 check_proxy_trust() {
 	local tp xff rpc caddy="-" public="-" listener
 	tp=$(node_env TRUSTED_PROXIES)
@@ -1004,6 +1019,14 @@ check_proxy_trust() {
 		prod_line FAIL "proxy trust" "XFF_MODE=legacy takes X-Forwarded-For from any client, so a client picks its own address and skips the per-address limits: leave XFF_MODE empty and list the proxy in TRUSTED_PROXIES"
 		return
 	fi
+	if [[ -n "${tp}" ]] && command -v python3 &>/dev/null; then
+		local bad
+		bad=$(python3 -c "${PROXY_ENTRIES_PY}" "${tp}")
+		if [[ -n "${bad}" ]]; then
+			prod_line FAIL "proxy trust" "TRUSTED_PROXIES entries ${bad} are not IP addresses or CIDR ranges: the node skips them, so a proxy behind them is not trusted and its clients share one rate limit"
+			return
+		fi
+	fi
 	if [[ -n "${COMPOSE_CONFIG_JSON}" ]] && command -v python3 &>/dev/null; then
 		read -r caddy public < <(printf '%s' "${COMPOSE_CONFIG_JSON}" | python3 -c "${PROXY_FACTS_PY}" "${rpc}")
 	fi
@@ -1013,12 +1036,15 @@ check_proxy_trust() {
 		prod_line FAIL "proxy trust" "the bundled Caddy fronts the RPC but TRUSTED_PROXIES is empty: every client counts as Caddy and shares one rate limit. Add docker-compose.proxy.yml to COMPOSE_FILE (it trusts the bridge range and unpublishes the RPC port)"
 	elif [[ -n "${tp}" && "${public}" != "-" ]]; then
 		prod_line WARN "proxy trust" "TRUSTED_PROXIES is ${tp} and the RPC port ${public} is also published on every interface: a client that reaches it from a trusted address (IPv6 and hairpin clients arrive from the docker gateway) sets its own X-Forwarded-For. Publish the RPC on 127.0.0.1 only, or use docker-compose.proxy.yml"
-	elif [[ -z "${tp}" ]] && listener=$(host_web_listener) && [[ -n "${listener}" ]]; then
-		prod_line WARN "proxy trust" "something on this host listens on :${listener} and TRUSTED_PROXIES is empty: if it relays the RPC, every client counts as the proxy (one shared rate limit; as loopback, no limit at all). List the address the node sees it from in TRUSTED_PROXIES (for a container, its network's gateway) and have it set X-Forwarded-For"
 	elif [[ -n "${tp}" ]]; then
 		prod_line PASS "proxy trust" "client address from X-Forwarded-For sent by ${tp}"
 	else
-		prod_line PASS "proxy trust" "no proxy: the socket address is the client"
+		listener=$(host_web_listener)
+		case $? in
+		0) prod_line WARN "proxy trust" "something on this host listens on :${listener} and TRUSTED_PROXIES is empty: if it relays the RPC, every client counts as the proxy (one shared rate limit; as loopback, no limit at all). List the address the node sees it from in TRUSTED_PROXIES (for a container, its network's gateway) and have it set X-Forwarded-For" ;;
+		2) prod_line WARN "proxy trust" "skipped the host proxy check: ss is not installed, so a web server relaying the RPC with TRUSTED_PROXIES empty would go unseen" ;;
+		*) prod_line PASS "proxy trust" "no proxy: the socket address is the client" ;;
+		esac
 	fi
 }
 
