@@ -861,6 +861,9 @@ export default class GCR {
         const nativeAddresses = await this.getAddressesByNativeAddresses(
             nativeAccounts.map(a => a.address),
         )
+        for (const { address } of nativeAccounts) {
+            if (/^0x[0-9a-f]{64}$/.test(address)) nativeAddresses[address] = address
+        }
 
         const xmAddresses = await this.getAddressesByXmAccounts(
             xmAccounts.map(a => ({

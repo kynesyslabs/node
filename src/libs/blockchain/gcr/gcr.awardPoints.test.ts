@@ -183,6 +183,18 @@ describe("the award transaction the node builds", () => {
         expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
     })
 
+    it("credits a native address that has no account yet", async () => {
+        ;(GCR as any).getAddressesByNativeAddresses = async () => ({})
+        const fresh = "0x" + "ab".repeat(32)
+        const tx = await (GCR as any).createAwardPointsTransaction(
+            [{ address: fresh, points: 10 }, { address: "0xnot-an-address", points: 10 }],
+            "validatorRewards",
+        )
+        expect(tx.content.gcr_edits.map((e: any) => e.account)).toEqual([fresh])
+        expect(tx.content.data[1].map((a: any) => a.address)).toEqual([fresh, null])
+        expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
+    })
+
     it("carries no bucket anywhere for an ordinary award, and passes admission", async () => {
         const tx = await build()
         expect(tx.content.data).toHaveLength(2)
