@@ -419,6 +419,74 @@ describe("node-doctor checks against fake commands", () => {
         })
     })
 
+    describe("node-doctor --production proxy trust", () => {
+        const PYTHON = Bun.which("python3") as string
+        beforeEach(() => fs.symlinkSync(PYTHON, path.join(bin, "python3")))
+
+        /** check_proxy_trust with these node settings and `docker compose config` services. */
+        function proxyTrust(settings: Record<string, string>, services?: Record<string, unknown>) {
+            const assign = Object.entries(settings).map(([k, v]) => `NODE_ENV_VALUES[${k}]=${JSON.stringify(v)}`)
+            const compose = services ? JSON.stringify({ services }) : ""
+            return runCheck([...assign, `COMPOSE_CONFIG_JSON=${JSON.stringify(compose)}`, "check_proxy_trust"].join("; "))
+        }
+        const node = (ports: unknown[]) => ({ node: { ports } })
+        const rpcOn = (host_ip?: string) => ({ target: 53550, published: "53550", protocol: "tcp", ...(host_ip ? { host_ip } : {}) })
+
+        it("fails XFF_MODE=legacy", () => {
+            const result = proxyTrust({ XFF_MODE: "legacy", TRUSTED_PROXIES: "10.0.0.5" })
+            expect(result.line).toStartWith("FAIL proxy trust: XFF_MODE=legacy")
+            expect(result.fails).toBe(1)
+        })
+
+        it("fails the bundled Caddy with no trusted proxy", () => {
+            const result = proxyTrust({}, { ...node([]), caddy: {} })
+            expect(result.line).toStartWith("FAIL proxy trust: the bundled Caddy fronts the RPC but TRUSTED_PROXIES is empty")
+            expect(result.fails).toBe(1)
+        })
+
+        it("passes the bundled Caddy under docker-compose.proxy.yml", () => {
+            expect(proxyTrust({ TRUSTED_PROXIES: "172.16.0.0/12" }, { ...node([]), caddy: {} })).toEqual({
+                line: "PASS proxy trust: client address from X-Forwarded-For sent by 172.16.0.0/12",
+                fails: 0,
+                warns: 0,
+            })
+        })
+
+        it("warns when a trusted range can also reach the published RPC port", () => {
+            const result = proxyTrust({ TRUSTED_PROXIES: "172.16.0.0/12", RPC_PORT: "53550" }, node([rpcOn()]))
+            expect(result.line).toStartWith("WARN proxy trust: TRUSTED_PROXIES is 172.16.0.0/12 and the RPC port 53550 is also published")
+            expect(result).toMatchObject({ fails: 0, warns: 1 })
+        })
+
+        it("passes a trusted proxy in front of an RPC published on loopback only", () => {
+            expect(proxyTrust({ TRUSTED_PROXIES: "172.19.0.1" }, node([rpcOn("127.0.0.1")])).line).toBe(
+                "PASS proxy trust: client address from X-Forwarded-For sent by 172.19.0.1",
+            )
+        })
+
+        it("warns when a web server on the host may relay the RPC untrusted", () => {
+            fakeCommand("ss", "LISTEN 0      4096   *:443 *:*")
+            const result = proxyTrust({}, node([rpcOn()]))
+            expect(result.line).toStartWith("WARN proxy trust: something on this host listens on :443 and TRUSTED_PROXIES is empty")
+            expect(result).toMatchObject({ fails: 0, warns: 1 })
+        })
+
+        it("passes a node reached directly", () => {
+            fakeCommand("ss", "LISTEN 0      4096   0.0.0.0:22 0.0.0.0:*")
+            expect(proxyTrust({}, node([rpcOn()]))).toEqual({
+                line: "PASS proxy trust: no proxy: the socket address is the client",
+                fails: 0,
+                warns: 0,
+            })
+        })
+
+        it("warns when XFF_MODE=off ignores the trusted proxies", () => {
+            const result = proxyTrust({ XFF_MODE: "off", TRUSTED_PROXIES: "10.0.0.5" })
+            expect(result.line).toStartWith("WARN proxy trust: XFF_MODE=off ignores TRUSTED_PROXIES")
+            expect(result.warns).toBe(1)
+        })
+    })
+
     describe("node-doctor sourcing", () => {
         it("defines the checks without running the doctor", () => {
             const run = Bun.spawnSync([BASH, "-c", `source "${doctor}"; type -t check_clock_sync`], {
