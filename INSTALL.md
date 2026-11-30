@@ -15,16 +15,18 @@ Per validator (node and its database):
 
 - 2 dedicated vCPU (2GHz+), not shared or burstable
 - 3 GB RAM
-- Modern SSD
+- 100 GB SSD
 - 200 Mbps internet connection
 
 In the launch rehearsal under flood load a validator peaked at 150-164 % CPU (1.5-1.6 cores) and 0.86 GiB of memory. A shared or burstable vCPU is throttled at such peaks, and a slow validator slows every round it takes part in. Several validators on one host need this much each.
+
+Disk: under a month of load tests the rehearsal database reached 1.06 GB for 26,823 blocks and 229,565 transactions, about 4.8 KB per transaction with indexes. At that load a chain grows about 130 GB a year; an idle chain grows far less. The node refuses to start with less than `MIN_DISK_SPACE` (5 GiB) free on `DISK_SPACE_PATH`, and the bundled Prometheus rules raise `DiskSpaceLow` below 20 GiB free and `DiskSpaceCritical` below 5 GiB. The `monitoring` profile only evaluates them; sending them anywhere needs an Alertmanager receiver (`docs/runbooks/mainnet-monitoring.md`).
 
 ### Hardware Recommended
 
 - 8GB RAM
 - 6 CPU cores (2GHz+)
-- Modern SSD
+- 250 GB SSD
 - 1 Gbps internet connection
 
 ### Operating System
