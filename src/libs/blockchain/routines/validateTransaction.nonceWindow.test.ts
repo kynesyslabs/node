@@ -185,3 +185,37 @@ describe("confirmTransaction without nonceIntegrity", () => {
         expect(message).toContain(TOO_FAR)
     })
 })
+
+describe("confirmTransaction and an L2PS envelope", () => {
+    beforeEach(() => nonceIntegrity(0))
+
+    /** An l2psEncryptedTx envelope signed by SENDER with the transfer's L2PS nonce. */
+    async function envelope(nonce: number): Promise<Transaction> {
+        const outer = await demos.tx.prepare()
+        Object.assign(outer.content, {
+            type: "l2psEncryptedTx",
+            to: PEER,
+            amount: 0,
+            data: ["l2psEncryptedTx", { l2ps_uid: "subnet_a", encrypted_data: "00", tag: "00", original_hash: "00" }],
+            nonce,
+            timestamp: Date.now(),
+        })
+        return onTheWire(await demos.sign(outer))
+    }
+
+    it("is not held to the L1 window: its nonce is the L2PS one", async () => {
+        const message = await confirm(await envelope(confirmedNonce + MEMPOOL_MAX_NONCE_AHEAD + 1))
+        expect(message).not.toContain("NONCE ERROR")
+    })
+
+    it("is not refused when the sender's L1 nonce is past its L2PS nonce", async () => {
+        confirmedNonce = 40
+        const message = await confirm(await envelope(1))
+        expect(message).not.toContain("NONCE ERROR")
+    })
+
+    it("leaves a native transfer under the window", async () => {
+        const message = await confirm(await pay(confirmedNonce + MEMPOOL_MAX_NONCE_AHEAD + 1))
+        expect(message).toContain(TOO_FAR)
+    })
+})
