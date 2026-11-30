@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
 
 let tip = 100
+const SENDER_HEX = "0x" + "11".repeat(32)
 let confirmedNonce = 7
 mock.module("src/utilities/logger", () => ({
     __esModule: true,
@@ -38,6 +39,19 @@ mock.module("src/libs/blockchain/validation/txAdmission", () => ({
 }))
 mock.module("src/libs/blockchain/validation/validityData", () => ({
     signValidityData: async (v: unknown) => v,
+}))
+// The subnet is loaded and the envelope decrypts to a funded transfer, so an
+// envelope's validity rests on the nonce check alone.
+mock.module("@/libs/l2ps/parallelNetworks", () => ({
+    __esModule: true,
+    default: { getInstance: () => ({ getL2PS: async () => ({}), loadL2PS: async () => ({}) }) },
+}))
+mock.module("@/libs/l2ps/innerTxDecrypt", () => ({
+    INNER_TX_NOT_DOMAIN_SIGNED: "inner transaction is not domain-signed",
+    decryptInnerTx: async () => ({ content: { from: SENDER_HEX } }),
+}))
+mock.module("@/libs/l2ps/balanceCheck", () => ({
+    checkInnerTxBalance: async () => null,
 }))
 
 import { DemosTransactions } from "@kynesyslabs/demosdk/websdk"
@@ -181,6 +195,63 @@ describe("confirmTransaction without nonceIntegrity", () => {
 
     it("refuses it from tip H when the fork activates at H", async () => {
         nonceIntegrity(100)
+        const message = await confirm(await pay(confirmedNonce + MEMPOOL_MAX_NONCE_AHEAD + 1))
+        expect(message).toContain(TOO_FAR)
+    })
+})
+
+describe("confirmTransaction and an L2PS envelope", () => {
+    const savedFees = {
+        networkFee: getSharedState.networkFee,
+        rpcFee: getSharedState.rpcFee,
+        additionalFee: getSharedState.additionalFee,
+        feeDistribution: getSharedState.feeDistribution,
+    }
+    beforeEach(() => {
+        nonceIntegrity(0)
+        // The fee the fixture signer quotes and a primed distribution, so the
+        // fee checks pass and the verdict is the nonce check's.
+        getSharedState.networkFee = 1
+        getSharedState.rpcFee = 0
+        getSharedState.additionalFee = 0
+        getSharedState.feeDistribution = {
+            burnAddress: "0x" + "00".repeat(32),
+            treasuryAddress: "0x" + "f7".repeat(32),
+            networkFee: { burnPct: 50, treasuryPct: 50 },
+            additionalFee: { burnPct: 25, treasuryPct: 75 },
+            specialOps: { burnPct: 25, rpcPct: 50, treasuryPct: 25 },
+        }
+    })
+    afterEach(() => Object.assign(getSharedState, savedFees))
+
+    /** An l2psEncryptedTx envelope signed by SENDER with the transfer's L2PS nonce. */
+    async function envelope(nonce: number): Promise<Transaction> {
+        const outer = await demos.tx.prepare()
+        Object.assign(outer.content, {
+            type: "l2psEncryptedTx",
+            to: PEER,
+            amount: 0,
+            data: ["l2psEncryptedTx", { l2ps_uid: "subnet_a", encrypted_data: "00", tag: "00", original_hash: "00" }],
+            nonce,
+            timestamp: Date.now(),
+        })
+        return onTheWire(await demos.sign(outer))
+    }
+
+    it("is not held to the L1 window: its nonce is the L2PS one", async () => {
+        const result = await confirmTransaction(await envelope(confirmedNonce + MEMPOOL_MAX_NONCE_AHEAD + 1) as never, SENDER)
+        expect(result.data.message).not.toContain("NONCE ERROR")
+        expect(result.data.valid).toBe(true)
+    })
+
+    it("is not refused when the sender's L1 nonce is past its L2PS nonce", async () => {
+        confirmedNonce = 40
+        const result = await confirmTransaction(await envelope(1) as never, SENDER)
+        expect(result.data.message).not.toContain("NONCE ERROR")
+        expect(result.data.valid).toBe(true)
+    })
+
+    it("leaves a native transfer under the window", async () => {
         const message = await confirm(await pay(confirmedNonce + MEMPOOL_MAX_NONCE_AHEAD + 1))
         expect(message).toContain(TOO_FAR)
     })

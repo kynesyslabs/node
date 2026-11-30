@@ -317,6 +317,13 @@ async function checkNonceAndEdit(
     referenceBlock: number,
     validityData: ValidityData,
 ): Promise<ValidityData | null> {
+    // An L2PS envelope carries the transfer's L2PS nonce, which settlement
+    // moves and the L1 nonce never follows, and it never enters the L1 pool.
+    // Held to the L1 nonce it refused every private transfer from an account
+    // with more L1 sends than private ones, and every one past the 16th from
+    // any other. Subnet admission checks the inner nonce against the L2PS one.
+    if (tx.content.type === "l2psEncryptedTx") return null
+
     // Check nonce > current nonce
     const currentNonce = await GCR.getAccountNonce(
         normalizePubkey(tx.content.from_ed25519_address || tx.content.from),
