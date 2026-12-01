@@ -195,6 +195,16 @@ describe("the award transaction the node builds", () => {
         expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
     })
 
+    it("credits a mixed-case native address in lowercase", async () => {
+        ;(GCR as any).getAddressesByNativeAddresses = async () => ({})
+        const tx = await (GCR as any).createAwardPointsTransaction(
+            [{ address: "0x" + "AB".repeat(32), points: 10 }],
+            "validatorRewards",
+        )
+        expect(tx.content.gcr_edits.map((e: any) => e.account)).toEqual(["0x" + "ab".repeat(32)])
+        expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
+    })
+
     it("carries no bucket anywhere for an ordinary award, and passes admission", async () => {
         const tx = await build()
         expect(tx.content.data).toHaveLength(2)

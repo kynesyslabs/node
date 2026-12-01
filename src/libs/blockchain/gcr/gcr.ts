@@ -862,7 +862,7 @@ export default class GCR {
             nativeAccounts.map(a => a.address),
         )
         for (const { address } of nativeAccounts) {
-            if (/^0x[0-9a-f]{64}$/.test(address)) nativeAddresses[address] = address
+            if (/^0x[0-9a-f]{64}$/i.test(address)) nativeAddresses[address] = address.toLowerCase()
         }
 
         const xmAddresses = await this.getAddressesByXmAccounts(
