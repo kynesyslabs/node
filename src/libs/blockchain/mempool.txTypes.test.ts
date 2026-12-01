@@ -35,8 +35,11 @@ const validators = stubValidatorSet(GCR)
 
 const validity = (tx: Transaction): ValidityData =>
     ({ data: { transaction: tx, reference_block: 100 } }) as unknown as ValidityData
-const row = (tx: Transaction) =>
-    ({ ...tx, reference_block: 100, blockNumber: 100, status: "pending" }) as unknown as Transaction
+/** A merged row: the merge reads the reference block from the signed content. */
+const row = (tx: Transaction) => {
+    ;(tx.content as unknown as { reference_block: number }).reference_block = 100
+    return { ...tx, reference_block: 100, blockNumber: 100, status: "pending" } as unknown as Transaction
+}
 
 /** A message signed by SENDER as the signalling server builds one: no edits. */
 const freeMessage = async (timestamp: number) => {
@@ -186,19 +189,21 @@ describe("a genesis row stored before a later genesisTxBinding height", () => {
     }
     type Schedule = number | null
 
-    const queued = (tx: Transaction, blockNumber: number) =>
-        ({ ...tx, reference_block: 100, blockNumber, status: "pending" }) as unknown as Row
+    const queued = (tx: Transaction, blockNumber: number) => {
+        ;(tx.content as unknown as { reference_block: number }).reference_block = 100
+        return { ...tx, reference_block: 100, blockNumber, status: "pending" } as unknown as Row
+    }
     const hashes = (txs: Array<{ hash: string }>) => txs.map(tx => tx.hash)
     const senderOf = (tx: Row) => String(tx.content.from).toLowerCase()
 
     /** The repository calls the pool makes, answered from `stored`. */
     function table(stored: Row[]) {
         const remove = (gone: (tx: Row) => boolean) => {
-            const before = stored.length
+            const removed: string[] = []
             for (let i = stored.length - 1; i >= 0; i--) {
-                if (gone(stored[i])) stored.splice(i, 1)
+                if (gone(stored[i])) removed.push(...stored.splice(i, 1).map(tx => tx.hash))
             }
-            return { affected: before - stored.length }
+            return { affected: removed.length, raw: removed.map(hash => ({ hash })) }
         }
         return {
             find: async (options?: { where?: { blockNumber?: { value: number } } }) => {
@@ -225,6 +230,7 @@ describe("a genesis row stored before a later genesisTxBinding height", () => {
                 const builder = {
                     delete: () => builder,
                     from: () => builder,
+                    returning: () => builder,
                     where: (sql: string, params: { type?: string }) => {
                         // By type; the age sweep finds nothing among fresh rows.
                         gone =
