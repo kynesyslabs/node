@@ -655,6 +655,23 @@ export type PeerlistFloorConfig = BaseForkConfig
 export type ExecutedTxsOnlyConfig = BaseForkConfig
 
 /**
+ * `zkEnrollmentBinding` fork: a `zk_commitmentadd` enrols an identity
+ * commitment only for an account that holds a linked web2 identity for the
+ * commitment's provider, one commitment per account and provider and one per
+ * linked identity. The row records the account and the linked account id.
+ *
+ * The commitment hides which identity it stands for, so the node ties
+ * enrolment to the account that sends it and to that account's own link.
+ * A provider qualifies only while the forks it needs are active
+ * (zkEnrollmentProviderRefusal). Commitments
+ * enrolled before the fork carry no binding and count for neither limit.
+ * Judged at the chain tip, the parent of the block the transaction lands in,
+ * like the other identity forks. Dormant by default; a mainnet genesis sets
+ * 0. No payload beyond the base.
+ */
+export type ZkEnrollmentBindingConfig = BaseForkConfig
+
+/**
  * `networkGovernance` fork: admits and applies the two network-upgrade
  * transactions, `networkUpgrade` and `networkUpgradeVote`.
  *
@@ -887,6 +904,7 @@ export type ForkName =
     | "keylessWeb2Identity"
     | "peerlistFloor"
     | "zkProofBudget"
+    | "zkEnrollmentBinding"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -934,6 +952,7 @@ export interface ForkConfigByName {
     keylessWeb2Identity: KeylessWeb2IdentityConfig
     peerlistFloor: PeerlistFloorConfig
     zkProofBudget: ZkProofBudgetConfig
+    zkEnrollmentBinding: ZkEnrollmentBindingConfig
 }
 
 /**
@@ -1352,6 +1371,14 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A block checks a bounded number of ZK attestation proofs; attestations " +
             "past the bound fail without a proof check and can be sent again.",
     },
+    zkEnrollmentBinding: {
+        // Dormant by default: it refuses commitments a running chain admits,
+        // and a missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "An identity commitment is enrolled only from an account with a linked web2 identity " +
+            "for its provider, once per account and provider and once per linked identity.",
+    },
 }
 
 /**
@@ -1403,5 +1430,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         keylessWeb2Identity: { ...DEFAULT_FORK_CONFIG.keylessWeb2Identity },
         peerlistFloor: { ...DEFAULT_FORK_CONFIG.peerlistFloor },
         zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
+        zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
     }
 }

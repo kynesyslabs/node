@@ -241,6 +241,13 @@ export interface GCRTLSNotaryResult extends GCRResult {
     tlsNotary: GCRTLSNotary | null
 }
 
+/** The account and linked identity an identity commitment is enrolled for. */
+export interface ZkEnrollment {
+    account: string
+    provider: string
+    providerUserId: string
+}
+
 export interface GCREntityCaches {
     accounts: Map<string, GCRMain>
     storagePrograms: Map<string, GCRStorageProgram | null>
@@ -257,8 +264,12 @@ export interface GCREntityCaches {
     networkUpgrades?: Map<string, NetworkUpgrade>
     /** Vote rows staged by this set, by proposal id and voter. */
     networkUpgradeVotes?: Map<string, NetworkUpgradeVote>
-    /** ZK commitment hashes claimed by this set. */
-    zkCommitments?: Map<string, true>
+    /**
+     * ZK commitment hashes claimed by this set. Under zkEnrollmentBinding a
+     * claim holds the account and linked identity it was enrolled for, so a
+     * later commitment of the block cannot take either again.
+     */
+    zkCommitments?: Map<string, true | ZkEnrollment>
     /** ZK nullifiers claimed by this set. */
     zkNullifiers?: Map<string, true>
     /**

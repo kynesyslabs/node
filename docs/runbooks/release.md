@@ -1079,12 +1079,13 @@ this restart is a fallback there.
     The settlement record and proof cover transfers only. An L2PS message
     row signed by an older node still fails, since it cannot be opened.
 - From `v1.0.0-rc.17`:
-  - Three new forks, all at height 0 in the mainnet set (36 forks at 0):
-    `genesisTxBinding`, `zkProofBudget` and `executedTxsOnly`. A network
-    that schedules none of them applies blocks as before. A genesis for a
-    mainnet chain id drafted before this release needs the three entries
-    (the node refuses one that leaves a fork it knows undeclared), and its
-    hashes and fork schedule digest change with them.
+  - Four new forks, all at height 0 in the mainnet set (37 forks at 0):
+    `genesisTxBinding`, `zkProofBudget`, `executedTxsOnly` and
+    `zkEnrollmentBinding`. A network that schedules none of them applies
+    blocks as before. A genesis for a mainnet chain id drafted before this
+    release needs the four entries (the node refuses one that leaves a fork
+    it knows undeclared), and its hashes and fork schedule digest change
+    with them.
   - `genesisTxBinding`: a transaction of type `genesis` belongs to block 0:
     it is refused at admission and at apply in any later block, and a pool
     drops such rows before a round. Rows merged from peers are queued for
@@ -1103,6 +1104,15 @@ this restart is a fallback there.
     aggregator plans its transfers again more than 51 blocks after it sent
     the batch (five times the 10-block window, plus one), where before it
     did so once a block listed the batch as failed.
+  - `zkEnrollmentBinding`: a `zk_commitmentadd` enrols an identity
+    commitment only from an account that holds a linked web2 identity for
+    the commitment's provider, one commitment per account and provider and
+    one per linked identity. A link that only came over in the genesis
+    snapshot does not count (`docs/mainnet/genesis-import.md`).
+  - New migration `BindIdentityCommitmentsToAccount1794441600000` on
+    `identity_commitments` (two columns, two unique indexes). Run `bun run
+    migration:run` before starting the node; it refuses to boot with a
+    migration pending.
 
 ## Known limits
 

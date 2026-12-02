@@ -147,6 +147,7 @@ bun start
 1. User generates secret locally (never leaves device)
 2. Creates commitment = H(provider_id, secret)
 3. Submits commitment transaction to blockchain
+   - Under the `zkEnrollmentBinding` fork (at 0 on mainnet) the sending account must already hold a linked web2 identity for the commitment's `provider`, and enrols one commitment per provider and one per linked identity. Telegram qualifies under `telegramSenderBinding`, and GitHub, Discord and Twitter under `keylessWeb2Identity`, each with `tlsnVerified` (or `tlsnProofEnforcement`); every provider also needs `editBinding` and `l2psSettlement` (or `l2psGate`). `domain` and other names never qualify. A link whose id came over at genesis counts only once this chain verified it: when `keylessWeb2Identity` is active from block 0, as on mainnet, a GitHub, Discord or Twitter link that records the `attestationId` of a TLSNotary presentation, verified under `tlsnVerified`. Otherwise, and for Telegram, an id carried over at genesis never counts ([genesis-import.md](../../../docs/mainnet/genesis-import.md)).
 4. Validator adds commitment to Merkle tree, updates root
 
 **Phase 2: Prove Ownership (Repeatable, anonymous)**
@@ -219,6 +220,7 @@ bun start
 - commitment_hash (PK)
 - leaf_index (Merkle tree position)
 - provider
+- account, provider_user_id (the enrolling account and its linked identity, under `zkEnrollmentBinding`; null on earlier rows; each pair unique)
 - block_number
 - timestamp
 - transaction_hash
