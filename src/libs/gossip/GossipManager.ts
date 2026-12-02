@@ -1145,6 +1145,7 @@ export class GossipManager {
         if (topic === HEIGHTS_TOPIC) {
             const { result, record } = await validateHeightsMessage(
                 new Uint8Array(data),
+                from,
             )
             if (result !== "accept" || !record) return
             await this.applyHeightsRecord(record)

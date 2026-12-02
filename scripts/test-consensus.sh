@@ -107,6 +107,7 @@ SUITE_FILES=(
     src/libs/gossip/GossipManager.lifecycle.test.ts
     src/libs/gossip/blockValidator.test.ts
     sidecar/src/blockPolicy.test.js
+    src/libs/gossip/heightsValidator.test.ts
     src/libs/gossip/sidecarHealth.test.ts
     src/libs/gossip/sidecarLimits.test.ts
     src/libs/gossip/txPublishPeers.test.ts
