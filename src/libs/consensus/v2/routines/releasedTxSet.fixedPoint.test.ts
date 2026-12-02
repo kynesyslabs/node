@@ -110,6 +110,7 @@ function row(from: number, nonce: number, referenceBlock = HEAD, dataBytes = 0, 
         reference_block: referenceBlock,
         blockNumber: HEAD,
         content: {
+            reference_block: referenceBlock,
             type,
             from: sender,
             from_ed25519_address: sender,

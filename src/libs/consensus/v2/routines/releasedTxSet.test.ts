@@ -105,6 +105,7 @@ function tx(from: number, nonce: number) {
         reference_block: 100,
         blockNumber: 100,
         content: {
+            reference_block: 100,
             type: "native",
             from: account(from),
             from_ed25519_address: account(from),
@@ -298,7 +299,8 @@ describe("the released list as a member forges it", () => {
     })
 
     it("is not forged when the reference-block filter would leave a listed transaction out, which it names", async () => {
-        const ahead = { ...tx(2, 1), reference_block: 500 }
+        const base = tx(2, 1)
+        const ahead = { ...base, reference_block: 500, content: { ...base.content, reference_block: 500 } }
         hold(a1, ahead)
         expect(await rebuildReleasedSet(HEIGHT, [a1.hash, ahead.hash], [])).toEqual({
             txs: null,

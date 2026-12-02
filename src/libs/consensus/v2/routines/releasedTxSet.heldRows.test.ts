@@ -9,7 +9,7 @@
  * Only the database table and the signature workers are stood in for.
  */
 
-import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
+import { beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test"
 
 const quietLog = {
     debug: jest.fn(),
@@ -121,6 +121,14 @@ const { cloneDefaultForkConfig } = await import("@/forks/forkConfig")
 // eslint-disable-next-line @typescript-eslint/naming-convention -- a class, read once the module mocks are in place
 const { default: Mempool } = await import("src/libs/blockchain/mempool")
 const { getMempoolLimits, holdSendersToCap } = await import("src/libs/blockchain/mempoolLimits")
+
+// The removal builds a query; this pool is a plain table whose delete takes
+// the hash list, as the removal's WHERE does.
+spyOn(Mempool, "removeTransactionsByHashes").mockImplementation(async (hashes: string[]) => {
+    const held = hashes.filter(hash => table.has(hash))
+    await tableRepo.delete({ hash: { value: held } })
+    return held
+})
 const { default: getTxsByHashes } = await import("src/libs/network/routines/nodecalls/getTxsByHashes")
 const { judgeBlockTransactions } = await import("./blockTransactions")
 const { orderDeterministically } = await import("./deterministicOrder")
@@ -136,6 +144,7 @@ function row(hash: string, nonce: number) {
         reference_block: HEAD,
         blockNumber: HEAD,
         content: {
+            reference_block: HEAD,
             type: "native",
             from: SENDER,
             from_ed25519_address: SENDER,

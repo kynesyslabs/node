@@ -181,6 +181,7 @@ function tx(from: number, nonce: number) {
         reference_block: HEIGHT - 1,
         blockNumber: HEIGHT - 1,
         content: {
+            reference_block: HEIGHT - 1,
             type: "native",
             from: account(from),
             from_ed25519_address: account(from),

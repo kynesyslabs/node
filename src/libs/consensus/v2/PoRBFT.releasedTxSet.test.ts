@@ -121,6 +121,7 @@ function tx(from: number, nonce: number) {
         reference_block: HEAD,
         blockNumber: HEAD,
         content: {
+            reference_block: HEAD,
             type: "native",
             from: account(from),
             from_ed25519_address: account(from),
@@ -425,7 +426,8 @@ describe("a member bound by a commit lock", () => {
 
 describe("what a member's own judgement failed", () => {
     // Older than the deep window: no block takes it, and our judgement fails it
-    const stale = { ...tx(5, 1), hash: "0x00050001", reference_block: -1000 }
+    const base = tx(5, 1)
+    const stale = { ...base, hash: "0x00050001", reference_block: -1000, content: { ...base.content, reference_block: -1000 } }
 
     it("still leaves its pool with the block when it forges the released list", async () => {
         getSharedState.forkConfig = forks(RULE)
