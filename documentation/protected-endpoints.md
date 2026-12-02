@@ -15,6 +15,8 @@ The `params` of each call below go in `--params` as JSON. The SDK snippets show 
 
 Unblocks all the IP addresses supplied to this endpoint.
 
+Only the genesis sudo key can call it, so an operator does not need it to clear a block: a block lifts on its own after `RATE_LIMIT_BLOCK_DURATION_MS` (60 seconds by default, set in `.env`). Blocks survive a restart: the node saves them to `blocked_ips.json` in its working directory and reads them back at start, so to clear them all at once, stop the node, delete that file and start it again.
+
 ```ts
 const result = await demos.call("rate-limit/unblock", [
     "127.0.0.1",
