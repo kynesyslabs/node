@@ -127,11 +127,11 @@ export async function consensusRoutine(): Promise<void> {
             bridgeTxs,
         )
 
+        // A refused bridge transaction fails like any other; it never stops
+        // the validator.
         if (notOkBidgeTxs.length > 0) {
-            // INFO: (DEBUG) This should never happen. If it does, die for debugging!
-            log.error("[consensusRoutine] Failed native bridge operations")
-            log.error(JSON.stringify(notOkBidgeTxs, null, 2))
-            process.exit(1)
+            log.warning("[consensusRoutine] Failed native bridge operations")
+            log.warning(JSON.stringify(notOkBidgeTxs, null, 2))
         }
 
         successfulTxs = successfulTxs.concat(okBidgeTxs)

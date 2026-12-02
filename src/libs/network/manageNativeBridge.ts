@@ -54,7 +54,14 @@ const EvmLiquidityTankABI = [
     },
 ]
 
+// Only the canonical spelling is compiled: "0100", " 100" or "0x64" would
+// name the same deposit under another bridge ID.
 function parseAmount(amount: string, decimals: bigint): bigint {
+    if (typeof amount !== "string" || !/^[1-9]\d*$/.test(amount)) {
+        throw new Error(
+            "The token amount must be a whole number of units without sign, leading zeros or decimals",
+        )
+    }
     return BigInt(amount) * 10n ** decimals
 }
 

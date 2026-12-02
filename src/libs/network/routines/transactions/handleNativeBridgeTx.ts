@@ -5,6 +5,7 @@ import { NativeBridgeTransaction } from "@kynesyslabs/demosdk/types"
 import { NativeBridge, validateChain } from "@kynesyslabs/demosdk/bridge"
 import { hexToUint8Array, ucrypto } from "@kynesyslabs/demosdk/encryption"
 import { EVMSmartContractManagement } from "@/features/bridges/native"
+import { bridgeTxRefusal } from "@/features/bridges/native/bridgeTxGuard"
 
 /**
  * Handles the native bridge transaction (called by the endpoint handler)
@@ -77,6 +78,17 @@ export default async function handleNativeBridgeTx(
             }
         }
 
+        // Token, tank, compiler key, amounts and deposit reuse are judged
+        // before any receipt is read.
+        const refusal = await bridgeTxRefusal(tx, { checkPool: true })
+        if (refusal) {
+            log.error(`${fname} Refused: ${refusal}`)
+            return {
+                success: false,
+                error: refusal,
+            }
+        }
+
         // INFO: Verify bridgeId is not already executed
         const tankMan = EVMSmartContractManagement.getInstance()
         const bridgeStatus = await tankMan.validateBridgeId(
@@ -109,14 +121,19 @@ export default async function handleNativeBridgeTx(
             }
         }
 
-        // INFO: Verify the deposit transaction (again)
-        // const bridge = new NativeBridge(null, evm as any)
-        bridge.verifyDepositTx(
+        // verifyDepositTx throws on a deposit that does not match.
+        const deposit = bridge.verifyDepositTx(
             depositReceipt as any,
             {
                 response: compiledOperation,
             } as any,
         )
+        if (!deposit?.valid) {
+            return {
+                success: false,
+                error: "Deposit verification failed",
+            }
+        }
 
         // // Validate bridge ID matches the one in compiled operation
         // if (compiledOperation.content.bridgeId !== bridgeId) {
@@ -237,7 +254,10 @@ export default async function handleNativeBridgeTx(
             log.error(
                 `${fname} Missing signature or RPC public key in compiled operation`,
             )
-            return null
+            return {
+                success: false,
+                error: "Missing signature or RPC public key in compiled operation",
+            }
         }
 
         // Verify the node's signature on the compiled operation content

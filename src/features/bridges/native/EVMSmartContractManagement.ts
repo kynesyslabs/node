@@ -526,9 +526,8 @@ export class EVMSmartContractManagement {
                 { response: compiled } as any,
             )
         } catch (error) {
-            // INFO: In case of error, die for debugging!
-            console.error(error)
-            process.exit(1)
+            log.warning(`[verifyDeposit] ${txHash} does not verify: ${error}`)
+            return { valid: false }
         }
 
         // Parse logs for USDC transfer to tank
