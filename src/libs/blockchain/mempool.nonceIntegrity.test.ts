@@ -160,6 +160,8 @@ async function signed(nonce: number, amount = 3n): Promise<any> {
     demos.getAddressNonce = async () => nonce - 1
     try {
         const tx = onTheWire(await DemosTransactions.pay(PEER, amount * OS, demos)) as any
+        // Admission reads the reference block the sender signed in the content.
+        tx.content.reference_block = 100
         tx.reference_block = 100
         return tx
     } finally {
@@ -227,6 +229,7 @@ describe("nonce admission under nonceIntegrity", () => {
     it("lets a retry take a nonce held only by a pending tx whose reference block expired", async () => {
         const expired = await signed(8, 3n)
         expired.reference_block = 98
+        expired.content.reference_block = 98
         pool.push({ hash: expired.hash, tx: { ...expired, nonce: 8 } })
         const retry = await rpc(await signed(8, 4n))
         expect(retry.error).toBe("")
@@ -234,6 +237,7 @@ describe("nonce admission under nonceIntegrity", () => {
 
         const inWindow = await signed(9, 3n)
         inWindow.reference_block = 99
+        inWindow.content.reference_block = 99
         pool.push({ hash: inWindow.hash, tx: { ...inWindow, nonce: 9 } })
         expect((await rpc(await signed(9, 4n))).error).toMatch(/already pending/)
     })
@@ -272,6 +276,7 @@ describe("the nonce check before outbound calls", () => {
     it("ignores a pending tx whose reference block has left the window", async () => {
         const expired = await signed(8, 3n)
         expired.reference_block = 98
+        expired.content.reference_block = 98
         pool.push({ hash: expired.hash, tx: { ...expired, nonce: 8 } })
         expect(await Mempool.pendingNonceRefusal(await signed(8, 4n))).toBeNull()
     })

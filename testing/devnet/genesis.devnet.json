@@ -118,6 +118,9 @@
     },
     "zkProofBudget": {
       "activationHeight": 0
+    },
+    "executedTxsOnly": {
+      "activationHeight": 0
     }
   },
   "balances": [

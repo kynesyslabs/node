@@ -10,6 +10,7 @@ import {
     deepWindowCutoff,
     isReferenceBlockAllowed,
     isWithinDeepWindow,
+    poolCutoffAfter,
     previousRuleHeights,
     referenceBlockRoomAt,
 } from "./referenceBlockWindow"
@@ -78,5 +79,33 @@ describe("previousRuleHeights", () => {
         expect(previousRuleHeights(105)).toEqual([99])
         expect(previousRuleHeights(149)).toEqual([99])
         expect(previousRuleHeights(150)).toEqual([])
+    })
+})
+
+describe("poolCutoffAfter", () => {
+    const head = 100
+
+    it("is the deep window cutoff while executedTxsOnly is not scheduled", () => {
+        expect(poolCutoffAfter(head)).toBe(head - 5)
+        roomFrom(0)
+        expect(poolCutoffAfter(head)).toBe(head - 50)
+    })
+
+    it("is the window of the next block once that block lists only executed txs", () => {
+        roomFrom(0)
+        getSharedState.forkConfig.executedTxsOnly = { activationHeight: head + 2 }
+        expect(poolCutoffAfter(head)).toBe(head - 50)
+        getSharedState.forkConfig.executedTxsOnly = { activationHeight: head + 1 }
+        expect(poolCutoffAfter(head)).toBe(head - 10)
+    })
+
+    it("keeps every reference block the next block can still run", () => {
+        getSharedState.forkConfig.executedTxsOnly = { activationHeight: 0 }
+        for (const room of [null, 0]) {
+            roomFrom(room)
+            const cutoff = poolCutoffAfter(head)
+            expect(isReferenceBlockAllowed(cutoff, head)).toBe(true)
+            expect(isReferenceBlockAllowed(cutoff - 1, head)).toBe(false)
+        }
     })
 })
