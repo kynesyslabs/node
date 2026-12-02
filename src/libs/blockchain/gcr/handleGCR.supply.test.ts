@@ -265,6 +265,8 @@ registerAtomicWorkProfile({
     roles: [],
     domains: DOMAINS,
     verifyAuthorizations: () => {},
+    // Effect binding is the DACS profile's, tested with its envelope.
+    assertEffects: () => {},
 })
 declareNativeOperationKinds()
 

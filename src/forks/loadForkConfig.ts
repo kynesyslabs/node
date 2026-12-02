@@ -309,8 +309,29 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
     }
 
     assertCommitLockHasCommittee()
+    assertAtomicWorkAfterNonceEnforcement()
 
     primeFeeDistributionFromForkConfig()
+}
+
+/**
+ * A Work's applied edits are bound to its signed payload by edit
+ * regeneration, which runs at apply only while nonceEnforcement is active.
+ * Scheduled earlier, a block producer could apply Work edits other than the
+ * ones its payload implies, so such a genesis is refused at boot.
+ */
+function assertAtomicWorkAfterNonceEnforcement(): void {
+    const work = getSharedState.forkConfig.atomicWork?.activationHeight ?? null
+    if (work === null) return
+    const nonce =
+        getSharedState.forkConfig.nonceEnforcement?.activationHeight ?? null
+    if (nonce === null || nonce > work) {
+        throw new ForkConfigValidationError(
+            `[FORKS] atomicWork is scheduled at ${work} but nonceEnforcement is ` +
+                (nonce === null ? "not scheduled" : `scheduled only at ${nonce}`) +
+                "; Work edits need edit regeneration at every height they apply",
+        )
+    }
 }
 
 /**

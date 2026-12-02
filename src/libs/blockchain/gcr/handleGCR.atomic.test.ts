@@ -44,6 +44,8 @@ beforeAll(() => {
             roles: [],
             domains: DOMAINS,
             verifyAuthorizations: () => {},
+            // Effect binding is the DACS profile's, tested with its envelope.
+            assertEffects: () => {},
         })
     }
 })
@@ -149,9 +151,9 @@ const payWork = (seed = "w1") => {
     const w = work("test-pay-v1", seed)
     const edits: unknown[] = [
         w.attempt(),
-        w.slot(),
         balance("0xaa", "remove", 30n),
         balance("0xbb", "add", 30n),
+        w.slot(),
         ...envelope(),
     ]
     return { w, edits, transfers: [{ to: "0xbb", amount: "30" }] }
@@ -393,7 +395,7 @@ describe("HandleGCR.applyTransaction judges deadlines by consensus time", () => 
         const workId = computeWorkId(w.intent, DOMAINS.workId)
         const attempt = { ...w.attempt(), workId, canonicalBytesHash: intentBytesHash(w.intent) }
         const slot = { ...w.slot(), workId }
-        return { w: { ...w, workId }, edits: [attempt, slot, balance("0xaa", "remove", 30n), balance("0xbb", "add", 30n)] }
+        return { w: { ...w, workId }, edits: [attempt, balance("0xaa", "remove", 30n), balance("0xbb", "add", 30n), slot] }
     }
     const transfers = [{ to: "0xbb", amount: "30" }]
 

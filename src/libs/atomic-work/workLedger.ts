@@ -165,7 +165,17 @@ export function applySlotCas(
         // move it on: a Work that commits in one transition never needs it.
         return refuse(`slot transition ${String(edit.transition)} cannot be committed on chain`)
     }
+    // A settled slot is final: claiming it again would pay the same job
+    // phase twice, whatever the edit says it expects.
+    const expectedState = (edit.expected as { state?: unknown } | undefined)?.state
+    if (expectedState !== "vacant" && expectedState !== "rolled-back") {
+        return refuse(`slot CAS: a slot is claimed only when vacant or rolled-back, not ${String(expectedState)}`)
+    }
     const before = slotState(stored)
+    // A retry claims the slot for the same conflict, never for another one.
+    if (before.state === "rolled-back" && edit.conflictDigest !== before.conflictDigest) {
+        return refuse("slot CAS: a retry must carry the conflictDigest the slot was claimed with")
+    }
     try {
         assertCasPrecondition(before, edit.expected)
     } catch (error) {

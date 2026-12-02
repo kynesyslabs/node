@@ -119,8 +119,8 @@ export const ed25519SignerVerifier: SignatureVerifier = ({ signer, signedBytes, 
 /**
  * Check a Work transaction's envelope against its edits.
  *
- * `edits` are the transaction's GCR edits and `transferCount` the number of
- * transfers its payload declares. A replay only has to prove it is the same
+ * `edits` are the transaction's GCR edits and `transfers` the transfers its
+ * payload declares. A replay only has to prove it is the same
  * Work; anything else must also be within limits, match its profile's
  * operation graph, carry every required authorization, and produce exactly
  * the effects its operations declare.
@@ -128,13 +128,15 @@ export const ed25519SignerVerifier: SignatureVerifier = ({ signer, signedBytes, 
 export function assertWorkEnvelope(
     envelope: WorkEnvelope | undefined,
     edits: ReadonlyArray<{ type: string } & Record<string, unknown>>,
-    transferCount: number,
+    transfers: ReadonlyArray<{ to?: unknown; amount?: unknown }>,
     limits: AtomicWorkLimits,
     verifySignature: SignatureVerifier,
     submitter: string,
 ): Outcome {
     const intent = envelope?.intent
     if (!intent || typeof intent !== "object") return refuse("a Work transaction must carry its intent")
+    if (!Array.isArray(transfers)) return refuse("a Work's transfers must be a list")
+    const transferCount = transfers.length
 
     const profile = atomicWorkProfile(intent.profile as string | undefined)
     if (!profile) {
@@ -229,6 +231,19 @@ export function assertWorkEnvelope(
     for (const e of edits) {
         if (e.type === "resource-slot-cas" && e.workId !== workId) {
             return refuse(`${e.type} names a Work other than this intent's`)
+        }
+    }
+    const slots = edits.filter(e => e.type === "resource-slot-cas")
+    if (transferCount > 0 || slots.length > 0) {
+        // Counting effects says how many; only the profile knows which ones
+        // its signed operations authorize.
+        if (!profile.assertEffects) {
+            return refuse(`profile ${profile.name} cannot bind transfers or slots on this node`)
+        }
+        try {
+            profile.assertEffects(intent, { transfers, slots, submitter })
+        } catch (error) {
+            return refuse(error instanceof Error ? error.message : String(error))
         }
     }
     return { success: true, message: "Work envelope" }
