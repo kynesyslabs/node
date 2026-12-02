@@ -740,6 +740,25 @@ export type BlockCapsConfig = BaseForkConfig
 export type CanonicalSignersConfig = BaseForkConfig
 
 /**
+ * `zkProofBudget` fork: a block checks at most ZK_PROOF_CHECKS_PER_BLOCK ZK
+ * attestation proofs.
+ *
+ * An attestation that passes the checks that need no pairing (payload shape,
+ * context, unspent nullifier, current Merkle root, a nullifier no earlier
+ * transaction of the block has claimed) uses one check of its block, whether
+ * its proof then holds or not. Once the block's checks are used, a further
+ * such attestation fails like any failed transaction: it spends its nonce,
+ * marks no nullifier and can be sent again. Attestations apply in block
+ * order, in one group, so every node counts the same ones.
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. Dormant by default (`activationHeight: null`), so a node carrying
+ * the code applies existing history exactly as before; a chain started from
+ * genesis with this build sets it to 0. No payload beyond the base.
+ */
+export type ZkProofBudgetConfig = BaseForkConfig
+
+/**
  * `gasFeeSeparation` fork (DEM-665): splits the single lump-sum gas fee
  * into three components (network / rpc / additional) with distinct
  * distribution rules, plus a new special-ops rule for TLSN.
@@ -799,6 +818,7 @@ export type ForkConfig =
     | L2psGateConfig
     | TlsnDisabledConfig
     | TlsnVerifiedConfig
+    | ZkProofBudgetConfig
 
 /**
  * Centralized registry of known fork names. Keeping this as a literal union
@@ -845,6 +865,7 @@ export type ForkName =
     | "tlsnVerified"
     | "keylessWeb2Identity"
     | "peerlistFloor"
+    | "zkProofBudget"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -890,6 +911,7 @@ export interface ForkConfigByName {
     tlsnVerified: TlsnVerifiedConfig
     keylessWeb2Identity: KeylessWeb2IdentityConfig
     peerlistFloor: PeerlistFloorConfig
+    zkProofBudget: ZkProofBudgetConfig
 }
 
 /**
@@ -1290,6 +1312,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "An identity enters the merged peerlist with n - q + 1 observations instead of q, " +
             "and every refresh height draws its committee from the recent refresh blocks' peerlists too.",
     },
+    zkProofBudget: {
+        // Dormant by default: it changes which attestations of a block
+        // apply, and a missing genesis entry hydrates from here. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A block checks a bounded number of ZK attestation proofs; attestations " +
+            "past the bound fail without a proof check and can be sent again.",
+    },
 }
 
 /**
@@ -1339,5 +1370,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         tlsnVerified: { ...DEFAULT_FORK_CONFIG.tlsnVerified },
         keylessWeb2Identity: { ...DEFAULT_FORK_CONFIG.keylessWeb2Identity },
         peerlistFloor: { ...DEFAULT_FORK_CONFIG.peerlistFloor },
+        zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
     }
 }

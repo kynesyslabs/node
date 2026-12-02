@@ -13,13 +13,13 @@
 /**
  * Whatever set of per-kind entity maps the host keeps for a block.
  *
- * A member may also be a set of keys the host keeps beside the maps (handleGCR's
- * settlement placeholders). The shadow wraps it like a map, which holds only
- * while no edit handler reads or writes it: its wrapper then stays empty and
- * commit leaves the set as it was.
+ * A member may also be a set of keys or a counter the host keeps beside the
+ * maps (handleGCR's settlement placeholders and ZK proof check count). The
+ * shadow wraps it like a map, which holds only while no edit handler reads or
+ * writes it: its wrapper then stays empty and commit leaves it as it was.
  */
 export type EntityCaches<C> = {
-    [K in keyof C]: Map<string, any> | ReadonlySet<string>
+    [K in keyof C]: Map<string, any> | ReadonlySet<string> | { used: number }
 }
 
 export interface EditOutcome {

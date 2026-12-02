@@ -24,8 +24,17 @@ import {
     attestationContextError,
     BN254_FIELD_ORDER,
 } from "@/features/zk/proof/publicSignals"
+import { zkProofBudgetActiveAtApply } from "@/forks/zkProofBudgetGate"
+import { ZK_PROOF_CHECKS_PER_BLOCK } from "@/utilities/constants"
 
 export const PROVIDER_MAX_BYTES = 64
+
+/** Why an attestation whose nullifier its block has already claimed fails. */
+export const ZK_NULLIFIER_CLAIMED = "Nullifier already used in this block"
+
+/** Why an attestation past its block's proof checks fails (`zkProofBudget`). */
+export const ZK_PROOF_BUDGET_SPENT =
+    `this block has already checked ${ZK_PROOF_CHECKS_PER_BLOCK} attestation proofs; send the attestation again`
 
 /**
  * Process ZK commitment addition
@@ -261,10 +270,34 @@ export async function applyZkAttestationAdd(
     // this transaction alone. The nullifier is marked and the points awarded
     // in the block's transaction, where the proof is verified once more
     // under a lock on the nullifier.
-    const verificationResult = await verifier.checkIdentityAttestation({
-        proof: payload.proof,
-        publicSignals: payload.public_signals,
-    })
+    //
+    // Under zkProofBudget the block runs at most ZK_PROOF_CHECKS_PER_BLOCK
+    // of these pairings. The count sits on the block's caches, outside the
+    // staged claims a failed transaction gets back: a proof that fails has
+    // used its check all the same. A dry run, and a call without the
+    // block's caches, use none.
+    const budget =
+        entities && !simulate && zkProofBudgetActiveAtApply()
+            ? (entities.zkProofChecks ??= { used: 0 })
+            : null
+    const verificationResult = await verifier.checkIdentityAttestation(
+        {
+            proof: payload.proof,
+            publicSignals: payload.public_signals,
+        },
+        nullifier => {
+            // A nullifier an earlier transaction of this set has claimed is
+            // refused before the pairing, so a repeat uses no check. A dry
+            // run claims nothing and is not held to the set's claims.
+            if (!simulate && entities?.zkNullifiers?.has(nullifier)) return ZK_NULLIFIER_CLAIMED
+            if (!budget) return null
+            if (budget.used >= ZK_PROOF_CHECKS_PER_BLOCK) return ZK_PROOF_BUDGET_SPENT
+            // Counted before the pairing runs: a check that throws is
+            // counted like one that returns, on every node alike.
+            budget.used++
+            return null
+        },
+    )
 
     if (!verificationResult.valid) {
         log.warn(
@@ -288,14 +321,16 @@ export async function applyZkAttestationAdd(
 
     // The nullifier the verifier will mark, as the proof carries it, not
     // as the payload states it. An earlier transaction of this set that
-    // claimed it wins.
+    // claimed it wins: the check above has already refused a repeat, and
+    // the claim is tested once more here so that it is tested and set in
+    // one step.
     const claimed = entities ? (entities.zkNullifiers ??= new Map()) : null
     const nullifier = verificationResult.nullifier
     if (claimed && nullifier) {
         if (claimed.has(nullifier)) {
             return {
                 success: false,
-                message: "Nullifier already used in this block",
+                message: ZK_NULLIFIER_CLAIMED,
             }
         }
         claimed.set(nullifier, true)

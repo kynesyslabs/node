@@ -1078,6 +1078,20 @@ this restart is a fallback there.
     no batch of the cycle carries is closed as confirmed with no L1 batch.
     The settlement record and proof cover transfers only. An L2PS message
     row signed by an older node still fails, since it cannot be opened.
+- From `v1.0.0-rc.17`:
+  - Two new forks, both at height 0 in the mainnet set (35 forks at 0):
+    `genesisTxBinding` and `zkProofBudget`. Under `genesisTxBinding` a
+    transaction of type `genesis` belongs to block 0: it is refused at
+    admission and at apply in any later block, and a pool drops such rows
+    before a round. Rows merged from peers are queued for the local round,
+    not for the block number the sending node gave them. Under
+    `zkProofBudget` a block checks at most 8 ZK attestation proofs; an
+    attestation past the limit fails without a proof check, spends its nonce
+    and can be sent again with a new nonce while its Merkle root is current.
+    A network that schedules neither applies blocks as before. A genesis for
+    a mainnet chain id drafted before this release needs both entries (the
+    node refuses one that leaves a fork it knows undeclared), and its hashes
+    and fork schedule digest change with them.
 
 ## Known limits
 

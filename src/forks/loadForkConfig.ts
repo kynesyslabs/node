@@ -43,6 +43,7 @@ import type {
     UnpinnedCommitteeConfig,
     Web2ProofBindingConfig,
     XmProofBindingConfig,
+    ZkProofBudgetConfig,
 } from "./forkConfig"
 import { NON_MAINNET_CHAIN_IDS } from "./forkConfig"
 import { tlsnVerifiedParamsOf, tlsnVerifiedProblems } from "./tlsnVerifiedPayload"
@@ -483,6 +484,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "peerlistFloor":
             getSharedState.forkConfig.peerlistFloor = config as PeerlistFloorConfig
             return
+        case "zkProofBudget":
+            getSharedState.forkConfig.zkProofBudget = config as ZkProofBudgetConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -668,6 +672,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as KeylessWeb2IdentityConfig
         case "peerlistFloor":
             return base as PeerlistFloorConfig
+        case "zkProofBudget":
+            return base as ZkProofBudgetConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

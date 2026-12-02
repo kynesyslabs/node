@@ -261,6 +261,12 @@ export interface GCREntityCaches {
     zkCommitments?: Map<string, true>
     /** ZK nullifiers claimed by this set. */
     zkNullifiers?: Map<string, true>
+    /**
+     * ZK attestation proof checks this set has started (`zkProofBudget`).
+     * Not a staged cache: a transaction whose proof check fails or throws
+     * keeps the check it used.
+     */
+    zkProofChecks?: { used: number }
     /** What this set's identity unlinks removed, for their undo. */
     removedIdentities?: RemovedIdentities
     /**
