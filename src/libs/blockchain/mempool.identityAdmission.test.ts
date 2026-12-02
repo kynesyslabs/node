@@ -122,6 +122,11 @@ function identityTx(hash: string, method: string, payload: unknown) {
             type: "identity",
             from: SENDER,
             from_ed25519_address: SENDER,
+            to: SENDER,
+            // The columns a stored row needs, as the SDK fills them.
+            amount: 0,
+            timestamp: 1_800_000_000_000,
+            transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0 },
             gcr_edits: [],
             data: ["identity", { method, payload }],
             reference_block: 100,
@@ -232,8 +237,17 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                 return false
             },
         } as any)
+        // The removal builds a query; these pools are plain mocks with a
+        // delete taking the hash list, as the removal's WHERE does.
+        const remove = spyOn(Mempool, "removeTransactionsByHashes").mockImplementation(
+            async (hashes: string[]) => {
+                await (Mempool as any).repo.delete?.({ hash: { value: hashes } })
+                return hashes
+            },
+        )
         restores.push(
             () => add.mockRestore(),
+            () => remove.mockRestore(),
             () => filter.mockRestore(),
             () => ids.mockRestore(),
             () => ethosScore.mockRestore(),

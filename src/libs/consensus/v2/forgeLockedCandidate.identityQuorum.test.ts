@@ -92,14 +92,15 @@ interface Tx {
     reference_block: number
     blockNumber: number
     status: string
-    content: { type: string; nonce: number; gcr_edits: unknown[] }
+    content: { type: string; nonce: number; gcr_edits: unknown[]; reference_block: number }
 }
 const tx = (hash: string, type = "native"): Tx => ({
     hash,
     reference_block: HEIGHT - 1,
     blockNumber: HEIGHT,
     status: "pending",
-    content: { type, nonce: 1, gcr_edits: [] },
+    // The signed reference block, which the pool's row column must match.
+    content: { type, nonce: 1, gcr_edits: [], reference_block: HEIGHT - 1 },
 })
 
 // The pool, with the contract of Mempool.receive that the rebuild relies on
