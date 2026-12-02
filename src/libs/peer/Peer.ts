@@ -6,6 +6,7 @@ import Cryptography from "../crypto/cryptography"
 import { NodeCall } from "../network/manageNodeCall"
 import { ucrypto, uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import PeerManager from "./PeerManager"
+import { isReplyTooLarge, peerReplyLimits } from "./peerReplyLimit"
 import { sleep } from "@kynesyslabs/demosdk/utils"
 import TxValidatorPool from "../blockchain/validation/txValidatorPool"
 import Hashing from "../crypto/hashing"
@@ -398,6 +399,7 @@ export default class Peer {
                     },
                     timeout: RPC_TIMEOUT_MS,
                     signal: abortController.signal,
+                    ...peerReplyLimits(),
                 },
             )
 
@@ -447,6 +449,20 @@ export default class Peer {
                         // Tells liveness checks this proves nothing either
                         ...(offlineOnTimeout ? {} : { inconclusive: true }),
                     },
+                }
+            }
+
+            // The peer answered, so it stays online; the caller treats a
+            // non-200 like any failed reply and asks another peer.
+            if (isReplyTooLarge(error)) {
+                log.warn(
+                    `[RPC Call] [${method}] [${timestampReadable}] Reply over the peer limit, dropped: ${connectionUrl}`,
+                )
+                return {
+                    result: 413,
+                    response: "Peer reply too large",
+                    require_reply: false,
+                    extra: { code: "PEER_REPLY_TOO_LARGE", url: connectionUrl },
                 }
             }
 
@@ -513,7 +529,7 @@ export default class Peer {
         const url = this.connection.string + "/" + endpoint
         log.info("[Fetch] Making fetch call to: " + url)
         try {
-            const response = await axios.get(url)
+            const response = await axios.get(url, peerReplyLimits())
             return response.data
         } catch (e) {
             return {
