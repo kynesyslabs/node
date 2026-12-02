@@ -312,6 +312,21 @@ describe("Mempool.receive admission", () => {
         expect(insertedRows[0].nonce).toBe(7)
     })
 
+    it("queues a merged tx for this node's round, not the block the peer put beside it", async () => {
+        // A round reads its txs by this column, and the insert writes it on a
+        // row this node already holds, so it carries the round this node is in.
+        await Mempool.receive([
+            { ...tx("0xlater", 100), blockNumber: 9999 },
+            { ...tx("0xearlier", 100), blockNumber: -7 },
+            tx("0xa", 100),
+        ])
+        expect(insertedRows.map(r => [r.hash, r.blockNumber])).toEqual([
+            ["0xlater", 100],
+            ["0xearlier", 100],
+            ["0xa", 100],
+        ])
+    })
+
     it("drops a tx whose unsigned integer columns Postgres cannot store and keeps the rest", async () => {
         // One such row would fail the insert of every tx merged with it.
         await Mempool.receive([

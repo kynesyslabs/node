@@ -19,6 +19,7 @@ import type {
     NetworkGovernanceConfig,
     TxTypeAllowListConfig,
     InstantMessagingBindingConfig,
+    GenesisTxBindingConfig,
     NativeSendBindingConfig,
     CanonicalAddressesConfig,
     FeeBindingConfig,
@@ -409,6 +410,10 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.instantMessagingBinding =
                 config as InstantMessagingBindingConfig
             return
+        case "genesisTxBinding":
+            getSharedState.forkConfig.genesisTxBinding =
+                config as GenesisTxBindingConfig
+            return
         case "nativeSendBinding":
             getSharedState.forkConfig.nativeSendBinding =
                 config as NativeSendBindingConfig
@@ -623,6 +628,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as TxTypeAllowListConfig
         case "instantMessagingBinding":
             return base as InstantMessagingBindingConfig
+        case "genesisTxBinding":
+            return base as GenesisTxBindingConfig
         case "nativeSendBinding":
             return base as NativeSendBindingConfig
         case "canonicalAddresses":

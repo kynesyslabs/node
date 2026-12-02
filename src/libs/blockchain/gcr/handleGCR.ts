@@ -83,6 +83,7 @@ import {
 import { ensureNetworkParametersCurrent } from "src/libs/blockchain/routines/loadNetworkParameters"
 import {
     blockTxTypeRefusal,
+    genesisTxRefusal,
     isNodeMessage,
     nodeMessageRefusal,
     validatorKeysAt,
@@ -2266,8 +2267,9 @@ export default class HandleGCR {
 
     /**
      * The transactions of a block refused before apply: those of a type the
-     * node does not implement (`txTypeAllowList` fork), a fee-free message
-     * not signed by a staked validator (`instantMessagingBinding`), those of
+     * node does not implement (`txTypeAllowList` fork), a `genesis`
+     * transaction, which belongs to block 0 (`genesisTxBinding`), a fee-free
+     * message not signed by a staked validator (`instantMessagingBinding`), those of
      * a feature that is off (`l2psGate`, `tlsnDisabled`), those the
      * `networkGovernance` or `tokenStakingGate` rule or a value rule
      * (`nativeSendBinding`, `canonicalAddresses`, `feeBinding`) refuses,
@@ -2321,6 +2323,7 @@ export default class HandleGCR {
         for (const tx of txs) {
             const reason =
                 (typeAllowList ? blockTxTypeRefusal(tx, state.nftGating) : null) ??
+                (state.genesisBound ? genesisTxRefusal(tx) : null) ??
                 featureGateRefusal(tx, state) ??
                 governanceGateRefusal(tx, governance) ??
                 tokenStakingRefusal(tx, stakingOpen) ??
