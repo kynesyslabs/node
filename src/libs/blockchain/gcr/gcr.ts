@@ -69,6 +69,7 @@ import {
 } from "@/libs/blockchain/validation/editBinding"
 import HandleGCR from "./handleGCR"
 import Mempool from "../mempool"
+import { withNodeTxNonce } from "../nodeTxNonce"
 import {
     serializeTransactionContent,
     txSignaturePreimageForPendingBlock,
@@ -837,12 +838,67 @@ export default class GCR {
         return addressToPubkeyMap
     }
 
+    /** Builds, checks and pools the award, under the node nonce `nonce`. */
+    private static async queueAwardPoints(accounts: AccountParams[], nonce: number, bucket?: string) {
+        const tx = await this.createAwardPointsTransaction(accounts, nonce, bucket)
+
+        // The same check admission applies, before the award is queued.
+        const edits = await verifyAdmissionEdits(tx)
+        if (!edits.ok) {
+            log.error("[awardPoints] refused: " + edits.reason)
+            return {
+                success: false,
+                error: edits.reason,
+                message: "Failed: " + edits.reason,
+                confirmationBlock: null,
+            }
+        }
+
+        const entities = await HandleGCR.prepareEntities([tx])
+        const simulateResult = await HandleGCR.applyTransaction(
+            entities,
+            tx,
+            false,
+            true,
+        )
+
+        if (!simulateResult.success) {
+            log.error("Failed to apply GCREdit")
+            return {
+                success: false,
+                message: "Failed to apply transaction",
+                confirmationBlock: null,
+            }
+        }
+
+        // The pool takes the reference block from the signed content.
+        const { confirmationBlock, error } = await Mempool.addTransactionWithLock(
+            tx as typeof tx & { reference_block: number },
+        )
+
+        if (error) {
+            log.error("Failed to add transaction to mempool")
+            return {
+                success: false,
+                message: "Failed to add transaction to mempool",
+                confirmationBlock: null,
+            }
+        }
+
+        return {
+            success: true,
+            message: "Points awarded",
+            txhash: tx.hash,
+            confirmationBlock,
+        }
+    }
+
     /**
      * Create a transaction to award points to the users
      * @param accounts List of accounts to award points to (supports web2 platforms, native addresses, and web3 accounts)
      *
      */
-    static async createAwardPointsTransaction(accounts: AccountParams[], bucket?: string) {
+    static async createAwardPointsTransaction(accounts: AccountParams[], nonce: number, bucket?: string) {
         const awardDate = new Date().toISOString()
 
         // Separate accounts by type
@@ -933,7 +989,7 @@ export default class GCR {
         tx.content.to = getSharedState.publicKeyHex
         tx.content.from_ed25519_address = getSharedState.publicKeyHex
         tx.content.gcr_edits = edits
-        tx.content.nonce = 1
+        tx.content.nonce = nonce
         tx.content.timestamp = Date.now()
         tx.content.amount = 0
         // @ts-expect-error This is a custom tx type
@@ -1150,60 +1206,8 @@ export default class GCR {
         }
 
         // An ordinary award carries no bucket.
-        const tx = await this.createAwardPointsTransaction(
-            accounts,
-            bucket === VALIDATOR_REWARDS_BUCKET ? bucket : undefined,
-        )
-
-        // The same check admission applies, before the award is queued.
-        const edits = await verifyAdmissionEdits(tx)
-        if (!edits.ok) {
-            log.error("[awardPoints] refused: " + edits.reason)
-            return {
-                success: false,
-                error: edits.reason,
-                message: "Failed: " + edits.reason,
-                confirmationBlock: null,
-            }
-        }
-
-        const entities = await HandleGCR.prepareEntities([tx])
-        const simulateResult = await HandleGCR.applyTransaction(
-            entities,
-            tx,
-            false,
-            true,
-        )
-
-        if (!simulateResult.success) {
-            log.error("Failed to apply GCREdit")
-            return {
-                success: false,
-                message: "Failed to apply transaction",
-                confirmationBlock: null,
-            }
-        }
-
-        // The pool takes the reference block from the signed content.
-        const { confirmationBlock, error } = await Mempool.addTransactionWithLock(
-            tx as typeof tx & { reference_block: number },
-        )
-
-        if (error) {
-            log.error("Failed to add transaction to mempool")
-            return {
-                success: false,
-                message: "Failed to add transaction to mempool",
-                confirmationBlock: null,
-            }
-        }
-
-        return {
-            success: true,
-            message: "Points awarded",
-            txhash: tx.hash,
-            confirmationBlock,
-        }
+        const awardBucket = bucket === VALIDATOR_REWARDS_BUCKET ? bucket : undefined
+        return await withNodeTxNonce(nonce => this.queueAwardPoints(accounts, nonce, awardBucket))
 
         // const db = await Datasource.getInstance()
         // const gcrMainRepository = db.getDataSource().getRepository(GCRMain)
