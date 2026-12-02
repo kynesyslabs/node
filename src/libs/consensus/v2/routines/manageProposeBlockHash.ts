@@ -64,7 +64,7 @@ async function mergeIncomingSignatures(
                 message: new TextEncoder().encode(signedMessage),
                 signature: hexToUint8Array(signature),
                 publicKey: hexToUint8Array(identity),
-            })
+            }, "consensus")
         } catch (e) {
             log.error(
                 `[manageProposeBlockHash] Signature verification failed for ${identity}: ${errorMessage(e)}`,

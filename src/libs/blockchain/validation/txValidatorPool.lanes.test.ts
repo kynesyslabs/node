@@ -1,0 +1,62 @@
+/**
+ * Consensus signs and verifies on the least-loaded worker; every other
+ * caller stays off slot 0, so a burst of gossip or RPC checks cannot queue
+ * in front of a block signature.
+ */
+
+import { describe, expect, it, mock } from "bun:test"
+import { mockLogger } from "@/utilities/testSupport/coreMocks"
+
+mockLogger()
+mock.module("./prefetchIdentities", () => ({ __esModule: true, default: async () => ({}) }))
+
+const { default: TxValidatorPool } = await import("./txValidatorPool")
+
+/** Workers that never answer: each posted request stays pending. */
+function poolWith(workerCount: number) {
+    const posted: number[] = []
+    const pool = new (TxValidatorPool as any)()
+    pool.started = true
+    pool.workers = Array.from({ length: workerCount }, (_, slot) => ({
+        pending: new Map(),
+        worker: { postMessage: () => posted.push(slot) },
+    }))
+    return { pool, posted }
+}
+
+const signed = { algorithm: "ed25519", message: new Uint8Array(1), signature: new Uint8Array(1), publicKey: new Uint8Array(1) }
+
+describe("TxValidatorPool lanes", () => {
+    it("keeps general signs and verifies off slot 0", () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < 30; i++) {
+            void pool.verify(signed)
+            void pool.sign("ed25519", new Uint8Array(1))
+        }
+        expect(posted).toHaveLength(60)
+        expect(posted).not.toContain(0)
+        expect(new Set(posted)).toEqual(new Set([1, 2, 3]))
+    })
+
+    it("sends consensus work to the least-loaded worker, slot 0 behind a general burst", () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < 30; i++) void pool.verify(signed)
+        posted.length = 0
+        void pool.sign("ed25519", new Uint8Array(1), "consensus")
+        void pool.verify(signed, "consensus")
+        expect(posted).toEqual([0, 0])
+    })
+
+    it("moves consensus work off slot 0 when slot 0 is the busy one", () => {
+        const { pool, posted } = poolWith(3)
+        for (let i = 0; i < 3; i++) void pool.verify(signed, "consensus")
+        expect(posted).toEqual([0, 1, 2])
+    })
+
+    it("uses the only worker for both lanes in a one-worker pool", () => {
+        const { pool, posted } = poolWith(1)
+        void pool.verify(signed)
+        void pool.verify(signed, "consensus")
+        expect(posted).toEqual([0, 0])
+    })
+})
