@@ -128,6 +128,7 @@ SUITE_FILES=(
     src/libs/network/helloGenesisGate.test.ts
     src/libs/network/manageConsensusRoutines.commitLock.test.ts
     src/libs/network/manageConsensusRoutines.committed.test.ts
+    src/libs/network/manageConsensusRoutines.txSet.test.ts
     src/libs/network/outboundEntryGate.test.ts
     src/features/multichain/XMDispatcher.test.ts
     src/features/multichain/XMDispatcher.logs.test.ts
@@ -137,6 +138,7 @@ SUITE_FILES=(
     src/libs/network/rpcGossipSize.test.ts
     src/libs/network/routines/nodecalls/finalityProofCalls.test.ts
     src/libs/network/routines/nodecalls/getFinalizedHead.test.ts
+    src/libs/network/routines/nodecalls/getTxsByHashes.test.ts
     src/libs/network/routines/nodecalls/readApi.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.head.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.status.test.ts
@@ -144,6 +146,7 @@ SUITE_FILES=(
     src/libs/network/rpcEditBinding.test.ts
     src/libs/network/web2BroadcastReplay.test.ts
     src/libs/omniprotocol/integration/BaseAdapter.test.ts
+    src/libs/omniprotocol/integration/omniEndpoint.test.ts
     src/libs/omniprotocol/peerAuthBinding.test.ts
     src/libs/omniprotocol/peerLiveness.test.ts
     src/libs/peer/routines/anchorPairing.test.ts

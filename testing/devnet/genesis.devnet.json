@@ -43,6 +43,9 @@
     "blockCaps": {
       "activationHeight": 0
     },
+    "releasedTxSet": {
+      "activationHeight": 0
+    },
     "networkGovernance": {
       "activationHeight": 0
     },

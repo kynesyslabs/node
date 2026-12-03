@@ -53,10 +53,11 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         request: RPCRequest,
         isAuthenticated = true,
         timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
+        onTimeout: { offlineOnTimeout?: boolean } = {},
     ): Promise<RPCResponse> {
         if (!this.shouldUseOmni(peer.identity, peer.connection.string)) {
             // Use httpCall directly to avoid recursion through call()
-            return peer.httpCall(request, isAuthenticated, timeoutMs)
+            return peer.httpCall(request, isAuthenticated, timeoutMs, onTimeout)
         }
 
         const deadline = Date.now() + timeoutMs
@@ -79,7 +80,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         }
         if (responseBuffer === null) {
             // Use httpCall directly to avoid recursion through call()
-            return peer.httpCall(request, isAuthenticated, timeoutMs)
+            return peer.httpCall(request, isAuthenticated, timeoutMs, onTimeout)
         }
         return this.toRpcResponse(peer, request, responseBuffer)
     }

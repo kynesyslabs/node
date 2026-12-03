@@ -1,0 +1,421 @@
+/**
+ * Under `releasedTxSet` the secretary's phase 4 greenlight carries the
+ * ordered transaction hashes it judged for the round's block: the same list
+ * to every member, released as soon as the secretary holds it, and again to
+ * a member that reports phase 4 later. A member keeps a well-formed list.
+ * Its last phase report names the listed transactions it could not forge,
+ * and the secretary leaves those out of its next list at that height.
+ */
+
+import { beforeEach, describe, expect, jest, mock, test } from "bun:test"
+import { mockSecretaryDeps } from "./secretaryManager.testMocks"
+
+const OUR_KEY = "0x" + "aa".repeat(32)
+const MEMBER_A = "0x" + "11".repeat(32)
+const MEMBER_B = "0x" + "22".repeat(32)
+const SECRETARY = "0x" + "33".repeat(32)
+const NOW = 1_700_000_000
+const LIST = ["hash-1", "hash-2", "hash-3"]
+
+const sharedState: Record<string, any> = {
+    lastBlockNumber: 100,
+    lastBlockHash: "hash-100",
+    publicKeyHex: OUR_KEY,
+    shardSize: 4,
+    forkConfig: {},
+}
+
+mockSecretaryDeps(sharedState)
+mock.module("src/libs/utils/calibrateTime", () => ({
+    getNetworkTimestamp: () => NOW,
+}))
+const realPeerlistMerge = await import("../routines/peerlistMerge")
+mock.module("../routines/peerlistMerge", () => ({
+    ...realPeerlistMerge,
+    computeMergedPeerlist: async () => [],
+}))
+
+/* eslint-disable @typescript-eslint/naming-convention -- classes, read once the module mocks are in place */
+const { default: SecretaryManager, parseReleasedTxSet } = await import("./secretaryManager")
+const { Waiter } = await import("src/utilities/waiter")
+/* eslint-enable @typescript-eslint/naming-convention */
+const { LAST_PHASE, TX_SET_PHASE } = await import("./validationStatusTypes")
+const { resetRoundTxs, untakenTxs } = await import("../routines/roundTxs")
+const { BLOCK_MAX_TXS } = await import("src/utilities/constants")
+
+type Member = {
+    identity: string
+    connection: { string: string }
+    isLocalNode: boolean
+    longCall: ReturnType<typeof jest.fn>
+}
+
+const phase = (currentPhase: number, waitStatus: boolean) => ({
+    currentPhase,
+    waitStatus,
+    phases: { 1: ["a", true], 3: ["b", true], 4: ["c", false], 6: ["d", false] },
+    blockReferenced: 101,
+})
+
+function member(identity: string): Member {
+    return {
+        identity,
+        connection: { string: `http://${identity.slice(2, 6)}` },
+        isLocalNode: identity === OUR_KEY,
+        longCall: jest.fn(async () => ({
+            result: 200,
+            response: "ok",
+            require_reply: false,
+            extra: null,
+        })),
+    }
+}
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+const greenlightParams = (m: Member, call = 0) => (m.longCall.mock.calls[call][0] as any).params[0].params
+
+/** We are the secretary; the round released phase 3 and we judged our pool. */
+function secretaryRound(phases: Record<string, ReturnType<typeof phase>>) {
+    const manager = SecretaryManager.getInstance(101, true)
+    const members: Record<string, Member> = {}
+    for (const id of Object.keys(phases)) members[id] = member(id)
+    manager.shard = {
+        CVSA: "seed",
+        members: Object.values(members),
+        validationPhases: phases,
+        secretaryKey: OUR_KEY,
+        blockRef: 101,
+    } as any
+    manager.ourKey = OUR_KEY
+    manager.ourValidatorPhase = phase(TX_SET_PHASE, true) as any
+    manager.blockTimestamp = NOW
+    manager.mergedPeerlist = []
+    manager.ownTxSet = [...LIST]
+    Object.assign(manager, { releasedPhase: 3 })
+    return { manager, members }
+}
+
+/** We are a member waiting at phase 4 for the secretary's list. */
+function memberRound() {
+    const manager = SecretaryManager.getInstance(101, true)
+    manager.shard = {
+        CVSA: "seed",
+        members: [member(SECRETARY), member(OUR_KEY)],
+        validationPhases: {},
+        secretaryKey: SECRETARY,
+        blockRef: 101,
+    } as any
+    manager.ourValidatorPhase = phase(TX_SET_PHASE, true) as any
+    manager.blockTimestamp = NOW
+    manager.ownTxSet = ["own-1"]
+    return manager
+}
+
+beforeEach(() => {
+    (SecretaryManager as any).instances.clear()
+    Waiter.preHeld.clear()
+})
+
+describe("the secretary's phase 4 release", () => {
+    test("carries its list to the members at phase 4 without waiting for the others", async () => {
+        const { manager, members } = secretaryRound({
+            [OUR_KEY]: phase(3, false),
+            [MEMBER_A]: phase(TX_SET_PHASE, true),
+            [MEMBER_B]: phase(3, false),
+        })
+
+        const answer = await manager.receiveValidatorPhase(OUR_KEY, TX_SET_PHASE)
+        await sleep(10)
+
+        expect(answer.greenlight).toBe(true)
+        for (const id of [OUR_KEY, MEMBER_A]) {
+            expect(members[id].longCall).toHaveBeenCalledTimes(1)
+            expect(greenlightParams(members[id])).toEqual([101, NOW, TX_SET_PHASE, undefined, LIST])
+        }
+        // Still judging its pool: it is answered when it reports
+        expect(members[MEMBER_B].longCall).not.toHaveBeenCalled()
+    })
+
+    test("is sent again, with the same list, to a member that reports phase 4 later", async () => {
+        const { manager, members } = secretaryRound({
+            [OUR_KEY]: phase(3, false),
+            [MEMBER_A]: phase(TX_SET_PHASE, true),
+            [MEMBER_B]: phase(3, false),
+        })
+        await manager.receiveValidatorPhase(OUR_KEY, TX_SET_PHASE)
+        await sleep(10)
+
+        const answer = await manager.receiveValidatorPhase(MEMBER_B, TX_SET_PHASE)
+        await sleep(10)
+
+        expect(answer.greenlight).toBe(true)
+        expect(greenlightParams(members[MEMBER_B])).toEqual([101, NOW, TX_SET_PHASE, undefined, LIST])
+        // What the answer to its report carries
+        expect(manager.txSetForPhase(TX_SET_PHASE)).toEqual(LIST)
+        // The first release is not repeated to the members it reached
+        expect(members[MEMBER_A].longCall).toHaveBeenCalledTimes(1)
+    })
+
+    test("waits for our own list: a member at phase 4 is not released before we judged our pool", async () => {
+        const { manager, members } = secretaryRound({
+            [OUR_KEY]: phase(3, false),
+            [MEMBER_A]: phase(3, false),
+        })
+        manager.ourValidatorPhase = phase(3, false) as any
+        manager.ownTxSet = null
+
+        const answer = await manager.receiveValidatorPhase(MEMBER_A, TX_SET_PHASE)
+        await sleep(10)
+
+        expect(answer.greenlight).toBe(false)
+        expect(members[MEMBER_A].longCall).not.toHaveBeenCalled()
+    })
+
+    test("leaves the other phases as they were: phase 6 waits for every member", async () => {
+        const { manager, members } = secretaryRound({
+            [OUR_KEY]: phase(TX_SET_PHASE, false),
+            [MEMBER_A]: phase(TX_SET_PHASE, false),
+            [MEMBER_B]: phase(TX_SET_PHASE, false),
+        })
+        Object.assign(manager, { releasedPhase: TX_SET_PHASE })
+
+        const answer = await manager.receiveValidatorPhase(MEMBER_A, 6)
+        await sleep(10)
+
+        expect(answer.greenlight).toBe(false)
+        expect(members[MEMBER_A].longCall).not.toHaveBeenCalled()
+        expect(manager.txSetForPhase(6)).toBeNull()
+        expect(manager.txSetForPhase(3)).toBeNull()
+    })
+})
+
+describe("a member's phase 4 greenlight", () => {
+    test("keeps the secretary's list, and the round forges it", async () => {
+        const manager = memberRound()
+
+        expect(await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)).toBe(true)
+
+        expect(manager.releasedTxSet).toEqual(LIST)
+        expect(manager.resolveTxSet()).toEqual(LIST)
+    })
+
+    test("gives the round no list when the greenlight carries none or a malformed one", async () => {
+        for (const list of [undefined, null, "hash-1", [1, 2], ["hash-1", "hash-1"], [""]]) {
+            (SecretaryManager as any).instances.clear()
+            Waiter.preHeld.clear()
+            const manager = memberRound()
+
+            await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, list)
+
+            expect(manager.releasedTxSet).toBeNull()
+            // The round decides what follows: a locked block is still forged
+            expect(manager.resolveTxSet()).toBeNull()
+        }
+    })
+
+    test("leaves the list of an earlier round that arrives before this round's timestamp is set, and keeps waiting", async () => {
+        const manager = memberRound()
+        manager.blockTimestamp = null
+        const waiterKey = Waiter.keys.GREEN_LIGHT + 101 + TX_SET_PHASE
+        const wait = Waiter.wait(waiterKey, 5_000)
+
+        expect(await manager.receiveGreenLight(NOW - 30, TX_SET_PHASE, undefined, ["earlier-1"])).toBe(false)
+
+        expect(manager.releasedTxSet).toBeNull()
+        expect(manager.resolveTxSet()).toBeNull()
+        expect(manager.blockTimestamp).toBeNull()
+        expect(Waiter.isWaiting(waiterKey)).toBe(true)
+        expect(Waiter.preHeld.has(waiterKey)).toBe(false)
+
+        // This round's own release still reaches the same wait
+        manager.blockTimestamp = NOW
+        expect(await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)).toBe(true)
+        expect(await wait).toBe(NOW)
+        expect(manager.resolveTxSet()).toEqual(LIST)
+    })
+
+    test("does not hold the wait open in advance for the list of an earlier round", async () => {
+        const manager = memberRound()
+        manager.ourValidatorPhase = phase(3, false) as any
+        manager.blockTimestamp = null
+        const waiterKey = Waiter.keys.GREEN_LIGHT + 101 + TX_SET_PHASE
+
+        expect(await manager.receiveGreenLight(NOW - 30, TX_SET_PHASE, undefined, ["earlier-1"])).toBe(false)
+
+        expect(manager.releasedTxSet).toBeNull()
+        expect(manager.blockTimestamp).toBeNull()
+        expect(Waiter.preHeld.has(waiterKey)).toBe(false)
+    })
+
+    test("keeps the list of its own round and resolves the wait with that round's timestamp", async () => {
+        const manager = memberRound()
+        const waiterKey = Waiter.keys.GREEN_LIGHT + 101 + TX_SET_PHASE
+        const wait = Waiter.wait(waiterKey, 5_000)
+
+        expect(await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)).toBe(true)
+
+        expect(await wait).toBe(NOW)
+        expect(manager.releasedTxSet).toEqual(LIST)
+    })
+
+    test("keeps the list of its own round and holds the wait open in advance when it is not at phase 4 yet", async () => {
+        const manager = memberRound()
+        manager.ourValidatorPhase = phase(3, false) as any
+        const waiterKey = Waiter.keys.GREEN_LIGHT + 101 + TX_SET_PHASE
+
+        expect(await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)).toBe(true)
+
+        expect(manager.releasedTxSet).toEqual(LIST)
+        expect(Waiter.preHeld.get(waiterKey)).toBe(NOW)
+    })
+
+    test("a phase 4 greenlight without a list is handled as before, whatever its timestamp", async () => {
+        const manager = memberRound()
+        manager.blockTimestamp = null
+        const waiterKey = Waiter.keys.GREEN_LIGHT + 101 + TX_SET_PHASE
+        const wait = Waiter.wait(waiterKey, 5_000)
+
+        expect(await manager.receiveGreenLight(NOW - 30, TX_SET_PHASE)).toBe(true)
+
+        expect(await wait).toBe(NOW - 30)
+        expect(manager.blockTimestamp).toBe(NOW - 30)
+        expect(manager.releasedTxSet).toBeNull()
+    })
+
+    test("does not read a list off another phase's greenlight", async () => {
+        const manager = memberRound()
+        manager.ourValidatorPhase = phase(3, true) as any
+
+        await manager.receiveGreenLight(NOW, 3, undefined, LIST)
+
+        expect(manager.releasedTxSet).toBeNull()
+    })
+
+    test("the secretary forges its own list", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(TX_SET_PHASE, true) })
+        manager.releasedTxSet = ["another"]
+        expect(manager.resolveTxSet()).toEqual(LIST)
+    })
+})
+
+describe("a member's last phase report", () => {
+    const reportParams = async (manager: InstanceType<typeof SecretaryManager>, reportedPhase: number) => {
+        const secretary = manager.shard.members[0] as unknown as Member
+        secretary.longCall = jest.fn(async () => ({
+            result: 200,
+            response: "ok",
+            require_reply: false,
+            extra: { greenlight: false, timestamp: NOW, blockRef: 101 },
+        }))
+        manager.ourValidatorPhase = phase(reportedPhase, true) as any
+        const sent = manager.sendOurValidatorPhaseToSecretary(1)
+        await sleep(10)
+        await manager.receiveGreenLight(NOW, reportedPhase, undefined, LIST)
+        await sent
+        return (secretary.longCall.mock.calls[0][0] as any).params[0].params
+    }
+
+    test("names the listed transactions this member could not forge", async () => {
+        const manager = memberRound()
+        manager.untakenTxs = ["hash-2"]
+
+        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101, ["hash-2"]])
+    })
+
+    test("has the fields it always had when the member forged the list", async () => {
+        const manager = memberRound()
+
+        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101])
+    })
+
+    test("is the only report that names them", async () => {
+        const manager = memberRound()
+        manager.untakenTxs = ["hash-2"]
+
+        expect(await reportParams(manager, TX_SET_PHASE)).toEqual([TX_SET_PHASE, "seed", 101])
+    })
+})
+
+describe("what a member could not forge of the secretary's list", () => {
+    beforeEach(() => resetRoundTxs())
+
+    test("is left out of the next list the secretary makes at that height", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(TX_SET_PHASE, false), [MEMBER_A]: phase(TX_SET_PHASE, false) })
+
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-2"])
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-3"])
+
+        expect([...untakenTxs(101)]).toEqual(["hash-2", "hash-3"])
+        expect(untakenTxs(102).size).toBe(0)
+    })
+
+    test("counts only transactions the secretary listed", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(TX_SET_PHASE, false), [MEMBER_A]: phase(TX_SET_PHASE, false) })
+
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-9", "hash-1"])
+
+        expect([...untakenTxs(101)]).toEqual(["hash-1"])
+    })
+
+    test("is not read from a malformed report, nor before the secretary made its list", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(TX_SET_PHASE, false), [MEMBER_A]: phase(TX_SET_PHASE, false) })
+        for (const report of [undefined, null, "hash-1", [1], ["hash-1", "hash-1"], Array(BLOCK_MAX_TXS + 1).fill("hash-1")]) {
+            manager.receiveUntakenTxs(MEMBER_A, report)
+        }
+        manager.ownTxSet = null
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-1"])
+
+        expect(untakenTxs(101).size).toBe(0)
+    })
+
+    test("is not recorded by a member of the round", () => {
+        const manager = memberRound()
+        manager.ownTxSet = [...LIST]
+
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-1"])
+
+        expect(untakenTxs(101).size).toBe(0)
+    })
+
+    test("a member that reports its last phase without a vote is released with the others, once all reported", async () => {
+        const { manager, members } = secretaryRound({
+            [OUR_KEY]: phase(TX_SET_PHASE, false),
+            [MEMBER_A]: phase(TX_SET_PHASE, false),
+            [MEMBER_B]: phase(TX_SET_PHASE, false),
+        })
+        Object.assign(manager, { releasedPhase: TX_SET_PHASE })
+
+        // MEMBER_A could not forge the list: it reports at once, and waits
+        expect((await manager.receiveValidatorPhase(MEMBER_A, LAST_PHASE)).greenlight).toBe(false)
+        expect((await manager.receiveValidatorPhase(MEMBER_B, LAST_PHASE)).greenlight).toBe(false)
+        manager.ourValidatorPhase = phase(LAST_PHASE, true) as any
+        const answer = await manager.receiveValidatorPhase(OUR_KEY, LAST_PHASE)
+        await sleep(10)
+
+        // The round ends on the last report, not on the secretary's timeout
+        expect(answer.greenlight).toBe(true)
+        for (const id of [OUR_KEY, MEMBER_A, MEMBER_B]) {
+            expect(greenlightParams(members[id])).toEqual([101, NOW, LAST_PHASE, undefined])
+        }
+    })
+})
+
+describe("parseReleasedTxSet", () => {
+    test("takes a list of distinct hashes, the empty list included", () => {
+        expect(parseReleasedTxSet([])).toEqual([])
+        expect(parseReleasedTxSet(LIST)).toEqual(LIST)
+        expect(parseReleasedTxSet(LIST)).not.toBe(LIST)
+    })
+
+    test("takes a list as long as a block may be and no longer", () => {
+        const full = Array.from({ length: BLOCK_MAX_TXS }, (_, i) => `hash-${i}`)
+        expect(parseReleasedTxSet(full)).toHaveLength(BLOCK_MAX_TXS)
+        expect(parseReleasedTxSet([...full, "one-more"])).toBeNull()
+    })
+
+    test("refuses anything else", () => {
+        for (const list of [undefined, null, 5, "hash", {}, [5], [null], [""], ["x".repeat(129)], ["a", "a"]]) {
+            expect(parseReleasedTxSet(list)).toBeNull()
+        }
+    })
+})

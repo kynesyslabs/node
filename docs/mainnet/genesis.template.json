@@ -64,6 +64,9 @@
     "blockCaps": {
       "activationHeight": 0
     },
+    "releasedTxSet": {
+      "activationHeight": 0
+    },
     "unpinnedCommittee": {
       "activationHeight": 0
     },

@@ -34,6 +34,12 @@ export interface CallOptions {
     allowedCodes?: number[]
     /** Per-attempt answer timeout, HTTP and Omni alike (default: DEFAULT_RPC_TIMEOUT_MS) */
     timeoutMs?: number
+    /**
+     * Whether an HTTP timeout takes the peer offline (default: true). False
+     * for a call on a short budget of the caller's own, whose timeout says
+     * little about the peer.
+     */
+    offlineOnTimeout?: boolean
 }
 
 export const DEFAULT_RPC_TIMEOUT_MS = 3000
@@ -264,10 +270,11 @@ export default class Peer {
         // if (this.isLocalNode || protocol === "http") {
         //     return await this.httpCall(request, isAuthenticated)
         // }
+        const onTimeout = { offlineOnTimeout: options?.offlineOnTimeout }
 
         // Sync asks for HTTP: block batches have no size bound, Omni frames do.
         if (options?.protocol === "http") {
-            return await this.httpCall(request, isAuthenticated, options.timeoutMs)
+            return await this.httpCall(request, isAuthenticated, options.timeoutMs, onTimeout)
         }
 
         // Protocol is 'omni' (default): Check if OmniProtocol should be used for this peer
@@ -281,6 +288,7 @@ export default class Peer {
                     request,
                     isAuthenticated,
                     options?.timeoutMs,
+                    onTimeout,
                 )
             } catch (error) {
                 // The adapter falls back to HTTP itself where nothing was
@@ -299,7 +307,7 @@ export default class Peer {
         }
 
         // HTTP fallback / default path
-        return await this.httpCall(request, isAuthenticated, options?.timeoutMs)
+        return await this.httpCall(request, isAuthenticated, options?.timeoutMs, onTimeout)
     }
 
     // Single HTTP call (no retry logic - use longCall for retries)

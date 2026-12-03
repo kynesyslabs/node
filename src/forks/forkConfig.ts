@@ -796,6 +796,29 @@ export type CanonicalSignersConfig = BaseForkConfig
 export type ZkProofBudgetConfig = BaseForkConfig
 
 /**
+ * `releasedTxSet` fork: every committee member forges the round's block
+ * from one ordered transaction list, the one the secretary released for the
+ * round, as it already forges with the secretary's timestamp and peerlist.
+ *
+ *  - Each member judges its own pool as before and reports phase 4; the
+ *    secretary's phase 4 greenlight carries the list it judged.
+ *  - A member whose own list is the same forges it. Otherwise it reads the
+ *    listed transactions from its pool, fetches the ones it lacks from the
+ *    committee through its own admission checks, and forges the list only
+ *    if its own rules give exactly that block; if not, it signs nothing in
+ *    that attempt.
+ *  - A block a commit lock binds is rebuilt from the lock as before.
+ *
+ * The list is bounded by the block cap and names each transaction once, so
+ * the rule applies only where `blockCaps` and `nonceIntegrity` do (see
+ * releasedTxSetGate). Activation at H applies to block H and later. Dormant
+ * by default (`activationHeight: null`): it changes what members sign, and
+ * a missing genesis entry hydrates from here. A chain launched from genesis
+ * with this build sets 0. No payload beyond the base.
+ */
+export type ReleasedTxSetConfig = BaseForkConfig
+
+/**
  * `gasFeeSeparation` fork (DEM-665): splits the single lump-sum gas fee
  * into three components (network / rpc / additional) with distinct
  * distribution rules, plus a new special-ops rule for TLSN.
@@ -905,6 +928,7 @@ export type ForkName =
     | "peerlistFloor"
     | "zkProofBudget"
     | "zkEnrollmentBinding"
+    | "releasedTxSet"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -953,6 +977,7 @@ export interface ForkConfigByName {
     peerlistFloor: PeerlistFloorConfig
     zkProofBudget: ZkProofBudgetConfig
     zkEnrollmentBinding: ZkEnrollmentBindingConfig
+    releasedTxSet: ReleasedTxSetConfig
 }
 
 /**
@@ -1379,6 +1404,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "An identity commitment is enrolled only from an account with a linked web2 identity " +
             "for its provider, once per account and provider and once per linked identity.",
     },
+    releasedTxSet: {
+        // Dormant by default: it changes which transactions a member forges
+        // and signs, and a missing genesis entry hydrates from here. A
+        // mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "Committee members forge the ordered transaction list the secretary released " +
+            "for the round, each after judging it by its own rules, instead of its own pool.",
+    },
 }
 
 /**
@@ -1431,5 +1465,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         peerlistFloor: { ...DEFAULT_FORK_CONFIG.peerlistFloor },
         zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
         zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
+        releasedTxSet: { ...DEFAULT_FORK_CONFIG.releasedTxSet },
     }
 }

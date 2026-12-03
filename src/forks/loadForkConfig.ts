@@ -40,6 +40,7 @@ import type {
     PeerlistFloorConfig,
     ExecutedTxsOnlyConfig,
     ZkEnrollmentBindingConfig,
+    ReleasedTxSetConfig,
     SignatureDomainConfig,
     TlsnProofEnforcementConfig,
     UnpinnedCommitteeConfig,
@@ -497,6 +498,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.zkEnrollmentBinding =
                 config as ZkEnrollmentBindingConfig
             return
+        case "releasedTxSet":
+            getSharedState.forkConfig.releasedTxSet = config as ReleasedTxSetConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -688,6 +692,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as ZkProofBudgetConfig
         case "zkEnrollmentBinding":
             return base as ZkEnrollmentBindingConfig
+        case "releasedTxSet":
+            return base as ReleasedTxSetConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

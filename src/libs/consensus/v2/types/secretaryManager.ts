@@ -1,4 +1,6 @@
 import {
+    LAST_PHASE,
+    TX_SET_PHASE,
     ValidationPhase,
     emptyValidationPhase,
     isKnownPhase,
@@ -29,6 +31,8 @@ import {
     freezeLocalSyncObservations,
     validateMergedPeerlist,
 } from "../routines/peerlistMerge"
+import { BLOCK_MAX_TXS } from "@/utilities/constants"
+import { noteUntakenTxs } from "../routines/roundTxs"
 
 /** The phase whose greenlight carries the secretary's merged peerlist. */
 export const PEERLIST_PHASE = 3
@@ -42,6 +46,27 @@ export const HEAD_ALIGN_WAIT_MS = 2000
  * that round.
  */
 export const SUPERSEDED_ROUND = "supersededRound"
+
+const MAX_TX_HASH_LENGTH = 128
+
+/**
+ * A released transaction list as a member keeps it: an array of distinct
+ * hash strings, no longer than a block may be. Null for anything else. What
+ * the hashes name is judged when the list is forged, not here.
+ */
+export function parseReleasedTxSet(list: unknown): string[] | null {
+    if (!Array.isArray(list) || list.length > BLOCK_MAX_TXS) return null
+    for (const entry of list) {
+        if (
+            typeof entry !== "string" ||
+            entry.length === 0 ||
+            entry.length > MAX_TX_HASH_LENGTH
+        ) {
+            return null
+        }
+    }
+    return new Set(list).size === list.length ? [...list] : null
+}
 
 export class AbortConsensusError extends Error {
     constructor(message: string) {
@@ -113,6 +138,19 @@ export default class SecretaryManager {
     /** The peerlist committed in this round's block, dictated by the secretary. */
     public mergedPeerlist: string[] | null = null
     /**
+     * Under `releasedTxSet`: the ordered transaction hashes this node judged
+     * for the round's block, set before it reports phase 4. The secretary's
+     * is the list the round forges.
+     */
+    public ownTxSet: string[] | null = null
+    /** Member only: the list the secretary released with phase 4. */
+    public releasedTxSet: string[] | null = null
+    /**
+     * Member only: the transactions of the released list this member could
+     * not forge. Its last phase report names them to the secretary.
+     */
+    public untakenTxs: string[] = []
+    /**
      * Secretary only: the highest phase this round released to the group.
      * The group release for a phase happens once, so a member reporting such
      * a phase later is released on its report.
@@ -179,6 +217,57 @@ export default class SecretaryManager {
             )
         }
         return this.mergedPeerlist
+    }
+
+    /** Secretary only: the list a release of `phase` carries, phase 4 only. */
+    public txSetForPhase(phase: number): string[] | null {
+        return phase === TX_SET_PHASE ? this.ownTxSet : null
+    }
+
+    /** Member only: keeps the transaction list the secretary released. */
+    public receiveTxSet(list: unknown): void {
+        const valid = parseReleasedTxSet(list)
+        if (!valid) {
+            log.error(
+                `[SECRETARY ROUTINE] Rejected the transaction list from ${this.secretary?.identity} for block ${this.shard.blockRef}: not a list of at most ${BLOCK_MAX_TXS} distinct hashes`,
+            )
+            return
+        }
+        this.releasedTxSet = valid
+    }
+
+    /**
+     * The round's transaction list: our own if we are the secretary, else as
+     * received. Null when the phase 4 release brought no usable list.
+     */
+    public resolveTxSet(): string[] | null {
+        const list = this.checkIfWeAreSecretary()
+            ? this.ownTxSet
+            : this.releasedTxSet
+        if (!list) {
+            log.warning(
+                `[SECRETARY ROUTINE] Transaction list for block ${this.shard.blockRef} not received from the secretary`,
+            )
+        }
+        return list
+    }
+
+    /**
+     * Secretary only: the transactions of the list we released that
+     * `memberKey` reports it could not forge. The next list we make at this
+     * height leaves them out (see noteUntakenTxs); only hashes we listed
+     * count, so a report names nothing else.
+     */
+    public receiveUntakenTxs(memberKey: string, list: unknown): void {
+        const named = parseReleasedTxSet(list)
+        if (!named || !this.ownTxSet || !this.checkIfWeAreSecretary()) return
+        const listed = new Set(this.ownTxSet)
+        const untaken = named.filter(hash => listed.has(hash))
+        if (untaken.length === 0) return
+        log.warning(
+            `[SECRETARY ROUTINE] ${memberKey} could not forge ${untaken.length} tx(s) of the list for block ${this.shard.blockRef}; our next list at this height leaves them out`,
+        )
+        noteUntakenTxs(this.shard.blockRef, untaken)
     }
 
     /** Our view of the round, for the peer we are rejecting. */
@@ -256,6 +345,9 @@ export default class SecretaryManager {
         this.passedOverSecretaries = new Set<string>()
         this.blockTimestamp = null
         this.mergedPeerlist = null
+        this.ownTxSet = null
+        this.releasedTxSet = null
+        this.untakenTxs = []
         this.releasedPhase = 0
         this.supersededBy = null
         this.registerUnderShardBlockRef()
@@ -932,6 +1024,17 @@ export default class SecretaryManager {
     public shouldReleaseWaitingMembers() {
         const ourPhase = this.ourValidatorPhase.currentPhase
 
+        // The transaction list is ours to release once we hold it: no
+        // member's report changes it, so none is waited for. A member that
+        // reports phase 4 after this release is answered on its report.
+        if (
+            ourPhase === TX_SET_PHASE &&
+            this.releasedPhase < TX_SET_PHASE &&
+            this.ownTxSet !== null
+        ) {
+            return true
+        }
+
         for (const [pubKey, phase] of Object.entries(
             this.shard.validationPhases,
         )) {
@@ -971,6 +1074,10 @@ export default class SecretaryManager {
         // The merged peerlist travels with the phase 3 greenlight.
         const peerlist =
             phase === PEERLIST_PHASE ? await this.ensureMergedPeerlist() : undefined
+        // The transaction list travels with the phase 4 greenlight, the
+        // same list to every member of the round.
+        const released = this.txSetForPhase(phase)
+        const txSet = released ? [released] : []
 
         // INFO: Release the waiting members
         // When members are provided, skip check
@@ -1001,6 +1108,7 @@ export default class SecretaryManager {
                             this.blockTimestamp,
                             phase,
                             peerlist,
+                            ...txSet,
                         ],
                     },
                 ],
@@ -1092,6 +1200,7 @@ export default class SecretaryManager {
         secretaryBlockTimestamp?: number,
         validatorPhase?: number,
         peerlist?: unknown,
+        txSet?: unknown,
     ) {
         if (!this.ourValidatorPhase) {
             log.debug("Our phase is undefined, doing nothing")
@@ -1134,6 +1243,22 @@ export default class SecretaryManager {
             return false
         }
 
+        // A released list is the list of one round. We keep it, and let it
+        // release our phase 4 wait, only when it names the round we are in;
+        // while we do not know our round yet, no list is ours. The answer
+        // to our own phase 4 report carries the list of the round it reached.
+        if (
+            validatorPhase === TX_SET_PHASE &&
+            txSet !== undefined &&
+            txSet !== null &&
+            secretaryBlockTimestamp !== this.blockTimestamp
+        ) {
+            log.warning(
+                `[SECRETARY] Leaving the transaction list of round ${secretaryBlockTimestamp} for block ${this.shard.blockRef}: we are in round ${this.blockTimestamp}`,
+            )
+            return false
+        }
+
         // INFO: Only assign the block timestamp if it's greater than the current block timestamp
         // NOTE: Stray greenlights from previous rounds need to be ignored
         if (
@@ -1145,6 +1270,9 @@ export default class SecretaryManager {
 
         if (validatorPhase === PEERLIST_PHASE && Array.isArray(peerlist)) {
             await this.receiveMergedPeerlist(peerlist)
+        }
+        if (validatorPhase === TX_SET_PHASE) {
+            this.receiveTxSet(txSet)
         }
 
         // The attempt may have ended while the peerlist was checked. Waiter
@@ -1298,15 +1426,22 @@ export default class SecretaryManager {
         log.debug(`Waiter key: ${waiterKey}`)
 
         const sendStatus = async () => {
+            const phase = this.ourValidatorPhase.currentPhase
+            // The last report names what we could not forge of the list.
+            const untaken =
+                phase === LAST_PHASE && this.untakenTxs.length > 0
+                    ? [this.untakenTxs]
+                    : []
             const request: RPCRequest = {
                 method: "consensus_routine",
                 params: [
                     {
                         method: "setValidatorPhase",
                         params: [
-                            this.ourValidatorPhase.currentPhase,
+                            phase,
                             this.shard.CVSA,
                             this.shard.blockRef,
+                            ...untaken,
                         ],
                     },
                 ],
@@ -1473,6 +1608,11 @@ export default class SecretaryManager {
                     if (this.ended) {
                         return null
                     }
+                }
+                // As with the peerlist: this answer can resolve our wait
+                // before the greenlight call does, so it carries the list.
+                if (this.ourValidatorPhase.currentPhase === TX_SET_PHASE) {
+                    this.receiveTxSet(res.extra.txSet)
                 }
 
                 // INFO: Resolve the waiter with the timestamp

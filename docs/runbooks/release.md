@@ -1113,6 +1113,55 @@ this restart is a fallback there.
     `identity_commitments` (two columns, two unique indexes). Run `bun run
     migration:run` before starting the node; it refuses to boot with a
     migration pending.
+- From the release that adds the fork `releasedTxSet` (at height 0 in the
+  mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"releasedTxSet": { "activationHeight": 0 }` for a
+    chain that starts on this release, or `null` to keep the earlier
+    behaviour. It applies only where `blockCaps` and `nonceIntegrity` are
+    active.
+  - Under the fork a round has one more step. After the mempool merge each
+    committee member judges its pool as before and reports phase 4; the
+    secretary answers with the ordered transaction hashes of the block it
+    judged, and every member forges that list. A member that lacks a listed
+    transaction asks the committee for it (`getTxsByHashes`) and admits it
+    through its own checks. The transactions of a round's lists stay pooled
+    and are served from memory until the round ends, whatever a merge
+    brings for their senders meanwhile.
+  - A member that cannot forge the list prevotes only a block its commit
+    lock binds. With no such block it signs nothing in that attempt: its
+    log says `Cannot forge the transaction list released for block N`, and
+    the line before names the reason. It still reports its last phase, so
+    the round ends without the secretary's 30 s wait, and the report names
+    the listed transactions it could not forge.
+  - The secretary's log then says `<member> could not forge K tx(s) of the
+    list for block N`, and its next list at that height leaves those
+    transactions out (`our list leaves out K pooled tx(s)`). They stay
+    pooled for later blocks. Seen for the same transactions on several
+    validators, compare their admission of that transaction type (for an
+    identity transaction, whether each validator can fetch its proof).
+    A transaction that only some validators accept can cost one extra
+    attempt at a height where the validator that accepted it is the
+    secretary and so chooses the list. The identity admission change,
+    merged separately, removes the usual source of such transactions.
+  - The log line `Block N: forging the M released txs; our own pool gave K`
+    means this validator's pool differed from the secretary's when the
+    round forged. Now and then is normal (a transaction that arrived during
+    the round). On every round, check this validator's connections to the
+    rest of the committee: its pool keeps differing from the secretary's.
+  - A transaction that reaches the secretary only after it judged its pool
+    waits for the next block. No change for clients: no transaction format,
+    RPC method or block field changes.
+  - A height is tried again only when an attempt ended without a block.
+    The secretary's second list at a height already leaves out what a
+    member reported it could not forge of the first. After two attempts
+    with the list of its own pool, the secretary releases the empty list
+    for that height (`releasing the empty list` in its log): the block
+    then holds no transaction, and the pooled ones wait for the next
+    height. The count is kept by the node that releases, in memory.
+  - A node without the fork and a node with it do not form a block
+    together from the activation height, so every validator must run this
+    release before that height (mainnet: before block 0).
 
 ## Known limits
 
