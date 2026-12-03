@@ -971,7 +971,7 @@ describe("checkLaunch", () => {
         expect(MAINNET_FORKS).toContain("tlsnVerified")
         expect(MAINNET_FORKS).not.toContain("tlsnDisabled")
         expect(LAUNCH_DORMANT_FORKS).toContain("tlsnDisabled")
-        expect(MAINNET_FORKS).toHaveLength(38)
+        expect(MAINNET_FORKS).toHaveLength(39)
     })
 
     describe("validators seated by NFT at block 0", () => {
