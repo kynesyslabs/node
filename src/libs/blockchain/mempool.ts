@@ -373,6 +373,18 @@ export default class Mempool {
         return counts
     }
 
+    /**
+     * The highest signed nonce among `sender`'s pending txs, 0 if none. The
+     * node's relay txs are left out: their nonce is a timestamp, not a count.
+     */
+    public static async highestPendingNonce(sender: string): Promise<number> {
+        const rows = await this.repo.query(
+            `SELECT MAX(("content"->>'nonce')::numeric) AS nonce FROM "mempooltx" WHERE LOWER("content"->>'from') = $1 AND NOT ("content"->>'type' = ANY($2))`,
+            [sender.toLowerCase(), [...SYSTEM_RELAY_TX_TYPES]],
+        )
+        return Number(rows[0]?.nonce ?? 0)
+    }
+
     /** Hash, sender, signed nonce and type of every pending tx from `addresses`. */
     public static async listPendingBySenders(
         addresses: string[],

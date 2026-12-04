@@ -9,6 +9,7 @@ import { clientIdFromSigningKey, registrationProofBytes } from "./types/IMMessag
 for (const name of ["@/libs/blockchain/transaction", "@/libs/blockchain/chain", "@/libs/blockchain/mempool"]) {
     mock.module(name, () => ({ default: {} }))
 }
+mock.module("@/libs/blockchain/nodeTxNonce", () => ({ withNodeTxNonce: async (build: (nonce: number) => unknown) => build(1) }))
 mock.module("@/libs/crypto/hashing", () => ({ default: { sha256: () => "test-hash" } }))
 type QueuedRow = { id: string, recipientPublicKey: string, senderPublicKey: string, encryptedContent: string, timestamp: number, status: "pending" | "sent" }
 const queuedRows: QueuedRow[] = []

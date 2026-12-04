@@ -35,7 +35,10 @@ const original = {
     prepare: HandleGCR.prepareEntities,
     apply: HandleGCR.applyTransaction,
     add: (Mempool as any).addTransactionWithLock,
+    accountNonce: GCR.getAccountNonce,
+    pendingNonce: (Mempool as any).highestPendingNonce,
 }
+let nonceUsed: number | undefined
 
 function awardTx(from: string) {
     return {
@@ -75,10 +78,14 @@ beforeEach(() => {
     ;(getSharedState as any)._genesisSudoPubkey = SIGNER
     created = 0
     queued = 0
-    ;(GCR as any).createAwardPointsTransaction = async () => {
+    nonceUsed = undefined
+    ;(GCR as any).createAwardPointsTransaction = async (_: unknown, nonce: number) => {
         created++
+        nonceUsed = nonce
         return awardTx(getSharedState.publicKeyHex)
     }
+    ;(GCR as any).getAccountNonce = async () => 3
+    ;(Mempool as any).highestPendingNonce = async () => 0
     ;(HandleGCR as any).prepareEntities = async () => ({})
     ;(HandleGCR as any).applyTransaction = async () => ({ success: true })
     ;(Mempool as any).addTransactionWithLock = async () => {
@@ -94,6 +101,8 @@ afterEach(() => {
     ;(GCR as any).createAwardPointsTransaction = original.create
     Object.assign(HandleGCR, { prepareEntities: original.prepare, applyTransaction: original.apply })
     ;(Mempool as any).addTransactionWithLock = original.add
+    ;(GCR as any).getAccountNonce = original.accountNonce
+    ;(Mempool as any).highestPendingNonce = original.pendingNonce
 })
 
 const award = () => GCR.awardPoints([{ address: TARGET, points: 10 } as never], "weeklyChallenge")
@@ -126,7 +135,7 @@ describe("GCR.awardPoints naming a points bucket", () => {
     it("builds an ordinary award with no bucket when weeklyChallenge is named", async () => {
         nodeSignsWith(SIGNER)
         let seen: unknown = "unset"
-        ;(GCR as any).createAwardPointsTransaction = async (_accounts: unknown, bucket: unknown) => {
+        ;(GCR as any).createAwardPointsTransaction = async (_accounts: unknown, _nonce: unknown, bucket: unknown) => {
             seen = bucket
             return awardTx(getSharedState.publicKeyHex)
         }
@@ -140,7 +149,7 @@ describe("GCR.awardPoints naming a points bucket", () => {
         expect(created).toBe(0)
 
         let seen: unknown
-        ;(GCR as any).createAwardPointsTransaction = async (_accounts: unknown, bucket: unknown) => {
+        ;(GCR as any).createAwardPointsTransaction = async (_accounts: unknown, _nonce: unknown, bucket: unknown) => {
             seen = bucket
             return awardTx(getSharedState.publicKeyHex)
         }
@@ -174,7 +183,7 @@ describe("the award transaction the node builds", () => {
     })
 
     const build = (bucket?: string) =>
-        (GCR as any).createAwardPointsTransaction([{ address: TARGET, points: 10 }], bucket)
+        (GCR as any).createAwardPointsTransaction([{ address: TARGET, points: 10 }], 1, bucket)
 
     it("names the validatorRewards bucket in its data and in every edit, and passes admission", async () => {
         const tx = await build("validatorRewards")
@@ -188,6 +197,7 @@ describe("the award transaction the node builds", () => {
         const fresh = "0x" + "ab".repeat(32)
         const tx = await (GCR as any).createAwardPointsTransaction(
             [{ address: fresh, points: 10 }, { address: "0xnot-an-address", points: 10 }],
+            1,
             "validatorRewards",
         )
         expect(tx.content.gcr_edits.map((e: any) => e.account)).toEqual([fresh])
@@ -199,6 +209,7 @@ describe("the award transaction the node builds", () => {
         ;(GCR as any).getAddressesByNativeAddresses = async () => ({})
         const tx = await (GCR as any).createAwardPointsTransaction(
             [{ address: "0x" + "AB".repeat(32), points: 10 }],
+            1,
             "validatorRewards",
         )
         expect(tx.content.gcr_edits.map((e: any) => e.account)).toEqual(["0x" + "ab".repeat(32)])
@@ -219,6 +230,12 @@ describe("GCR.awardPoints behind the editBinding fork", () => {
         nodeSignsWith(SIGNER)
         expect(await award()).toMatchObject({ success: true, message: "Points awarded" })
         expect(queued).toBe(1)
+    })
+
+    it("signs the award with a nonce past the node's account nonce and spending window (#1299)", async () => {
+        nodeSignsWith(SIGNER)
+        await award()
+        expect(nonceUsed).toBe(3 + 16 + 1)
     })
 
     it("fails before creating anything when the node signs with another key", async () => {
