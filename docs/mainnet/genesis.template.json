@@ -4,7 +4,7 @@
     "name": "DEMOS",
     "currency": "DEM",
     "shardSize": 10,
-    "sudoPubkey": "FILL: lowercase 0x + 64 hex key allowed to sign award transactions, or delete this field to accept none"
+    "sudoPubkey": "0x3427c24bfe6ef8aaaec95adfb08447b8e7a9a5a5ab758797960760630c09cbf4"
   },
   "mutables": {
     "minBlocksForValidationOnlineStatus": 4
@@ -87,7 +87,7 @@
     },
     "gasFeeSeparation": {
       "activationHeight": 0,
-      "treasuryAddress": "FILL: lowercase 0x + 64 hex mainnet treasury account"
+      "treasuryAddress": "0x2c026d3e915f0943b917254a77b9e8cd4966b9b5b1a66322d63d3b3899f13d45"
     },
     "web2ProofBinding": {
       "activationHeight": 0
@@ -185,6 +185,10 @@
     [
       "0x11dced2f2ce8ebd2f1eac8ff28da1680445a4464839ff9b096ff93227c2378d2",
       "40000000000000000"
+    ],
+    [
+      "0x2c026d3e915f0943b917254a77b9e8cd4966b9b5b1a66322d63d3b3899f13d45",
+      "0"
     ]
   ],
   "timestamp": "FILL: launch time in seconds, a positive integer string (testnet: \"1692734616\")",
