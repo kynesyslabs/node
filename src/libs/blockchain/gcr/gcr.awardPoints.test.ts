@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
 
-let tip = 100
+const tip = 100
 mock.module("src/libs/blockchain/chain", () => ({
     __esModule: true,
     default: { getLastBlockNumber: async () => tip },
@@ -96,7 +96,123 @@ afterEach(() => {
     ;(Mempool as any).addTransactionWithLock = original.add
 })
 
-const award = () => GCR.awardPoints([{ address: TARGET, points: 10 } as never])
+const award = () => GCR.awardPoints([{ address: TARGET, points: 10 } as never], "weeklyChallenge")
+
+describe("GCR.awardPoints naming a points bucket", () => {
+    const bucketed = (bucket: unknown) => GCR.awardPoints([{ address: TARGET, points: 10 } as never], bucket as string)
+
+    it("refuses a call that names no bucket, and says which ones exist", async () => {
+        nodeSignsWith(SIGNER)
+        for (const missing of [undefined, null]) {
+            const out = await bucketed(missing)
+            expect(out.success).toBe(false)
+            expect(out.error).toContain("bucket is required")
+            expect(out.error).toContain("\"weeklyChallenge\"")
+            expect(out.error).toContain("\"validatorRewards\"")
+        }
+        expect(created).toBe(0)
+        expect(queued).toBe(0)
+    })
+
+    it("names the options when the bucket is unknown", async () => {
+        nodeSignsWith(SIGNER)
+        const unknown = await bucketed("referrals")
+        expect(unknown.error).toContain("unknown bucket \"referrals\"")
+        expect(unknown.error).toContain("\"weeklyChallenge\"")
+        expect(unknown.error).toContain("\"validatorRewards\"")
+        expect(created).toBe(0)
+    })
+
+    it("builds an ordinary award with no bucket when weeklyChallenge is named", async () => {
+        nodeSignsWith(SIGNER)
+        let seen: unknown = "unset"
+        ;(GCR as any).createAwardPointsTransaction = async (_accounts: unknown, bucket: unknown) => {
+            seen = bucket
+            return awardTx(getSharedState.publicKeyHex)
+        }
+        expect(await bucketed("weeklyChallenge")).toMatchObject({ success: true })
+        expect(seen).toBeUndefined()
+    })
+
+    it("refuses an unknown bucket, and passes validatorRewards on to the transaction", async () => {
+        nodeSignsWith(SIGNER)
+        expect(await bucketed("referrals")).toMatchObject({ success: false })
+        expect(created).toBe(0)
+
+        let seen: unknown
+        ;(GCR as any).createAwardPointsTransaction = async (_accounts: unknown, bucket: unknown) => {
+            seen = bucket
+            return awardTx(getSharedState.publicKeyHex)
+        }
+        expect(await bucketed("validatorRewards")).toMatchObject({ success: true })
+        expect(seen).toBe("validatorRewards")
+        expect(queued).toBe(1)
+    })
+})
+
+describe("the award transaction the node builds", () => {
+    const { verifyAdmissionEdits } = require("../validation/editBinding")
+    const { default: txValidatorPool } = require("../validation/txValidatorPool")
+    const lookups = ["getAddressesByWeb2Usernames", "getAddressesByNativeAddresses", "getAddressesByXmAccounts"]
+    const saved: Record<string, unknown> = {}
+    let pool: unknown
+
+    beforeEach(() => {
+        nodeSignsWith(SIGNER)
+        ;(GCR as any).createAwardPointsTransaction = original.create
+        for (const name of lookups) {
+            saved[name] = (GCR as any)[name]
+            ;(GCR as any)[name] = async () => (name === "getAddressesByNativeAddresses" ? { [TARGET]: TARGET } : {})
+        }
+        pool = txValidatorPool.getInstance
+        txValidatorPool.getInstance = () => ({ sign: async () => ({ signature: new Uint8Array(64) }) })
+    })
+
+    afterEach(() => {
+        for (const name of lookups) (GCR as any)[name] = saved[name]
+        txValidatorPool.getInstance = pool
+    })
+
+    const build = (bucket?: string) =>
+        (GCR as any).createAwardPointsTransaction([{ address: TARGET, points: 10 }], bucket)
+
+    it("names the validatorRewards bucket in its data and in every edit, and passes admission", async () => {
+        const tx = await build("validatorRewards")
+        expect(tx.content.data[2]).toBe("validatorRewards")
+        expect(tx.content.gcr_edits.map((e: any) => e.bucket)).toEqual(["validatorRewards"])
+        expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
+    })
+
+    it("credits a native address that has no account yet", async () => {
+        ;(GCR as any).getAddressesByNativeAddresses = async () => ({})
+        const fresh = "0x" + "ab".repeat(32)
+        const tx = await (GCR as any).createAwardPointsTransaction(
+            [{ address: fresh, points: 10 }, { address: "0xnot-an-address", points: 10 }],
+            "validatorRewards",
+        )
+        expect(tx.content.gcr_edits.map((e: any) => e.account)).toEqual([fresh])
+        expect(tx.content.data[1].map((a: any) => a.address)).toEqual([fresh, null])
+        expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
+    })
+
+    it("credits a mixed-case native address in lowercase", async () => {
+        ;(GCR as any).getAddressesByNativeAddresses = async () => ({})
+        const tx = await (GCR as any).createAwardPointsTransaction(
+            [{ address: "0x" + "AB".repeat(32), points: 10 }],
+            "validatorRewards",
+        )
+        expect(tx.content.gcr_edits.map((e: any) => e.account)).toEqual(["0x" + "ab".repeat(32)])
+        expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
+    })
+
+    it("carries no bucket anywhere for an ordinary award, and passes admission", async () => {
+        const tx = await build()
+        expect(tx.content.data).toHaveLength(2)
+        expect(tx.content.gcr_edits).toHaveLength(1)
+        expect("bucket" in tx.content.gcr_edits[0]).toBe(false)
+        expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
+    })
+})
 
 describe("GCR.awardPoints behind the editBinding fork", () => {
     it("queues the award when the node signs with the genesis award signer", async () => {
@@ -137,11 +253,14 @@ describe("GCR.awardPoints behind the editBinding fork", () => {
         expect(queued).toBe(0)
     })
 
-    it("behaves as before while the fork is dormant", async () => {
+    it("refuses another signer while the fork is dormant too", async () => {
         getSharedState.forkConfig.editBinding.activationHeight = null
-        ;(getSharedState as any)._genesisSudoPubkey = null
         nodeSignsWith(OTHER)
-        expect(await award()).toMatchObject({ success: true })
-        expect(queued).toBe(1)
+        expect(await award()).toMatchObject({ success: false })
+        expect(queued).toBe(0)
+
+        const { verifyAdmissionEdits } = require("../validation/editBinding")
+        expect((await verifyAdmissionEdits(awardTx(OTHER))).ok).toBe(false)
+        expect(await verifyAdmissionEdits(awardTx(SIGNER))).toEqual({ ok: true })
     })
 })

@@ -368,6 +368,20 @@ describe("checkIdentityAdmission", () => {
         ).toEqual({ ok: true })
     })
 
+    it("lets an award through in both modes: it carries an account list, not a proof", async () => {
+        const { checkIdentityAdmission } = await import("./validation/identityAdmission")
+        const award = {
+            hash: "award",
+            content: {
+                type: "identity",
+                from_ed25519_address: SENDER,
+                data: ["awardPoints", [{ address: SENDER, points: 10 }], "validatorRewards"],
+            },
+        } as never
+        expect(await checkIdentityAdmission(award)).toEqual({ ok: true })
+        expect(await checkIdentityAdmission(award, 1000, "merge")).toEqual({ ok: true })
+    })
+
     it("refuses a transaction whose proof check outlives the deadline", async () => {
         const { checkIdentityAdmission } = await import("./validation/identityAdmission")
         const ethos = spyOn(EthosApiClient.getInstance(), "getScore").mockImplementation(

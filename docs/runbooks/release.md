@@ -415,8 +415,8 @@ this restart is a fallback there.
     keeps sending bytes. The GitHub and RapidAPI (Twitter) lookups behind
     web2 identity verification have the same 30 s deadline and the
     `web2MaxResponseBytes` size cap.
-  - `docker-compose.yml` passes `SUDO_PUBKEY` to the container; set it in
-    `.env` to answer the admin RPC. INSTALL gives the minimum per validator:
+  - The admin RPC answers only to the genesis `properties.sudoPubkey`; the
+    `SUDO_PUBKEY` setting is removed. INSTALL gives the minimum per validator:
     2 dedicated vCPU and 3 GB RAM. Keep host NTP synced: the rehearsal
     clock skew of 4.5 s left 0.5 s before the 5 s refusal.
   - A client whose transaction a launch gate (`l2psGate`, `tlsnDisabled`)
@@ -704,6 +704,15 @@ this restart is a fallback there.
     under the L1 nonce could settle again. Start it from a fresh genesis.
     The launch rehearsal restarts from a fresh genesis on this release;
     mainnet starts with it at block 0.
+  - An award naming the `validatorRewards` bucket is credited to the
+    account's `points.validatorPoints` (`total` and the dated `awards`) and
+    is not added to `points.totalPoints` or its breakdown, so validator
+    points and the other points can be converted at different rates. This
+    is not fork-gated: every validator must run a release with it.
+  - The `awardPoints` call now requires a `bucket` beside `message`, on
+    every network: `"weeklyChallenge"` for the account's ordinary points, as
+    before, or `"validatorRewards"`. A call that names none, or another, is
+    refused with the two options in the error. Callers must add the field.
   - New fork `keylessWeb2Identity`, at height 0 in the mainnet set. Under
     it `web2_identity_assign` with context `github`, `discord` or `twitter`
     is refused at admission and at apply; those accounts link only through

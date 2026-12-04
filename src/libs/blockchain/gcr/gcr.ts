@@ -61,6 +61,7 @@ import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
 import log from "@/utilities/logger"
 import { skeletons } from "@kynesyslabs/demosdk/websdk"
 import { getSharedState } from "@/utilities/sharedState"
+import { VALIDATOR_REWARDS_BUCKET, awardCallBucketRefusal } from "./awardBuckets"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import {
     awardSignerProblem,
@@ -841,7 +842,7 @@ export default class GCR {
      * @param accounts List of accounts to award points to (supports web2 platforms, native addresses, and web3 accounts)
      *
      */
-    static async createAwardPointsTransaction(accounts: AccountParams[]) {
+    static async createAwardPointsTransaction(accounts: AccountParams[], bucket?: string) {
         const awardDate = new Date().toISOString()
 
         // Separate accounts by type
@@ -860,6 +861,9 @@ export default class GCR {
         const nativeAddresses = await this.getAddressesByNativeAddresses(
             nativeAccounts.map(a => a.address),
         )
+        for (const { address } of nativeAccounts) {
+            if (/^0x[0-9a-f]{64}$/i.test(address)) nativeAddresses[address] = address.toLowerCase()
+        }
 
         const xmAddresses = await this.getAddressesByXmAccounts(
             xmAccounts.map(a => ({
@@ -913,6 +917,7 @@ export default class GCR {
                     amount: Number(account.points),
                     date: awardDate,
                     txhash: "",
+                    ...(bucket === undefined ? {} : { bucket }),
                 })
                 accountAny.address = allAddresses[addressKey]
                 accountAny.comment = "Account found. Points awarded."
@@ -932,7 +937,7 @@ export default class GCR {
         tx.content.timestamp = Date.now()
         tx.content.amount = 0
         // @ts-expect-error This is a custom tx type
-        tx.content.data = ["awardPoints", accounts]
+        tx.content.data = bucket === undefined ? ["awardPoints", accounts] : ["awardPoints", accounts, bucket]
         // REVIEW: P2 — fork-aware serialization for the awardPoints tx hash.
         // The chain head is the correct reference; this tx is created at
         // runtime, not bound to a specific block.
@@ -1033,15 +1038,26 @@ export default class GCR {
 
     /**
      * @param accounts List of accounts to award points to (supports multiple web2 platforms)
+     * @param bucket Required: "weeklyChallenge" for the account's ordinary points, or "validatorRewards" for the separate validator total
      * @returns Result of the award points operation
      */
-    static async awardPoints(accounts: AccountParams[]): Promise<{
+    static async awardPoints(accounts: AccountParams[], bucket: string): Promise<{
         success: boolean
         error?: string
         message: string
         txhash?: string
         confirmationBlock: number
     }> {
+        const bucketProblem = awardCallBucketRefusal(bucket)
+        if (bucketProblem) {
+            return {
+                success: false,
+                error: bucketProblem,
+                message: "Failed: " + bucketProblem,
+                confirmationBlock: null,
+            }
+        }
+
         if (!accounts || accounts.length === 0) {
             log.warning("No accounts provided")
             return {
@@ -1133,7 +1149,11 @@ export default class GCR {
             }
         }
 
-        const tx = await this.createAwardPointsTransaction(accounts)
+        // An ordinary award carries no bucket.
+        const tx = await this.createAwardPointsTransaction(
+            accounts,
+            bucket === VALIDATOR_REWARDS_BUCKET ? bucket : undefined,
+        )
 
         // The same check admission applies, before the award is queued.
         const edits = await verifyAdmissionEdits(tx)

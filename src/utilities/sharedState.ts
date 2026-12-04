@@ -405,7 +405,6 @@ export default class SharedState {
     connectionString: string = "http://localhost:" + this.serverPort
     exposedUrl: string = Config.getInstance().core.exposedUrl
     PROD: boolean = Config.getInstance().core.prod
-    SUDO_PUBKEY = Config.getInstance().core.sudoPubkey
     // ABSTRACTION
     twitterCookieFile = TWITTER_COOKIE_FILE
     // !SECTION Configuration

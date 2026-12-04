@@ -216,7 +216,7 @@ export class PointSystem {
     private async getUserPointsInternal(
         userId: string,
         persist = true,
-    ): Promise<UserPoints> {
+    ): Promise<UserPoints & { validatorPoints: NonNullable<GCRMain["points"]["validatorPoints"]> }> {
         // Convert userId to hex string if it's a Buffer
         const userIdStr = Buffer.isBuffer(userId)
             ? userId.toString("hex")
@@ -262,6 +262,7 @@ export class PointSystem {
             userId: userIdStr,
             referralCode: account.referralInfo?.referralCode || "",
             totalPoints: account.points.totalPoints || 0,
+            validatorPoints: account.points.validatorPoints ?? { total: 0, awards: [] },
             breakdown: {
                 web3Wallets: account.points.breakdown?.web3Wallets || {},
                 socialAccounts: {

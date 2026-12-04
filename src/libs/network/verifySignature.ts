@@ -329,7 +329,7 @@ function identityKey(identity: string): { algorithm: string; publicKeyHex: strin
  * floor.
  */
 function isSudoIdentity(identity: string): boolean {
-    const sudo = getSharedState.SUDO_PUBKEY
+    const sudo = getSharedState.genesisSudoPubkey
     return !!sudo && identityKey(identity).publicKeyHex === sudo
 }
 

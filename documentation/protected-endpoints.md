@@ -15,6 +15,8 @@ The `params` of each call below go in `--params` as JSON. The SDK snippets show 
 
 Unblocks all the IP addresses supplied to this endpoint.
 
+Only the genesis sudo key can call it, so an operator does not need it to clear a block: a block lifts on its own after `RATE_LIMIT_BLOCK_DURATION_MS` (60 seconds by default, set in `.env`). Blocks survive a restart: the node saves them to `blocked_ips.json` in its working directory and reads them back at start, so to clear them all at once, stop the node, delete that file and start it again.
+
 ```ts
 const result = await demos.call("rate-limit/unblock", [
     "127.0.0.1",
@@ -35,6 +37,16 @@ console.log(result)
 ### Award points
 
 The method call awards points to the accounts with the supplied list of twitter usernames. Only the first account to connect a twitter account is awarded points.
+
+The call must also name a `bucket` beside `message`, or it is refused: `"weeklyChallenge"` for the account's ordinary points, or `"validatorRewards"` for validator points, which are kept in a separate total.
+
+```sh
+SUDO_MNEMONIC="authorized mnemonic here" bun scripts/sudo-call.ts \
+    --rpc https://demosnode.discus.sh --method awardPoints \
+    --params '[{"bucket":"validatorRewards","message":[{"address":"0x51322c62dcefdcc19a6f2a556a015c23ecb0ffeeb8b13c47e7422974616ff4ab","points":100}]}]'
+```
+
+The snippet below shows the `message` list.
 
 ```ts
 interface Response {
