@@ -23,6 +23,7 @@ import {
 } from "./validation/editBinding"
 import { checkTxAdmissible } from "./validation/txAdmission"
 import { clientTxTypeRefusal, genesisTxRefusal } from "./validation/txTypes"
+import { feePayer } from "./validation/feePayer"
 import {
     admissionRefusal,
     transactionRowRefusal,
@@ -575,11 +576,13 @@ export default class Mempool {
             this.lastGossipEvictAttempt = at
         }
 
-        // One balance read, and only at a full pool.
+        // One balance read, and only at a full pool: the fee payer's, which
+        // is `sender` before feePayerBinding.
         const fee = txTotalFee(tx.content?.transaction_fee)
         try {
             const { default: GCR } = await import("./gcr/gcr")
-            if ((await GCR.getAccountBalance(sender)) < fee) {
+            const payer = feePayer(tx)
+            if (payer === null || (await GCR.getAccountBalance(payer.toLowerCase())) < fee) {
                 return refuse("unfunded")
             }
         } catch (e) {

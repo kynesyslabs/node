@@ -1171,6 +1171,33 @@ this restart is a fallback there.
   - A node without the fork and a node with it do not form a block
     together from the activation height, so every validator must run this
     release before that height (mainnet: before block 0).
+- From the release that adds the fork `feePayerBinding` (at height 0 in the
+  mainnet set):
+  - A transaction's fee is charged to the account whose nonce it spends,
+    `from_ed25519_address`. A wallet that signs with Falcon or ML-DSA
+    (`connectWallet(seed, { algorithm, dual_sign: true })`) names its PQC
+    key as `from`, which holds nothing; before the fork confirm checks the
+    fee against that key and refuses every such transaction (`[FEE ERROR]
+    sender balance 0 < fee …`). After it, confirm checks the account for
+    amount plus fee, and the block debits both from it. ed25519-signed
+    transactions are charged as before.
+  - Dormant by default. A genesis on a mainnet chain id must declare it,
+    like every fork the build knows: `"feePayerBinding": { "activationHeight": 0 }`
+    for a chain that starts on this release, or `null` to keep the earlier
+    behaviour. A testnet or devnet genesis without the entry keeps it off.
+    On a running chain it is switched on by a schedule change: the genesis
+    owner publishes the genesis file with the entry set to a height above
+    the tip + 50, and every validator mounts that file. A `null` entry
+    leaves the fork schedule digest as it was. A block refuses a
+    transaction with no fee payer only where `nonceEnforcement` is active
+    (the apply-time edit check), so schedule `feePayerBinding` at or after
+    `nonceEnforcement` (both are at 0 in the mainnet template and the
+    devnet genesis).
+  - It changes which account a block's fee edits debit, so a node without
+    the fork and a node with it disagree on the state of every block that
+    carries a PQC-signed transaction from the activation height. Every
+    validator must run this release before that height. Before it nothing
+    changes, and nodes on either release agree. Clients need no change.
 
 ## Known limits
 

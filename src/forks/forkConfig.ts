@@ -444,6 +444,31 @@ export type CanonicalAddressesConfig = BaseForkConfig
 export type FeeBindingConfig = BaseForkConfig
 
 /**
+ * `feePayerBinding` fork: a transaction's fee is charged to the account whose
+ * nonce it spends. A transaction signed with a PQC key names that key as
+ * `from` and the account it spends from as `from_ed25519_address`; the fee
+ * edits and the confirm fee check named `from`, a key that holds nothing and
+ * cannot be sent anything, so confirm refused every such transaction.
+ *
+ * From the activation height the fee payer is the account of the nonce edit,
+ * `from_ed25519_address` (feePayer): at confirm, where the fee is checked
+ * against its balance, and at apply, where the fee edits debit it, the edit
+ * check regenerates them and a failed transaction is charged them. For an
+ * ed25519-signed transaction that account is `from`, as before. A transaction
+ * whose `from_ed25519_address` is not a 32-byte hex address is refused at
+ * confirm; in a block it gets no fee edits, and the apply-time edit check
+ * (under nonceEnforcement) refuses it. That refusal runs only where
+ * nonceEnforcement is active, so feePayerBinding should activate at or after
+ * it (both are at 0 in the mainnet template and the devnet genesis).
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. Dormant by default (`activationHeight: null`), so a node carrying
+ * the code applies existing history exactly as before; a mainnet genesis
+ * sets 0. No payload beyond the base.
+ */
+export type FeePayerBindingConfig = BaseForkConfig
+
+/**
  * `telegramSenderBinding` fork: a Telegram identity attestation must have
  * been made for the account that submits it. The user's challenge
  * signature inside the attestation (`payload.public_key`) has to be the
@@ -929,6 +954,7 @@ export type ForkName =
     | "zkProofBudget"
     | "zkEnrollmentBinding"
     | "releasedTxSet"
+    | "feePayerBinding"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -978,6 +1004,7 @@ export interface ForkConfigByName {
     zkProofBudget: ZkProofBudgetConfig
     zkEnrollmentBinding: ZkEnrollmentBindingConfig
     releasedTxSet: ReleasedTxSetConfig
+    feePayerBinding: FeePayerBindingConfig
 }
 
 /**
@@ -1413,6 +1440,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "Committee members forge the ordered transaction list the secretary released " +
             "for the round, each after judging it by its own rules, instead of its own pool.",
     },
+    feePayerBinding: {
+        // Dormant by default: it changes which account a block's fee edits
+        // debit, and a missing genesis entry hydrates from here. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A transaction's fee is charged to the account whose nonce it spends " +
+            "(from_ed25519_address), not to a PQC signing key named as from.",
+    },
 }
 
 /**
@@ -1466,5 +1502,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
         zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
         releasedTxSet: { ...DEFAULT_FORK_CONFIG.releasedTxSet },
+        feePayerBinding: { ...DEFAULT_FORK_CONFIG.feePayerBinding },
     }
 }
