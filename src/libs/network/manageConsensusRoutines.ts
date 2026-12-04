@@ -20,6 +20,7 @@ import { PeerManager } from "../peer"
 import { fastSync } from "../blockchain/routines/Sync"
 import { handleError } from "src/errors/handleError"
 import { committedHeightRefusal } from "../consensus/v2/routines/committedBlock"
+import { peerIdentityKey } from "./peerHttpAuth"
 
 export interface ConsensusMethod {
     method:
@@ -66,8 +67,8 @@ async function handleGreenlight(
             return null
         }
 
-        // INFO: Check if the sender is the secretary
-        if (sender !== manager.secretary.identity) {
+        // INFO: Check if the sender is the secretary, in the peer table's spelling
+        if (peerIdentityKey(sender) !== manager.secretary.identity) {
             log.debug("returning a 401")
             response.result = 401
             response.response = "Greenlight not accepted: secretary identity mismatch"
@@ -406,7 +407,8 @@ export default async function manageConsensusRoutines(
                     }
                 }
 
-                const peerKey = sender
+                // Members, their phases and waiters are keyed as the peer table keys them
+                const peerKey = peerIdentityKey(sender)
 
                 log.debug("Received setValidatorPhase from: " + sender)
                 const peer = PeerManager.getInstance().getPeer(sender)
@@ -442,7 +444,7 @@ export default async function manageConsensusRoutines(
                 }
 
                 // INFO: Check if sender is in the consensus
-                if (!manager.shard.members.some(m => m.identity === sender)) {
+                if (!manager.shard.members.some(m => m.identity === peerKey)) {
                     response.result = 401
                     response.response = "Sender not in the consensus"
                     response.extra = manager.committeeView("committeeMismatch")

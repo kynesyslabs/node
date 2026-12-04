@@ -459,13 +459,13 @@ export function probeCommitteeForHeight(
 }
 
 /**
- * A peer we know by identity, online or marked offline. Committee ids are
- * lowercased while the peer manager keys peers by the identity they
- * announced, so an exact miss falls back to a case-insensitive match.
+ * A peer we know by identity, online or marked offline. The peer manager
+ * finds a hex key by any spelling of it; an identity it keeps as written
+ * falls back to a case-insensitive match.
  */
 function knownPeer(peerman: PeerManager, identity: string): Peer | undefined {
     const offline = peerman.getOfflinePeers()
-    const exact = peerman.getPeer(identity) ?? offline[identity]
+    const exact = peerman.getPeer(identity) ?? peerman.getOfflinePeer(identity)
     if (exact) return exact
     const wanted = identity.toLowerCase()
     return [...peerman.getPeers(), ...Object.values(offline)].find(

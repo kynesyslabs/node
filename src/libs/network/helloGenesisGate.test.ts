@@ -39,6 +39,7 @@ const peerManager = {
     },
     canAddPeer: () => [true, ""],
     getOfflinePeers: () => ({}),
+    getOfflinePeer: () => undefined,
     getPeers: () => [],
     ourSyncData: { status: true, block: 0, block_hash: GENESIS },
 }
@@ -113,7 +114,7 @@ describe("hello genesis gate", () => {
         const reply = await manageHelloPeer(hello("83".repeat(32)), CALLER)
         expect(reply.result).toBe(409)
         expect(reply.extra.genesisHash).toBe(GENESIS)
-        expect(removed).toEqual([CALLER])
+        expect(removed).toEqual(["0x" + CALLER])
         expect(added).toEqual([])
     })
 
@@ -128,7 +129,7 @@ describe("hello genesis gate", () => {
         const reply = await manageHelloPeer(hello(GENESIS), CALLER)
         expect(reply.result).toBe(200)
         expect(reply.extra.genesisHash).toBe(GENESIS)
-        expect(added).toEqual([CALLER])
+        expect(added).toEqual(["0x" + CALLER])
     })
 })
 

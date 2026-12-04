@@ -25,7 +25,7 @@ import {
     standbyKeepsKnownUrl,
     URL_BOUND_TO_OTHER,
 } from "./helloAuth"
-import { audienceKey } from "../network/peerHttpAuth"
+import { audienceKey, peerIdentityKey } from "../network/peerHttpAuth"
 import { isSelfProof, noteCallerKnownAt } from "./identityLiveness"
 import { signingStopState } from "../identity/signingRecord"
 import { corroborateSyncData } from "./syncClaims"
@@ -203,6 +203,7 @@ export default class PeerManager {
                 )
                 continue
             }
+            peerObject.identity = peerIdentityKey(peerObject.identity)
             this.seedPeers.push(peerObject)
         }
     }
@@ -233,7 +234,7 @@ export default class PeerManager {
     }
 
     getPeer(identity: string): Peer {
-        return this.peerList[identity]
+        return this.peerList[peerIdentityKey(identity)]
     }
 
     getAll(): Peer[] {
@@ -271,6 +272,11 @@ export default class PeerManager {
 
     getOfflinePeers(): Record<string, Peer> {
         return this.offlinePeers
+    }
+
+    /** The offline peer of a key, by any spelling of it, as `getPeer`. */
+    getOfflinePeer(identity: string): Peer | undefined {
+        return this.offlinePeers[peerIdentityKey(identity)]
     }
 
     private getActors(peers: boolean, connections: boolean): Peer[] {
@@ -358,6 +364,8 @@ export default class PeerManager {
         urlSignedByOwner = false,
         urlServedByOwner = false,
     ): [boolean, string] {
+        // One entry per key: every spelling of it updates the same one
+        peer.identity = peerIdentityKey(peer.identity)
         if (this.isRefusedAnchor(peer.identity)) {
             return [false, "Anchor refused this node; kept out until restart"]
         }
@@ -506,6 +514,7 @@ export default class PeerManager {
         if (pubkey && !pubkey.startsWith("0x")) {
             pubkey = "0x" + pubkey
         }
+        pubkey = peerIdentityKey(pubkey)
 
         const peer = this.peerList[pubkey]
 
@@ -551,6 +560,7 @@ export default class PeerManager {
         // if (this.offlinePeers[peerInstance.identity]) {
         //     this.offlinePeers[peerInstance.identity] = peerInstance
         // }
+        peerInstance.identity = peerIdentityKey(peerInstance.identity)
         this.offlinePeers[peerInstance.identity] = peerInstance
         log.info("[PEERMANAGER] Offline peers: " + this.offlinePeers, false)
     }
@@ -567,11 +577,11 @@ export default class PeerManager {
     }
 
     removeOnlinePeer(identity: string) {
-        delete this.peerList[identity]
+        delete this.peerList[peerIdentityKey(identity)]
     }
 
     removeOfflinePeer(identity: string) {
-        delete this.offlinePeers[identity]
+        delete this.offlinePeers[peerIdentityKey(identity)]
     }
 
     /**
@@ -720,6 +730,7 @@ export default class PeerManager {
         waitForDiscovery = false,
         followReplyList = true,
     ): Promise<HelloVerdict> {
+        peer.identity = peerIdentityKey(peer.identity)
         if (
             PeerManager.verifying.has(peer.identity) ||
             PeerManager.getInstance().isRefusedAnchor(peer.identity)
@@ -1008,7 +1019,7 @@ export default class PeerManager {
 
             const knownUrl = (
                 peerman.getPeer(peer.identity) ??
-                peerman.getOfflinePeers()[peer.identity]
+                peerman.getOfflinePeer(peer.identity)
             )?.connection.string
             if (
                 standbyKeepsKnownUrl(
@@ -1117,7 +1128,8 @@ export default class PeerManager {
      * "verified": the reply is signed by the key we dialed for, over our
      * nonce, the URL we dialed and its standby flag. "unsigned": a
      * pre-upgrade node.
-     * "invalid": someone else answered, or a bad signature.
+     * "invalid": someone else answered, a key or signature that does not
+     * decode, or a bad signature.
      */
     static async verifyHelloResponse(
         response: RPCResponse,
@@ -1137,7 +1149,7 @@ export default class PeerManager {
         ) {
             return "invalid"
         }
-        if (identity.toLowerCase() !== peer.identity.toLowerCase()) {
+        if (peerIdentityKey(identity) !== peerIdentityKey(peer.identity)) {
             log.warning(
                 `[PEERMANAGER] ${peer.connection.string} answered as ${identity}, expected ${peer.identity}`,
             )
@@ -1151,24 +1163,36 @@ export default class PeerManager {
             )
             return "invalid"
         }
+        let signatureBytes: Uint8Array
+        let publicKey: Uint8Array
+        try {
+            signatureBytes = hexToUint8Array(signature.data)
+            publicKey = hexToUint8Array(identity)
+        } catch {
+            log.warning(
+                `[PEERMANAGER] ${peer.connection.string} answered with a key or signature that does not decode`,
+            )
+            return "invalid"
+        }
         const valid = await TxValidatorPool.getInstance().verify({
             algorithm: signature.type,
             message: helloResponseMessage(nonce, url, extra.standby === true),
-            signature: hexToUint8Array(signature.data),
-            publicKey: hexToUint8Array(identity),
+            signature: signatureBytes,
+            publicKey,
         })
         return valid ? "verified" : "invalid"
     }
 
     static markPeerOffline(peer: Peer) {
+        const identity = peerIdentityKey(peer.identity)
         // INFO: Local peer should always be accessible
-        if (peer.identity === getSharedState.publicKeyHex) {
+        if (identity === getSharedState.publicKeyHex) {
             return
         }
 
         const peerman = PeerManager.getInstance()
         const tracked =
-            peerman.peerList[peer.identity] ?? peerman.offlinePeers[peer.identity]
+            peerman.peerList[identity] ?? peerman.offlinePeers[identity]
         if (!tracked) {
             log.debug(
                 `[PEERMANAGER] ${peer.identity} @ ${peer.connection.string} failed before it was ever verified: not tracking it`,

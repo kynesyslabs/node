@@ -99,6 +99,7 @@ SUITE_FILES=(
     src/libs/blockchain/routines/validateTransaction.valueRules.test.ts
     src/libs/blockchain/routines/validatorsManagement.typecheck.test.ts
     src/libs/blockchain/sdkTypes.typecheck.test.ts
+    src/libs/communications/broadcastManager.commit.test.ts
     src/libs/communications/broadcastManager.syncData.test.ts
     src/libs/consensus/v2/types/secretaryManager.timeout.test.ts
     src/libs/consensus/v2/types/secretaryManager.silentSecretary.test.ts
@@ -118,6 +119,7 @@ SUITE_FILES=(
     src/libs/identity/web2Unlink.test.ts
     src/libs/network/broadcastDisposition.test.ts
     src/libs/network/broadcastReferenceWindow.test.ts
+    src/libs/network/consensusSenderCase.test.ts
     src/libs/network/demosWorkScript.execute.test.ts
     src/libs/network/endpointValidation.admissionReason.test.ts
     src/libs/network/handlers/getAddressInfo.test.ts
@@ -154,6 +156,7 @@ SUITE_FILES=(
     src/libs/omniprotocol/transport/ConnectionPool.connectTimeout.test.ts
     src/libs/omniprotocol/transport/ConnectionPool.perPeerCap.test.ts
     src/libs/omniprotocol/transport/preauthBuffering.test.ts
+    src/libs/peer/helloIdentityCase.test.ts
     src/libs/peer/helloReplyPeerlist.test.ts
     src/libs/peer/routines/checkOfflinePeers.test.ts
     src/libs/peer/routines/peerBootstrap.test.ts

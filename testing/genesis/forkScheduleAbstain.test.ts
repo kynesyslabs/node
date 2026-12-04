@@ -851,6 +851,63 @@ describe("the watch end to end", () => {
             getSharedState.chainId = saved.chainId
         }
     }, 30000)
+
+    it("counts each staked identity once, whatever letter case its peer entries use", async () => {
+        const PeerManager = (await import("src/libs/peer/PeerManager")).default
+        const saved = {
+            forkConfig: getSharedState.forkConfig,
+            chainId: getSharedState.chainId,
+        }
+        getSharedState.forkConfig = {
+            signatureDomain: { activationHeight: 1000 },
+        } as never
+        getSharedState.chainId = 1
+        const ours = (await import("src/libs/peer/routines/forkScheduleAgreement")).localScheduleView(
+            getSharedState.forkConfig as never,
+            1,
+        )
+        const answering = (digest: string) => async () => ({
+            result: 200,
+            response: {
+                chainId: 1,
+                forks: { signatureDomain: { activationHeight: 1000 } },
+                forkScheduleDigest: digest,
+            },
+        })
+        const mk = (identity: string, port: number, digest: string) => ({
+            identity,
+            connection: { string: `http://203.0.113.5:${port}` },
+            call: answering(digest),
+        })
+        const A = "0x" + "a1".repeat(32)
+        const B = "0x" + "b2".repeat(32)
+        const K = "0x" + "4d".repeat(32)
+        const SELF = "0x" + "5e".repeat(32)
+        const peers = [
+            mk(A, 53550, ours.digest as string),
+            mk(B, 53560, ours.digest as string),
+            mk(K, 53570, "c".repeat(64)),
+            mk("0x" + "4D".repeat(32), 53571, "c".repeat(64)),
+            mk("0x" + "4D".repeat(16) + "4d".repeat(16), 53572, "c".repeat(64)),
+        ]
+        const getPeers = spyOn(PeerManager, "getInstance").mockReturnValue({
+            getPeers: () => peers,
+        } as never)
+        const validators = spyOn(GCR, "getGCRValidatorsAtBlockOrThrow").mockResolvedValue(
+            [A, B, K, SELF].map(address => ({ address })) as never,
+        )
+        try {
+            await onBlockInserted(950)
+            expect(getSharedState.forkScheduleAbstain).toBe(false)
+            expect(gauges.fork_schedule_mismatch).toBe(1)
+            expect([...getSharedState.forkScheduleDifferingPeers]).toEqual([K])
+        } finally {
+            getPeers.mockRestore()
+            validators.mockRestore()
+            getSharedState.forkConfig = saved.forkConfig
+            getSharedState.chainId = saved.chainId
+        }
+    }, 30000)
 })
 
 describe("a treasury mismatch end to end", () => {
