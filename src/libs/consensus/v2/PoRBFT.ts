@@ -1,6 +1,7 @@
 import Transaction from "src/libs/blockchain/transaction"
 import getCommonValidatorSeed from "./routines/getCommonValidatorSeed"
 import Mempool from "src/libs/blockchain/mempool"
+import { recordRefusedForBlock } from "src/libs/blockchain/droppedTransactions"
 import { holdSendersToCap } from "src/libs/blockchain/mempoolLimits"
 import Block from "src/libs/blockchain/block"
 import Chain from "src/libs/blockchain/chain"
@@ -65,6 +66,7 @@ import {
     type FailedTranscation,
     type MempoolTransaction,
 } from "./routines/mempoolFilters"
+import { signedReferenceBlock } from "@/libs/blockchain/referenceBlockWindow"
 import { TRANSACTION_STATUS } from "@/utilities/constants"
 import Hashing from "@/libs/crypto/hashing"
 import { orderDeterministically } from "./routines/deterministicOrder"
@@ -465,7 +467,7 @@ export async function consensusRoutine(): Promise<void> {
                         tx.attrs = {
                             code: failed.code,
                             message: failed.message,
-                            reference_block: tx.reference_block,
+                            reference_block: signedReferenceBlock(tx) ?? tx.reference_block,
                             ...(failed.attrs ?? {}),
                         }
                     }
@@ -567,7 +569,7 @@ export async function consensusRoutine(): Promise<void> {
                         tx.attrs = {
                             code: failed.code,
                             message: failed.message,
-                            reference_block: tx.reference_block,
+                            reference_block: signedReferenceBlock(tx) ?? tx.reference_block,
                             ...(failed.attrs ?? {}),
                         }
                     }
@@ -583,7 +585,7 @@ export async function consensusRoutine(): Promise<void> {
                     if (tx) {
                         tx.status = TRANSACTION_STATUS.CONFIRMED
                         tx.attrs = {
-                            reference_block: tx.reference_block,
+                            reference_block: signedReferenceBlock(tx) ?? tx.reference_block,
                         }
                     }
                 }
@@ -671,7 +673,8 @@ export async function consensusRoutine(): Promise<void> {
             ])
 
             // Remove the rest!
-            await Mempool.removeTransactionsByHashes(Array.from(txsToRemove))
+            const removed = await Mempool.removeTransactionsByHashes(Array.from(txsToRemove))
+            recordRefusedForBlock(failedTxsToRemove, removed, blockTxs)
 
             const finalizeEnd = Date.now()
             log.only(
@@ -915,7 +918,9 @@ async function mergeAndOrderMempools(
     // first gives up what the per-sender cap leaves out, as every peer's
     // merge does with the same txs. What stays queued past the cap (our own
     // relay txs, our locked block's txs) is left out of the round, so the
-    // round's pool is the one peers holding the same txs keep.
+    // round's pool is the one peers holding the same txs keep. Before the
+    // cap counts a sender's rows, the pool gives up the genesis rows this
+    // block does not take (genesisTxBinding).
     const capped = blockCapsActive(blockRef)
     // Seat transactions the background re-judge refused leave here, before
     // the round reads its pool and never during it. Under the commit lock
@@ -928,6 +933,7 @@ async function mergeAndOrderMempools(
                 blockRef,
                 new Set(prevote?.open ? prevote.inputs.orderedTransactions : []),
             )
+            await Mempool.dropGenesisRows(blockRef)
             if (capped) await Mempool.capPoolSenders(blockRef)
             const pool = await Mempool.getMempool(blockRef)
             return capped ? holdSendersToCap(pool) : pool
@@ -1587,6 +1593,12 @@ async function updateValidatorPhase(
     // Increase retry steps to 10 to wait for the secretary to start
     const retries = phase === 1 ? 5 : 2
     const res = await manager.sendOurValidatorPhaseToSecretary(retries)
+
+    // A replaced secretary may be abstaining on its own fork schedule:
+    // start the comparison that leaves it out of the next shard.
+    if (manager.passedOverSecretaries?.size) {
+        void onShardMemberUnresponsive()
+    }
 
     preventForgingEnded(blockRef)
     log.debug(

@@ -46,6 +46,16 @@ mock.module("../blockchain/gcr/handleGCR", () => ({
 mock.module("./txSubmission", () => ({
     submitValidatedTx: async () => ({ ok: true, published: true, confirmationBlock: 102 }),
 }))
+// The dry-run admission and replay claims are covered in outboundAdmission tests.
+mock.module("./outboundAdmission", () => ({
+    outboundAdmissionRefusal: async () => null,
+    claimOutboundRun: () => true,
+    releaseOutboundRun: () => undefined,
+}))
+// Reusing an attested response is covered in web2AttestedResponse tests.
+mock.module("./routines/transactions/web2AttestedResponse", () => ({
+    attestedWeb2Response: () => null,
+}))
 mock.module("src/libs/consensus/stakedSet", () => ({
     getStakedSet: async () => new Set<string>(),
     getStakedSetHeight: () => 0,
@@ -89,7 +99,7 @@ function tx(type: string, from: string, payload: unknown): any {
             valid: true,
             reference_block: 100,
             message: "",
-            transaction: { hash: HASH, blockNumber: 101, content: { type, from, data: [type, payload] } },
+            transaction: { hash: HASH, blockNumber: 101, content: { type, from, data: [type, payload], reference_block: 100 } },
         },
         signature: { type: "ed25519", data: "bb".repeat(64) },
         rpc_public_key: { type: "ed25519", data: OUR_KEY },

@@ -20,6 +20,16 @@ export function keylessWeb2IdentityActive(height = getSharedState.lastBlockNumbe
 }
 
 /**
+ * Whether the fork schedule has `keylessWeb2Identity` active from block 0, so
+ * that on this chain every GitHub, Discord and Twitter link was stored by the
+ * TLSNotary routine. Read from the schedule, not the tip, so every node
+ * answers alike at every height.
+ */
+export function keylessWeb2IdentityActiveAtGenesis(): boolean {
+    return isForkActive("keylessWeb2Identity", 0)
+}
+
+/**
  * Why a `web2_identity_assign` of `context` is refused under the fork, or
  * null when the rule does not refuse it.
  */

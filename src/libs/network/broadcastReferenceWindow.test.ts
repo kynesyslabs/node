@@ -39,6 +39,16 @@ jest.mock("../blockchain/gcr/handleGCR", () => ({
     withDerivedFeeEdits: (tx: unknown) => tx,
 }))
 jest.mock("./txSubmission", () => ({ submitValidatedTx, gossipSizeRefusal: () => null }))
+// The dry-run admission and replay claims are covered in outboundAdmission tests.
+jest.mock("./outboundAdmission", () => ({
+    outboundAdmissionRefusal: async () => null,
+    claimOutboundRun: () => true,
+    releaseOutboundRun: () => undefined,
+}))
+// Reusing an attested response is covered in web2AttestedResponse tests.
+jest.mock("./routines/transactions/web2AttestedResponse", () => ({
+    attestedWeb2Response: () => null,
+}))
 jest.mock("src/libs/gossip/GossipManager", () => ({
     __esModule: true,
     default: { isEnabled: () => true },
@@ -60,7 +70,7 @@ function validityData(referenceBlock: number): any {
             valid: true,
             reference_block: referenceBlock,
             message: "",
-            transaction: { hash: HASH, blockNumber: HEAD + 1, content: { type: "native", data: ["native", {}] } },
+            transaction: { hash: HASH, blockNumber: HEAD + 1, content: { type: "native", data: ["native", {}], reference_block: referenceBlock } },
         },
         signature: { type: "ed25519", data: "bb".repeat(64) },
         rpc_public_key: { type: "ed25519", data: OUR_KEY },

@@ -62,6 +62,7 @@ import { generateGcrEdits } from "./generateGcrEdits"
 import { valueRulesRefusal, type ValueRules } from "./nativeValueRules"
 import {
     blockTxTypeRefusal,
+    genesisTxRefusal,
     isNodeMessage,
     nodeMessageRefusal,
     validatorKeysAt,
@@ -160,6 +161,8 @@ export interface EditBindingState extends ValueRules {
     nonceBound: boolean
     governance: boolean
     typeAllowList: boolean
+    /** genesisTxBinding: a genesis transaction belongs to block 0 only. */
+    genesisBound: boolean
     messageBinding: boolean
     stakeChecks: boolean
     stakingOpen: boolean
@@ -179,6 +182,7 @@ export async function editBindingState(): Promise<EditBindingState> {
         nonceBound: isForkActive("nonceIntegrity", tip),
         governance: isForkActive("networkGovernance", tip),
         typeAllowList: isForkActive("txTypeAllowList", tip),
+        genesisBound: isForkActive("genesisTxBinding", tip),
         messageBinding: isForkActive("instantMessagingBinding", tip),
         stakeChecks: isForkActive("stakeApplyChecks", tip),
         stakingOpen: tokenStakingOpen(tip),
@@ -610,7 +614,7 @@ export function verifyNonceEditBinding(tx: Transaction): EditVerdict {
  *
  * Under `nonceIntegrity`, on either side of `editBinding`, the nonce edit is
  * bound as well: the value-edit projection does not look at it. The
- * `networkGovernance`, `tokenStakingGate`, `txTypeAllowList`, `l2psGate`,
+ * `networkGovernance`, `tokenStakingGate`, `txTypeAllowList`, `genesisTxBinding`, `l2psGate`,
  * `tlsnDisabled` and `instantMessagingBinding` rules and the value rules (`nativeSendBinding`,
  * `canonicalAddresses`, `feeBinding`) also hold on either side of
  * `editBinding`.
@@ -628,6 +632,8 @@ export async function verifyAdmissionEdits(
             state
         const typeRefusal = typeAllowList ? blockTxTypeRefusal(tx, state.nftGating) : null
         if (typeRefusal) return refuse(typeRefusal)
+        const genesisRefusal = state.genesisBound ? genesisTxRefusal(tx) : null
+        if (genesisRefusal) return refuse(genesisRefusal)
         const featureRefusal = featureGateRefusal(tx, state)
         if (featureRefusal) return refuse(featureRefusal)
         if (messageBinding && isNodeMessage(tx)) {

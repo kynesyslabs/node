@@ -2,41 +2,46 @@
 // INFO Entry point for multichain requests
 
 import XMParser from "./routines/XMParser"
+import { logEntries, logField } from "./routines/errorKind"
 import { XMScript } from "@kynesyslabs/demosdk/types"
 import log from "@/utilities/logger"
 import { featureDisabledMessage } from "src/libs/network/outboundSwitches"
+import { xmOpOutcome, xmScriptVerdict, type XmOpOutcome } from "./xmOutcome"
+
+// digest refuses a script over this bound before any operation runs.
+export { MAX_XM_OPERATIONS } from "src/utilities/constants"
+
+type XmResults = Awaited<ReturnType<typeof XMParser.execute>>
 
 export default class MultichainDispatcher {
     // INFO Digesting the request from the server
     static async digest(data: XMScript) {
         const disabled = featureDisabledMessage("xm")
         if (disabled) {
-            return { success: false, message: disabled, results: {} }
+            return { success: false, message: disabled, results: {} as XmResults }
         }
-        log.debug("\n\n")
-        log.debug("[XM Script full digest]")
-        log.debug(data)
-        log.debug("Stringed to:")
-        log.debug(JSON.stringify(data))
-        log.debug("\n\n")
-        log.debug("[XMChain Digestion] Processing multichain operation")
-        log.debug(data.operations)
-        log.debug("\n[XMChain Digestion] Having:")
-        log.debug(Object.keys(data.operations).length)
-        log.debug("operations")
-
-        log.debug("\n===== ANALYSIS ===== \n")
-        log.debug("\n===== FUNCTIONS ===== \n")
-        for (let i = 0; i < Object.keys(data.operations).length; i++) {
-            // Named function
-            log.debug(
-                "[XMChain Digestion] Found: " + Object.keys(data.operations)[i],
-            )
+        let script: XMScript
+        try {
+            script = XMParser.prepare(data)
+        } catch (e) {
+            return {
+                success: false,
+                message: e instanceof Error ? e.message : String(e),
+                results: {} as XmResults,
+            }
         }
-        log.debug("\n===== END OF ANALYSIS ===== \n")
-        log.debug("[XMChain Digestion] Proceeding: execution phase")
-        // REVIEW Execute
-        return await MultichainDispatcher.execute(data)
+        // NOTE Only operation types, chains and counts are logged: a script
+        // carries signed transactions and call arguments
+        log.debug(
+            "[XMChain Digestion] Processing " +
+                logEntries(
+                    script.operations,
+                    "operation(s)",
+                    op =>
+                        `${logField(op?.task?.type)} on ${logField(op?.chain)}.${logField(op?.subchain)}`,
+                ),
+        )
+        return await MultichainDispatcher.execute(script)
     }
 
     // INFO Check syntax of xM Script
@@ -45,32 +50,34 @@ export default class MultichainDispatcher {
         return await XMParser.load(script)
     }
 
-    // INFO Executes a xM Script
+    /**
+     * Runs every operation and admits the Demos tx unless every one of them
+     * failed. Operations go to independent chains one after another, so the
+     * script cannot be atomic: when one fails, the ones before it may already
+     * be final on their chains and nothing here can undo them. The Demos tx
+     * is then the only record of what was sent, so a partial run is admitted
+     * with its verdict, and each operation's outcome (and hash, when one was
+     * sent) travels in the reply.
+     */
     static async execute(script: XMScript) {
-        log.debug("[XM EXECUTE]: Script")
-        log.debug(JSON.stringify(script))
         const results = await XMParser.execute(script)
-        log.debug("[XM EXECUTE] Successfully executed")
-        log.debug("[XM EXECUTE] results: " + JSON.stringify(results))
+        // NOTE Keep this: it refuses results that cannot be serialised before admission
+        const resultsSize = JSON.stringify(results).length
+        log.debug(`[XM EXECUTE] results serialised, ${resultsSize} chars`)
 
-        const totalOperations = Object.values(results).length
-        const failedOperations = Object.values(results).filter(
-            result => result.result === "error",
-        ).length
-
-        // INFO: If all operations failed, this demos tx won't be forged in the block
-        if (failedOperations === totalOperations) {
-            return {
-                success: false,
-                message: "all_ops_failed",
-                results: results,
-            }
+        const outcomes: Record<string, XmOpOutcome> = {}
+        for (const [name, reply] of Object.entries(results)) {
+            outcomes[name] = xmOpOutcome(
+                script.operations[name]?.task?.type,
+                reply,
+            )
         }
-
+        const message = xmScriptVerdict(Object.values(outcomes))
         return {
-            success: true,
-            message: failedOperations > 0 ? "partial_success" : "all_ops_ok",
-            results: results,
+            success: message !== "all_ops_failed",
+            message,
+            results,
+            outcomes,
         }
     }
 }

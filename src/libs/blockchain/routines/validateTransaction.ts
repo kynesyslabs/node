@@ -21,12 +21,17 @@ import { forgeToHex } from "src/libs/crypto/forgeUtils"
 import _ from "lodash"
 import { signValidityData } from "../validation/validityData"
 import { checkTxAdmissible } from "../validation/txAdmission"
+import {
+    isReferenceBlockAllowed,
+    signedReferenceBlock,
+} from "../referenceBlockWindow"
 import { clientTxTypeRefusal } from "../validation/txTypes"
 import { isForkActive } from "@/forks"
 import { canonicalizeAmountToOs } from "@/forks/amountCanonical"
 import { applyGasFeeSeparation } from "@/libs/blockchain/routines/applyGasFeeSeparation"
 import ParallelNetworks from "@/libs/l2ps/parallelNetworks"
 import { checkInnerTxBalance } from "@/libs/l2ps/balanceCheck"
+import { decryptInnerTx } from "@/libs/l2ps/innerTxDecrypt"
 import { normalizePubkey, withDerivedFeeEdits } from "../gcr/handleGCR"
 import {
     derivedGasEdit,
@@ -50,6 +55,11 @@ import {
     seatRateRefusal,
 } from "src/features/staking/seatAdmission"
 import { MEMPOOL_MAX_NONCE_AHEAD } from "@/utilities/constants"
+import { txFeatureDisabledMessage } from "src/libs/network/outboundSwitches"
+import {
+    demoScriptXmRefusal,
+    xmScriptRefusal,
+} from "src/features/multichain/xmScriptShape"
 
 // INFO Cryptographically validate a transaction and calculate gas
 // REVIEW is it overkill to write an interface for the return value?
@@ -161,7 +171,7 @@ async function quoteNativeSendFee(
         }
     }
     tx.attrs = {
-        reference_block: referenceBlock,
+        reference_block: signedReferenceBlock(tx) ?? referenceBlock,
         total_fee: total.toString(),
     }
     // Apply debits each payer's send, gas, and distribution edits together.
@@ -191,6 +201,14 @@ async function signWithNativeSendFeeQuote(
         validityData.data.message = nativeSendFeeError
     }
     return signValidityData(validityData)
+}
+
+function outboundScriptRefusal(tx: Transaction): string | null {
+    const type = tx.content?.type as string
+    const script = (tx.content?.data as unknown[] | undefined)?.[1]
+    if (type === "crosschainOperation") return xmScriptRefusal(script)
+    if (type === "demoswork") return demoScriptXmRefusal(script)
+    return null
 }
 
 async function checkAdmissionAndStructure(
@@ -239,6 +257,31 @@ async function checkAdmissionAndStructure(
         return validityData
     }
 
+    // This node would refuse the broadcast anyway; say so before a fee is
+    // quoted and the client signs.
+    const switchedOff = txFeatureDisabledMessage(
+        tx.content?.type,
+        (tx.content?.data as unknown[] | undefined)?.[1],
+    )
+    if (switchedOff) {
+        validityData.data.message =
+            "[Tx Validation] [FEATURE DISABLED] " + switchedOff + "\n"
+        validityData.data.valid = false
+        validityData = await signValidityData(validityData)
+        return validityData
+    }
+
+    // The entry node runs these scripts against other chains at broadcast; a
+    // script it cannot run is refused before a fee is quoted for it.
+    const scriptRefusal = outboundScriptRefusal(tx)
+    if (scriptRefusal) {
+        validityData.data.message =
+            "[Tx Validation] [STRUCTURE ERROR] " + scriptRefusal + "\n"
+        validityData.data.valid = false
+        validityData = await signValidityData(validityData)
+        return validityData
+    }
+
     // Check if the transaction status is set
     if (tx.status) {
         validityData.data.message =
@@ -274,6 +317,13 @@ async function checkNonceAndEdit(
     referenceBlock: number,
     validityData: ValidityData,
 ): Promise<ValidityData | null> {
+    // An L2PS envelope carries the transfer's L2PS nonce, which settlement
+    // moves and the L1 nonce never follows, and it never enters the L1 pool.
+    // Held to the L1 nonce it refused every private transfer from an account
+    // with more L1 sends than private ones, and every one past the 16th from
+    // any other. Subnet admission checks the inner nonce against the L2PS one.
+    if (tx.content.type === "l2psEncryptedTx") return null
+
     // Check nonce > current nonce
     const currentNonce = await GCR.getAccountNonce(
         normalizePubkey(tx.content.from_ed25519_address || tx.content.from),
@@ -400,6 +450,26 @@ export async function confirmTransaction(
         tx, sender, referenceBlock, validityData,
     )
     if (admissionRefusal) return admissionRefusal
+
+    // `referenceBlock` above is this node's head and stays the height every
+    // fork, fee and admission check reads. The transaction's own reference
+    // block is the one its sender signed; it is only held to the window here
+    // and copied into the envelope.
+    const signedReference = signedReferenceBlock(tx)
+    if (
+        signedReference === null ||
+        !isReferenceBlockAllowed(signedReference, referenceBlock)
+    ) {
+        validityData.data.message =
+            "[Tx Validation] [REFERENCE BLOCK ERROR] content.reference_block " +
+            (signedReference === null
+                ? "is missing or not a block height"
+                : `${signedReference} is outside the allowed window at block ${referenceBlock}`) +
+            "; sign the transaction again\n"
+        validityData.data.valid = false
+        return await signValidityData(validityData)
+    }
+    validityData.data.reference_block = signedReference
 
     const nonceRefusal = await checkNonceAndEdit(tx, referenceBlock, validityData)
     if (nonceRefusal) return nonceRefusal
@@ -538,7 +608,7 @@ async function checkL2PSBalance(tx: Transaction): Promise<string | null> {
             return `[Tx Validation] [BALANCE ERROR] L2PS network ${l2psUid} is not loaded on this node — cannot verify sender balance\n`
         }
 
-        const decryptedTx = await l2psInstance.decryptTx(tx as any)
+        const decryptedTx = await decryptInnerTx(l2psInstance, tx as any, "admit")
         if (!decryptedTx?.content?.from) {
             return "[Tx Validation] [BALANCE ERROR] L2PS payload decryption produced no sender — cannot verify balance\n"
         }

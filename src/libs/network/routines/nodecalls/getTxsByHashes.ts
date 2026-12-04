@@ -62,10 +62,9 @@ export default async function getTxsByHashes(
             // own last height, not that block's.
             // blockNumber is this node's last applied height. It is not an
             // inclusion claim: `pending: true` tells readers these are
-            // unconfirmed. Peers do act on the value: Sync compares it with
-            // the block's number, and Mempool.receive requires an integer and
-            // stores it as the row's blockNumber. Do not change it without a
-            // protocol review.
+            // unconfirmed. Peers do read it: Sync compares it with the block's
+            // number, and Mempool.receive requires an integer and stores its
+            // own round instead. Do not change it without a protocol review.
             // Stored txs carry no such key.
             const missing = await Mempool.getTransactionsByHashes(
                 Array.from(toGet),

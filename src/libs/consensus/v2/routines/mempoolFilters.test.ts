@@ -56,6 +56,7 @@ const tx = (
         content: {
             nonce: overrides.nonce ?? 0,
             gcr_edits: overrides.gcr_edits ?? [],
+            reference_block: referenceBlock,
         },
     }) as unknown as MempoolTransaction
 
@@ -67,6 +68,23 @@ describe("filterMempoolByRefBlock", () => {
         expect(res.validTxs).toEqual([a, b])
         expect(res.failedTxs).toEqual([])
         expect(a.status).toBe(TRANSACTION_STATUS.PENDING)
+    })
+
+    it("judges the signed reference block, not the pool row's", () => {
+        const expired = tx("0xexp", LAST_BLOCK - 3)
+        expired.reference_block = LAST_BLOCK
+        const res = filterMempoolByRefBlock([expired], true)
+        expect(expired.status).toBe(TRANSACTION_STATUS.FAILED)
+        expect(expired.attrs.reference_block).toBe(LAST_BLOCK - 3)
+        expect(res.validTxs).toEqual([expired])
+    })
+
+    it("leaves out a tx whose content carries no reference block", () => {
+        const bare = tx("0xbare", LAST_BLOCK)
+        delete (bare.content as { reference_block?: number }).reference_block
+        const res = filterMempoolByRefBlock([bare], true)
+        expect(res.validTxs).toEqual([])
+        expect(res.failedTxs.map(f => f.txhash)).toEqual(["0xbare"])
     })
 
     it("includes expired-in-deep-window txs as failed with attrs", () => {
@@ -240,5 +258,80 @@ describe("filterMempoolByRefBlock and referenceBlockRoom10", () => {
         expect(expired.status).toBe(TRANSACTION_STATUS.FAILED)
         expect(deep.status).toBe(TRANSACTION_STATUS.FAILED)
         expect(res.failedTxs.map(f => f.txhash)).toEqual(["0xancient"])
+    })
+})
+
+describe("executedTxsOnly", () => {
+    const ACCT = "0x" + "cd".repeat(32)
+    const executedOnlyFrom = (height: number | null) => {
+        sharedState.forkConfig = { executedTxsOnly: { activationHeight: height } }
+    }
+    const nonceTx = (hash: string, nonce: number, referenceBlock = LAST_BLOCK) =>
+        tx(hash, referenceBlock, { nonce, gcr_edits: [{ type: "nonce", account: ACCT }] })
+
+    beforeEach(() => {
+        accountNonces = { [ACCT]: 5 }
+        // The block forged on LAST_BLOCK is the first one under the fork.
+        executedOnlyFrom(LAST_BLOCK + 1)
+    })
+
+    it("leaves an expired tx out of the block and hands it back to be dropped", () => {
+        const expired = tx("0xexp", LAST_BLOCK - 3)
+        const live = tx("0xlive", LAST_BLOCK)
+        const res = filterMempoolByRefBlock([expired, live], true)
+        expect(res.validTxs).toEqual([live])
+        expect(res.failedTxs.map(f => [f.txhash, f.code])).toEqual([
+            ["0xexp", ErrorCode.TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE],
+        ])
+        expect(expired.status).toBe(TRANSACTION_STATUS.PENDING)
+        expect(Object.keys(expired.attrs)).toEqual([])
+    })
+
+    it("drops a run that waited on a missing nonce once its reference block expires", async () => {
+        // Nonce 6 never arrived; 7 to 9 stayed pooled until they expired.
+        const run = [7, 8, 9].map(n => nonceTx(`0xwait${n}`, n, LAST_BLOCK - 2))
+        const ref = filterMempoolByRefBlock(run, true)
+        const byNonce = await filterMempoolByNonce(ref.validTxs)
+        expect(byNonce.validTxs).toEqual([])
+        expect(ref.failedTxs.map(f => f.code)).toEqual(
+            run.map(() => ErrorCode.TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE),
+        )
+        expect(run.every(t => t.status === TRANSACTION_STATUS.PENDING)).toBe(true)
+    })
+
+    it("still lists an expired tx as failed in the last block before the fork", () => {
+        executedOnlyFrom(LAST_BLOCK + 2)
+        const expired = tx("0xexp", LAST_BLOCK - 3)
+        const res = filterMempoolByRefBlock([expired], true)
+        expect(res.validTxs).toEqual([expired])
+        expect(expired.status).toBe(TRANSACTION_STATUS.FAILED)
+    })
+
+    it("leaves a used nonce out of the block and hands it back to be dropped", async () => {
+        const low = nonceTx("0xlow", 5)
+        const next = nonceTx("0xnext", 6)
+        const res = await filterMempoolByNonce([low, next])
+        expect(res.validTxs).toEqual([next])
+        expect(res.failedTxs.map(f => [f.txhash, f.code])).toEqual([
+            ["0xlow", ErrorCode.TX_NONCE_INVALID_LOW],
+        ])
+        expect(low.status).toBe(TRANSACTION_STATUS.PENDING)
+        expect(res.projectedEndNonces[ACCT]).toBe(6)
+    })
+
+    it("judges the nonce pass for the block it is given, as sync does for an older block", async () => {
+        const low = nonceTx("0xlow", 5)
+        const res = await filterMempoolByNonce([low], LAST_BLOCK)
+        expect(res.validTxs).toEqual([low])
+        expect(low.status).toBe(TRANSACTION_STATUS.FAILED)
+        expect(low.attrs.code).toBe(ErrorCode.TX_NONCE_INVALID_LOW)
+    })
+
+    it("keeps a nonce ahead of the account pooled, as before", async () => {
+        const high = nonceTx("0xhigh", 8)
+        const res = await filterMempoolByNonce([high])
+        expect(res.validTxs).toEqual([])
+        expect(res.failedTxs.map(f => f.code)).toEqual([ErrorCode.TX_NONCE_INVALID_HIGH])
+        expect(high.status).toBe(TRANSACTION_STATUS.PENDING)
     })
 })

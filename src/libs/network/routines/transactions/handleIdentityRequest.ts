@@ -20,6 +20,9 @@ import { ProofVerifier } from "@/features/zk/proof/ProofVerifier"
 import { attestationContextError } from "@/features/zk/proof/publicSignals"
 import { WEB2_CONTEXTS } from "@/libs/identity/web2Contexts"
 import { keylessWeb2AssignRefusal, tlsnLinkContexts } from "@/forks/keylessWeb2IdentityGate"
+import { zkEnrollmentBindingActive } from "@/forks/zkEnrollmentBindingGate"
+import { zkEnrollmentFor } from "@/libs/blockchain/gcr/gcr_routines/routines/zkRoutines"
+import { IdentityCommitment } from "@/model/entities/GCRv2/IdentityCommitment"
 
 import type { IdentityResponse } from "./identityReply"
 
@@ -144,6 +147,21 @@ export default async function handleIdentityRequest(
                 return {
                     success: false,
                     message: "Invalid ZK commitment payload",
+                }
+            }
+            // Apply decides enrolment. Judged here too, against the tip, so a
+            // client is told before a block refuses the commitment.
+            const provider = commitments[0]?.provider
+            if (zkEnrollmentBindingActive() && typeof provider === "string") {
+                const db = await Datasource.getInstance()
+                const bound = await zkEnrollmentFor(
+                    sender.startsWith("0x") ? sender : `0x${sender}`,
+                    await IdentityManager.getIdentities(sender, "web2"),
+                    provider,
+                    db.getDataSource().getRepository(IdentityCommitment),
+                )
+                if ("refusal" in bound) {
+                    return { success: false, message: bound.refusal }
                 }
             }
             return {

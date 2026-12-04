@@ -5,10 +5,12 @@ import Chain from "src/libs/blockchain/chain"
 import log from "src/utilities/logger"
 import type { Validators } from "src/model/entities/Validators"
 import { isForkActive } from "@/forks/forkGates"
-import { quorumThreshold } from "../quorum"
+import { peerlistFloorThreshold, quorumThreshold } from "../quorum"
 import { compareIdentities } from "./poolRules"
 
 export const MERGE_PEERLIST_MAX_ENTRIES_PER_PEER = 1000
+/** Entries of one report that are read before the rest is ignored. */
+export const MERGE_PEERLIST_MAX_EXAMINED_PER_PEER = 2000
 
 const MAX_IDENTITY_LENGTH = 20000
 const MAX_BLOCK_HASH_LENGTH = 256
@@ -35,8 +37,13 @@ let contributions = new Map<string, SyncObservation[]>()
 let snapshotBlockRef: number | null = null
 let snapshot: SyncObservation[] | null = null
 
+// The staked-set read for the latest height asked, shared by every report of
+// that height, including reports that arrive while the read is in flight.
+let stakedCache: { height: number; set: Promise<Set<string> | null> } | null = null
+
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export function __resetPeerlistMerge(): void {
+    stakedCache = null
     contributionsBlockRef = null
     contributions = new Map()
     snapshotBlockRef = null
@@ -54,15 +61,48 @@ export function freezeLocalSyncObservations(blockRef: number): void {
 
 /**
  * Our own observations for the exchange: the frozen snapshot for
- * `blockRef` when one exists, otherwise a live read.
+ * `blockRef` when one exists, otherwise a live read. Only staked identities
+ * are reported, so unstaked peers cannot fill a receiver's per-report cap.
  */
-export function getLocalSyncObservations(
+export async function getLocalSyncObservations(
     blockRef?: number,
-): SyncObservation[] {
-    if (blockRef !== undefined && blockRef === snapshotBlockRef && snapshot) {
-        return snapshot
+): Promise<SyncObservation[]> {
+    const table =
+        blockRef !== undefined && blockRef === snapshotBlockRef && snapshot
+            ? snapshot
+            : collectLocalSyncObservations()
+    let staked: Set<string> | null
+    try {
+        staked = await stakedAt(getSharedState.lastBlockNumber)
+    } catch (error) {
+        log.error(`[peerlistMerge] Validator read failed; reporting no peers: ${error}`)
+        return []
     }
-    return collectLocalSyncObservations()
+    if (!staked) return table
+    return table.filter(o => staked.has(o.identity.toLowerCase()))
+}
+
+/**
+ * The staked identities at `height`, the set computeMergedPeerlist filters
+ * the merged list by. Null on a development network, where nothing is
+ * filtered. Throws when the read fails.
+ */
+async function stakedAt(height: number): Promise<Set<string> | null> {
+    if (stakedCache?.height === height) return stakedCache.set
+    const read = GCR.getGCRValidatorsAtBlockOrThrow(height).then(validators =>
+        validators.length === 0 ? null : new Set(validators.map(v => v.address)),
+    )
+    const entry = { height, set: read }
+    stakedCache = entry
+    try {
+        const set = await read
+        // An empty set is not kept: the next report reads again.
+        if (set === null && stakedCache === entry) stakedCache = null
+        return set
+    } catch (error) {
+        if (stakedCache === entry) stakedCache = null
+        throw error
+    }
 }
 
 /**
@@ -102,13 +142,14 @@ function collectLocalSyncObservations(): SyncObservation[] {
 /**
  * Records a shard member's reported peerlist for a consensus round.
  * Contributions are keyed by contributor, so re-reports replace rather
- * than accumulate. Entries are validated and capped per contributor.
+ * than accumulate. Only staked identities are kept, up to the cap, however
+ * many entries the report holds.
  */
-export function contributePeerlist(
+export async function contributePeerlist(
     blockRef: unknown,
     contributor: string,
     peerlist: unknown,
-): void {
+): Promise<void> {
     if (typeof blockRef !== "number" || !Number.isInteger(blockRef)) {
         return
     }
@@ -130,6 +171,22 @@ export function contributePeerlist(
         return
     }
 
+    // An older round is dropped before any validator read.
+    if (contributionsBlockRef !== null && blockRef < contributionsBlockRef) {
+        return
+    }
+
+    // Read before touching the round's state, so nothing below awaits.
+    let staked: Set<string> | null
+    try {
+        staked = await stakedAt(blockRef - 1)
+    } catch (error) {
+        log.error(
+            `[peerlistMerge] Validator read failed; dropping ${contributor}'s peerlist for block ${blockRef}: ${error}`,
+        )
+        return
+    }
+
     if (contributionsBlockRef !== blockRef) {
         if (contributionsBlockRef !== null && blockRef < contributionsBlockRef) {
             return
@@ -138,85 +195,72 @@ export function contributePeerlist(
         contributionsBlockRef = blockRef
     }
 
-    // Cap BEFORE validating: lowercasing and regex-testing every element of
-    // an attacker-supplied array first would let a hostile contributor push
-    // unbounded work onto the consensus tick regardless of the cap. Slice to
-    // the cap up front so validation cost is bounded by the cap, not by the
-    // reported length.
-    if (peerlist.length > MERGE_PEERLIST_MAX_ENTRIES_PER_PEER) {
-        log.warning(
-            `[peerlistMerge] Contributor ${contributor} reported ${peerlist.length} peers; ` +
-                `capping at ${MERGE_PEERLIST_MAX_ENTRIES_PER_PEER} for this round`,
-        )
+    // With a validator set, the cap is the larger of 1,000 and the staked
+    // count and counts staked entries only, so an unstaked entry takes no
+    // slot; twice the cap is examined. Without one, the report is cut to the
+    // cap before validating.
+    const cap = Math.max(MERGE_PEERLIST_MAX_ENTRIES_PER_PEER, staked?.size ?? 0)
+    const candidates = peerlist.slice(
+        0,
+        staked ? Math.max(MERGE_PEERLIST_MAX_EXAMINED_PER_PEER, 2 * cap) : cap,
+    )
+    const entries: SyncObservation[] = []
+    for (const entry of candidates) {
+        if (entries.length >= cap) {
+            log.warning(
+                `[peerlistMerge] Contributor ${contributor} reported more than ` +
+                    `${cap} peers; capping for this round`,
+            )
+            break
+        }
+        if (!entry || typeof entry !== "object") continue
+        const { identity, block, block_hash } = entry as Record<
+            string,
+            unknown
+        >
+        if (
+            typeof identity !== "string" ||
+            identity.length === 0 ||
+            identity.length > MAX_IDENTITY_LENGTH
+        ) {
+            continue
+        }
+        const normalized = identity.toLowerCase()
+        if (staked ? !staked.has(normalized) : !HEX_IDENTITY_REGEX.test(normalized)) {
+            continue
+        }
+        if (typeof block !== "number" || !Number.isInteger(block) || block < 0) {
+            continue
+        }
+        if (
+            typeof block_hash !== "string" ||
+            block_hash.length === 0 ||
+            block_hash.length > MAX_BLOCK_HASH_LENGTH
+        ) {
+            continue
+        }
+        entries.push({ identity: normalized, block, block_hash })
     }
-
-    const entries = peerlist
-        .slice(0, MERGE_PEERLIST_MAX_ENTRIES_PER_PEER)
-        .flatMap((entry): SyncObservation[] => {
-            if (!entry || typeof entry !== "object") {
-                return []
-            }
-            const { identity, block, block_hash } = entry as Record<
-                string,
-                unknown
-            >
-            if (
-                typeof identity !== "string" ||
-                identity.length === 0 ||
-                identity.length > MAX_IDENTITY_LENGTH
-            ) {
-                return []
-            }
-            const normalized = identity.toLowerCase()
-            if (!HEX_IDENTITY_REGEX.test(normalized)) {
-                return []
-            }
-            if (
-                typeof block !== "number" ||
-                !Number.isInteger(block) ||
-                block < 0
-            ) {
-                return []
-            }
-            if (
-                typeof block_hash !== "string" ||
-                block_hash.length === 0 ||
-                block_hash.length > MAX_BLOCK_HASH_LENGTH
-            ) {
-                return []
-            }
-            return [{ identity: normalized, block, block_hash }]
-        })
 
     contributions.set(contributor, entries)
 }
 
 /**
- * Union of our own observations and all contributions for the round,
- * where an observation only counts if it places its peer exactly at the
- * round's parent block (number AND hash, pinned from our chain rather
- * than the moving tip). Observations claiming any other position —
- * behind, ahead, or a different hash — are ignored: they can neither
- * include nor exclude. Result is filtered to active validators,
- * deduplicated and sorted ascending. Deterministic given the same set
- * of contributions.
- */
-/**
- * Identities observed at the round's parent block by a quorum of the
- * shard. Each shard member is one voter: our own table is our vote, and a
- * contribution counts only when its contributor is a member. Absent
- * members still count towards the quorum; collectParentVotes says which
- * quorum applies.
+ * Identities observed at the round's parent block by enough of the shard:
+ * a quorum, or under peerlistFloor the floor of n - q + 1. Each shard
+ * member is one voter: our own table is our vote, and a contribution
+ * counts only when its contributor is a member. Absent members still count
+ * towards the bar; collectParentVotes says which bar applies.
  */
 export async function computeMergedPeerlist(
     blockRef: number,
     shardMembers: string[],
 ): Promise<string[]> {
-    const { votes, quorum } = await collectParentVotes(blockRef, shardMembers)
+    const { votes, threshold } = await collectParentVotes(blockRef, shardMembers)
 
     const merged = new Set<string>()
     for (const [identity, seenBy] of votes) {
-        if (seenBy.size >= quorum) {
+        if (seenBy.size >= threshold) {
             merged.add(identity)
         }
     }
@@ -261,7 +305,10 @@ export async function computeMergedPeerlist(
 /**
  * Who observed which identity at the round's parent block, one vote per
  * member of `shardMembers`: our own table is our vote, and a contribution
- * counts only when its contributor is a member.
+ * counts only when its contributor is a member. `threshold` is the votes an
+ * identity needs to be listed: the quorum, or under peerlistFloor
+ * n - q + 1 of the same n, since at the quorum n - q + 1 colluders could
+ * drop any honest validator by leaving it out of their reports.
  *
  * Before committeeBinding the members are the caller's shard and the
  * quorum is 2/3 + 1 of them, absent members included. Under it the
@@ -273,7 +320,7 @@ export async function computeMergedPeerlist(
 async function collectParentVotes(
     blockRef: number,
     shardMembers: string[],
-): Promise<{ votes: Map<string, Set<string>>; quorum: number }> {
+): Promise<{ votes: Map<string, Set<string>>; threshold: number }> {
     const parentNumber = blockRef - 1
     const parentBlock = await Chain.getBlockByNumber(parentNumber)
     const parentHash = parentBlock?.hash ?? null
@@ -284,9 +331,12 @@ async function collectParentVotes(
         observation.block_hash === parentHash
 
     const voters = new Set(shardMembers.map(m => m.toLowerCase()))
-    const quorum = isForkActive("committeeBinding", blockRef)
-        ? quorumThreshold(getSharedState.shardSize)
-        : quorumThreshold(voters.size)
+    const n = isForkActive("committeeBinding", blockRef)
+        ? getSharedState.shardSize
+        : voters.size
+    const threshold = isForkActive("peerlistFloor", blockRef)
+        ? peerlistFloorThreshold(voters.size, quorumThreshold(n))
+        : quorumThreshold(n)
     const votes = new Map<string, Set<string>>()
     const vote = (voter: string, observation: SyncObservation) => {
         if (!isAtParent(observation)) return
@@ -301,7 +351,7 @@ async function collectParentVotes(
 
     const ourKey = getSharedState.publicKeyHex.toLowerCase()
     if (voters.has(ourKey)) {
-        for (const observation of getLocalSyncObservations(blockRef)) {
+        for (const observation of await getLocalSyncObservations(blockRef)) {
             vote(ourKey, observation)
         }
     }
@@ -316,7 +366,7 @@ async function collectParentVotes(
         }
     }
 
-    return { votes, quorum }
+    return { votes, threshold }
 }
 
 /**
@@ -324,14 +374,14 @@ async function collectParentVotes(
  * unique, and staked at the round's parent height when a validator set
  * exists. With `shardMembers`, it is also held to our own contributions:
  * every entry must have been observed at the parent block by some member,
- * and every staked identity that reaches quorum in our view must be
- * present. The secretary can then neither invent a validator nor drop one
+ * and every staked identity that reaches the bar (collectParentVotes) in
+ * our view must be present. The secretary can then neither invent a validator nor drop one
  * the shard agreed on.
  *
  * Under committeeBinding `shardMembers` is the round's bound committee, and
- * every entry must itself reach quorum in our view, the rule
+ * every entry must itself reach the bar in our view, the rule
  * computeMergedPeerlist applies. The list is the pool the next
- * committee is drawn from, so an identity below quorum would be an optional
+ * committee is drawn from, so an identity below the bar would be an optional
  * entry: with k of them the secretary could pick among 2^k pools, hence
  * committees. Without them the list is fixed by the shard's observations.
  * Returns the list or null when it fails.
@@ -342,7 +392,19 @@ export async function validateMergedPeerlist(
     shardMembers?: string[],
 ): Promise<string[] | null> {
     if (!Array.isArray(peerlist)) return null
-    if (peerlist.length > MERGE_PEERLIST_MAX_ENTRIES_PER_PEER) return null
+
+    // Same validator set the secretary filtered with, so an unstaked peer
+    // the shard observed is neither required nor allowed.
+    const activeValidators = (await GCR.getGCRValidatorsAtBlock(
+        blockRef - 1,
+    )) as Validators[]
+    // The list holds staked identities once each, so it is no longer than
+    // the larger of the cap and the staked count.
+    const maxLength = Math.max(
+        MERGE_PEERLIST_MAX_ENTRIES_PER_PEER,
+        activeValidators.length,
+    )
+    if (peerlist.length > maxLength) return null
 
     for (const [index, entry] of peerlist.entries()) {
         if (
@@ -361,11 +423,6 @@ export async function validateMergedPeerlist(
 
     const list = peerlist as string[]
 
-    // Same validator set the secretary filtered with, so an unstaked peer
-    // the shard observed is neither required nor allowed.
-    const activeValidators = (await GCR.getGCRValidatorsAtBlock(
-        blockRef - 1,
-    )) as Validators[]
     const validatorAddresses = new Set<string>(
         activeValidators
             .map(v => v.address)
@@ -375,7 +432,7 @@ export async function validateMergedPeerlist(
         activeValidators.length === 0 || validatorAddresses.has(id)
 
     if (shardMembers) {
-        const { votes, quorum } = await collectParentVotes(blockRef, shardMembers)
+        const { votes, threshold } = await collectParentVotes(blockRef, shardMembers)
         const listed = new Set(list)
         const invented = list.filter(id => !votes.has(id))
         if (invented.length > 0) {
@@ -385,12 +442,12 @@ export async function validateMergedPeerlist(
             return null
         }
         if (isForkActive("committeeBinding", blockRef)) {
-            const belowQuorum = list.filter(
-                id => (votes.get(id)?.size ?? 0) < quorum,
+            const belowBar = list.filter(
+                id => (votes.get(id)?.size ?? 0) < threshold,
             )
-            if (belowQuorum.length > 0) {
+            if (belowBar.length > 0) {
                 log.error(
-                    `[peerlistMerge] dictated peerlist for block ${blockRef} names ${belowQuorum.length} identit(ies) below quorum (${quorum}) in our view: ${belowQuorum.join(", ")}`,
+                    `[peerlistMerge] dictated peerlist for block ${blockRef} names ${belowBar.length} identit(ies) below ${threshold} observations in our view: ${belowBar.join(", ")}`,
                 )
                 return null
             }
@@ -398,12 +455,12 @@ export async function validateMergedPeerlist(
         const dropped = [...votes]
             .filter(
                 ([id, seenBy]) =>
-                    seenBy.size >= quorum && isStaked(id) && !listed.has(id),
+                    seenBy.size >= threshold && isStaked(id) && !listed.has(id),
             )
             .map(([id]) => id)
         if (dropped.length > 0) {
             log.error(
-                `[peerlistMerge] dictated peerlist for block ${blockRef} omits ${dropped.length} staked identit(ies) at quorum in our view: ${dropped.join(", ")}`,
+                `[peerlistMerge] dictated peerlist for block ${blockRef} omits ${dropped.length} staked identit(ies) with ${threshold} or more observations in our view: ${dropped.join(", ")}`,
             )
             return null
         }

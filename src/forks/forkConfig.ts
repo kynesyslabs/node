@@ -617,6 +617,61 @@ export type ReferenceBlockRoom10Config = BaseForkConfig
 export type KeylessWeb2IdentityConfig = BaseForkConfig
 
 /**
+ * `peerlistFloor` fork: an identity enters a block's merged peerlist when
+ * `n - q + 1` voters observed it at the parent (4 of 10) instead of `q`, and
+ * the committee of every block at a multiple of `POOL_REFRESH_INTERVAL` is
+ * drawn from the parent's peerlist united with the peerlists of the
+ * previous `POOL_REFRESH_DEPTH` refresh blocks.
+ *
+ * With the quorum bar, `n - q + 1` colluding members dropped any honest
+ * validator by leaving it out of their reports, and a coalition-only pool
+ * of `q` or more kept every later committee. The floor needs `q` colluders
+ * to drop anyone; the refresh bounds how long a committee of `q` colluders
+ * keeps the chain. Applies to the block at the activation height and
+ * later. Dormant by default: it changes who is drawn, and a missing genesis
+ * entry hydrates from here. A mainnet genesis sets 0. No payload beyond the
+ * base. Design: docs/design/peerlist-floor.md.
+ */
+export type PeerlistFloorConfig = BaseForkConfig
+
+/**
+ * `executedTxsOnly` fork: a block no longer lists a pooled transaction
+ * whose reference block has left the window, or whose nonce another
+ * transaction has used. Both are dropped without a record. Without the fork
+ * the forger lists them as failed (the first kind while inside the deep
+ * window).
+ *
+ * From it, the forger leaves both kinds out of the block and drops them from
+ * its pool, sync refuses a block that lists one, and after each block a node
+ * drops the pooled transactions whose reference block is behind the window
+ * of the next block. Their status goes from pending to unknown.
+ *
+ * Activation at H applies to block H and later; the forger's filters read
+ * the block they prepare (tip + 1). Dormant by default (`activationHeight:
+ * null`): it changes which transactions a block contains, and a missing
+ * genesis entry hydrates from here. A chain launched from genesis with this
+ * build sets 0. No payload beyond the base.
+ */
+export type ExecutedTxsOnlyConfig = BaseForkConfig
+
+/**
+ * `zkEnrollmentBinding` fork: a `zk_commitmentadd` enrols an identity
+ * commitment only for an account that holds a linked web2 identity for the
+ * commitment's provider, one commitment per account and provider and one per
+ * linked identity. The row records the account and the linked account id.
+ *
+ * The commitment hides which identity it stands for, so the node ties
+ * enrolment to the account that sends it and to that account's own link.
+ * A provider qualifies only while the forks it needs are active
+ * (zkEnrollmentProviderRefusal). Commitments
+ * enrolled before the fork carry no binding and count for neither limit.
+ * Judged at the chain tip, the parent of the block the transaction lands in,
+ * like the other identity forks. Dormant by default; a mainnet genesis sets
+ * 0. No payload beyond the base.
+ */
+export type ZkEnrollmentBindingConfig = BaseForkConfig
+
+/**
  * `networkGovernance` fork: admits and applies the two network-upgrade
  * transactions, `networkUpgrade` and `networkUpgradeVote`.
  *
@@ -669,6 +724,21 @@ export type TxTypeAllowListConfig = BaseForkConfig
 export type InstantMessagingBindingConfig = BaseForkConfig
 
 /**
+ * `genesisTxBinding` fork: a `genesis` transaction belongs to block 0, which
+ * every node builds from its own genesis file. A node holds every later
+ * block to that rule, at admission and at apply. Block 0 is built as before.
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. From that block on a round neither selects nor offers a `genesis`
+ * row a pool holds from before, and the pool removes it; the choice rests on
+ * the block and the row's type alone, so every member makes the same one.
+ * Dormant by default (`activationHeight: null`), so a node carrying
+ * the code applies existing history exactly as before; a chain started from
+ * genesis with this build sets it to 0. No payload beyond the base.
+ */
+export type GenesisTxBindingConfig = BaseForkConfig
+
+/**
  * `blockCaps` fork: bounds what one block takes from the pool and what one
  * sender holds in it.
  *
@@ -705,6 +775,25 @@ export type BlockCapsConfig = BaseForkConfig
  * No payload beyond the base.
  */
 export type CanonicalSignersConfig = BaseForkConfig
+
+/**
+ * `zkProofBudget` fork: a block checks at most ZK_PROOF_CHECKS_PER_BLOCK ZK
+ * attestation proofs.
+ *
+ * An attestation that passes the checks that need no pairing (payload shape,
+ * context, unspent nullifier, current Merkle root, a nullifier no earlier
+ * transaction of the block has claimed) uses one check of its block, whether
+ * its proof then holds or not. Once the block's checks are used, a further
+ * such attestation fails like any failed transaction: it spends its nonce,
+ * marks no nullifier and can be sent again. Attestations apply in block
+ * order, in one group, so every node counts the same ones.
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. Dormant by default (`activationHeight: null`), so a node carrying
+ * the code applies existing history exactly as before; a chain started from
+ * genesis with this build sets it to 0. No payload beyond the base.
+ */
+export type ZkProofBudgetConfig = BaseForkConfig
 
 /**
  * `gasFeeSeparation` fork (DEM-665): splits the single lump-sum gas fee
@@ -751,6 +840,7 @@ export type ForkConfig =
     | NetworkGovernanceConfig
     | TxTypeAllowListConfig
     | InstantMessagingBindingConfig
+    | GenesisTxBindingConfig
     | NativeSendBindingConfig
     | CanonicalAddressesConfig
     | FeeBindingConfig
@@ -765,6 +855,7 @@ export type ForkConfig =
     | L2psGateConfig
     | TlsnDisabledConfig
     | TlsnVerifiedConfig
+    | ZkProofBudgetConfig
 
 /**
  * Centralized registry of known fork names. Keeping this as a literal union
@@ -792,6 +883,7 @@ export type ForkName =
     | "networkGovernance"
     | "txTypeAllowList"
     | "instantMessagingBinding"
+    | "genesisTxBinding"
     | "nativeSendBinding"
     | "canonicalAddresses"
     | "feeBinding"
@@ -807,8 +899,12 @@ export type ForkName =
     | "storageFeeSettlement"
     | "referenceBlockRoom10"
     | "nftValidatorGating"
+    | "executedTxsOnly"
     | "tlsnVerified"
     | "keylessWeb2Identity"
+    | "peerlistFloor"
+    | "zkProofBudget"
+    | "zkEnrollmentBinding"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -835,6 +931,7 @@ export interface ForkConfigByName {
     networkGovernance: NetworkGovernanceConfig
     txTypeAllowList: TxTypeAllowListConfig
     instantMessagingBinding: InstantMessagingBindingConfig
+    genesisTxBinding: GenesisTxBindingConfig
     nativeSendBinding: NativeSendBindingConfig
     canonicalAddresses: CanonicalAddressesConfig
     feeBinding: FeeBindingConfig
@@ -850,8 +947,12 @@ export interface ForkConfigByName {
     storageFeeSettlement: StorageFeeSettlementConfig
     referenceBlockRoom10: ReferenceBlockRoom10Config
     nftValidatorGating: NftValidatorGatingConfig
+    executedTxsOnly: ExecutedTxsOnlyConfig
     tlsnVerified: TlsnVerifiedConfig
     keylessWeb2Identity: KeylessWeb2IdentityConfig
+    peerlistFloor: PeerlistFloorConfig
+    zkProofBudget: ZkProofBudgetConfig
+    zkEnrollmentBinding: ZkEnrollmentBindingConfig
 }
 
 /**
@@ -1080,6 +1181,13 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A fee-free instantMessaging transaction (no edits) is merged and applied only " +
             "when a validator staked at the tip signed it.",
     },
+    genesisTxBinding: {
+        // Dormant by default: a missing genesis entry hydrates from here, so a
+        // running chain keeps applying its history as before. A chain launched
+        // from genesis with this build sets 0.
+        activationHeight: null,
+        description: "A genesis transaction belongs to block 0 only.",
+    },
     nativeSendBinding: {
         // Dormant by default: it changes which transactions a block applies,
         // and a missing genesis entry hydrates from here. A mainnet genesis
@@ -1219,6 +1327,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "an NFT proof and 0 DEM, a challenge evicts a seat whose NFT moved, seat " +
             "transactions pay no gas and a vote counts one per seat.",
     },
+    executedTxsOnly: {
+        // Dormant by default: it changes which transactions a block lists,
+        // and a missing genesis entry hydrates from here. A mainnet genesis
+        // sets 0.
+        activationHeight: null,
+        description:
+            "A block no longer lists a transaction whose reference block has expired or " +
+            "whose nonce is used: it is dropped from the pool, not recorded as failed.",
+    },
     tlsnVerified: {
         // Dormant by default and without keys: a node cannot verify a
         // presentation without the notary keys the chain agreed on, and a
@@ -1236,6 +1353,31 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         description:
             "GitHub, Discord and Twitter accounts link only through TLSNotary; the web2 " +
             "proof path that needed validator API keys refuses them.",
+    },
+    peerlistFloor: {
+        // Dormant by default: it changes which committee signs a block, and a
+        // missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "An identity enters the merged peerlist with n - q + 1 observations instead of q, " +
+            "and every refresh height draws its committee from the recent refresh blocks' peerlists too.",
+    },
+    zkProofBudget: {
+        // Dormant by default: it changes which attestations of a block
+        // apply, and a missing genesis entry hydrates from here. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A block checks a bounded number of ZK attestation proofs; attestations " +
+            "past the bound fail without a proof check and can be sent again.",
+    },
+    zkEnrollmentBinding: {
+        // Dormant by default: it refuses commitments a running chain admits,
+        // and a missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "An identity commitment is enrolled only from an account with a linked web2 identity " +
+            "for its provider, once per account and provider and once per linked identity.",
     },
 }
 
@@ -1267,6 +1409,7 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         networkGovernance: { ...DEFAULT_FORK_CONFIG.networkGovernance },
         txTypeAllowList: { ...DEFAULT_FORK_CONFIG.txTypeAllowList },
         instantMessagingBinding: { ...DEFAULT_FORK_CONFIG.instantMessagingBinding },
+        genesisTxBinding: { ...DEFAULT_FORK_CONFIG.genesisTxBinding },
         nativeSendBinding: { ...DEFAULT_FORK_CONFIG.nativeSendBinding },
         canonicalAddresses: { ...DEFAULT_FORK_CONFIG.canonicalAddresses },
         feeBinding: { ...DEFAULT_FORK_CONFIG.feeBinding },
@@ -1282,7 +1425,11 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         storageFeeSettlement: { ...DEFAULT_FORK_CONFIG.storageFeeSettlement },
         referenceBlockRoom10: { ...DEFAULT_FORK_CONFIG.referenceBlockRoom10 },
         nftValidatorGating: { ...DEFAULT_FORK_CONFIG.nftValidatorGating },
+        executedTxsOnly: { ...DEFAULT_FORK_CONFIG.executedTxsOnly },
         tlsnVerified: { ...DEFAULT_FORK_CONFIG.tlsnVerified },
         keylessWeb2Identity: { ...DEFAULT_FORK_CONFIG.keylessWeb2Identity },
+        peerlistFloor: { ...DEFAULT_FORK_CONFIG.peerlistFloor },
+        zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
+        zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
     }
 }

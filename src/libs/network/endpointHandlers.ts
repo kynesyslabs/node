@@ -44,7 +44,7 @@ import {
     getMempoolLimits,
 } from "src/libs/blockchain/mempoolLimits"
 
-// Bounds the hellos one unauthenticated call can start.
+// Bounds the hellos one call can start.
 const MAX_ANNOUNCED_PEERS = 200
 
 /**
@@ -171,7 +171,7 @@ export default class ServerHandlers {
         // The contribution feeds the secretary's merge only, so it is
         // recorded independently of what happens to the transactions.
         if (envelope && sender) {
-            contributePeerlist(envelope.blockRef, sender, envelope.peerlist)
+            await contributePeerlist(envelope.blockRef, sender, envelope.peerlist)
         }
 
         // The reply is one frame. Our own requests carry only the pool we
@@ -188,7 +188,7 @@ export default class ServerHandlers {
             const replyTxs = capMergeReply(pending)
             responsePayload = {
                 txs: replyTxs,
-                peerlist: getLocalSyncObservations(envelope.blockRef),
+                peerlist: await getLocalSyncObservations(envelope.blockRef),
                 ...(replyTxs.length < pending.length ? { more: true } : {}),
             }
         } else {
@@ -209,15 +209,17 @@ export default class ServerHandlers {
     }
 
     /**
-     * Unauthenticated discovery: the submitted list contributes addresses of
+     * Discovery from a validator: the submitted list contributes addresses of
      * peers we do not know yet, each of which is verified with a hello before
      * it is listed. Nothing else in the list (sync, status, verification) is
-     * read.
+     * read. `peerlist` is served to validators, the senders the mempool merge
+     * admits; a node that is not a validator announces itself with its own
+     * hello.
      */
-    static async handlePeerlist(content: unknown): Promise<any> {
+    static async handlePeerlist(content: unknown, sender = ""): Promise<any> {
         const requireReply = false
 
-        if (!Array.isArray(content)) {
+        if (!Array.isArray(content) || !(await isMergePeerEligible(sender))) {
             return {
                 extra: { peerlistState: "rejected" },
                 requireReply,
@@ -241,7 +243,7 @@ export default class ServerHandlers {
             announced.push(new Peer(url, identity))
         }
 
-        PeerManager.getInstance().setPeers(announced)
+        await PeerManager.getInstance().setPeers(announced)
         return { extra: { peerlistState: "merged" }, requireReply, response: true }
     }
 }

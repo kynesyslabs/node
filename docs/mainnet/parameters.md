@@ -72,7 +72,7 @@ them like the values above.
 | Variable | Mainnet | Why |
 |---|---|---|
 | `SIGNALING_ENABLED` | `false` | The WebRTC signaling server (`RPC_SIGNALING_PORT`, 3005) serves instant-messaging clients; consensus does not use it. While it runs, each online message becomes a node-signed `instantMessaging` transaction with no fee, and the online path has no per-sender cap. When it is off, the node logs `Signaling server disabled (SIGNALING_ENABLED=false)` and `/health` lists the `signaling` subsystem as skipped. Compose still publishes the port; nothing answers on it. |
-| `XM_ENABLED`, `DEMOSWORK_ENABLED` | TBD (owner) | Cross-chain (XM) execution is on by default (`src/config/defaults.ts`). If the owner turns it off at launch, both lines go on the sheet as `false` before the genesis is published; DemosWork steps share the XM dispatch path. Web2 requests stay on either way. |
+| `XM_ENABLED`, `DEMOSWORK_ENABLED` | `true` | Decided 2026-11-28: cross-chain (XM) execution and DemosWork run at launch, as in the code default (`src/config/defaults.ts`). The sheet states it so `node-doctor` flags a validator that turned them off. The hardening items for XM and Web2 transactions are tracked on mainnet-launch#38. |
 
 The `v1.0.0-rc.11` tag carries a sheet without these lines. A validator
 installing that tag appends `SIGNALING_ENABLED=false` to `.env` by hand,
@@ -110,7 +110,9 @@ and the one-start switches `DEMOS_GENERATE_IDENTITY`,
 - The reference block room (how far behind the head a transaction's
   reference block may be: 1, or 10 from the `referenceBlockRoom10` fork,
   with a deep window of five times that) is a code constant chosen by the
-  genesis fork schedule, so it matches by construction too.
+  genesis fork schedule, so it matches by construction too. From the
+  `executedTxsOnly` fork a transaction past the room is dropped, not
+  listed; the deep window still bounds what a node takes from its peers.
 - Ports, database settings, L2PS limits, rate limits and the watchdog are
   per-node: they change how one node runs, not which blocks it accepts.
 - `MAX_MESSAGE_SIZE` is parsed but never read.

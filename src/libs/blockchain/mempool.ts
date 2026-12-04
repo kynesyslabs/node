@@ -1,8 +1,9 @@
-import { EntityManager, FindManyOptions, ILike, In, LessThanOrEqual, QueryFailedError, Repository, LessThan } from "typeorm"
+import { EntityManager, FindManyOptions, ILike, In, LessThanOrEqual, QueryFailedError, Repository } from "typeorm"
 import { Mutex } from "async-mutex"
 import Datasource from "@/model/datasource"
 
 import Chain from "./chain"
+import { recordDropped } from "./droppedTransactions"
 import log from "src/utilities/logger"
 import { pendingTxSignatureContext, isForkActive } from "@/forks"
 import { MempoolTx } from "@/model/entities/Mempool"
@@ -21,17 +22,21 @@ import {
     verifyAdmissionEdits,
 } from "./validation/editBinding"
 import { checkTxAdmissible } from "./validation/txAdmission"
-import { clientTxTypeRefusal } from "./validation/txTypes"
-import { admissionRefusal } from "./validation/postgresStorable"
+import { clientTxTypeRefusal, genesisTxRefusal } from "./validation/txTypes"
+import {
+    admissionRefusal,
+    transactionRowRefusal,
+} from "./validation/postgresStorable"
 import {
     IDENTITY_ADMISSION_TIMEOUT_MS,
     checkIdentityAdmission,
 } from "./validation/identityAdmission"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
 import {
-    deepWindowCutoff,
     isWithinDeepWindow,
+    poolCutoffAfter,
     referenceBlockRoomAt,
+    signedReferenceBlock,
 } from "./referenceBlockWindow"
 import { blockCapsActiveForPendingBlock } from "@/forks/blockCapsGate"
 import { l2psGateRefusal, l2psOff } from "@/forks/l2psGate"
@@ -92,6 +97,11 @@ const SIGNED_TS_SQL =
     "THEN (\"content\"->>'timestamp')::bigint END)"
 
 type PoolTx = Transaction & { reference_block: number }
+
+/** The hashes of the rows a delete with RETURNING "hash" removed. */
+function returnedHashes(raw: unknown): string[] {
+    return Array.isArray(raw) ? raw.map((row: { hash: string }) => row.hash) : []
+}
 
 /**
  * Where a tx entered from. Only an RPC submit or a gossiped tx may displace
@@ -166,6 +176,16 @@ function pendingHeight(): number {
     return (getSharedState.lastBlockNumber ?? 0) + 1
 }
 
+/**
+ * Whether block `height` takes no `genesis` transaction (`genesisTxBinding`):
+ * judged from the tip the block is applied on, as admission and apply judge
+ * it. The pool decides on this and the row's type alone, so every member
+ * reads the same pool for a block whatever its own rows are.
+ */
+function genesisBoundFor(height: number): boolean {
+    return isForkActive("genesisTxBinding", height - 1)
+}
+
 export default class Mempool {
     public static lock = new Mutex()
 
@@ -178,6 +198,11 @@ export default class Mempool {
     /**
      * Returns the mempool. If `blockNumber` is not provided, returns all transactions.
      * When `blockNumber` is transaction past from a previous block number are included.
+     *
+     * With `blockNumber` this is the pool a round selects from and offers
+     * peers, so under `genesisTxBinding` it leaves out the `genesis` rows a
+     * node may still hold from before the fork: block `blockNumber` takes
+     * none (see dropGenesisRows, which removes them).
      *
      * @param blockNumber - The block number to filter by
      */
@@ -196,9 +221,38 @@ export default class Mempool {
             }
         }
 
-        return (await this.repo.find(options)) as (Transaction & {
+        const rows = (await this.repo.find(options)) as (Transaction & {
             reference_block: number
         })[]
+        return blockNumber && genesisBoundFor(blockNumber)
+            ? rows.filter(tx => genesisTxRefusal(tx) === null)
+            : rows
+    }
+
+    /**
+     * Removes the `genesis` rows from the pool when block `height` takes none
+     * (`genesisTxBinding`), and returns how many went. A node can hold such
+     * rows from before the fork, in the database across a restart too; they
+     * are removed after each block, by the startup clean and when a round
+     * begins.
+     */
+    public static async dropGenesisRows(
+        height: number = pendingHeight(),
+    ): Promise<number> {
+        if (!genesisBoundFor(height)) return 0
+        const res = await this.repo
+            .createQueryBuilder()
+            .delete()
+            .from(MempoolTx)
+            .where("\"content\"->>'type' = :type", { type: "genesis" })
+            .execute()
+        const removed = res.affected ?? 0
+        if (removed > 0) {
+            log.warning(
+                `[Mempool.dropGenesisRows] Removed ${removed} genesis tx(s): block ${height} takes none`,
+            )
+        }
+        return removed
     }
 
     /**
@@ -402,9 +456,11 @@ export default class Mempool {
             .delete()
             .from(MempoolTx)
             .where(`${notOwnRelaySql()} AND COALESCE(${SIGNED_TS_SQL} < :cutoff, TRUE)`, { cutoff })
+            .returning("\"hash\"")
             .execute()
         const removed = res.affected ?? 0
         for (let i = 0; i < removed; i++) countMempoolRejection("expired")
+        recordDropped(returnedHashes(res.raw), "expired")
         return removed
     }
 
@@ -571,6 +627,68 @@ export default class Mempool {
             : null
     }
 
+    /** The sender, nonce and account the insert-time nonce rules judge a tx by. */
+    private static nonceTarget(transaction: Transaction, blockHeight: number) {
+        const senderFromRaw = transaction.content?.from
+        const senderFrom =
+            typeof senderFromRaw === "string"
+                ? senderFromRaw.toLowerCase()
+                : null
+        const txNonce = transaction.content?.nonce
+        // Under nonceIntegrity the nonce is read where the nonce edit acts,
+        // the ed25519 sender, which a PQC-signed tx does not carry in `from`.
+        const nonceRule =
+            isForkActive("nonceIntegrity", blockHeight) &&
+            expectsNonceEdit(transaction)
+        const ed25519Raw = transaction.content?.from_ed25519_address
+        const byEd25519 =
+            nonceRule && typeof ed25519Raw === "string" && ed25519Raw !== ""
+        // Locking and the pending-duplicate check ignore case; the account
+        // is read under the key apply and confirmation use, as signed.
+        const nonceAccount = byEd25519 ? ed25519Raw.toLowerCase() : senderFrom
+        const nonceAccountKey = byEd25519 ? ed25519Raw : senderFrom
+        return { senderFrom, txNonce, nonceRule, nonceAccount, nonceAccountKey }
+    }
+
+    /**
+     * The nonce refusal the insert would give `transaction` as the pool and
+     * the confirmed nonce stand now, or null. Read without the sender's
+     * lock, for a caller that runs something it cannot take back before the
+     * insert: a nonce already taken is refused before that runs, and the
+     * insert still decides under the lock.
+     */
+    public static async pendingNonceRefusal(
+        transaction: Transaction,
+    ): Promise<string | null> {
+        const blockHeight = getSharedState.lastBlockNumber ?? 0
+        const { senderFrom, txNonce, nonceRule, nonceAccount, nonceAccountKey } =
+            this.nonceTarget(transaction, blockHeight)
+        if (
+            !senderFrom ||
+            typeof txNonce !== "number" ||
+            (isSystemRelayTx(transaction) &&
+                senderFrom === getSharedState.publicKeyHex?.toLowerCase()) ||
+            !(nonceRule || isForkActive("nonceEnforcement", blockHeight))
+        ) {
+            return null
+        }
+        const account = await this.repo.manager
+            .getRepository(GCRMain)
+            .findOne({ where: { pubkey: nonceAccountKey } })
+        const accountNonce = account?.nonce ?? 0
+        if (txNonce <= accountNonce) {
+            return `Invalid nonce for transaction: ${transaction.hash} (expected >= ${accountNonce + 1})`
+        }
+        if (!nonceRule) return null
+        return await this.nonceAdmissionRefusal(
+            this.repo,
+            nonceAccount,
+            txNonce,
+            accountNonce,
+            blockHeight,
+        )
+    }
+
     /**
      * Add a transaction to the mempool with exclusive lock
      *
@@ -602,10 +720,11 @@ export default class Mempool {
     public static async ingestGossiped(
         validityData: ValidityData,
     ): Promise<{ accepted: boolean; reason?: string; confirmationBlock?: number }> {
-        const tx = {
-            ...validityData.data.transaction,
-            reference_block: validityData.data.reference_block,
-        } as Transaction & { reference_block: number }
+        // The envelope's reference block is not read: the row takes the one
+        // the sender signed, in addTransaction.
+        const tx = validityData.data.transaction as Transaction & {
+            reference_block: number
+        }
         const head = getSharedState.lastBlockNumber ?? 0
 
         const admission = await checkTxAdmissible(tx, {
@@ -685,10 +804,23 @@ export default class Mempool {
     ) {
         // The node builds some transactions itself from user input (instant
         // messages, L2PS batches); they enter here without passing admission.
-        const unstorable = admissionRefusal(transaction)
+        // Their row is held to the limits the merge and the block re-check
+        // apply, so the pool holds only what its peers take.
+        const unstorable =
+            admissionRefusal(transaction) ?? transactionRowRefusal(transaction)
         if (unstorable !== null) {
             return { confirmationBlock: null, error: unstorable }
         }
+        // The row's reference block is the signed one, whatever the caller
+        // attached beside the transaction.
+        const signedReference = signedReferenceBlock(transaction)
+        if (signedReference === null) {
+            return {
+                confirmationBlock: null,
+                error: "Error: Transaction content has no valid reference_block",
+            }
+        }
+        transaction = { ...transaction, reference_block: signedReference }
         // Node-built L2PS batches and hash updates come here directly, so the
         // feature gates hold here too, not only at RPC and gossip intake.
         const featureOff =
@@ -761,25 +893,9 @@ export default class Mempool {
         // fork inactive, when the tx doesn't carry a nonce, or when the
         // tx is a system relay type (see below) — those paths preserve
         // the legacy behaviour bit-identically.
-        const senderFromRaw = transaction.content?.from
-        const senderFrom =
-            typeof senderFromRaw === "string"
-                ? senderFromRaw.toLowerCase()
-                : null
-        const txNonce = transaction.content?.nonce
         const blockHeight = getSharedState.lastBlockNumber ?? 0
-        // Under nonceIntegrity the nonce is read where the nonce edit acts,
-        // the ed25519 sender, which a PQC-signed tx does not carry in `from`.
-        const nonceRule =
-            isForkActive("nonceIntegrity", blockHeight) &&
-            expectsNonceEdit(transaction)
-        const ed25519Raw = transaction.content?.from_ed25519_address
-        const byEd25519 =
-            nonceRule && typeof ed25519Raw === "string" && ed25519Raw !== ""
-        // Locking and the pending-duplicate check ignore case; the account
-        // is read under the key apply and confirmation use, as signed.
-        const nonceAccount = byEd25519 ? ed25519Raw.toLowerCase() : senderFrom
-        const nonceAccountKey = byEd25519 ? ed25519Raw : senderFrom
+        const { senderFrom, txNonce, nonceRule, nonceAccount, nonceAccountKey } =
+            this.nonceTarget(transaction, blockHeight)
 
         // System relay transactions (SYSTEM_RELAY_TX_TYPES, e.g.
         // `l2psBatch`) carry a node-generated monotonic-for-uniqueness
@@ -823,10 +939,12 @@ export default class Mempool {
             return { confirmationBlock: null, error: refusal }
         }
         // Removed in the same database transaction as the insert, once the
-        // checks below have passed.
+        // checks below have passed. `evicted` is what that delete removed.
         const evict = verdict.evict
+        let evicted: string[] = []
         const noteEvicted = () => {
-            for (let i = 0; i < evict.length; i++) countMempoolRejection("evicted")
+            for (let i = 0; i < evicted.length; i++) countMempoolRejection("evicted")
+            recordDropped(evicted, "evicted_fee")
         }
 
         if (
@@ -836,7 +954,7 @@ export default class Mempool {
             (nonceRule || isForkActive("nonceEnforcement", blockHeight))
         ) {
             try {
-                return await this.repo.manager.transaction(
+                const result = await this.repo.manager.transaction(
                     "READ COMMITTED",
                     async em => {
                         // Postgres advisory locks operate on signed
@@ -923,7 +1041,7 @@ export default class Mempool {
                                     error: rejectMessage("pool_full"),
                                 }
                             }
-                            await mempoolRepo.delete({ hash: In(evict) })
+                            evicted = await this.removeTransactionsByHashes(evict, em)
                         }
                         const saved = await mempoolRepo.save({
                             ...transaction,
@@ -931,7 +1049,6 @@ export default class Mempool {
                             nonce: transaction.content.nonce,
                             blockNumber: blockRef,
                         })
-                        noteEvicted()
 
                         return {
                             confirmationBlock: saved.blockNumber,
@@ -939,6 +1056,10 @@ export default class Mempool {
                         }
                     },
                 )
+                // Only once the commit has removed the victims; a refusal
+                // returned from inside the callback evicts nothing.
+                if (result.error === "") noteEvicted()
+                return result
             } catch (error) {
                 let message = "Error: Failed to add transaction to mempool"
                 if (error instanceof QueryFailedError) {
@@ -972,9 +1093,8 @@ export default class Mempool {
                 evict.length === 0
                     ? await this.repo.save(row)
                     : await this.repo.manager.transaction(async em => {
-                          const repo = em.getRepository(MempoolTx)
-                          await repo.delete({ hash: In(evict) })
-                          return await repo.save(row)
+                          evicted = await this.removeTransactionsByHashes(evict, em)
+                          return await em.getRepository(MempoolTx).save(row)
                       })
             noteEvicted()
 
@@ -1001,8 +1121,10 @@ export default class Mempool {
     /**
      * Post-block hygiene: drop the txs the block included and anything
      * whose reference block has aged out of the deep window at the new
-     * height. Two indexed deletes, no table scan — cheap enough to run
-     * after every inserted block (see chainBlocks.insertBlock).
+     * height (under `executedTxsOnly`, out of the window of the next block:
+     * no later block lists it). Two indexed deletes, no table scan — cheap
+     * enough to run after every inserted block (see
+     * chainBlocks.insertBlock).
      */
     public static async pruneAfterBlock(
         blockNumber: number,
@@ -1013,22 +1135,42 @@ export default class Mempool {
             const res = await this.repo.delete({ hash: In(includedHashes) })
             included = res.affected ?? 0
         }
-        const res = await this.repo.delete({
-            reference_block: LessThan(deepWindowCutoff(blockNumber)),
-        })
+        const res = await this.repo
+            .createQueryBuilder()
+            .delete()
+            .from(MempoolTx)
+            .where("\"reference_block\" < :cutoff", { cutoff: poolCutoffAfter(blockNumber) })
+            .returning("\"hash\"")
+            .execute()
+        recordDropped(returnedHashes(res.raw), "reference_block_expired", blockNumber)
         const aged = await this.pruneExpiredByAge(Date.now(), true)
+        // The next block is applied on this one.
+        await this.dropGenesisRows(blockNumber + 1)
         return { included, expired: (res.affected ?? 0) + aged }
     }
 
+    /**
+     * Deletes the rows of `hashes` and returns the hashes of the rows the
+     * delete removed, so a caller records a drop only for those: a row
+     * another removal took first keeps the reason that removal recorded.
+     */
     public static async removeTransactionsByHashes(
         hashes: string[],
         transactionalEntityManager?: EntityManager,
-    ) {
+    ): Promise<string[]> {
+        if (hashes.length === 0) return []
         // Use transactional EM for atomicity if provided by caller
         const repo = transactionalEntityManager
             ? transactionalEntityManager.getRepository(this.repo.target)
             : this.repo
-        return await repo.delete({ hash: In(hashes) })
+        const res = await repo
+            .createQueryBuilder()
+            .delete()
+            .from(MempoolTx)
+            .where("\"hash\" IN (:...hashes)", { hashes })
+            .returning("\"hash\"")
+            .execute()
+        return returnedHashes(res.raw)
     }
 
     /**
@@ -1140,7 +1282,7 @@ export default class Mempool {
             log.error(`[Mempool] Dropping own tx ${hash}: ${reason}`)
             drop.push(hash)
         }
-        if (drop.length > 0) await this.removeTransactionsByHashes(drop)
+        recordDropped(await this.removeTransactionsByHashes(drop), "seat_refused")
         return drop
     }
 
@@ -1232,9 +1374,14 @@ export default class Mempool {
             })
         }
         const slots = [...incoming.values()]
-        const held = await this.listPendingBySenders([
-            ...new Set(slots.map(slot => slot.sender)),
-        ])
+        // A `genesis` row the pending block does not take (see getMempool)
+        // is not counted, so the sender ranks here as on a member without it.
+        const leftOut = genesisBoundFor(pendingHeight())
+        const held = (
+            await this.listPendingBySenders([
+                ...new Set(slots.map(slot => slot.sender)),
+            ])
+        ).filter(slot => !(leftOut && slot.type === "genesis"))
         // The node's own relay txs past the cap stay queued, as do the txs
         // of a locked block; the round leaves them out (see holdSendersToCap).
         const keep = this.lockedHashes()
@@ -1258,10 +1405,9 @@ export default class Mempool {
                 `[Mempool.receive] Sender cap: refusing ${refuse.size} merged tx(s), evicting ${evict.length} held tx(s)`,
             )
         }
-        if (evict.length > 0) {
-            await this.repo.delete({ hash: In(evict) })
-            evict.forEach(() => countMempoolRejection("evicted"))
-        }
+        const evicted = await this.removeTransactionsByHashes(evict)
+        evicted.forEach(() => countMempoolRejection("evicted"))
+        recordDropped(evicted, "evicted_sender_cap")
         refuse.forEach(() => countMempoolRejection("sender_limit"))
         return txs.filter(tx => !refuse.has(tx.hash))
     }
@@ -1301,8 +1447,9 @@ export default class Mempool {
         log.warning(
             `[Mempool.capPoolSenders] Sender cap: evicting ${evict.length} held tx(s)`,
         )
-        await this.repo.delete({ hash: In(evict) })
-        evict.forEach(() => countMempoolRejection("evicted"))
+        const evicted = await this.removeTransactionsByHashes(evict)
+        evicted.forEach(() => countMempoolRejection("evicted"))
+        recordDropped(evicted, "evicted_sender_cap")
         return evict
     }
 
@@ -1368,25 +1515,30 @@ export default class Mempool {
                 : new Set<string>()
 
         const unseenTransactions = unseenCandidates.filter(tx => {
-            // Unsigned and copied into integer columns as the peer sent them:
-            // one Postgres refuses fails the insert of every tx merged with it.
+            // blockNumber is unsigned and copied into an integer column as
+            // the peer sent it: one Postgres refuses fails the insert of
+            // every tx merged with it (the stored row takes this node's round,
+            // see the insert). The reference block is the signed one; the
+            // peer's own value beside the tx is replaced by it.
             const peerColumns = tx as unknown as { blockNumber?: unknown; reference_block?: unknown }
-            if (!isInt4(peerColumns.blockNumber) || !isInt4(peerColumns.reference_block)) {
+            const signedReference = signedReferenceBlock(tx)
+            if (!isInt4(peerColumns.blockNumber) || signedReference === null) {
                 log.error(
-                    `[Mempool.receive] Rejecting tx ${tx.hash}: blockNumber or reference_block is not an integer`,
+                    `[Mempool.receive] Rejecting tx ${tx.hash}: blockNumber is not an integer or the content has no valid reference_block`,
                 )
                 return false
             }
+            peerColumns.reference_block = signedReference
             if (onChain.has(tx.hash)) {
                 log.error(
                     `[Mempool.receive] Rejecting tx ${tx.hash}: already recorded on chain`,
                 )
                 return false
             }
-            if (!isWithinDeepWindow(peerColumns.reference_block, lastBlock)) {
+            if (!isWithinDeepWindow(signedReference, lastBlock)) {
                 log.error(
                     `[Mempool.receive] Rejecting tx ${tx.hash}: reference block ` +
-                        `${peerColumns.reference_block} outside the allowed window at block ${lastBlock}`,
+                        `${signedReference} outside the allowed window at block ${lastBlock}`,
                 )
                 return false
             }
@@ -1604,13 +1756,19 @@ export default class Mempool {
             }
 
             if (validTransactions.length > 0) {
-                // The peer's own timestamp and nonce are unsigned: the row takes
-                // the signed ones, which the validator checked Postgres reads, as
-                // addTransaction does.
+                // The peer's own timestamp, nonce and reference block are
+                // unsigned: the row takes the signed ones, which the validator
+                // checked Postgres reads, as addTransaction does. The block the
+                // row is queued for is unsigned too and is this node's to say,
+                // as it is at RPC and gossip intake: the round this merge
+                // serves, which the next pool read takes. The upsert below
+                // writes it on a row this node already holds as well.
                 const rows = validTransactions.map(tx => ({
                     ...tx,
                     timestamp: tx.content.timestamp,
                     nonce: tx.content.nonce,
+                    reference_block: signedReferenceBlock(tx),
+                    blockNumber,
                 }))
                 try {
                     const { inserted } = await chunkedInsert(
@@ -1718,7 +1876,8 @@ export default class Mempool {
      * (5x the room of the head). Rows in the expired-but-includable band —
      * outside the inclusion window isReferenceBlockAllowed enforces on
      * inbound RPC, but inside the deep window — are retained so consensus
-     * can include them as failed.
+     * can include them as failed. Under `executedTxsOnly` no block lists
+     * them, so they are old as well (`poolCutoffAfter`).
      *
      * Executed: already committed to the chain.
      */
@@ -1726,6 +1885,11 @@ export default class Mempool {
         staleRemoved: number
         executedRemoved: number
     }> {
+        const lastBlock = await Chain.getLastBlockNumber()
+        // Rows the database kept across a restart that the next block does
+        // not take.
+        await this.dropGenesisRows(lastBlock + 1)
+
         const all = await this.repo.find({
             select: ["hash", "reference_block"],
         })
@@ -1734,8 +1898,7 @@ export default class Mempool {
             return { staleRemoved: 0, executedRemoved: 0 }
         }
 
-        const lastBlock = await Chain.getLastBlockNumber()
-        const cutoff = deepWindowCutoff(lastBlock)
+        const cutoff = poolCutoffAfter(lastBlock)
 
         const staleHashes: string[] = []
         const survivorHashes: string[] = []
@@ -1763,21 +1926,32 @@ export default class Mempool {
             return { staleRemoved: 0, executedRemoved: 0 }
         }
 
-        if (toDelete.length === all.length) {
-            await this.repo.createQueryBuilder().delete().execute()
-            log.debug(
-                `[Mempool.cleanMempool] Cleared entire mempool (${toDelete.length} txs)`,
-            )
-        } else {
-            await this.repo.delete({ hash: In(toDelete) })
-            log.debug(
-                `[Mempool.cleanMempool] Deleted ${toDelete.length} txs by hash`,
-            )
+        // No mempool lock is held, so rows may change after the read. Stale
+        // rows are deleted by the cutoff alone, with no per-hash list: a hash
+        // admitted again with a fresh reference block is kept, and a drop is
+        // recorded only for the rows the delete returns. Executed rows are
+        // deleted by hash, so a tx admitted since the read stays pooled.
+        let staleRemoved: string[] = []
+        if (staleHashes.length > 0) {
+            const res = await this.repo
+                .createQueryBuilder()
+                .delete()
+                .from(MempoolTx)
+                .where("\"reference_block\" < :cutoff", { cutoff })
+                .returning("\"hash\"")
+                .execute()
+            staleRemoved = returnedHashes(res.raw)
+            recordDropped(staleRemoved, "reference_block_expired", lastBlock)
         }
+        let executedRemoved = 0
+        if (executedHashes.length > 0) {
+            const res = await this.repo.delete({ hash: In(executedHashes) })
+            executedRemoved = res.affected ?? 0
+        }
+        log.debug(
+            `[Mempool.cleanMempool] Deleted ${staleRemoved.length} stale and ${executedRemoved} executed txs`,
+        )
 
-        return {
-            staleRemoved: staleHashes.length,
-            executedRemoved: executedHashes.length,
-        }
+        return { staleRemoved: staleRemoved.length, executedRemoved }
     }
 }

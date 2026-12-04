@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test"
 
 const logError = jest.fn()
 
@@ -25,6 +25,17 @@ jest.mock("src/utilities/sharedState", () => ({
 jest.mock("@/model/datasource", () => ({
     __esModule: true,
     default: { getInstance: jest.fn() },
+}))
+
+// The mempool rejection counter, one reason per increment.
+let rejections: string[] = []
+mock.module("src/features/metrics/MetricsService", () => ({
+    getMetricsService: () => ({
+        createCounter: () => undefined,
+        incrementCounter: (_name: string, labels: { reason: string }) => {
+            rejections.push(labels.reason)
+        },
+    }),
 }))
 
 let onChainHashes = new Set<string>()
@@ -126,6 +137,7 @@ jest.mock("src/libs/consensus/v2/types/secretaryManager", () => ({
 }))
 
 import Mempool from "./mempool"
+import { __clearDroppedTxs, getDroppedTx, recordDropped } from "./droppedTransactions"
 import { TRANSACTION_STATUS } from "@/utilities/constants"
 import { getSharedState } from "src/utilities/sharedState"
 import {
@@ -141,13 +153,38 @@ let mempoolRows: Array<{ hash: string }> = []
 let heldBySender: Array<{ hash: string; sender: string; nonce: string }> = []
 let deletedHashes: string[] = []
 
+/**
+ * A query builder for a bulk delete. `remove` gets the WHERE's parameters
+ * and returns the hashes of the rows it removed, which RETURNING yields.
+ */
+const deleteBuilder = (remove: (params: Record<string, any>) => string[]) => () => {
+    let params: Record<string, any> = {}
+    const qb: Record<string, unknown> = {}
+    for (const step of ["delete", "from", "returning"]) qb[step] = () => qb
+    qb.where = (_sql: string, p: Record<string, any>) => {
+        params = p
+        return qb
+    }
+    qb.execute = async () => {
+        const raw = remove(params).map(hash => ({ hash }))
+        return { raw, affected: raw.length }
+    }
+    return qb
+}
+
 const tx = (hash: string, referenceBlock: number, status = "pending") =>
     ({
         hash,
         status,
         reference_block: referenceBlock,
         blockNumber: 100,
-        content: { type: "demoswork", gcr_edits: [], timestamp: 1_700_000_000_000, nonce: 7 },
+        content: {
+            type: "demoswork",
+            gcr_edits: [],
+            timestamp: 1_700_000_000_000,
+            nonce: 7,
+            reference_block: referenceBlock,
+        },
     }) as any
 
 function resetReceiveState() {
@@ -163,6 +200,8 @@ function resetReceiveState() {
     roomFork = false
     heldBySender = []
     deletedHashes = []
+    rejections = []
+    __clearDroppedTxs()
     ;(Mempool as any).repo = {
         find: jest.fn(async () => mempoolRows),
         query: jest.fn(async () => {
@@ -177,6 +216,12 @@ function resetReceiveState() {
                 row => !where.hash.value.includes(row.hash),
             )
             return { affected: where.hash.value.length }
+        }),
+        createQueryBuilder: deleteBuilder(({ hashes }) => {
+            deletedHashes.push(...hashes)
+            const removed = heldBySender.filter(row => hashes.includes(row.hash))
+            heldBySender = heldBySender.filter(row => !hashes.includes(row.hash))
+            return removed.map(row => row.hash)
         }),
     }
 }
@@ -238,12 +283,48 @@ describe("Mempool.receive admission", () => {
         expect(insertedRows[0].status).toBe(TRANSACTION_STATUS.PENDING)
     })
 
+    it("stores the signed reference block, not the one the peer put beside it", async () => {
+        const relayed = { ...tx("0xa", 100), reference_block: 42 }
+        await Mempool.receive([relayed])
+        expect(insertedRows).toHaveLength(1)
+        expect(insertedRows[0].reference_block).toBe(100)
+    })
+
+    it("judges the window on the signed reference block", async () => {
+        // In the window by the peer's own column, far outside it by content.
+        const stale = { ...tx("0xstale", 1), reference_block: 100 }
+        await Mempool.receive([stale, tx("0xb", 100)])
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xb"])
+    })
+
+    it("drops a tx whose content carries no reference block", async () => {
+        const bare = tx("0xbare", 100)
+        delete bare.content.reference_block
+        await Mempool.receive([bare, tx("0xb", 100)])
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xb"])
+    })
+
     it("stores the signed timestamp and nonce, not the ones the peer put beside them", async () => {
         const relayed = { ...tx("0xa", 100), timestamp: "bad", nonce: "bad" }
         await Mempool.receive([relayed])
         expect(insertedRows).toHaveLength(1)
         expect(insertedRows[0].timestamp).toBe(1_700_000_000_000)
         expect(insertedRows[0].nonce).toBe(7)
+    })
+
+    it("queues a merged tx for this node's round, not the block the peer put beside it", async () => {
+        // A round reads its txs by this column, and the insert writes it on a
+        // row this node already holds, so it carries the round this node is in.
+        await Mempool.receive([
+            { ...tx("0xlater", 100), blockNumber: 9999 },
+            { ...tx("0xearlier", 100), blockNumber: -7 },
+            tx("0xa", 100),
+        ])
+        expect(insertedRows.map(r => [r.hash, r.blockNumber])).toEqual([
+            ["0xlater", 100],
+            ["0xearlier", 100],
+            ["0xa", 100],
+        ])
     })
 
     it("drops a tx whose unsigned integer columns Postgres cannot store and keeps the rest", async () => {
@@ -332,13 +413,21 @@ const seatTx = (hash: string) => {
     return t
 }
 
-/** A pool whose rows are `rows`, recording the hashes deleted from it. */
+/**
+ * A pool whose rows are `rows`, recording the hashes deleted from it: by
+ * hash, or by the age sweep's signed timestamp before `cutoff`.
+ */
 function seatPool(rows: any[]) {
     const deleted: string[] = []
     ;(Mempool as any).repo = {
         find: jest.fn(async () => rows.filter(r => !deleted.includes(r.hash))),
-        delete: jest.fn(async (where: { hash: { _value: string[] } }) => {
-            deleted.push(...where.hash._value)
+        createQueryBuilder: deleteBuilder(({ hashes, cutoff }) => {
+            const removed = rows
+                .filter(r => !deleted.includes(r.hash))
+                .filter(r => (hashes ? hashes.includes(r.hash) : r.content.timestamp < cutoff))
+                .map(r => r.hash)
+            deleted.push(...(hashes ?? removed))
+            return removed
         }),
     }
     return deleted
@@ -520,6 +609,29 @@ describe("the own-pool seat re-judge", () => {
         await Mempool.applySeatRefusals(101)
         expect(seatAdmittedHere("0xmoved")).toBe(false)
         expect(seatAdmittedHere("0xlate")).toBe(true)
+    })
+
+    it("records the seat txs it drops as dropped, not final, and nothing it keeps", async () => {
+        seatPool([seatTx("0xmoved"), seatTx("0xdown")])
+        seatVerdicts.set("0xmoved", { success: false, message: "nft.owner no longer holds the NFT" })
+        seatVerdicts.set("0xdown", { success: false, message: "timed out", unreachable: true })
+        await Mempool.startSeatRejudge()
+        expect(getDroppedTx("0xmoved")).toBeNull()
+        await Mempool.applySeatRefusals(101)
+        expect(getDroppedTx("0xmoved")).toMatchObject({ reason: "seat_refused" })
+        expect(getDroppedTx("0xdown")).toBeNull()
+    })
+
+    it("keeps the reason of the age sweep that removed a refused seat tx first", async () => {
+        seatPool([seatTx("0xX")])
+        seatVerdicts.set("0xX", { success: false, message: "moved" })
+        await Mempool.startSeatRejudge()
+        // Signed past the pool lifetime: the sweep takes it before the round start.
+        expect(await Mempool.pruneExpiredByAge(Date.now(), true)).toBe(1)
+        expect(getDroppedTx("0xX")).toMatchObject({ reason: "expired" })
+        // Still the refusal it was queued for, but its delete removes nothing.
+        expect(await Mempool.applySeatRefusals(101)).toEqual(["0xX"])
+        expect(getDroppedTx("0xX")).toMatchObject({ reason: "expired" })
     })
 
     it("drops a refused tx at the next round start when no lock holds it", async () => {
@@ -707,6 +819,50 @@ describe("Mempool.receive per-sender cap", () => {
         expect(deletedHashes).toEqual(["0xheld63"])
     })
 
+    it("records the held tx it evicts as dropped, not final, and not the merged tx it refuses", async () => {
+        blockCapsOn = true
+        heldBySender = fullHold()
+        await Mempool.receive([fromSender("0xlow", 1), fromSender("0xhigh", 500)])
+        expect(getDroppedTx("0xheld63")).toMatchObject({ reason: "evicted_sender_cap" })
+        // Never in this pool, so never dropped from it.
+        expect(getDroppedTx("0xhigh")).toBeNull()
+    })
+
+    // Another removal takes `hash` between the cap's read and its delete.
+    const goneAfterRead = (hash: string) => {
+        const read = (Mempool as any).repo.query
+        ;(Mempool as any).repo.query = jest.fn(async (...args: unknown[]) => {
+            const rows = await read(...args)
+            heldBySender = heldBySender.filter(row => row.hash !== hash)
+            recordDropped([hash], "expired")
+            return rows
+        })
+    }
+
+    it("records and counts as evicted only the held txs its delete removed", async () => {
+        blockCapsOn = true
+        heldBySender = fullHold()
+        goneAfterRead("0xheld63")
+        await Mempool.receive([fromSender("0xlow", 1), fromSender("0xlow2", 2)])
+        expect(deletedHashes.sort()).toEqual(["0xheld62", "0xheld63"])
+        expect(getDroppedTx("0xheld62")).toMatchObject({ reason: "evicted_sender_cap" })
+        expect(getDroppedTx("0xheld63")).toMatchObject({ reason: "expired" })
+        expect(rejections.filter(reason => reason === "evicted")).toHaveLength(1)
+    })
+
+    it("records and counts as evicted only the held txs the pool-wide cap's delete removed", async () => {
+        heldBySender = [
+            ...fullHold(),
+            { hash: "0xheld64", sender: SENDER, nonce: "74" },
+            { hash: "0xheld65", sender: SENDER, nonce: "75" },
+        ]
+        goneAfterRead("0xheld65")
+        expect((await Mempool.capPoolSenders()).sort()).toEqual(["0xheld64", "0xheld65"])
+        expect(getDroppedTx("0xheld64")).toMatchObject({ reason: "evicted_sender_cap" })
+        expect(getDroppedTx("0xheld65")).toMatchObject({ reason: "expired" })
+        expect(rejections.filter(reason => reason === "evicted")).toHaveLength(1)
+    })
+
     it("keeps the sender cap when two merge exchanges overlap", async () => {
         blockCapsOn = true
         heldBySender = fullHold().slice(0, 63)
@@ -772,6 +928,10 @@ describe("Mempool.receive per-sender cap", () => {
                 .sort(),
         ).toEqual(peerKeeps)
         expect(heldBySender.some(row => row.hash === "0xother")).toBe(true)
+        for (const hash of evicted) {
+            expect(getDroppedTx(hash)).toMatchObject({ reason: "evicted_sender_cap" })
+        }
+        expect(getDroppedTx("0xother")).toBeNull()
     })
 
     it("evicts nothing from a pool within the sender cap", async () => {

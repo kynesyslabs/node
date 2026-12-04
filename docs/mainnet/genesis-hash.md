@@ -92,7 +92,7 @@ Where the node uses it:
 
 Checked by hand: recomputing steps 1 to 4 outside the node (Python,
 `sort_keys`, compact separators) on `testing/devnet/genesis.devnet.json` gives
-the data hash the tool prints, `bb672b88…54b0741f`.
+the data hash the tool prints, `ed131af8…352528e6`.
 
 ### Genesis block hash (block 0 hash)
 
@@ -135,12 +135,14 @@ each validator to report this digest.
 ### Snapshot manifest sha256
 
 `snapshotManifestHash` is the SHA-256 of the raw `manifest.json` bytes
-(`src/libs/blockchain/genesis/loadSnapshot.ts:536-541`; the tool's copy is
-`scripts/genesis-hash.ts`, `snapshotManifestSha256`). The genesis binds it as
-`snapshot.manifestSha256` (`declaredManifestHash`, `genesisPin.ts:156-170`). A
-node refuses a snapshot that hashes differently, and a pinned genesis that binds
-no snapshot while one is present (`freshGenesisProblems`, `genesisPin.ts:247-258`,
-`:294-299`). The manifest lists a sha256
+(`src/libs/blockchain/genesis/loadSnapshot.ts`, `snapshotManifestHash`; the
+tool's copy is `scripts/genesis-hash.ts`, `snapshotManifestSha256`). The genesis
+binds it as `snapshot.manifestSha256` (`genesisPin.ts`, `declaredManifestHash`).
+A node refuses a snapshot that hashes differently (`genesisPin.ts`,
+`declaredManifestProblem`): at boot, and again in the restore, which checks the
+hash of the manifest bytes it parses (`restoreGenesisState.ts`,
+`restoreGenesisState`). It also refuses a pinned genesis that binds no snapshot
+while one is present (`genesisPin.ts`, `freshGenesisProblems`). The manifest lists a sha256
 per snapshot file, which the loader verifies, so this one value binds the
 whole snapshot. It is inside the genesis, so it is also covered by the data
 hash and the block 0 hash.
@@ -148,9 +150,9 @@ hash and the block 0 hash.
 Measured on this commit (the devnet file, not mainnet's):
 
 ```
-genesis block hash:  1bf42791b45d91e5d6ad09e50ba07bee952ee73142989e771b3c8d5be58be241
-genesis data hash:   bb672b8824101838c51f7c396d921947be2d69ada5e026fdf5c51a7a54b0741f
-fork schedule digest: 49e37fba014fe35aa733bc1cf61fdaf089fc178e69163e0781a347a97c33780d (chain id 1337)
+genesis block hash:  210f3b9c617b0cc2da337c6b2c9c012a1cc4aff61ec74ce09bab2e695dfc2a1f
+genesis data hash:   ed131af8006bb1d0cb5887db427ed0f0226c6310acf20646eb1f5b6b352528e6
+fork schedule digest: 8b0c26e1ff8c71948440cae482467743624b1910d8ca0d0fca09df527e55fd0e (chain id 1337)
 ```
 
 ## Publication

@@ -20,6 +20,20 @@ export function referenceBlockRoomAt(head: number): number {
         : LEGACY_REFERENCE_BLOCK_ROOM
 }
 
+/**
+ * The reference block the sender signed in the transaction content, or null
+ * when the content carries none that fits the pool's integer column.
+ */
+export function signedReferenceBlock(tx: { content?: unknown }): number | null {
+    const value = (tx?.content as { reference_block?: unknown } | null | undefined)
+        ?.reference_block
+    return Number.isInteger(value) &&
+        (value as number) >= 0 &&
+        (value as number) <= 2147483647
+        ? (value as number)
+        : null
+}
+
 export function isReferenceBlockAllowed(
     referenceBlock: number,
     lastBlock: number,
@@ -65,6 +79,18 @@ export function isWithinDeepWindow(
     head: number,
 ): boolean {
     return referenceBlock >= deepWindowCutoff(head) && referenceBlock <= head
+}
+
+/**
+ * The oldest reference block a pool keeps once `lastBlock` is the head.
+ * Behind the deep window a tx is never listed. Under `executedTxsOnly`
+ * neither is one behind the window of the next block, so it is not kept
+ * for a block that would have had to list it as failed.
+ */
+export function poolCutoffAfter(lastBlock: number): number {
+    return isForkActive("executedTxsOnly", lastBlock + 1)
+        ? lastBlock - referenceBlockRoomAt(lastBlock)
+        : deepWindowCutoff(lastBlock)
 }
 
 const SIGNATURE_RULE_FORKS = ["osDenomination", "signatureDomain"] as const

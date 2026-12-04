@@ -4,7 +4,7 @@ import { StepResult } from "./handleDemosWorkRequest"
 // SECTION Operation types
 import { IWeb2Request, XMScript } from "@kynesyslabs/demosdk/types"
 // SECTION Handlers
-import { INativePayload } from "node_modules/@kynesyslabs/demosdk/build/types/native"
+import type { INativePayload } from "@kynesyslabs/demosdk/types"
 import multichainDispatcher from "src/features/multichain/XMDispatcher"
 import { handleWeb2ProxyRequest } from "../handleWeb2ProxyRequest"
 import handleL2PS from "../handleL2PS"
@@ -13,6 +13,7 @@ import _ from "lodash"
 import handleNativeRequest from "../handleNativeRequest"
 import { featureDisabledMessage } from "src/libs/network/outboundSwitches"
 import type { Web2FetchCaller } from "src/features/web2/web2FetchLimiter"
+import { logField } from "src/features/multichain/routines/errorKind"
 // ? Remove this proxy if possible
 const handleXMRequest = multichainDispatcher
 
@@ -34,9 +35,9 @@ export default async function handleStep(
     const task = step.content
     log.info(
         "[demosWork] [handleStep] Handling a step with context: " +
-            context +
+            logField(context) +
             " and description: " +
-            step.description,
+            logField(step.description),
     )
     // A step the operator switched off must fail the operation, not be
     // recorded as done with the refusal as its output.
@@ -73,6 +74,10 @@ export default async function handleStep(
     } else if (context === "l2ps") {
         const l2psScript = task as unknown as L2PSTransaction
         result = await handleL2PS(l2psScript)
+        if (result?.result !== 200) {
+            stepResult.success = false
+            stepResult.error = `l2ps step failed with status ${result?.result}`
+        }
     }
     // ? // TODO: Add the other contexts
     else if (context === "activitypub") {
@@ -83,6 +88,10 @@ export default async function handleStep(
     } else if (context === "native") {
         const nativePayload = task as INativePayload
         result = await handleNativeRequest(nativePayload)
+        if (result?.result !== 200) {
+            stepResult.success = false
+            stepResult.error = `native step failed with status ${result?.result}`
+        }
     } else {
         result = "Unknown context: " + context
         stepResult.error = "Unknown context: " + context

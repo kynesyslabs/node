@@ -16,6 +16,19 @@ groups:
           summary: No new block for over 5 minutes
           description: "demos_seconds_since_last_block = {{ $value }} on {{ $labels.instance }}. If the whole network has stalled this fires on EVERY validator at once; the block watchdog is off on purpose, this alert is what replaces it. Check whether peers are at the same height before acting on one node."
 
+      # Names whom to restart during a committee stall, minutes before HeightStalled.
+      # One series per bound committee member this validator cannot reach while too
+      # few are live; the value is the block height it holds up. Every retry at that
+      # height draws the same committee, so nothing recovers until they are back.
+      - alert: CommitteeMembersOffline
+        expr: demos_committee_member_offline > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Committee member {{ $labels.identity }} is offline; block {{ $value | printf `%.0f` }} waits for it"
+          description: "{{ $labels.instance }} cannot reach {{ $labels.identity }}, a member of the bound committee for block {{ $value | printf `%.0f` }}, and too few members are live to forge it. Every retry draws the same committee, so the chain waits until enough of them are back: restart the named validators (docs/runbooks/chain-halt-recovery.md, Tier 1). If one validator names every other member, that validator is the one cut off; check its network first."
+
       # Not latched. The counter rises once per disagreeing peer per round, and genesis has
       # a shard of 10, so one round where 4 of 9 peers refuse this node's candidate (mempool
       # lag) already counts 4. That must clear on its own, not latch for 7 days.
@@ -40,7 +53,7 @@ groups:
           severity: critical
         annotations:
           summary: Block signing is stopped on this validator
-          description: "{{ $labels.instance }} refuses to sign blocks; its log has a [SIGNING] or [IDENTITY] line with the reason. A `[SIGNING] stopped until this process exits:` line with marker 0 means the node is exiting to resync from disk after a block that committed but whose follow-up failed, or whose commit could not be confirmed; signing resumes on restart. This stop does not show whether another copy of the key is running, so check that as usual before restarting. The stop survives a restart only while the marker file exists (demos_signing_halt_marker_present = 1). If the log line names identity-lock loss, no marker is written; check for other copies of the key before restarting. For a foreign-signature stop, if the marker is missing, the marker write failed: keep the node stopped until every other copy of the key is found and stopped, because a restart would sign again. Delete the marker only after confirming a single copy of the key runs; see docs/runbooks/validator-key.md."
+          description: "{{ $labels.instance }} refuses to sign blocks; its log has a [SIGNING] or [IDENTITY] line with the reason. A `[SIGNING] stopped until this process exits:` line with marker 0 means the node is exiting to resync from disk after a block that committed but whose follow-up failed, or whose commit could not be confirmed; signing resumes on restart. This stop does not show whether another copy of the key is running, so check that as usual before restarting. The stop survives a restart only while the marker file exists (demos_signing_halt_marker_present = 1). If the log line names identity-lock loss, no marker is written; check for other copies of the key before restarting. If the marker is missing and the log says the signing record belongs to another key, run that key's identity, or, after confirming the key now configured runs nowhere else, move that key's signing-state files away together with its identity. For a foreign-signature stop, if the marker is missing, the marker write failed: keep the node stopped until every other copy of the key is found and stopped, because a restart would sign again. Delete the marker only after confirming a single copy of the key runs; see docs/runbooks/validator-key.md."
 
       # Trend signal, not an alarm: on a healthy 4-node soak the 15 m increase reached 9, higher
       # than during real faults (4), so no threshold separated the two. No mainnet data yet.

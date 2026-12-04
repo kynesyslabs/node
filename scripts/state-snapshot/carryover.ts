@@ -136,8 +136,8 @@ export function launchValidatorRows(list: unknown): LaunchValidatorRow[] {
         if (connectionUrl !== null && (typeof connectionUrl !== "string" || connectionUrl === "")) {
             throw new Error(`${where} (${address}): connection_url must be null or a non-empty string`)
         }
-        if (typeof stakedAmount !== "string" || !/^[1-9]\d*$/.test(stakedAmount)) {
-            throw new Error(`${where} (${address}): staked_amount must be a positive decimal string`)
+        if (typeof stakedAmount !== "string" || !/^(0|[1-9]\d*)$/.test(stakedAmount)) {
+            throw new Error(`${where} (${address}): staked_amount must be a non-negative decimal string`)
         }
         for (const [name, value] of [["first_seen", firstSeen], ["valid_at", validAt]] as const) {
             if (!Number.isSafeInteger(value) || (value as number) < 0) {
@@ -151,6 +151,10 @@ export function launchValidatorRows(list: unknown): LaunchValidatorRow[] {
                 throw new Error(`${where} (${address}): ${name} must be null or a non-empty string`)
             }
             nft[name] = typeof value === "string" ? value : null
+        }
+        // The launch template seats validators by NFT with no bonded stake; a seat with neither has no claim.
+        if (stakedAmount === "0" && nft.nft_mint === null) {
+            throw new Error(`${where} (${address}): staked_amount "0" needs nft_mint: an unstaked seat is held by its NFT`)
         }
         if (v.nft_exempt === true) {
             throw new Error(`${where} (${address}): nft_exempt is a genesis rule; a carried-over seat needs its NFT`)
@@ -363,7 +367,7 @@ export async function buildCarryoverSnapshot(opts: {
     const outDir = resolve(opts.outDir)
     if (inDir === outDir) throw new Error("--in and --out must differ")
 
-    const source = await verifySnapshot(inDir)
+    const { manifest: source } = await verifySnapshot(inDir)
     if (!osDenominationApplied(source)) {
         throw new Error(
             "source snapshot fork_state does not record osDenomination as applied: " +
@@ -493,7 +497,7 @@ export async function buildCarryoverSnapshot(opts: {
     const manifestText = JSON.stringify(manifest, null, 2) + "\n"
     await writeFile(resolve(outDir, "manifest.json"), manifestText)
 
-    const verified = await verifySnapshot(outDir)
+    const { manifest: verified } = await verifySnapshot(outDir)
     if (verified.files["gcr_main.jsonl"].balance_sum !== "0") {
         throw new Error("self-check: balance_sum of the written snapshot is not 0")
     }

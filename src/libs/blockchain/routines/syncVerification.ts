@@ -8,6 +8,7 @@ import {
     isReferenceBlockAllowed,
     isWithinDeepWindow,
     previousRuleHeights,
+    signedReferenceBlock,
 } from "../referenceBlockWindow"
 import { filterMempoolByNonce } from "src/libs/consensus/v2/routines/mempoolFilters"
 import type { MempoolTransaction } from "src/libs/consensus/v2/routines/mempoolFilters"
@@ -204,10 +205,13 @@ const statusOf = (tx: Transaction) => tx.status
  * nonce is already spent. Everything else was applied and its status is
  * decided by the apply itself, which the caller runs locally.
  *
- * The reference block of a transaction is not part of what the sender signs;
- * it is read from the attrs the peer served. That is a limit of this check: a
- * peer can serve an expired tx as confirmed with an in-window reference block
- * and nothing here can tell. Closing it needs the block to commit to the attrs.
+ * Under `executedTxsOnly` the forger of the block left out every
+ * transaction past its window or behind its account's nonce, so one of
+ * either kind marks a block no forger following the rule built, and the
+ * block is refused.
+ *
+ * The reference block is the one the sender signed in the transaction
+ * content, which the hash check has already covered.
  */
 export async function planBlockOutcome(
     block: Block,
@@ -216,6 +220,7 @@ export async function planBlockOutcome(
     const sorted = orderDeterministically(txs)
     const head = block.number - 1
     const failedBeforeApply = new Map<string, string>()
+    const executedOnly = isForkActive("executedTxsOnly", block.number)
 
     for (const tx of sorted) {
         const status = statusOf(tx)
@@ -240,20 +245,25 @@ export async function planBlockOutcome(
             continue
         }
 
-        const reference = tx.attrs?.reference_block
+        // The signed value: the attrs a peer serves are not read. A listed
+        // tx without one cannot have been admitted by any forger.
+        const reference = signedReferenceBlock(tx)
+        if (reference === null) {
+            throw new SyncBlockRejectedError(
+                `tx ${tx.hash} of block ${block.number} has no valid signed reference block`,
+            )
+        }
         const copy = Object.assign(
             Object.create(Object.getPrototypeOf(tx)),
             tx,
             { reference_block: reference },
         ) as MempoolTransaction
 
-        if (
-            typeof reference === "number" &&
-            !isReferenceBlockAllowed(reference, head)
-        ) {
+        if (!isReferenceBlockAllowed(reference, head)) {
             // Outside the deep window the forger never admits the tx at all,
-            // so it cannot be in a block, failed or not.
-            if (!isWithinDeepWindow(reference, head)) {
+            // so it cannot be in a block, failed or not. Under
+            // executedTxsOnly it lists none whose window has closed.
+            if (executedOnly || !isWithinDeepWindow(reference, head)) {
                 throw new SyncBlockRejectedError(
                     `tx ${tx.hash} of block ${block.number} has reference block ${reference} outside the admissible window at ${head}`,
                 )
@@ -271,13 +281,14 @@ export async function planBlockOutcome(
 
     // The forger's own nonce pass, on the nonces this node holds before the
     // block: it marks stale nonces failed and leaves out the ones ahead of
-    // the account, which a block cannot carry.
-    const nonceVerdict = await filterMempoolByNonce(candidates)
+    // the account, which a block cannot carry. Under executedTxsOnly it
+    // leaves out the stale ones too.
+    const nonceVerdict = await filterMempoolByNonce(candidates, block.number)
     const kept = new Set(nonceVerdict.validTxs.map(tx => tx.hash))
     for (const tx of candidates) {
         if (!kept.has(tx.hash)) {
             throw new SyncBlockRejectedError(
-                `tx ${tx.hash} of block ${block.number} has a nonce ahead of its account`,
+                `tx ${tx.hash} of block ${block.number} has a nonce its account cannot take in this block`,
             )
         }
     }
