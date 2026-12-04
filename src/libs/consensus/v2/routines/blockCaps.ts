@@ -36,7 +36,7 @@ export function txContentBytes(
 }
 
 /** The sender key compareTxDeterministic orders by (normalizePubkey). */
-function senderOf(tx: Transaction): string {
+export function senderOf(tx: Transaction): string {
     const account = tx.content.from_ed25519_address as string | Uint8Array
     return (
         typeof account === "string" ? account : forgeToHex(account)
@@ -44,8 +44,67 @@ function senderOf(tx: Transaction): string {
 }
 
 /** Per-block rank of a sender: fixed for the block, unrelated to its address. */
-function senderRank(height: number, sender: string): string {
+export function senderRank(height: number, sender: string): string {
     return createHash("sha256").update(`${height}:${sender}`).digest("hex")
+}
+
+/**
+ * The txs of `ordered` its senders take in turns, one tx per turn in input
+ * order, in the order block `height` draws for them (senderRank). A tx costs
+ * `costOf(tx)` of `budget`, and a sender whose next tx does not fit what is
+ * left takes no more. At most `maxTaken` txs are taken.
+ */
+export function takeTurns<T extends Transaction>(
+    ordered: readonly T[],
+    height: number,
+    costOf: (tx: T) => number,
+    budget: number,
+    maxTaken = Number.POSITIVE_INFINITY,
+): Set<T> {
+    const queues = new Map<string, T[]>()
+    for (const tx of ordered) {
+        const sender = senderOf(tx)
+        const queue = queues.get(sender)
+        if (queue) queue.push(tx)
+        else queues.set(sender, [tx])
+    }
+    const senders = [...queues.keys()]
+        .map(sender => ({ sender, rank: senderRank(height, sender) }))
+        .sort((a, b) =>
+            a.rank !== b.rank
+                ? a.rank < b.rank
+                    ? -1
+                    : 1
+                : a.sender < b.sender
+                  ? -1
+                  : a.sender > b.sender
+                    ? 1
+                    : 0,
+        )
+        .map(entry => entry.sender)
+
+    const taken = new Set<T>()
+    const stopped = new Set<string>()
+    let spent = 0
+    for (let turn = 0; taken.size < maxTaken; turn++) {
+        let took = false
+        for (const sender of senders) {
+            if (taken.size >= maxTaken) break
+            if (stopped.has(sender)) continue
+            const tx = queues.get(sender)[turn]
+            if (!tx) continue
+            const cost = costOf(tx)
+            if (spent + cost > budget) {
+                stopped.add(sender)
+                continue
+            }
+            taken.add(tx)
+            spent += cost
+            took = true
+        }
+        if (!took) break
+    }
+    return taken
 }
 
 /**
@@ -76,51 +135,15 @@ export function selectBlockTransactions<T extends Transaction>(
         return [...ordered]
     }
 
-    // `ordered` is sender then nonce order, so each queue is in nonce order.
-    const queues = new Map<string, T[]>()
-    for (const tx of ordered) {
-        const sender = senderOf(tx)
-        const queue = queues.get(sender)
-        if (queue) queue.push(tx)
-        else queues.set(sender, [tx])
-    }
-    const senders = [...queues.keys()]
-        .map(sender => ({ sender, rank: senderRank(height, sender) }))
-        .sort((a, b) =>
-            a.rank !== b.rank
-                ? a.rank < b.rank
-                    ? -1
-                    : 1
-                : a.sender < b.sender
-                  ? -1
-                  : a.sender > b.sender
-                    ? 1
-                    : 0,
-        )
-        .map(entry => entry.sender)
-
-    const selected = new Set<T>()
-    const stopped = new Set<string>()
-    let bytes = 0
-    for (let turn = 0; selected.size < caps.maxTxs; turn++) {
-        let took = false
-        for (const sender of senders) {
-            if (selected.size >= caps.maxTxs) break
-            if (stopped.has(sender)) continue
-            const tx = queues.get(sender)[turn]
-            if (!tx) continue
-            const size = bytesOf.get(tx)
-            if (bytes + size > caps.maxContentBytes) {
-                stopped.add(sender)
-                continue
-            }
-            selected.add(tx)
-            bytes += size
-            took = true
-        }
-        if (!took) break
-    }
-
+    // `ordered` is sender then nonce order, so each sender's turns are in
+    // nonce order.
+    const selected = takeTurns(
+        ordered,
+        height,
+        tx => bytesOf.get(tx),
+        caps.maxContentBytes,
+        caps.maxTxs,
+    )
     return ordered.filter(tx => selected.has(tx))
 }
 

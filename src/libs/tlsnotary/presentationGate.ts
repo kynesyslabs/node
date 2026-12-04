@@ -14,6 +14,7 @@
  */
 import { isTrustedNotaryKey, tlsnVerifiedParams } from "@/forks/tlsnVerifiedGate"
 import type { TlsnVerifiedParams } from "@/forks/forkConfig"
+import { TLSN_PRESENTATION_CHECKS_PER_BLOCK } from "@/utilities/constants"
 import {
     TLSN_VERIFY_WASM_SHA256,
     TlsnVerifierLoadError,
@@ -47,6 +48,36 @@ export interface PresentationClock {
     /** Time of the block the transaction lands in, unix seconds. */
     blockTimeSec: number
 }
+
+/**
+ * The presentation checks a block's apply granted one transaction
+ * (`tlsnProofBudget`), its store's and its links' together, and how many it
+ * has started.
+ */
+export interface PresentationChecks {
+    used: number
+    limit: number
+}
+
+/** The checks a block's apply granted, by tx hash (`tlsnProofBudget`). */
+export type PresentationGrant = Map<string, PresentationChecks>
+
+/**
+ * The checks `grant` gives tx `txHash`: none when the block granted it none;
+ * undefined, so no limit, when there is no grant (outside a block's apply,
+ * below the fork, a rollback).
+ */
+export function grantedChecks(
+    grant: PresentationGrant | undefined,
+    txHash: unknown,
+): PresentationChecks | undefined {
+    if (!grant) return undefined
+    return grant.get(String(txHash)) ?? { used: 0, limit: 0 }
+}
+
+/** Why a presentation past its transaction's grant is refused (`tlsnProofBudget`). */
+export const TLSN_PRESENTATION_BUDGET_SPENT =
+    `this block grants this transaction no TLSNotary presentation check (a block runs at most ${TLSN_PRESENTATION_CHECKS_PER_BLOCK}); send the transaction again`
 
 /** The verifier a node runs, named by the sha256 of its wasm. */
 export interface PresentationVerifier {
@@ -124,19 +155,28 @@ function transcriptOf(out: TlsnVerifiedPresentation): {
  * `clock.height`. Throws TlsnVerifierUnavailableError when this node has no
  * verdict; throws a plain Error when the fork is not active there (the
  * caller must keep the pre-fork path).
+ *
+ * With `checks` (the transaction's grant, under `tlsnProofBudget`) the
+ * verify runs only while fewer than `checks.limit` have started, and
+ * starting it uses one.
  */
-export function judgePresentation(dataHex: unknown, clock: PresentationClock): PresentationVerdict {
+export function judgePresentation(
+    dataHex: unknown,
+    clock: PresentationClock,
+    checks?: PresentationChecks,
+): PresentationVerdict {
     const params = tlsnVerifiedParams(clock.height)
     if (!params) {
         throw new Error(`tlsnVerified is not active at ${clock.height}`)
     }
-    return judgeWith(params, dataHex, clock)
+    return judgeWith(params, dataHex, clock, checks)
 }
 
 function judgeWith(
     params: TlsnVerifiedParams,
     dataHex: unknown,
     clock: PresentationClock,
+    checks: PresentationChecks | undefined,
 ): PresentationVerdict {
     if (typeof dataHex !== "string" || dataHex.length === 0) {
         return refuse("presentation data must be a non-empty hex string")
@@ -159,6 +199,13 @@ function judgeWith(
         throw new TlsnVerifierUnavailableError(
             `this node's TLSN verifier ${verifier.wasmSha256} is not the one the chain pins (${params.verifierWasmSha256})`,
         )
+    }
+
+    if (checks) {
+        if (checks.used >= checks.limit) return refuse(TLSN_PRESENTATION_BUDGET_SPENT)
+        // Counted before the verify runs: a verify that throws is counted
+        // like one that returns, on every node alike.
+        checks.used++
     }
 
     let refusal = "presentation does not verify"

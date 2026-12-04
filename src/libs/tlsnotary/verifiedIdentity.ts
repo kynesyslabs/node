@@ -18,7 +18,7 @@ import { getSharedState } from "@/utilities/sharedState"
 import { blockTimeSec } from "@/libs/blockchain/gcr/applyTime"
 import { StateReadError } from "@/libs/blockchain/gcr/stateReadError"
 import { sameWeb2UserId } from "@/libs/identity/web2UserId"
-import { judgePresentation } from "./presentationGate"
+import { judgePresentation, type PresentationChecks } from "./presentationGate"
 import {
     bindSenderForm,
     judgeIdentityTranscript,
@@ -57,6 +57,8 @@ export interface VerifiedIdentityInput {
     accounts?: Iterable<LinkHolder>
     /** Token rows this block (or this admission) already holds in memory, by token id. */
     tokens?: ReadonlyMap<string, GCRTLSNotary | null>
+    /** The checks the block granted this transaction (`tlsnProofBudget`); none outside a block's apply. */
+    checks?: PresentationChecks
 }
 
 export interface VerifiedIdentityResult {
@@ -108,7 +110,7 @@ async function judge(input: VerifiedIdentityInput, applying: boolean): Promise<V
 
     const blockTime = applying ? (blockTimeSec() as number) : await tipBlockTimestampSec()
 
-    const verdict = judgePresentation(proof.data, { height, blockTimeSec: blockTime })
+    const verdict = judgePresentation(proof.data, { height, blockTimeSec: blockTime }, input.checks)
     if (verdict.ok === false) return refuse(`Proof verification failed: ${verdict.reason}`)
 
     const identity = judgeIdentityTranscript(verdict.presentation, context, sender, endpoints)

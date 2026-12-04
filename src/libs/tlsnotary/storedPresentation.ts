@@ -11,7 +11,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 
 import { tlsnVerifiedParams } from "@/forks/tlsnVerifiedGate"
 import { judgeStoreTranscript } from "./identityPolicy"
-import { judgePresentation } from "./presentationGate"
+import { judgePresentation, type PresentationChecks } from "./presentationGate"
 
 /**
  * The checks a `tlsn_store` presentation must pass under `tlsnVerified`
@@ -35,6 +35,8 @@ export interface StoredPresentationInput {
     tip: number
     /** Block time, unix seconds, that freshness is judged against. */
     blockTimeSec: number
+    /** The checks the block granted this transaction (`tlsnProofBudget`); none outside a block's apply. */
+    checks?: PresentationChecks
 }
 
 export interface StoredPresentationFacts {
@@ -99,7 +101,11 @@ export function verifyStoredPresentation(input: StoredPresentationInput): Stored
     const decoded = decodeProof(input.proof, params.maxPresentationBytes)
     if (decoded.ok === false) return refuse(decoded.reason)
 
-    const verdict = judgePresentation(decoded.data, { height: input.tip, blockTimeSec: input.blockTimeSec })
+    const verdict = judgePresentation(
+        decoded.data,
+        { height: input.tip, blockTimeSec: input.blockTimeSec },
+        input.checks,
+    )
     if (verdict.ok === false) return refuse(verdict.reason)
     const p = verdict.presentation
 
