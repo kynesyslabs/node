@@ -118,7 +118,9 @@ export interface ReceiveOptions {
     /**
      * The txs restore a block being rebuilt (a locked or proof-of-lock
      * candidate): the per-sender cap does not refuse them, since the block
-     * was voted with them and cannot be rebuilt without them.
+     * was voted with them and cannot be rebuilt without them. A released
+     * list's fetch passes it too; the list judges its own per-sender cap and
+     * staking txs (see rebuildReleasedSet).
      */
     rebuild?: boolean
 }
@@ -1323,6 +1325,42 @@ export default class Mempool {
     }
 
     /**
+     * The staking txs of `txs`, the list the secretary released for block
+     * `height`, that this member does not forge, each with the reason. When
+     * `nftValidatorGating` holds for block `height`, the block applied on tip
+     * `height - 1` (nftGatingActive), each one it has not admitted itself,
+     * and that is not of its locked block at `height`, is judged fresh as a
+     * merge judges it; only a success takes it. No vote binds the list yet,
+     * so one that cannot be judged now is refused, as a merge leaves it out.
+     */
+    public static async releasedSeatRefusals(
+        txs: Transaction[],
+        height: number,
+    ): Promise<Map<string, string>> {
+        const refused = new Map<string, string>()
+        if (!nftGatingActive(height - 1)) return refused
+        const { isStakingTxType } = await import("src/features/staking/types")
+        const locked = this.lockedHashes(height)
+        const seats = txs.filter(
+            tx =>
+                isStakingTxType(tx.content?.type ?? "") &&
+                !locked.has(tx.hash) &&
+                !seatAdmittedHere(tx.hash),
+        )
+        if (seats.length === 0) return refused
+        const verdicts = await this.judgeSeatTransactions(seats)
+        seats.forEach((tx, i) => {
+            const verdict = verdicts[i]
+            if (verdict === null) {
+                refused.set(tx.hash, `over ${SEAT_TXS_JUDGED_PER_BATCH} seat transactions to judge`)
+            } else if (!verdict.success) {
+                refused.set(tx.hash, verdict.message)
+            }
+        })
+        return refused
+    }
+
+    /**
      * Fresh staking verdicts on the SEAT_TXS_JUDGED_PER_BATCH seat txs with
      * the lowest hashes, each unanswered after SEAT_JUDGE_TIMEOUT_MS; null
      * for the rest, which are not judged this round. By hash rather than by
@@ -1679,7 +1717,9 @@ export default class Mempool {
         // alone, which the block's apply already judges. Not for the txs of
         // a block being rebuilt or of our locked block: the committee voted
         // that block with them, and a verdict that changed since would leave
-        // it unbuildable at that height.
+        // it unbuildable at that height. A released list is not voted yet:
+        // its staking txs are judged where it is forged
+        // (releasedSeatRefusals).
         if (nftGatingAtTip() && !options.rebuild) {
             const { isStakingTxType } = await import("src/features/staking/types")
             const locked = this.lockedHashes()
