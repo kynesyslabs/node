@@ -210,6 +210,8 @@ SUITE_FILES=(
     src/libs/network/manageGCRRoutines.humanPassportClaim.test.ts
     src/libs/network/manageGCRRoutines.readOnly.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts
+    src/libs/l2ps/innerTxDecrypt.test.ts
+    src/libs/network/routines/transactions/handleL2PSChainId.test.ts
     src/libs/l2ps/l2psAggregatorSettlement.test.ts
     src/libs/l2ps/l2psAggregatorTeardown.test.ts
     src/libs/l2ps/l2psApplyTime.test.ts

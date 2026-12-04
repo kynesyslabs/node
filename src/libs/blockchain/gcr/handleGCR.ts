@@ -64,6 +64,7 @@ import {
     derivedGasEdit,
     editBindingState,
     featureGateRefusal,
+    settlementBoundForBlock,
     stakeSenderRefusal,
     verifyEditsAtApply,
     verifyNonceEditBinding,
@@ -1468,7 +1469,10 @@ export default class HandleGCR {
         // TLSNotary token and the L2PS proof apply. Ahead of the edit-free
         // skip, since an l2psBatch ships none.
         if (!isRollback && (isL2psTx(tx) || carriesTlsn(tx))) {
-            const refusal = featureGateRefusal(tx, await editBindingState())
+            const refusal = featureGateRefusal(
+                tx,
+                settlementBoundForBlock(await editBindingState(), clock?.height),
+            )
             if (refusal) {
                 log.error(`[applyTransaction] Refusing tx ${tx.hash}: ${refusal}`)
                 return {
@@ -2321,8 +2325,9 @@ export default class HandleGCR {
         // One read of the tip decides whether edits are bound, the shape
         // expected of an amount, the governance rule, the stake rule and the
         // value rules, once for the block: none of them depends on the
-        // transaction.
-        const state = await editBindingState()
+        // transaction. `l2psSettlementBinding` is judged on the tip the block
+        // is applied on when its height is known.
+        const state = settlementBoundForBlock(await editBindingState(), blockNumber)
         // Outside the per-transaction refusals: a fee read on stale
         // parameters would refuse the block's correctly priced transactions
         // on this node alone.
