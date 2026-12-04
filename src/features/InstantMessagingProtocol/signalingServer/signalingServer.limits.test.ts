@@ -19,6 +19,7 @@ for (const path of [
 ]) {
     mock.module(path, () => ({ default: {} }))
 }
+mock.module("@/libs/blockchain/nodeTxNonce", () => ({ withNodeTxNonce: async (build: (nonce: number) => unknown) => build(1) }))
 mock.module("@/utilities/logger", () => ({
     default: { debug() {}, info() {}, warning() {}, error() {} },
 }))

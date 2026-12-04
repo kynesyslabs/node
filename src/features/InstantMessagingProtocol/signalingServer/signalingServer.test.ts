@@ -18,6 +18,7 @@ mockLogger("@/utilities/logger")
 const added: Array<Record<string, any>> = []
 const stored: Array<Record<string, any>> = []
 
+mock.module("@/libs/blockchain/nodeTxNonce", () => ({ withNodeTxNonce: async (build: (nonce: number) => unknown) => build(1) }))
 mock.module("@/libs/blockchain/mempool", () => ({
     __esModule: true,
     default: {
