@@ -10,9 +10,9 @@
   },
   "files": {
     "gcr_main.jsonl": {
-      "sha256": "c72021716ee7b3716dd06b7aea8c7062f499c98f6caff9a1277c23dacc293847",
+      "sha256": "c8de4fd6c5ac43189c226c8bde53ee50bf8a11d1707e2e0a6c7a98b1f2ebb340",
       "rows": 14580,
-      "balance_sum": "15024999999998766018000000000"
+      "balance_sum": "0"
     },
     "gcr_storageprogram.jsonl": {
       "sha256": "9a9f9f909bcaef0d9952be50555654166b3554a371a3e1b76f9b98e010ed3aa8",
@@ -24,8 +24,8 @@
       "rows": 6
     },
     "validators.jsonl": {
-      "sha256": "5a96dc41ac41f681b3c9458fc4f9a8085b588d6f74172839a44f606a072f39fd",
-      "rows": 43
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "rows": 0
     }
   },
   "fork_state": [
