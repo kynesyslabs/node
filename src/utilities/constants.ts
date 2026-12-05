@@ -154,6 +154,11 @@ export const IDENTITIES_DEFAULT_LIMIT = 100
 /** Hard cap on the /identities page size so one request can't dump the table. */
 export const IDENTITIES_MAX_LIMIT = 1000
 
+/** Most TLSNotary presentation checks broadcasts run at once here; more are refused and can be resent. Not a consensus value. */
+export const TLSN_BROADCAST_CHECKS_AT_ONCE = 2
+/** Most hashes kept in each record of TLSNotary broadcasts refused (for good, until the tip moves); the oldest goes first. */
+export const TLSN_REFUSED_BROADCASTS_KEPT = 4096
+
 /** Localhost IPs that always bypass rate limiting */
 export const LOCALHOST_IPS = [
     "127.0.0.1",

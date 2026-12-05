@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test"
+import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { Wallet } from "ethers"
 import { cloneDefaultForkConfig } from "@/forks/forkConfig"
 import { getSharedState } from "@/utilities/sharedState"
@@ -94,6 +96,17 @@ mock.module("src/libs/consensus/v2/types/secretaryManager", () => ({
     },
 }))
 
+// The chain state a TLSN identity link's check reads.
+const tlsnChain = { requests: new Map<string, Record<string, unknown>>(), tipTimeSec: 0 }
+mock.module("@/libs/tlsnotary/tlsnChainReads", () => ({
+    findTlsnRequest: async (hash: string) => tlsnChain.requests.get(hash) ?? null,
+    findTlsnLinkedToken: async () => null,
+    findTlsnRequestTx: async () => null,
+    findTlsnLinkHits: async () => ({ userIdLinked: false, attestationUsed: false }),
+    tipBlockTimestampSec: async () => tlsnChain.tipTimeSec,
+    blockTimestampSec: async () => null,
+}))
+
 const Mempool = (await import("./mempool")).default
 const IdentityManager = (await import("./gcr/gcr_routines/identityManager")).default
 const { EthosApiClient } = await import("@/libs/identity/tools/ethos")
@@ -159,6 +172,77 @@ const gossip = (tx: any) =>
     Mempool.ingestGossiped({
         data: { transaction: tx, reference_block: tx.reference_block },
     } as any)
+
+// A TLSN identity link of the valid-github vector, checked by the pinned wasm.
+const { TLSN_IDENTITY_ENDPOINTS, parseBindValue, setTlsnIdentityEndpointsForTests } = await import(
+    "@/libs/tlsnotary/identityPolicy"
+)
+const { TLSN_VERIFY_WASM_SHA256, loadTlsnVerifier } = await import("@/libs/tlsnotary/wasmVerifier")
+const TLSN_VECTORS = join(dirname(fileURLToPath(import.meta.url)), "../../../testing/tlsn-vectors")
+const githubVector = (file: string) => readFileSync(join(TLSN_VECTORS, "valid-github", file))
+const TLSN = {
+    hex: githubVector("presentation.bin").toString("hex"),
+    meta: JSON.parse(githubVector("meta.json").toString("utf8")),
+    output: JSON.parse(githubVector("output.json").toString("utf8")),
+    notaryKey: JSON.parse(readFileSync(join(TLSN_VECTORS, "trusted-notary-keys.json"), "utf8")).find(
+        (k: { alg: string }) => k.alg === "k256",
+    ).publicKey as string,
+}
+const TLSN_BIND = parseBindValue(TLSN.meta.expect.bind)!
+/** Verifier instances made, counted on the pinned verifier. */
+let tlsnVerifies = 0
+const pinnedVerifier = loadTlsnVerifier() as any
+const instantiateVerifier = pinnedVerifier.instantiate.bind(pinnedVerifier)
+pinnedVerifier.instantiate = () => {
+    tlsnVerifies++
+    return instantiateVerifier()
+}
+
+/** Puts tlsnVerified in force with the vector's notary key, request and endpoint. */
+function tlsnVerifiedForVector(): void {
+    getSharedState.forkConfig.tlsnVerified = {
+        ...getSharedState.forkConfig.tlsnVerified,
+        activationHeight: 0,
+        notaryKeys: [{ id: "spike-notary-k", alg: "k256", hex: TLSN.notaryKey }],
+        verifierWasmSha256: TLSN_VERIFY_WASM_SHA256,
+        maxPresentationBytes: 65536,
+        freshnessWindowSec: 3600,
+        futureSkewSec: 60,
+    } as never
+    const { server, method, path } = TLSN.meta.expect
+    setTlsnIdentityEndpointsForTests({ github: { ...TLSN_IDENTITY_ENDPOINTS.github, server, method, path } })
+    tlsnChain.requests.set(TLSN_BIND.requestTxHash, {
+        tokenId: TLSN_BIND.requestTxHash,
+        owner: TLSN_BIND.sender,
+        domain: server,
+        proof: null,
+        storageType: null,
+        txhash: TLSN_BIND.requestTxHash,
+        proofTimestamp: "0",
+        status: "pending",
+        requestHeight: 50,
+        expiresAtHeight: 900,
+        attestationId: null,
+        storedAtHeight: null,
+    })
+    tlsnChain.tipTimeSec = (TLSN.output.time as number) + 120
+}
+
+/** A TLSN identity link of the vector, signed now. */
+function tlsnLinkTx(hash: string) {
+    const recv = Buffer.from(TLSN.output.recv, "hex").toString("latin1")
+    const body = JSON.parse(recv.slice(recv.indexOf("\r\n\r\n") + 4))
+    const tx = identityTx(hash, "tlsn_identity_assign", {
+        context: "github",
+        proof: { version: "0.1.0-alpha.12", data: TLSN.hex, meta: {} },
+        username: String(body.login),
+        userId: String(body.id),
+    })
+    tx.content.from = TLSN_BIND.sender
+    tx.content.from_ed25519_address = TLSN_BIND.sender
+    tx.content.timestamp = Date.now()
+    return tx
+}
 
 // The proof store the attestation check reads is unreachable under this
 // mock, so the check throws rather than answering.
@@ -299,6 +383,119 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
             expect(ethos).toEqual({ accepted: true, confirmationBlock: 101 })
             expect(xm).toEqual({ accepted: true, confirmationBlock: 101 })
             expect(added).toEqual(["0xethosok", "0xxmok"])
+        })
+
+        // Rewritten from "does not check a TLSN link again until the tip moves once the mempool refused it after its
+        // check passed": the pool frees a held nonce or space without a block, so its refusal is not kept; the pass is.
+        it("keeps no pool refusal of a TLSN link after its check passed: delivered again at the same tip it reuses the pass, with no verifier or slot, and is admitted once the pool frees its nonce", async () => {
+            tlsnVerifiedForVector()
+            const { startBroadcastCheck } = await import("@/libs/tlsnotary/broadcastChecks")
+            let held: ReturnType<typeof startBroadcastCheck>[] = []
+            try {
+                let poolRefuses = true
+                ;(Mempool.addTransactionWithLock as any).mockImplementation(async (tx: any) => {
+                    if (poolRefuses) return { confirmationBlock: null, error: `Invalid nonce for transaction: ${tx.hash} (expected >= 2)` }
+                    added.push(tx.hash)
+                    return { confirmationBlock: 101, error: "" }
+                })
+                const tx = tlsnLinkTx("0x" + "71".repeat(32))
+                tlsnVerifies = 0
+                const first = await gossip(tx)
+                expect(first.accepted).toBe(false)
+                expect(first.reason).toContain("Invalid nonce")
+                expect(tlsnVerifies).toBe(1)
+
+                // Both slots held: a delivery that needed one would get the busy reply.
+                held = ["73", "74"].map(b => startBroadcastCheck({ hash: "0x" + b.repeat(32), content: { timestamp: Date.now() } } as never))
+                expect(held.every(slot => slot.ok)).toBe(true)
+                for (let i = 0; i < 20; i++) {
+                    const again = await gossip(tx)
+                    expect(again.accepted).toBe(false)
+                    expect(again.reason).toContain("Invalid nonce")
+                    // The gossip metrics count a reason with "already" as a duplicate.
+                    expect(again.reason).not.toContain("already")
+                }
+                expect(tlsnVerifies).toBe(1)
+
+                // The pool frees the nonce without a new block.
+                poolRefuses = false
+                expect(await gossip(tx)).toEqual({ accepted: true, confirmationBlock: 101 })
+                expect(getSharedState.lastBlockNumber).toBe(100)
+                expect(added).toEqual([tx.hash])
+                expect(tlsnVerifies).toBe(1)
+                for (const slot of held.splice(0)) if (slot.ok) slot.end()
+
+                // At the next tip it is checked again.
+                getSharedState.lastBlockNumber = 101
+                poolRefuses = true
+                expect((await gossip(tx)).reason).toContain("Invalid nonce")
+                expect(tlsnVerifies).toBe(2)
+            } finally {
+                for (const slot of held) if (slot.ok) slot.end()
+                setTlsnIdentityEndpointsForTests(null)
+            }
+        })
+
+        it("admits a TLSN link the mempool takes after its check passed", async () => {
+            tlsnVerifiedForVector()
+            try {
+                tlsnVerifies = 0
+                const tx = tlsnLinkTx("0x" + "72".repeat(32))
+                expect(await gossip(tx)).toEqual({ accepted: true, confirmationBlock: 101 })
+                expect(added).toEqual([tx.hash])
+                expect(tlsnVerifies).toBe(1)
+            } finally {
+                setTlsnIdentityEndpointsForTests(null)
+            }
+        })
+
+        it("starts no TLSN check for a link whose referral lookup outlasts the admission deadline, and checks its next delivery", async () => {
+            tlsnVerifiedForVector()
+            const { IDENTITY_ADMISSION_TIMEOUT_MS } = await import("./validation/identityAdmission")
+            const { Referrals } = await import("@/features/incentive/referrals")
+            let open = () => {}
+            const gate = new Promise<void>(resolve => {
+                open = resolve
+            })
+            let lookups = 0
+            const lookup = spyOn(Referrals, "findAccountByReferralCode").mockImplementation(async () => {
+                lookups++
+                await gate
+                return { pubkey: "ee".repeat(32) } as never
+            })
+            // bun's fake timers; its typings predate advanceTimersByTime.
+            const clock = jest as unknown as { useFakeTimers(): void; useRealTimers(): void; advanceTimersByTime(ms: number): void }
+            const flush = async () => {
+                for (let i = 0; i < 2_000; i++) await Promise.resolve()
+            }
+            clock.useFakeTimers()
+            try {
+                tlsnVerifies = 0
+                const tx = tlsnLinkTx("0x" + "73".repeat(32))
+                tx.content.data[1].payload.referralCode = "REFCODE"
+                const reply = gossip(tx)
+                await flush()
+                expect(lookups).toBe(1)
+                clock.advanceTimersByTime(IDENTITY_ADMISSION_TIMEOUT_MS)
+                const first = await reply
+                expect(first.accepted).toBe(false)
+                expect(first.reason).toContain("identity proof could not be verified in time")
+
+                // The lookup ends after the intake answered: no presentation check runs.
+                open()
+                await flush()
+                expect(tlsnVerifies).toBe(0)
+                expect(added).toEqual([])
+
+                // Nothing was kept: the next delivery is checked and admitted.
+                expect(await gossip(tx)).toEqual({ accepted: true, confirmationBlock: 101 })
+                expect(added).toEqual([tx.hash])
+                expect(tlsnVerifies).toBe(1)
+            } finally {
+                clock.useRealTimers()
+                lookup.mockRestore()
+                setTlsnIdentityEndpointsForTests(null)
+            }
         })
     })
 

@@ -15,6 +15,9 @@ import { UDIdentityManager } from "@/libs/blockchain/gcr/gcr_routines/udIdentity
 import { NomisWalletIdentity, EthosWalletIdentity } from "@/model/entities/types/IdentityTypes"
 import { Referrals } from "@/features/incentive/referrals"
 import { verifyTLSNProof, TLSNIdentityPayload } from "@/libs/tlsnotary"
+import { inBroadcastCheck } from "@/libs/tlsnotary/broadcastChecks"
+import { isForkActive } from "@/forks/forkGates"
+import { getSharedState } from "@/utilities/sharedState"
 import Datasource from "@/model/datasource"
 import { ProofVerifier } from "@/features/zk/proof/ProofVerifier"
 import { attestationContextError } from "@/features/zk/proof/publicSignals"
@@ -31,11 +34,14 @@ import type { IdentityResponse } from "./identityReply"
  *
  * @param payload - The identity payload
  * @param sender - The sender's address (from the transaction)
+ * @param options.broadcast - The tx is a broadcast (RPC or gossip): under `tlsnVerified`, a TLSN presentation check takes one of the slots broadcasts share (broadcastChecks)
+ * @param options.deadlineAt - The caller's admission deadline (performance.now()), which that check runs to
  * @returns Response with success status, message, and optional data
  */
 export default async function handleIdentityRequest(
     tx: Transaction,
     sender: string,
+    options: { broadcast?: boolean; deadlineAt?: number } = {},
 ): Promise<IdentityResponse> {
     const payload = tx.content.data[1] as IdentityPayload & {
         payload: {
@@ -137,10 +143,15 @@ export default async function handleIdentityRequest(
                 payload.payload as EthosWalletIdentity,
                 sender,
             )
-        case "tlsn_identity_assign":
-            return await verifyTLSNProof(payload.payload as TLSNIdentityPayload, {
-                sender,
-            })
+        case "tlsn_identity_assign": {
+            const check = (live?: () => boolean) =>
+                verifyTLSNProof(payload.payload as TLSNIdentityPayload, { sender, live })
+            // The tip test verifyTLSNProof uses: before the fork its check reads the structure only and takes no slot.
+            return options.broadcast &&
+                isForkActive("tlsnVerified", getSharedState.lastBlockNumber ?? 0)
+                ? await inBroadcastCheck(tx, check, options.deadlineAt)
+                : await check()
+        }
         case "zk_commitmentadd": {
             const commitments = payload.payload as IdentityCommitmentPayload[]
             if (!Array.isArray(commitments) || commitments.length === 0) {

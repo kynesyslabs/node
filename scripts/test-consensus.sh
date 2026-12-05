@@ -80,6 +80,7 @@ SUITE_FILES=(
     src/libs/blockchain/mempool.caps.test.ts
     src/libs/blockchain/mempool.nonceIntegrity.test.ts
     src/libs/blockchain/mempool.editBinding.test.ts
+    src/libs/blockchain/mempool.identityAdmission.test.ts
     src/libs/blockchain/mempool.nextBlockRef.test.ts
     src/libs/blockchain/mempool.receive.test.ts
     src/libs/blockchain/mempool.rowLimits.test.ts
@@ -158,6 +159,7 @@ SUITE_FILES=(
     src/libs/peer/routines/checkOfflinePeers.test.ts
     src/libs/peer/routines/peerBootstrap.test.ts
     src/libs/peer/syncClaims.test.ts
+    src/libs/tlsnotary/broadcastChecks.test.ts
     src/libs/tlsnotary/httpTranscript.test.ts
     src/libs/tlsnotary/storedPresentation.test.ts
     src/libs/tlsnotary/tlsnOnchainPg.test.ts

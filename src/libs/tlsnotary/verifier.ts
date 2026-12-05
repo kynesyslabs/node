@@ -733,6 +733,8 @@ export interface TLSNProofOptions {
     accounts?: Iterable<{ pubkey: string; identities?: { web2?: Record<string, unknown> } | null }>
     /** Token rows the caller holds in memory (the block being applied), by token id. */
     tokens?: ReadonlyMap<string, GCRTLSNotary | null>
+    /** A broadcast check's: false once its caller was answered (broadcastChecks). */
+    live?: () => boolean
 }
 
 export async function verifyTLSNProof(
@@ -746,6 +748,8 @@ export async function verifyTLSNProof(
     attestationId?: string
     token?: GCRTLSNotary
     retryable?: boolean
+    presentationRefused?: boolean
+    afterVerify?: boolean
 }> {
     const { context, proof, recvHash, revealedRecv, username, userId } = payload
 
@@ -759,6 +763,7 @@ export async function verifyTLSNProof(
             sender: options.sender ?? "",
             accounts: options.accounts,
             tokens: options.tokens,
+            live: options.live,
         })
     }
 
