@@ -18,7 +18,34 @@ jest.mock("@/utilities/sharedState", () => ({
     getSharedState: { networkParameters: { minValidatorStake: "1000" } },
 }))
 
+jest.mock("@/utilities/logger", () => ({
+    __esModule: true,
+    default: { info: jest.fn(), debug: jest.fn(), warning: jest.fn(), error: jest.fn() },
+}))
+/** The endpoints the real solanaFullHistoryWarning asks, with only getFirstAvailableBlock stubbed. */
+const identity = { validatorSolanaRpcs: "https://rpc-one.example,https://rpc-two.example" }
+jest.mock("src/config", () => ({
+    __esModule: true,
+    Config: { getInstance: () => ({ identity }) },
+}))
+
+import { Connection } from "@solana/web3.js"
 import { seededNftReasons, verifySeededNfts } from "@/features/staking/seedNft"
+
+/** getFirstAvailableBlock by endpoint URL; an endpoint not named here answers 0 (full history). */
+let firstBlock: Record<string, number> = {}
+const firstAvailable = jest.spyOn(Connection.prototype, "getFirstAvailableBlock")
+const printed = jest.spyOn(console, "error").mockImplementation(() => {})
+const warnedOnStderr = () => printed.mock.calls.map(call => String(call[0])).join("\n")
+
+beforeEach(() => {
+    firstBlock = {}
+    firstAvailable.mockClear()
+    printed.mockClear()
+    firstAvailable.mockImplementation(function (this: Connection) {
+        return Promise.resolve(firstBlock[this.rpcEndpoint] ?? 0)
+    })
+})
 
 const MINT = "7M7TxyCHoX3jmUNh68QxWWnUSbxJwEUTJoN5dHxTctGH"
 const MINT2 = "2edqWDWbFkTjkcTb4zzj3PwQBHJeXbFuiAynm4bj46yP"
@@ -115,6 +142,38 @@ describe("a seeded validator set checked against Solana", () => {
         const reasons = await verifySeededNfts([row({ nft_mint: "3BadMintxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" })], "g")
         expect(reasons[0]).toContain("allowlist")
         expect(verifyNftProof).not.toHaveBeenCalled()
+        expect(firstAvailable).not.toHaveBeenCalled()
+    })
+
+    const NAMED = "not known to keep full history (first available block above 0, or no answer): "
+
+    it("warns on stderr, never as a reason, when an endpoint is not known to keep full transaction history", async () => {
+        firstBlock["https://rpc-two.example"] = 380_000_000
+        await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+        expect(warnedOnStderr()).toContain("warning: challenges against older seats may not be admitted")
+        expect(warnedOnStderr()).toContain("Set VALIDATOR_SOLANA_RPCS to such endpoints only")
+        expect(warnedOnStderr()).toContain(NAMED + "rpc-two.example")
+        expect(warnedOnStderr()).not.toContain("rpc-one.example")
+    })
+
+    it("warns on stderr when one pruned endpoint sits beside two full-history hosts", async () => {
+        const configured = identity.validatorSolanaRpcs
+        identity.validatorSolanaRpcs = `${configured},https://rpc-three.example`
+        try {
+            firstBlock["https://rpc-three.example"] = 380_000_000
+            await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+            expect(firstAvailable).toHaveBeenCalledTimes(3)
+            expect(warnedOnStderr()).toContain(NAMED + "rpc-three.example")
+            expect(warnedOnStderr()).not.toContain("rpc-one.example")
+        } finally {
+            identity.validatorSolanaRpcs = configured
+        }
+    })
+
+    it("does not warn when every endpoint keeps full transaction history, on two hosts", async () => {
+        await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+        expect(firstAvailable).toHaveBeenCalledTimes(2)
+        expect(printed).not.toHaveBeenCalled()
     })
 })
 
