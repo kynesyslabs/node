@@ -74,14 +74,18 @@ mock.module("./records", () => ({
     isHeightsRecordShape: () => false,
 }))
 let blockValidation: { result: string; knownHash?: string; block?: unknown } = { result: "ignore" }
+let heightsValidation: { result: string } | Error = { result: "ignore" }
 const confirmedHashes: string[] = []
 const applyingBlocks = new Set<string>()
 mock.module("./validators", () => ({
     validateBlockMessage: async () => blockValidation,
     applyingBlocks,
     confirmBlock: (hash: string) => { confirmedHashes.push(hash) },
-    validateHeightsMessage: async () => ({ result: "ignore" }),
-    validateTxMessage: async () => ({ result: "ignore" }),
+    validateHeightsMessage: async () => {
+        if (heightsValidation instanceof Error) throw heightsValidation
+        return heightsValidation
+    },
+    validateTxMessage: async () => ({ result: "reject" }),
 }))
 const degradedGauge: boolean[] = []
 let relaunchFailures = 0
@@ -185,6 +189,7 @@ beforeEach(() => {
     relaunchFailures = 0
     stakeLookupMs = 0
     blockValidation = { result: "ignore" }
+    heightsValidation = { result: "ignore" }
     confirmedHashes.length = 0
     applyingBlocks.clear()
     exitCalls = []
@@ -219,6 +224,45 @@ describe("GossipManager sidecar lifecycle", () => {
         expect(apply).toHaveBeenCalledTimes(3)
         expect(confirmedHashes).toEqual([hash])
         expect(send).toHaveBeenCalledWith({ type: "remember_block", hash })
+    })
+
+    it("answers each message the sidecar holds with its validator's verdict, before applying", async () => {
+        const gm = manager() as any
+        const sent: unknown[] = []
+        spyOn(gm, "send").mockImplementation((m: unknown) => { sent.push(m) })
+        spyOn(gm, "applyBlock").mockImplementation(async () => {
+            sent.push("applied")
+            return false
+        })
+        const deliver = (topic: string, id?: string) =>
+            gm.onIpcMessage({ type: "message", topic, data: Buffer.from("{}").toString("base64"), from: "relay", id })
+        blockValidation = { result: "accept", block: { number: 1, hash: "34".repeat(32) } }
+        await deliver("demos/blocks/1", "b1")
+        blockValidation = { result: "reject" }
+        await deliver("demos/blocks/1", "b2")
+        await deliver("demos/txs/1", "t1")
+        await deliver("demos/heights/1", "h1")
+        await deliver("demos/other/1", "o1")
+        await deliver("demos/blocks/1")
+        expect(sent).toEqual([
+            { type: "verdict", id: "b1", result: "accept" },
+            "applied",
+            { type: "verdict", id: "b2", result: "reject" },
+            { type: "verdict", id: "t1", result: "reject" },
+            { type: "verdict", id: "h1", result: "ignore" },
+            { type: "verdict", id: "o1", result: "ignore" },
+        ])
+    })
+
+    it("answers ignore when validating a held message throws", async () => {
+        const gm = manager() as any
+        const send = spyOn(gm, "send").mockImplementation(() => undefined)
+        heightsValidation = new Error("staked set unreadable")
+        await expect(gm.onIpcMessage({
+            type: "message", topic: "demos/heights/1", data: "", from: "relay", id: "h1",
+        })).rejects.toThrow("staked set unreadable")
+        expect(send).toHaveBeenCalledTimes(1)
+        expect(send).toHaveBeenCalledWith({ type: "verdict", id: "h1", result: "ignore" })
     })
 
     it("applies one accepted copy while another copy of the same hash is in flight", async () => {

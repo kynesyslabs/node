@@ -53,7 +53,8 @@ function blockListing(hashes: string[]): Block {
         content,
         proposer: "ab".repeat(32),
         next_proposer: "cd".repeat(32),
-        validation_data: { signatures: { [SIGNER]: "0x00" } },
+        // Of the 64 bytes an ed25519 signature has; the verifier above passes it
+        validation_data: { signatures: { [SIGNER]: "0x" + "00".repeat(64) } },
     } as unknown as Block
 }
 

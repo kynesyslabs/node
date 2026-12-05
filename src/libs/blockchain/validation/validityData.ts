@@ -3,6 +3,7 @@ import { hexToUint8Array, uint8ArrayToHex } from "@kynesyslabs/demosdk/encryptio
 import Hashing from "src/libs/crypto/hashing"
 import { getSharedState } from "src/utilities/sharedState"
 import TxValidatorPool from "./txValidatorPool"
+import { signatureBytesOf } from "./signatureBytes"
 
 /**
  * The one canonical form of a ValidityData signature: the RPC node signs
@@ -35,21 +36,33 @@ export async function signValidityData(
     return validityData
 }
 
-/** True when `signature` was produced by `rpc_public_key` over `data`. */
+/**
+ * True when `signature` was produced by `rpc_public_key` over `data`. False
+ * too when the verifier cannot run here; that case also calls `onUnavailable`.
+ */
 export async function verifyValidityDataSignature(
     validityData: ValidityData,
+    onUnavailable?: () => void,
 ): Promise<boolean> {
     const signature = validityData.signature
     const signer = validityData.rpc_public_key
     if (!signature?.data || !signer?.data) return false
+    let decoded = false
     try {
+        const message = validityDataDigest(validityData)
+        const publicKey = hexToUint8Array(signer.data)
+        // Not hex or the wrong length for its algorithm: it cannot verify
+        const signed = signatureBytesOf(signature.type, signature.data)
+        if (signed === null) return false
+        decoded = true
         return await TxValidatorPool.getInstance().verify({
             algorithm: signature.type as SigningAlgorithm,
-            message: validityDataDigest(validityData),
-            publicKey: hexToUint8Array(signer.data),
-            signature: hexToUint8Array(signature.data),
+            message,
+            publicKey,
+            signature: signed,
         })
     } catch {
+        if (decoded) onUnavailable?.()
         return false
     }
 }

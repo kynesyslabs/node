@@ -8,6 +8,7 @@
  * suite next to verifyBlock.
  */
 
+import { createHash } from "node:crypto"
 import { beforeEach, describe, expect, it, jest } from "bun:test"
 import {
     type StubChain,
@@ -42,13 +43,16 @@ jest.mock("src/libs/blockchain/validation/verifyBlockTxSignatures", () => ({
 }))
 
 const toHex = (bytes: Uint8Array) => "0x" + Buffer.from(bytes).toString("hex")
+// A stand-in signature of `text`, of the 64 bytes an ed25519 signature has
+const standIn = (text: string) => createHash("sha512").update(text).digest()
 jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
     __esModule: true,
     default: {
         getInstance: () => ({
             verify: async ({ message, signature, publicKey }: Record<string, Uint8Array>) =>
-                Buffer.from(signature).toString() ===
-                `${toHex(publicKey)}:${new TextDecoder().decode(message)}`,
+                Buffer.from(signature).equals(
+                    standIn(`${toHex(publicKey)}:${new TextDecoder().decode(message)}`),
+                ),
         }),
     },
 }))
@@ -69,7 +73,7 @@ function blockSignedBy(variant: string, signers: string[]) {
     const hash = sha256(JSON.stringify(content))
     const signatures: Record<string, string> = {}
     for (const id of signers) {
-        signatures[id] = toHex(new TextEncoder().encode(`${id}:${hash}`))
+        signatures[id] = toHex(standIn(`${id}:${hash}`))
     }
     return {
         number: 10,

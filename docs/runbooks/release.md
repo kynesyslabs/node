@@ -1162,6 +1162,60 @@ this restart is a fallback there.
   - A node without the fork and a node with it do not form a block
     together from the activation height, so every validator must run this
     release before that height (mainnet: before block 0).
+- From the release whose gossip sidecar speaks IPC protocol version 3:
+  - A message the sidecar receives on `demos/blocks/1`, `demos/heights/1`
+    or `demos/txs/1` is held for the node's verdict and is forwarded to its
+    mesh when the node accepts it. At most 64 blocks, 128 transactions or
+    256 heights records are held per topic, and at most one eighth of that
+    (8 blocks, 16 transactions or 32 heights records) per propagation
+    source. The verdict timeout is 3 s. Messages the node has not judged
+    are not forwarded. The node still receives every message that passes
+    the sidecar's early checks (size bound, block object shape, known
+    block), so what it applies does not change.
+  - The sidecar rejects a message over its topic's size bound, and its
+    sender loses gossipsub score. The node's checks answer `reject`, in the
+    order they run:
+    - a block: a payload that is not JSON or not of block shape; after the
+      height-window, known-block and in-progress checks, a hash that is not
+      the hash of its content. A block `verifyBlock` refuses, its signer
+      quorum included, is answered `ignore`: which signers count depends on
+      this node's own pool or committee;
+    - a heights record: a payload that is not JSON or not of record shape;
+      after the staked-set and sequence checks, a signature that is not
+      hex, has the wrong length for the signing algorithm or verifies
+      false;
+    - a transaction: a payload that is not JSON or not of envelope shape;
+      then a key or signature on another signing algorithm; after the
+      staked-set and rate checks, a signature that is not hex, has the
+      wrong length for its algorithm or verifies false.
+
+    The sidecar reports the node's answer on each message it holds for a
+    verdict, and the sender of a message the node rejects loses gossipsub
+    score. A message the node answers `ignore` is not forwarded either.
+  - Gossipsub scores peers by the messages rejected (the node's or the
+    size bound's) and by its own protocol penalty. Each message the node
+    answers `reject`, or the size bound refuses, adds 1 to the sender's
+    count on that topic, the count decays by 0.997 a second, and that part
+    of the score is minus the sum of the squared counts. One such message
+    takes the sender out of this node's meshes until the count decays
+    (about 13 minutes). The protocol penalty keeps gossipsub's default: a
+    GRAFT during backoff or an IWANT promise not kept adds 1 to a count
+    that decays by 0.2 a second, at -10 times its square.
+    Below -10 the node exchanges no gossip with the peer, below -50 it
+    publishes nothing to it, and below -80 it drops everything the peer
+    sends (9 messages the node rejects on one topic in a short time, or 20
+    it rejects within a minute, on one topic or several).
+  - The node and its sidecar speak IPC protocol version 3. A sidecar
+    bundle on an earlier protocol version exits at startup with
+    `protocol version mismatch`; the node keeps relaunching it with a
+    growing delay and runs without gossip (HTTP fallback) until the bundle
+    is rebuilt. `./run` rebuilds it when a file in `sidecar/src` is newer
+    than it, and the Docker image always builds it; for a node started
+    with `npm start` or `bun run start:*`, run `npm run sidecar:build`
+    after the upgrade. Block validity does not change.
+  - Every validator must run this release. Until every validator runs it,
+    an upgraded node scores down an older peer that relays a message the
+    upgraded node rejects, so upgrade all validators in one window.
 
 ## Known limits
 

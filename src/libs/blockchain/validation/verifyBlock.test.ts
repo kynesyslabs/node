@@ -4,6 +4,7 @@ import {
     checkTimestampNotAhead,
     verifyBlock,
     verifyBlockCertificate,
+    withCountedSignatures,
 } from "./verifyBlock"
 import { getSharedState } from "src/utilities/sharedState"
 
@@ -12,8 +13,17 @@ const B = "bb".repeat(32)
 const C = "cc".repeat(32)
 const D = "dd".repeat(32)
 const OUTSIDER = "ee".repeat(32)
+// Stand-in signatures of the 64 bytes an ed25519 signature has: the verify
+// stand-in below decides which verify, by key
+const standIn = (byte: number) => byte.toString(16).padStart(2, "0").repeat(64)
+const S1 = standIn(1)
+const S2 = standIn(2)
+const S3 = standIn(3)
+const S4 = standIn(4)
 // A signature that does not verify under any key
-const FORGED = "0bad"
+const FORGED = "0bad".repeat(32)
+// A signature whose verify throws: the verifier failed here
+const THROWS = "0e".repeat(64)
 
 let pool: string[] | Error = []
 let committee: string[] | Error = []
@@ -51,6 +61,21 @@ jest.mock("src/utilities/sharedState", () => ({
 
 jest.mock("src/libs/utils/calibrateTime", () => ({
     getNetworkTimestamp: () => networkNow,
+}))
+
+// The shared jest mock of the SDK decodes any string, dropping what is not
+// hex; the SDK's own hexToUint8Array throws on it. The SDK is ESM-only and
+// does not load under jest, so this decoder applies the SDK's checks: an odd
+// number of digits or a non-hex digit throws, after an optional "0x".
+jest.mock("@kynesyslabs/demosdk/encryption", () => ({
+    ...jest.requireActual("@kynesyslabs/demosdk/encryption"),
+    hexToUint8Array: (hex: string) => {
+        const digits = hex.startsWith("0x") ? hex.slice(2) : hex
+        if (digits.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(digits)) {
+            throw new Error("Invalid hex string")
+        }
+        return new Uint8Array(Buffer.from(digits, "hex"))
+    },
 }))
 
 jest.mock("@/forks", () => ({
@@ -107,6 +132,9 @@ jest.mock("./txValidatorPool", () => ({
                 if (Buffer.from(signature).toString("hex") === FORGED) {
                     return false
                 }
+                if (Buffer.from(signature).toString("hex") === THROWS) {
+                    throw new Error("bad signature length")
+                }
                 return verifyingSigners.has(hex)
             },
         }),
@@ -144,7 +172,7 @@ function makeBlock(overrides: Record<string, any> = {}) {
             ...(overrides.content ?? {}),
         },
         validation_data: overrides.validation_data ?? {
-            signatures: { [A]: "01", [B]: "02", [C]: "03" },
+            signatures: { [A]: S1, [B]: S2, [C]: S3 },
         },
         ...Object.fromEntries(
             Object.entries(overrides).filter(
@@ -178,7 +206,7 @@ describe("verifyBlock", () => {
     it("does not count signatures from outside the pool", async () => {
         const block = makeBlock({
             validation_data: {
-                signatures: { [A]: "01", [B]: "02", [OUTSIDER]: "03" },
+                signatures: { [A]: S1, [B]: S2, [OUTSIDER]: S3 },
             },
         })
         verifyingSigners = new Set([A, B, OUTSIDER])
@@ -227,7 +255,7 @@ describe("verifyBlock", () => {
         pool = [A, B, C]
         const block = makeBlock({
             validation_data: {
-                signatures: { [A]: "01", [B]: "02", [C]: "03" },
+                signatures: { [A]: S1, [B]: S2, [C]: S3 },
             },
         })
         const result = await verifyBlock(block)
@@ -237,7 +265,7 @@ describe("verifyBlock", () => {
     it("pre-fork: accepts a small network reaching quorum of its pool", async () => {
         pool = [A, B]
         const block = makeBlock({
-            validation_data: { signatures: { [A]: "01", [B]: "02" } },
+            validation_data: { signatures: { [A]: S1, [B]: S2 } },
         })
         const result = await verifyBlock(block)
         expect(result.valid).toBe(true)
@@ -252,7 +280,7 @@ describe("verifyBlock", () => {
 
     it("rejects when quorum is not met", async () => {
         const block = makeBlock({
-            validation_data: { signatures: { [A]: "01", [B]: "02" } },
+            validation_data: { signatures: { [A]: S1, [B]: S2 } },
         })
         const result = await verifyBlock(block)
         expect(result.valid).toBe(false)
@@ -362,7 +390,7 @@ describe("verifyBlock", () => {
 
     it("skips the transaction re-check when the quorum fails", async () => {
         const block = makeBlock({
-            validation_data: { signatures: { [A]: "01", [B]: "02" } },
+            validation_data: { signatures: { [A]: S1, [B]: S2 } },
         })
         const result = await verifyBlock(block, [{ hash: "tx-1" }] as any)
         expect(result.valid).toBe(false)
@@ -394,7 +422,7 @@ describe("verifyBlock", () => {
         it("skips blocks without our signature", async () => {
             const block = makeBlock({
                 validation_data: {
-                    signatures: { [B]: "02", [C]: "03", [D]: "04" },
+                    signatures: { [B]: S2, [C]: S3, [D]: S4 },
                 },
             })
             expect((await verifyBlock(block)).valid).toBe(true)
@@ -405,7 +433,7 @@ describe("verifyBlock", () => {
             verifyingSigners = new Set([B, C, D])
             const block = makeBlock({
                 validation_data: {
-                    signatures: { [A]: "01", [B]: "02", [C]: "03", [D]: "04" },
+                    signatures: { [A]: S1, [B]: S2, [C]: S3, [D]: S4 },
                 },
             })
             expect((await verifyBlock(block)).valid).toBe(true)
@@ -414,7 +442,7 @@ describe("verifyBlock", () => {
 
         it("skips a block without quorum", async () => {
             const block = makeBlock({
-                validation_data: { signatures: { [A]: "01", [B]: "02" } },
+                validation_data: { signatures: { [A]: S1, [B]: S2 } },
             })
             expect((await verifyBlock(block)).valid).toBe(false)
             expect(checkOwnSignature).not.toHaveBeenCalled()
@@ -437,7 +465,7 @@ describe("verifyBlock", () => {
         })
 
         it("checks our key written upper-case when it supplies the quorum", async () => {
-            const block = signed({ [A.toUpperCase()]: "01", [B]: "02", [C]: "03" })
+            const block = signed({ [A.toUpperCase()]: S1, [B]: S2, [C]: S3 })
             expect((await verifyBlock(block)).valid).toBe(true)
             expect(checkOwnSignature).toHaveBeenCalledWith(ownCheck)
         })
@@ -445,10 +473,10 @@ describe("verifyBlock", () => {
         it("checks the one spelling the quorum counted among many, with one verify", async () => {
             const block = signed({
                 ...Object.fromEntries(
-                    spellingsOfA.map((key, i) => [key, i === 0 ? "01" : FORGED]),
+                    spellingsOfA.map((key, i) => [key, i === 0 ? S1 : FORGED]),
                 ),
-                [B]: "02",
-                [C]: "03",
+                [B]: S2,
+                [C]: S3,
             })
             expect((await verifyBlock(block)).valid).toBe(true)
             expect(checkOwnSignature).toHaveBeenCalledTimes(1)
@@ -460,11 +488,11 @@ describe("verifyBlock", () => {
         it("verifies none of the spellings the quorum skipped", async () => {
             const block = signed({
                 ...Object.fromEntries(
-                    spellingsOfA.map((key, i) => [key, i < 19 ? FORGED : "01"]),
+                    spellingsOfA.map((key, i) => [key, i < 19 ? FORGED : S1]),
                 ),
-                [B]: "02",
-                [C]: "03",
-                [D]: "04",
+                [B]: S2,
+                [C]: S3,
+                [D]: S4,
             })
             expect((await verifyBlock(block)).valid).toBe(true)
             expect(checkOwnSignature).not.toHaveBeenCalled()
@@ -475,24 +503,24 @@ describe("verifyBlock", () => {
         it("does not check a later spelling the quorum did not count", async () => {
             const block = signed({
                 [A]: FORGED,
-                [A.toUpperCase()]: "01",
-                [B]: "02",
-                [C]: "03",
+                [A.toUpperCase()]: S1,
+                [B]: S2,
+                [C]: S3,
             })
             // Our first spelling does not verify, so our identity does not count
             expect((await verifyBlock(block)).valid).toBe(false)
 
-            block.validation_data.signatures[D] = "04"
+            block.validation_data.signatures[D] = S4
             expect((await verifyBlock(block)).valid).toBe(true)
             expect(checkOwnSignature).not.toHaveBeenCalled()
         })
 
         it("checks the counted spelling, not the garbage exact key after it", async () => {
             const block = signed({
-                [A.toUpperCase()]: "01",
+                [A.toUpperCase()]: S1,
                 [A]: FORGED,
-                [B]: "02",
-                [C]: "03",
+                [B]: S2,
+                [C]: S3,
             })
             // Valid only because our upper-case spelling counted
             expect((await verifyBlock(block)).valid).toBe(true)
@@ -502,10 +530,10 @@ describe("verifyBlock", () => {
         it("checks the exact key when the other spelling's signature does not verify", async () => {
             const block = signed({
                 [A.toUpperCase()]: FORGED,
-                [A]: "01",
-                [B]: "02",
-                [C]: "03",
-                [D]: "04",
+                [A]: S1,
+                [B]: S2,
+                [C]: S3,
+                [D]: S4,
             })
             expect((await verifyBlock(block)).valid).toBe(true)
             expect(checkOwnSignature).toHaveBeenCalledWith(ownCheck)
@@ -513,10 +541,10 @@ describe("verifyBlock", () => {
 
         it("checks a block once when both spellings verify", async () => {
             const block = signed({
-                [A]: "01",
-                [A.toUpperCase()]: "01",
-                [B]: "02",
-                [C]: "03",
+                [A]: S1,
+                [A.toUpperCase()]: S1,
+                [B]: S2,
+                [C]: S3,
             })
             expect((await verifyBlock(block)).valid).toBe(true)
             expect(checkOwnSignature).toHaveBeenCalledTimes(1)
@@ -526,9 +554,9 @@ describe("verifyBlock", () => {
             const block = signed({
                 [A]: FORGED,
                 [A.toUpperCase()]: FORGED,
-                [B]: "02",
-                [C]: "03",
-                [D]: "04",
+                [B]: S2,
+                [C]: S3,
+                [D]: S4,
             })
             expect((await verifyBlock(block)).valid).toBe(true)
             expect(checkOwnSignature).not.toHaveBeenCalled()
@@ -537,10 +565,10 @@ describe("verifyBlock", () => {
         it("looks only at the exact key while the fork is dormant", async () => {
             getSharedState.forkConfig.canonicalSigners.activationHeight = null
             const block = signed({
-                [A.toUpperCase()]: "01",
-                [B]: "02",
-                [C]: "03",
-                [D]: "04",
+                [A.toUpperCase()]: S1,
+                [B]: S2,
+                [C]: S3,
+                [D]: S4,
             })
             expect((await verifyBlock(block)).valid).toBe(true)
             expect(checkOwnSignature).not.toHaveBeenCalled()
@@ -554,7 +582,7 @@ describe("verifyBlock", () => {
             const state = getSharedState as { publicKeyHex: string | null }
             state.publicKeyHex = null
             try {
-                const block = signed({ [A]: "01", [B]: "02", [C]: "03" })
+                const block = signed({ [A]: S1, [B]: S2, [C]: S3 })
                 expect((await verifyBlock(block)).valid).toBe(true)
                 expect(checkOwnSignature).not.toHaveBeenCalled()
             } finally {
@@ -564,7 +592,7 @@ describe("verifyBlock", () => {
 
         describe("on a known block", () => {
             it("checks the spelling the quorum would count, verifying only our key", async () => {
-                const block = signed({ [A.toUpperCase()]: "01", [A]: FORGED, [B]: "02" })
+                const block = signed({ [A.toUpperCase()]: S1, [A]: FORGED, [B]: S2 })
                 await checkKnownBlockOwnSignature(block)
                 expect(checkOwnSignature).toHaveBeenCalledWith(ownCheck)
                 expect(verifiedKeys.every(key => key === A)).toBe(true)
@@ -573,7 +601,7 @@ describe("verifyBlock", () => {
             it("checks the first of many spellings with one verify for the tally", async () => {
                 const block = signed(
                     Object.fromEntries(
-                        spellingsOfA.map((key, i) => [key, i === 0 ? "01" : FORGED]),
+                        spellingsOfA.map((key, i) => [key, i === 0 ? S1 : FORGED]),
                     ),
                 )
                 await checkKnownBlockOwnSignature(block)
@@ -582,22 +610,22 @@ describe("verifyBlock", () => {
             })
 
             it("does not check a later spelling the quorum would not count", async () => {
-                const block = signed({ [A]: FORGED, [A.toUpperCase()]: "01" })
+                const block = signed({ [A]: FORGED, [A.toUpperCase()]: S1 })
                 await checkKnownBlockOwnSignature(block)
                 expect(checkOwnSignature).not.toHaveBeenCalled()
             })
 
             it("looks at the exact key only when we are outside the signer pool", async () => {
                 pool = [B, C, D]
-                await checkKnownBlockOwnSignature(signed({ [A.toUpperCase()]: "01" }))
+                await checkKnownBlockOwnSignature(signed({ [A.toUpperCase()]: S1 }))
                 expect(checkOwnSignature).not.toHaveBeenCalled()
-                await checkKnownBlockOwnSignature(signed({ [A]: "01" }))
+                await checkKnownBlockOwnSignature(signed({ [A]: S1 }))
                 expect(checkOwnSignature).toHaveBeenCalledWith(ownCheck)
             })
 
             it("reads no signer pool for a copy without our key", async () => {
                 pool = new Error("pool read")
-                await checkKnownBlockOwnSignature(signed({ [B]: "02", [C]: "03" }))
+                await checkKnownBlockOwnSignature(signed({ [B]: S2, [C]: S3 }))
                 expect(checkOwnSignature).not.toHaveBeenCalled()
                 expect(verifiedKeys).toEqual([])
             })
@@ -606,10 +634,10 @@ describe("verifyBlock", () => {
         it("looks only at blocks from the activation height on", async () => {
             getSharedState.forkConfig.canonicalSigners.activationHeight = 11
             const block = signed({
-                [A.toUpperCase()]: "01",
-                [B]: "02",
-                [C]: "03",
-                [D]: "04",
+                [A.toUpperCase()]: S1,
+                [B]: S2,
+                [C]: S3,
+                [D]: S4,
             })
             expect((await verifyBlock(block)).valid).toBe(true)
             expect(checkOwnSignature).not.toHaveBeenCalled()
@@ -617,9 +645,112 @@ describe("verifyBlock", () => {
     })
 })
 
+// Which signers a refusal counted depends on this node's pool, so a refusal
+// carries only `valid` and `reason`: nothing a caller could hold a peer to.
+describe("signatures that cannot count", () => {
+    const signed = (signatures: Record<string, string>) =>
+        makeBlock({ validation_data: { signatures } })
+    const shortOfQuorum = {
+        valid: false,
+        reason: expect.stringContaining("insufficient verified pool signatures"),
+    }
+
+    it("does not count a signer whose signature verifies false, and the refusal is valid and reason alone", async () => {
+        const result = await verifyBlock(signed({ [A]: S1, [B]: S2, [C]: FORGED }))
+        expect(result.valid).toBe(false)
+        expect(result.reason).toContain("insufficient verified pool signatures")
+        expect(Object.keys(result).sort()).toEqual(["reason", "valid"])
+    })
+
+    it.each([
+        ["not hex", "zz"],
+        ["an odd number of hex digits", "0e0"],
+        ["not a string", 7],
+    ])("does not count a signer whose signature is %s, without a verify", async (_, value) => {
+        const result = await verifyBlock(signed({ [A]: S1, [B]: S2, [C]: value as string }))
+        expect(result.valid).toBe(false)
+        expect(result.reason).toContain("insufficient verified pool signatures")
+        expect(Object.keys(result).sort()).toEqual(["reason", "valid"])
+        expect(verifiedKeys).not.toContain(C)
+    })
+
+    it.each([
+        ["3 bytes", "0e0e0e"],
+        ["empty", ""],
+        ["65 bytes", S3 + "03"],
+    ])("does not count a signer whose signature is hex of a length no ed25519 signature has (%s), without a verify", async (_, value) => {
+        const result = await verifyBlock(signed({ [A]: S1, [B]: S2, [C]: value }))
+        expect(result.valid).toBe(false)
+        expect(result).toEqual(shortOfQuorum)
+        expect(verifiedKeys).not.toContain(C)
+    })
+
+    it("counts neither a malformed signature nor one that verifies false beside it", async () => {
+        const result = await verifyBlock(signed({ [A]: S1, [B]: "zz", [C]: FORGED }))
+        expect(result.valid).toBe(false)
+        expect(result).toEqual(shortOfQuorum)
+    })
+
+    it("refuses when a verify threw beside a malformed signature", async () => {
+        const result = await verifyBlock(signed({ [A]: S1, [B]: THROWS, [C]: "0e0e0e" }))
+        expect(result.valid).toBe(false)
+        expect(result).toEqual(shortOfQuorum)
+    })
+
+    it("stores a quorum beside a malformed signature without it", async () => {
+        const stored = await withCountedSignatures(
+            signed({ [A]: S1, [B]: S2, [C]: S3, [D]: "0e0e0e" }),
+        )
+        expect(stored.validation_data.signatures).toEqual({ [A]: S1, [B]: S2, [C]: S3 })
+    })
+
+    it("does not verify a key outside the pool", async () => {
+        const result = await verifyBlock(signed({ [A]: S1, [B]: S2, [OUTSIDER]: FORGED }))
+        expect(result.valid).toBe(false)
+        expect(result).toEqual(shortOfQuorum)
+        expect(verifiedKeys).not.toContain(OUTSIDER)
+    })
+
+    it("refuses when a verify threw, which can be this node's failure", async () => {
+        const result = await verifyBlock(signed({ [A]: S1, [B]: THROWS, [C]: FORGED }))
+        expect(result.valid).toBe(false)
+        expect(result).toEqual(shortOfQuorum)
+    })
+
+    it("refuses a shortfall in which every signature is well formed and verifies", async () => {
+        const result = await verifyBlock(signed({ [A]: S1, [B]: S2 }))
+        expect(result.valid).toBe(false)
+        expect(result).toEqual(shortOfQuorum)
+    })
+
+    it("accepts a block whose quorum holds beside a signature that verifies false", async () => {
+        const result = await verifyBlock(signed({ [A]: S1, [B]: S2, [C]: S3, [D]: FORGED }))
+        expect(result).toEqual({ valid: true })
+    })
+
+    it("verifies no signer on a refusal before the signers are counted", async () => {
+        const block = signed({ [A]: S1, [B]: FORGED, [C]: FORGED })
+        block.content.timestamp = 900
+        const result = await verifyBlock(block)
+        expect(result.valid).toBe(false)
+        expect(Object.keys(result).sort()).toEqual(["reason", "valid"])
+        expect(verifiedKeys).toEqual([])
+    })
+
+    it("under canonicalSigners verifies only the first spelling, and skips the rest", async () => {
+        getSharedState.forkConfig.canonicalSigners.activationHeight = 0
+        const result = await verifyBlock(
+            signed({ [A]: S1, [B]: S2, [C.toUpperCase()]: FORGED, [C]: S3 }),
+        )
+        expect(result.valid).toBe(false)
+        expect(result).toEqual(shortOfQuorum)
+        expect(verifiedKeys.filter(key => key === C)).toHaveLength(1)
+    })
+})
+
 describe("verifyBlock under quorumParity", () => {
     const twoOfTwo = () =>
-        makeBlock({ validation_data: { signatures: { [A]: "01", [B]: "02" } } })
+        makeBlock({ validation_data: { signatures: { [A]: S1, [B]: S2 } } })
 
     it("rejects two signatures from a pool of two at shardSize 4", async () => {
         getSharedState.forkConfig.quorumParity.activationHeight = 0
@@ -674,7 +805,7 @@ describe("verifyBlock under committeeBinding", () => {
     it("keeps the bar at shardSize when the committee is smaller", async () => {
         committee = [A, B]
         const result = await verifyBlock(
-            makeBlock({ validation_data: { signatures: { [A]: "01", [B]: "02" } } }),
+            makeBlock({ validation_data: { signatures: { [A]: S1, [B]: S2 } } }),
         )
         expect(result.valid).toBe(false)
         expect(result.reason).toContain("need 3")
@@ -767,7 +898,7 @@ describe("verifyBlockCertificate", () => {
     })
 
     it("rejects a block without the quorum, and a malformed one without throwing", async () => {
-        const unsigned = makeBlock({ validation_data: { signatures: { [A]: "01" } } })
+        const unsigned = makeBlock({ validation_data: { signatures: { [A]: S1 } } })
         expect((await verifyBlockCertificate(unsigned)).valid).toBe(false)
         expect((await verifyBlockCertificate({ number: 10, hash: "x" } as any)).valid).toBe(false)
     })
