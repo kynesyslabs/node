@@ -50,10 +50,16 @@ jest.mock("src/libs/blockchain/chain", () => ({
 }))
 
 // Every fork is active except the wider reference block room, which a test
-// switches on to see the window move.
+// switches on to see the window move, and ed25519SmallOrderRefusal, which a
+// test switches off.
 let roomFork = false
+let smallOrderFork = true
 jest.mock("@/forks", () => ({
-    isForkActive: jest.fn((name: string) => name !== "referenceBlockRoom10" || roomFork),
+    isForkActive: jest.fn((name: string) =>
+        name === "ed25519SmallOrderRefusal"
+            ? smallOrderFork
+            : name !== "referenceBlockRoom10" || roomFork,
+    ),
 }))
 
 let blockCapsOn = false
@@ -1217,5 +1223,34 @@ describe("Mempool.receive: system relay txs", () => {
         badSignatures = new Set(["0xforged"])
         await Mempool.receive([tx("0xforged", 100), batch("0xbatch")])
         expect(insertedRows.map(r => r.hash)).toEqual(["0xbatch"])
+    })
+
+    it("refuses small-order ed25519 keys and out-of-range S on entry, whatever the fork", async () => {
+        smallOrderFork = false
+        try {
+            await Mempool.receive([batch("0xbatch")])
+        } finally {
+            smallOrderFork = true
+        }
+        expect(verifySystemRelayTx).toHaveBeenCalledWith(
+            expect.objectContaining({ hash: "0xbatch" }),
+            true,
+        )
+    })
+
+    it("judges a block being rebuilt by ed25519SmallOrderRefusal at tip + 1", async () => {
+        for (const on of [false, true]) {
+            verifySystemRelayTx.mockClear()
+            smallOrderFork = on
+            try {
+                await Mempool.receive([batch(`0xbatch${on}`)], false, { rebuild: true })
+            } finally {
+                smallOrderFork = true
+            }
+            expect(verifySystemRelayTx).toHaveBeenCalledWith(
+                expect.objectContaining({ hash: `0xbatch${on}` }),
+                on,
+            )
+        }
     })
 })

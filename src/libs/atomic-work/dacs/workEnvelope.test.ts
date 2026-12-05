@@ -77,7 +77,7 @@ const check = (over: { env?: any; edits?: any[]; transfers?: number } = {}) =>
         (over.edits ?? edits) as never,
         over.transfers ?? 1,
         DEFAULT_ATOMIC_WORK_LIMITS,
-        ed25519SignerVerifier,
+        ed25519SignerVerifier(true),
         SUBMITTER,
     )
 
@@ -118,7 +118,7 @@ describe("assertWorkEnvelope", () => {
             [{ ...attempt, workId: didWorkId, canonicalBytesHash: intentBytesHash(didIntent) }, ...puts, { ...slot, workId: didWorkId }, { ...receipt, workId: didWorkId }] as never,
             1,
             DEFAULT_ATOMIC_WORK_LIMITS,
-            ed25519SignerVerifier,
+            ed25519SignerVerifier(true),
             SUBMITTER,
         )
         expect(result.success).toBe(false)
@@ -150,7 +150,7 @@ describe("assertWorkEnvelope", () => {
             edits as never,
             1,
             DEFAULT_ATOMIC_WORK_LIMITS,
-            ed25519SignerVerifier,
+            ed25519SignerVerifier(true),
             "0x" + "99".repeat(32),
         )
         expect(other.success).toBe(false)
@@ -165,5 +165,91 @@ describe("assertWorkEnvelope", () => {
         const replay = check({ env: { intent }, edits: [{ ...attempt, attemptClass: "replay" }], transfers: 1 })
         expect(replay.success).toBe(false)
         expect(replay.message).toContain("carries no transfers")
+    })
+})
+
+describe("assertWorkEnvelope with the ed25519 key and S rules", () => {
+    // The orchestrator, which authorizes most operations, has a small-order
+    // roster key (the identity point) and signs with R = identity and S = 0:
+    // refused when asked, the earlier verdict when not.
+    const SMALL_ROLE = "orchestrator"
+    const SMALL = "0x01" + "00".repeat(31)
+    const ZERO_S = "0x01" + "00".repeat(63)
+    const smallIntent = structuredClone(intent)
+    smallIntent.roleRoster = smallIntent.roleRoster.map((r: any) =>
+        r.role === SMALL_ROLE ? { ...r, signer: SMALL } : r,
+    )
+    const smallWorkId = computeWorkId(smallIntent, DACS_DOMAINS.workId)
+    const smallAuthorizations = () =>
+        smallIntent.operations.flatMap((op: any, operationIndex: number) =>
+            op.requiredRoles.map((role: string) => {
+                const auth: Record<string, unknown> = {
+                    authorizationVersion: "1",
+                    algorithm: "ed25519",
+                    workId: smallWorkId,
+                    executionProfile: smallIntent.executionProfile,
+                    networkId: smallIntent.networkId,
+                    railId: smallIntent.railId,
+                    jobId: smallIntent.jobId,
+                    phaseIndex: smallIntent.phaseIndex,
+                    operationId: op.operationId,
+                    operationIndex,
+                    operationKind: op.kind,
+                    role,
+                    signer: role === SMALL_ROLE ? SMALL : keys[role].hex,
+                }
+                const bytes = Buffer.from(AUTH_DOMAIN + computeAuthorizationHash(auth), "utf8")
+                auth.value =
+                    role === SMALL_ROLE
+                        ? ZERO_S
+                        : crypto.sign(null, bytes, keys[role].privateKey).toString("base64url")
+                return auth
+            }),
+        )
+    const smallEdits = [
+        { ...attempt, workId: smallWorkId, canonicalBytesHash: intentBytesHash(smallIntent) },
+        ...puts,
+        { ...slot, workId: smallWorkId },
+        { ...receipt, workId: smallWorkId },
+    ]
+    const judge = (env: unknown, workEdits: unknown[], refuseSmallOrder: boolean) =>
+        assertWorkEnvelope(
+            env as never,
+            workEdits as never,
+            1,
+            DEFAULT_ATOMIC_WORK_LIMITS,
+            ed25519SignerVerifier(refuseSmallOrder),
+            SUBMITTER,
+        )
+
+    it("refuses a small-order signer's S = 0 authorization when asked, as a bad signature", () => {
+        const env = { intent: smallIntent, authorizations: smallAuthorizations() }
+        expect(judge(env, smallEdits, false)).toEqual({ success: true, message: "Work envelope" })
+        expect(judge(env, smallEdits, true)).toEqual({
+            success: false,
+            message: "invalid operation authorization signature",
+        })
+    })
+
+    it("refuses an ordinary signer's authorization with S = 0 or S >= L when asked", () => {
+        const L = (1n << 252n) + 27742317777372353535851937790883648493n
+        for (const s of [0n, L, L + 1n]) {
+            const auths = authorizations()
+            const raw = Buffer.from(auths[0].value as string, "base64url")
+            Buffer.from(s.toString(16).padStart(64, "0"), "hex").reverse().copy(raw, 32)
+            auths[0].value = raw.toString("base64url")
+            expect(judge({ intent, authorizations: auths }, edits, true).message).toBe(
+                "invalid operation authorization signature",
+            )
+        }
+    })
+
+    it("accepts honest authorizations either way", () => {
+        for (const refuseSmallOrder of [true, false]) {
+            expect(judge({ intent, authorizations: authorizations() }, edits, refuseSmallOrder)).toEqual({
+                success: true,
+                message: "Work envelope",
+            })
+        }
     })
 })

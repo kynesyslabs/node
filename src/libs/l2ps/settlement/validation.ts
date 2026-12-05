@@ -212,10 +212,14 @@ export function parseSettlement(tx: {
 
 export { verifyEd25519 }
 
-/** Why a transfer's signature does not hold, or null. */
+/**
+ * Why a transfer's signature does not hold, or null. `refuseSmallOrder`: as
+ * for verifyEd25519, true at admission, the block's fork state at apply.
+ */
 export function settlementSignatureRefusal(
     settlement: ParsedSettlement,
     chainId: number | null,
+    refuseSmallOrder: boolean,
 ): string | null {
     if (chainId === null) return "the chain declares no id to bind settlement signatures to"
     for (const [i, t] of settlement.transfers.entries()) {
@@ -225,7 +229,7 @@ export function settlementSignatureRefusal(
         } catch (error) {
             return `transfer ${i}: ${(error as Error).message}`
         }
-        if (!verifyEd25519(message, t.signature, t.signer)) {
+        if (!verifyEd25519(message, t.signature, t.signer, refuseSmallOrder)) {
             return `transfer ${i} signature does not verify for ${t.signer}`
         }
     }

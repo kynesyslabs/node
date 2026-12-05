@@ -230,7 +230,7 @@ describe("received block verification", () => {
             },
             signature: { data: "00" },
         }
-        const verdict = await verifySystemRelayTx(relay as never)
+        const verdict = await verifySystemRelayTx(relay as never, true)
         expect(verdict.valid).toBe(false)
         expect(verdict.reason).toContain("U+0000")
     })

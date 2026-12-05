@@ -52,7 +52,9 @@ import { verifySignature } from "@/libs/network/verifySignature"
 
 const PK = "aa".repeat(32)
 const IDENTITY = `ed25519:${PK}`
-const SIG = "bb".repeat(64)
+// R, then S = 1: S is little-endian (src/libs/crypto/ed25519Refusal.ts), so it
+// is above zero and below L, and the mocked verify decides.
+const SIG = "bb".repeat(32) + "01" + "00".repeat(31)
 
 describe("verifySignature timestamp binding (audit C3b)", () => {
     beforeEach(() => {

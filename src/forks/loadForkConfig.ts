@@ -41,6 +41,7 @@ import type {
     ExecutedTxsOnlyConfig,
     ZkEnrollmentBindingConfig,
     ReleasedTxSetConfig,
+    Ed25519SmallOrderRefusalConfig,
     SignatureDomainConfig,
     TlsnProofEnforcementConfig,
     UnpinnedCommitteeConfig,
@@ -501,6 +502,10 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "releasedTxSet":
             getSharedState.forkConfig.releasedTxSet = config as ReleasedTxSetConfig
             return
+        case "ed25519SmallOrderRefusal":
+            getSharedState.forkConfig.ed25519SmallOrderRefusal =
+                config as Ed25519SmallOrderRefusalConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -694,6 +699,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as ZkEnrollmentBindingConfig
         case "releasedTxSet":
             return base as ReleasedTxSetConfig
+        case "ed25519SmallOrderRefusal":
+            return base as Ed25519SmallOrderRefusalConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

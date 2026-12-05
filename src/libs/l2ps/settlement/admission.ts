@@ -39,6 +39,6 @@ export async function settlementAdmissionRefusal(
     return (
         settlementFeeRefusal(parsed.value, await nativeTransferFeeOs()) ??
         settlementFeeCreditRefusal(parsed.value) ??
-        settlementSignatureRefusal(parsed.value, settlementChainId())
+        settlementSignatureRefusal(parsed.value, settlementChainId(), true)
     )
 }

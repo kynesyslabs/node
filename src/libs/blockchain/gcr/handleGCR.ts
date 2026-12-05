@@ -1665,12 +1665,17 @@ export default class HandleGCR {
                 if ((tx.content.type as string) !== "atomicWork") {
                     return refusal("Work edits travel only in an atomicWork transaction")
                 }
+                // A block judges by its own height; admission (a simulation,
+                // with no block) on every height.
+                const refuseSmallOrder = clock
+                    ? isForkActive("ed25519SmallOrderRefusal", clock.height)
+                    : simulate
                 const envelope = assertWorkEnvelope(
                     payload,
                     gcrEdits as never,
                     payload?.transfers?.length ?? 0,
                     DEFAULT_ATOMIC_WORK_LIMITS,
-                    ed25519SignerVerifier,
+                    ed25519SignerVerifier(refuseSmallOrder),
                     normalizePubkey(
                         tx.content.from_ed25519_address || tx.content.from,
                     ),
@@ -2530,6 +2535,10 @@ export default class HandleGCR {
             feeError = error instanceof Error ? error.message : String(error)
         }
         const chainId = settlementChainId()
+        // By the block's own height; without one, as before the fork.
+        const refuseSmallOrder =
+            blockNumber !== undefined &&
+            isForkActive("ed25519SmallOrderRefusal", blockNumber)
         for (const tx of batches) {
             if (refused.has(tx.hash)) continue
             if (overCap.has(tx.hash)) {
@@ -2548,7 +2557,7 @@ export default class HandleGCR {
             const reason =
                 settlementFeeRefusal(parsed.value, minimumFee) ??
                 settlementFeeCreditRefusal(parsed.value) ??
-                settlementSignatureRefusal(parsed.value, chainId)
+                settlementSignatureRefusal(parsed.value, chainId, refuseSmallOrder)
             if (reason) {
                 refuse(tx, reason)
                 continue

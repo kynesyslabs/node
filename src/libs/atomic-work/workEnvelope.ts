@@ -2,6 +2,7 @@ import crypto from "crypto"
 
 import bs58 from "bs58"
 
+import { isRefusedEd25519 } from "@/libs/crypto/ed25519Refusal"
 import Hashing from "@/libs/crypto/hashing"
 import { jcsCanonicalize } from "@/libs/crypto/jcs"
 import { assertRollbackBoundary } from "@/libs/atomic-work/effectBoundary"
@@ -99,11 +100,23 @@ const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex")
  * that only names a key (a registry DID, `did:web:…`) is refused: resolving it
  * needs a registry or the network, and validators could resolve it
  * differently, or not at all, for the same block.
+ *
+ * With `refuseSmallOrder`, a key of small order or an S of zero or not below
+ * L does not verify (src/libs/crypto/ed25519Refusal.ts): admission passes
+ * true, block apply whether `ed25519SmallOrderRefusal` is active at the block.
  */
-export const ed25519SignerVerifier: SignatureVerifier = ({ signer, signedBytes, signature }) => {
+export function ed25519SignerVerifier(refuseSmallOrder: boolean): SignatureVerifier {
+    return input => verifyEd25519Signer(input, refuseSmallOrder)
+}
+
+function verifyEd25519Signer(
+    { signer, signedBytes, signature }: Parameters<SignatureVerifier>[0],
+    refuseSmallOrder: boolean,
+): boolean {
     const key = signerKey(signer)
     const sig = decodeSignature(signature)
     if (!key || !sig) return false
+    if (refuseSmallOrder && isRefusedEd25519(key, sig)) return false
     try {
         const publicKey = crypto.createPublicKey({
             key: Buffer.concat([ED25519_SPKI_PREFIX, key]),

@@ -819,6 +819,24 @@ export type ZkProofBudgetConfig = BaseForkConfig
 export type ReleasedTxSetConfig = BaseForkConfig
 
 /**
+ * `ed25519SmallOrderRefusal` fork: a block's transactions are judged with
+ * the ed25519 refusal of src/libs/crypto/ed25519Refusal.ts. A signature by a
+ * key of small order, or with S zero or not below L, does not verify, so a
+ * block carrying one is invalid. At apply, a settlement transfer signature or
+ * Work authorization judged by the same rule fails its transaction, as any
+ * signature that does not verify there does.
+ *
+ * Admission refuses them on every height; this fork decides only what a
+ * block may carry (verifyBlockTxSignatures, sync, the forger's check of
+ * PQC-only transactions, a rebuilt block) and how its settlement batches and
+ * Work transactions apply. Activation at H applies to block H
+ * and later. Dormant by default (`activationHeight: null`), so a node
+ * carrying the code judges existing blocks as before; a chain launched from
+ * genesis with this build sets 0. No payload beyond the base.
+ */
+export type Ed25519SmallOrderRefusalConfig = BaseForkConfig
+
+/**
  * `gasFeeSeparation` fork (DEM-665): splits the single lump-sum gas fee
  * into three components (network / rpc / additional) with distinct
  * distribution rules, plus a new special-ops rule for TLSN.
@@ -879,6 +897,7 @@ export type ForkConfig =
     | TlsnDisabledConfig
     | TlsnVerifiedConfig
     | ZkProofBudgetConfig
+    | Ed25519SmallOrderRefusalConfig
 
 /**
  * Centralized registry of known fork names. Keeping this as a literal union
@@ -929,6 +948,7 @@ export type ForkName =
     | "zkProofBudget"
     | "zkEnrollmentBinding"
     | "releasedTxSet"
+    | "ed25519SmallOrderRefusal"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -978,6 +998,7 @@ export interface ForkConfigByName {
     zkProofBudget: ZkProofBudgetConfig
     zkEnrollmentBinding: ZkEnrollmentBindingConfig
     releasedTxSet: ReleasedTxSetConfig
+    ed25519SmallOrderRefusal: Ed25519SmallOrderRefusalConfig
 }
 
 /**
@@ -1413,6 +1434,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "Committee members forge the ordered transaction list the secretary released " +
             "for the round, each after judging it by its own rules, instead of its own pool.",
     },
+    ed25519SmallOrderRefusal: {
+        // Dormant by default: it changes which blocks are valid, and a
+        // missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A block's transaction signatures, settlement transfer signatures and Work " +
+            "authorizations by an ed25519 key of small order, or with S zero or not below " +
+            "the group order, do not verify.",
+    },
 }
 
 /**
@@ -1466,5 +1496,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
         zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
         releasedTxSet: { ...DEFAULT_FORK_CONFIG.releasedTxSet },
+        ed25519SmallOrderRefusal: { ...DEFAULT_FORK_CONFIG.ed25519SmallOrderRefusal },
     }
 }

@@ -29,21 +29,21 @@ describe("ed25519SignerVerifier", () => {
         const { raw, privateKey } = keypair()
         const signature = sign(privateKey, signedBytes)
 
-        expect(ed25519SignerVerifier({ signer: didKey(raw), signedBytes, signature })).toBe(true)
-        expect(ed25519SignerVerifier({ signer: { publicKey: didKey(raw) }, signedBytes, signature })).toBe(true)
+        expect(ed25519SignerVerifier(true)({ signer: didKey(raw), signedBytes, signature })).toBe(true)
+        expect(ed25519SignerVerifier(true)({ signer: { publicKey: didKey(raw) }, signedBytes, signature })).toBe(true)
     })
 
     it("still verifies a raw hex key", () => {
         const { raw, privateKey } = keypair()
         const signature = sign(privateKey, signedBytes)
-        expect(ed25519SignerVerifier({ signer: "0x" + raw.toString("hex"), signedBytes, signature })).toBe(true)
+        expect(ed25519SignerVerifier(true)({ signer: "0x" + raw.toString("hex"), signedBytes, signature })).toBe(true)
     })
 
     it("refuses a did:key that names a different key", () => {
         const signer = keypair()
         const other = keypair()
         const signature = sign(signer.privateKey, signedBytes)
-        expect(ed25519SignerVerifier({ signer: didKey(other.raw), signedBytes, signature })).toBe(false)
+        expect(ed25519SignerVerifier(true)({ signer: didKey(other.raw), signedBytes, signature })).toBe(false)
     })
 
     it("refuses a did:key for another key type, and DIDs that need resolving", () => {
@@ -55,7 +55,42 @@ describe("ed25519SignerVerifier", () => {
             "did:web:example.com",
             "did:key:zNotBase58!",
         ]) {
-            expect(ed25519SignerVerifier({ signer, signedBytes, signature })).toBe(false)
+            expect(ed25519SignerVerifier(true)({ signer, signedBytes, signature })).toBe(false)
         }
+    })
+
+    it("refuses a small-order key, and an S of zero or not below L, when asked", () => {
+        // A small-order key (the identity point), with R = identity and
+        // S = 0: refused when asked, the earlier verdict when not.
+        const identity = Buffer.from("01" + "00".repeat(31), "hex")
+        const zeroS = "01" + "00".repeat(63)
+        // Not asked, the verdict is the signature library's on the same vector.
+        const library = crypto.verify(
+            null,
+            Buffer.from(signedBytes, "utf8"),
+            crypto.createPublicKey({
+                key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), identity]),
+                format: "der",
+                type: "spki",
+            }),
+            Buffer.from(zeroS, "hex"),
+        )
+        for (const signer of ["0x" + identity.toString("hex"), didKey(identity)]) {
+            expect(ed25519SignerVerifier(false)({ signer, signedBytes, signature: zeroS })).toBe(library)
+            expect(ed25519SignerVerifier(true)({ signer, signedBytes, signature: zeroS })).toBe(false)
+        }
+
+        const { raw, privateKey } = keypair()
+        const signer = "0x" + raw.toString("hex")
+        const signature = sign(privateKey, signedBytes)
+        const L = (1n << 252n) + 27742317777372353535851937790883648493n
+        for (const s of [0n, L, L + 1n, (1n << 256n) - 1n]) {
+            const withS =
+                signature.slice(0, 64) +
+                Buffer.from(s.toString(16).padStart(64, "0"), "hex").reverse().toString("hex")
+            expect(ed25519SignerVerifier(true)({ signer, signedBytes, signature: withS })).toBe(false)
+        }
+        expect(ed25519SignerVerifier(true)({ signer, signedBytes, signature })).toBe(true)
+        expect(ed25519SignerVerifier(false)({ signer, signedBytes, signature })).toBe(true)
     })
 })

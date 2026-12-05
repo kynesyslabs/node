@@ -1,5 +1,6 @@
 import type { Block, Transaction } from "@kynesyslabs/demosdk/types"
 
+import { isForkActive } from "@/forks/forkGates"
 import { isSystemRelayTx, verifySystemRelayTx } from "./systemRelayTx"
 import { type SignatureRules, signatureRulesAt, verdictsUnder } from "./txSignatureRules"
 
@@ -92,8 +93,9 @@ export async function verifyBlockTxSignatures(
     const relay = txs.filter(isSystemRelayTx)
     const standard = txs.filter(tx => !isSystemRelayTx(tx))
 
+    const refuseSmallOrder = isForkActive("ed25519SmallOrderRefusal", block.number)
     for (const tx of relay) {
-        const verdict = await verifySystemRelayTx(tx)
+        const verdict = await verifySystemRelayTx(tx, refuseSmallOrder)
         if (!verdict.valid) {
             return {
                 valid: false,
