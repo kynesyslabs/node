@@ -82,9 +82,11 @@ import {
     readNonceTrace,
 } from "@/libs/debug/nonceTrace"
 import {
+    claimedHeight,
     creditAdvertisedHeight,
     credibleHeight,
     discreditAdvertisedHeight,
+    renewCatchUp,
 } from "src/libs/consensus/v2/routines/networkAheadVeto"
 
 /**
@@ -154,11 +156,15 @@ async function sleep(time: number) {
     return new Promise(resolve => setTimeout(resolve, time))
 }
 
-// Corroborated sync state, or the peer's signed self-attested head from
-// gossip heights records. The gossip claim exists precisely because
-// handleUpdatePeerSyncData refuses heights ahead of our own chain — without
-// it a lagging node can never learn the network head once push sync is
-// gossip-only. A claim the peer could not back with blocks is left out.
+// Corroborated sync state, the peer's gossip height up to our own head, or a
+// height above our head the peer backed with quorum-verified blocks
+// (credibleHeight). handleUpdatePeerSyncData refuses heights ahead of our
+// own chain and hands them, from a heights record too, to the height probe,
+// which verifies and adopts the peer's blocks and credits what verified:
+// that is how a lagging node learns the network head. While that catch-up
+// is live the peer counts up to one sync batch above our head, never past
+// its claim, so a sync run goes on batch by batch. A claim the peer could
+// not back with blocks is left out.
 const peerHeight = (peer: Peer) => credibleHeight(peer)
 
 const latestBlock = () =>
@@ -1450,8 +1456,10 @@ async function verifySyncedBlock(
  * serves unsigned, so while `peer` claims to be past `parent` it is not
  * stored without its child in hand; a block stored at the head has its
  * failure codes repaired when its child arrives. Only the asked peer's own
- * claim counts: another peer's self-attested height would leave an honest
- * peer at `parent` unable to sync it, and discredit it for the miss.
+ * claim counts, as the peer advertises it (claimedHeight), not the height
+ * capped at our head that fast sync works towards (peerHeight): another
+ * peer's self-attested height would leave an honest peer at `parent` unable
+ * to sync it, and discredit it for the miss.
  *
  * @returns the child; undefined when none is needed or `peer` has none yet;
  *   null when `peer` claims one but did not serve it
@@ -1482,7 +1490,7 @@ async function fetchChildBlock(
             ? (response.response as Block[]).find(b => b?.number === number)
             : undefined
     if (served) return served
-    return peerHeight(peer) > parent.number ? null : undefined
+    return claimedHeight(peer) > parent.number ? null : undefined
 }
 
 function batchDownloadIsStopping(): boolean {
@@ -1590,6 +1598,9 @@ async function processBatchBlock(
     if (!inserted) {
         return false
     }
+    // Verified and applied: a live catch-up from the peer goes on, however
+    // long the whole batch takes
+    renewCatchUp(peer)
     return true
 }
 
@@ -1663,6 +1674,17 @@ async function batchDownloadBlocks(
         return false
     }
 
+    // Process each block in order. Order matters for the height-stable
+    // verify: each block's validator set (valid_at <= number-1) is already
+    // persisted by the time the next block is checked.
+    const sorted = blocks.toSorted((a, b) => a.number - b.number)
+
+    // The first block's parent and validator set are stored already, so it
+    // is verified before any of the batch's transactions are fetched
+    if (batchDownloadIsStopping()) return false
+    const first = await verifySyncedBlock(sorted[0], peer)
+    if (!first.valid) await recoverRejectedBatchBlock(sorted[0], peer, first)
+
     // Fetch all transactions for all blocks in batch
     const txMap = await askTxsForBlocksBatch(blocks, peer)
     log.info(
@@ -1671,10 +1693,6 @@ async function batchDownloadBlocks(
         } unique transactions`,
     )
 
-    // Process each block in order. Order matters for the height-stable
-    // verify: each block's validator set (valid_at <= number-1) is already
-    // persisted by the time the next block is checked.
-    const sorted = blocks.toSorted((a, b) => a.number - b.number)
     const tailChild = await fetchChildBlock(peer, sorted.at(-1))
     // A tail left out still serves as the child of the block before it.
     const ordered = tailChild === null ? sorted.slice(0, -1) : sorted
@@ -1784,6 +1802,9 @@ async function requestBlocks(): Promise<boolean> {
     }
 
     while (getSharedState.lastBlockNumber < latestBlock()) {
+        // A run whose race in fastSync has timed out stops between batches,
+        // keeping what it applied, so it releases syncLock
+        if (getSharedState.fastSyncAborted) return false
         // if (latestBlock() === SecretaryManager.lastBlockRef) {
         //     log.debug("Attempting to sync consensus block, returning ...")
         //     return true
@@ -2184,7 +2205,8 @@ export async function fastSync(
     let abortedRunPending = false
     try {
         getSharedState.inSyncLoop = true
-        getSharedState.fastSyncAborted = false
+        // fastSyncAborted is not cleared here: a run that timed out may
+        // still hold syncLock, and its abort is cleared once it settles
 
         // if our difference is greater than 2 blocks, set our sync status to false and broadcast
         if (getSharedState.syncStatus) {

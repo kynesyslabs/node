@@ -70,8 +70,9 @@ export default class Peer {
     }
     // gossip transport binding + self-attested head, learned from signed
     // heights records. Unlike peer.sync this is NOT corroborated against
-    // our chain — sync uses it to discover the network head; consensus
-    // admission never reads it.
+    // our chain — fast sync's target and the network-ahead check count the
+    // height only up to our own head (credibleHeight); claimedHeight and
+    // getShard read it as advertised.
     public gossip?: {
         peerId: string
         addrs: string[]
