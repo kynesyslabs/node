@@ -18,6 +18,7 @@ jest.mock("@/features/staking/solanaProof", () => ({
     verifyNftProof: jest.fn(async () => ({ status: "valid", slot: 1 })),
     verifyCurrentOwner: jest.fn(async () => ({ status: "valid", slot: 1 })),
     verifyChallengeEvidence: jest.fn(async () => ({ status: "valid", slot: 2 })),
+    keepOutage: jest.fn(),
 }))
 
 const mockSharedState: { networkParameters: null; forkConfig: Record<string, unknown>; chainId: number | null } = {

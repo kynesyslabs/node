@@ -1,16 +1,19 @@
-import { beforeEach, describe, expect, it, jest } from "@jest/globals"
+import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals"
 
 jest.mock("@/utilities/logger", () => ({
     __esModule: true,
     default: { info: jest.fn(), debug: jest.fn(), warning: jest.fn(), error: jest.fn() },
 }))
-const identity = { solanaRpc: "https://a.example,https://b.example", heliusApiKey: "" }
+const identity: { solanaRpc: string; heliusApiKey: string; validatorSolanaRpcs?: string } = {
+    solanaRpc: "https://a.example,https://b.example",
+    heliusApiKey: "",
+}
 jest.mock("src/config", () => ({
     __esModule: true,
     Config: { getInstance: () => ({ identity }) },
 }))
 
-import type { Connection } from "@solana/web3.js"
+import { Connection } from "@solana/web3.js"
 import {
     SOLANA_MAX_CONCURRENT_READS,
     SOLANA_MAX_QUEUED_READS,
@@ -20,9 +23,11 @@ import {
     SolanaNotFoundError,
     SolanaUnreachableError,
     askEverySolana,
+    endpointHostKey,
     resetSolanaConnectionsForTesting,
     resolveSolanaEndpoints,
     sharedSolanaRead,
+    solanaFullHistoryWarning,
     solanaReadLoadForTesting,
     withSolana,
 } from "@/features/staking/solanaRpc"
@@ -193,9 +198,92 @@ describe("askEverySolana", () => {
         const endpoints = resolveSolanaEndpoints().length
         expect(poll.endpoints).toBe(endpoints)
         expect(poll.answers).toEqual(["a"])
+        expect(poll.hostKeys).toEqual(["a.example"])
         expect(poll.failures).toHaveLength(endpoints - 1)
         expect(poll.failures.some(f => f.includes("b.example: 429"))).toBe(true)
         expect(poll.failures.filter(f => f.includes("timed out"))).toHaveLength(endpoints - 2)
         expect(solanaReadLoadForTesting().running).toBe(0)
+    })
+})
+
+describe("endpointHostKey", () => {
+    it("names an endpoint by its host name alone", () => {
+        expect(endpointHostKey("https://a.example")).toBe("a.example")
+        expect(endpointHostKey("https://A.Example.:8899/rpc?api-key=k")).toBe("a.example")
+        expect(endpointHostKey("http://10.0.0.1:8899")).toBe("10.0.0.1")
+        expect(endpointHostKey("not a url")).toBeNull()
+    })
+})
+
+describe("solanaFullHistoryWarning", () => {
+    /** Each endpoint's first available block by host; an Error is thrown, "hang" never answers. */
+    let firstBlock: Record<string, number | Error | "hang"> = {}
+    const saved = { ...identity }
+
+    /** SOLANA_RPC and VALIDATOR_SOLANA_RPCS as an operator sets them (HELIUS_API_KEY unset). */
+    function configure(solanaRpc: string, validatorSolanaRpcs: string): void {
+        identity.solanaRpc = solanaRpc
+        identity.validatorSolanaRpcs = validatorSolanaRpcs
+    }
+
+    beforeEach(() => {
+        jest.useRealTimers()
+        resetSolanaConnectionsForTesting()
+        firstBlock = {}
+        jest.spyOn(Connection.prototype, "getFirstAvailableBlock").mockImplementation(async function (this: Connection) {
+            const answer = firstBlock[new URL(this.rpcEndpoint).host]
+            if (answer === "hang") return never()
+            if (answer instanceof Error) throw answer
+            return answer ?? 0
+        })
+    })
+
+    afterEach(() => {
+        Object.assign(identity, saved)
+        delete identity.validatorSolanaRpcs
+        jest.restoreAllMocks()
+    })
+
+    it("is silent when every endpoint keeps full history and they span two hosts", async () => {
+        configure("https://a.example", "https://b.example")
+        await expect(solanaFullHistoryWarning()).resolves.toBeNull()
+    })
+
+    it("is silent when VALIDATOR_SOLANA_RPCS lists only full-history endpoints on two hosts", async () => {
+        configure("", "https://a.example,https://b.example:8899/rpc")
+        await expect(solanaFullHistoryWarning()).resolves.toBeNull()
+    })
+
+    it("warns, naming the host, when one endpoint answers a later block, even with two other full-history hosts", async () => {
+        configure("https://c.example", "https://a.example,https://b.example")
+        firstBlock["c.example"] = 250_000_000
+        const warning = await solanaFullHistoryWarning()
+        expect(warning).toMatch(/^a stake that rebinds an older seat's NFT may not be admitted: /)
+        expect(warning).toContain("VALIDATOR_SOLANA_RPCS")
+        expect(warning).toContain("not known to keep full history (first available block above 0, or no answer): c.example")
+        expect(warning).not.toContain("a.example")
+        expect(warning).not.toContain("b.example")
+    })
+
+    it("counts an endpoint that fails as not known to keep full history, without throwing", async () => {
+        configure("", "https://a.example,https://b.example,https://c.example")
+        firstBlock["c.example"] = new Error("429 Too Many Requests")
+        await expect(solanaFullHistoryWarning()).resolves.toContain("no answer): c.example")
+    })
+
+    it("counts an endpoint that times out the same, after one read timeout", async () => {
+        jest.useFakeTimers()
+        configure("", "https://a.example,https://b.example,https://c.example")
+        firstBlock["c.example"] = "hang"
+        const pending = solanaFullHistoryWarning()
+        await jest.advanceTimersByTimeAsync(SOLANA_RPC_TIMEOUT_MS)
+        await expect(pending).resolves.toContain("no answer): c.example")
+    })
+
+    it("counts two full-history endpoints on one host once", async () => {
+        configure("", "https://a.example,https://a.example:8899/other")
+        const warning = await solanaFullHistoryWarning()
+        expect(warning).toContain("the endpoints that keep it are on fewer than two hosts")
+        expect(warning).not.toContain("not known to keep full history")
     })
 })

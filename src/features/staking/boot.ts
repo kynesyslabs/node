@@ -1,7 +1,12 @@
 import { nftGatingScheduled } from "@/forks/nftValidatorGatingGate"
 import log from "src/utilities/logger"
 import { loadNftAllowlist } from "./nftAllowlist"
-import { probeSolanaEndpoints } from "./solanaRpc"
+import {
+    endpointHostKey,
+    probeSolanaEndpoints,
+    resolveSolanaEndpoints,
+    solanaFullHistoryWarning,
+} from "./solanaRpc"
 
 /**
  * Boot check for NFT gating, run only on a network that schedules
@@ -16,7 +21,8 @@ import { probeSolanaEndpoints } from "./solanaRpc"
 export async function ensureNftGatingReady(): Promise<void> {
     if (!nftGatingScheduled()) return
     loadNftAllowlist()
-    const probes = await probeSolanaEndpoints()
+    // Asked together, so boot waits one read timeout at most.
+    const [probes, history] = await Promise.all([probeSolanaEndpoints(), solanaFullHistoryWarning()])
     for (const probe of probes) {
         if (probe.ok) {
             log.info(`[BOOT] Solana endpoint ${probe.url} answers`)
@@ -30,4 +36,16 @@ export async function ensureNftGatingReady(): Promise<void> {
                 "and leaves seat transactions out until one does (set VALIDATOR_SOLANA_RPCS)",
         )
     }
+    // A stake's NFT proof counts only when endpoints with two different host
+    // names (endpointHostKey: no port) return the same transaction, as
+    // fetchAgreedBy in solanaProof.ts.
+    const hostKeys = resolveSolanaEndpoints().map(endpointHostKey)
+    if (new Set(hostKeys.filter(key => key !== null)).size < 2) {
+        log.warning(
+            "[BOOT] the Solana endpoints have fewer than two different host names, so this node " +
+                "admits no stake that takes a seat: its NFT proof counts only when endpoints with " +
+                "two different host names return the same transaction (set VALIDATOR_SOLANA_RPCS)",
+        )
+    }
+    if (history !== null) log.warning(`[BOOT] ${history}`)
 }

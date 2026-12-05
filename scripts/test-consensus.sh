@@ -98,6 +98,7 @@ SUITE_FILES=(
     src/libs/blockchain/routines/validateTransaction.fees.test.ts
     src/libs/blockchain/routines/validateTransaction.nonceWindow.test.ts
     src/libs/blockchain/routines/validateTransaction.valueRules.test.ts
+    src/libs/blockchain/routines/validatorsManagement.proofAgreement.test.ts
     src/libs/blockchain/routines/validatorsManagement.typecheck.test.ts
     src/libs/blockchain/sdkTypes.typecheck.test.ts
     src/libs/communications/broadcastManager.syncData.test.ts
@@ -192,6 +193,7 @@ SUITE_FILES=(
     testing/genesis/restoreSnapshot.hashAtRestore.test.ts
     testing/genesis/restoreSnapshot.manifestPin.test.ts
     testing/state-snapshot/verify-snapshot.test.ts
+    tests/staking/stakeProofAgreement.test.ts
     tests/web2/proxy.test.ts
     tests/web2/dahrSessionCap.test.ts
     src/libs/abstraction/web2/githubToken.test.ts
