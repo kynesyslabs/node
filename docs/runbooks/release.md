@@ -1171,6 +1171,28 @@ this restart is a fallback there.
   - A node without the fork and a node with it do not form a block
     together from the activation height, so every validator must run this
     release before that height (mainnet: before block 0).
+- From the release that adds the fork `zkCanonicalSignals` (at height 0 in
+  the mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"zkCanonicalSignals": { "activationHeight": 0 }` for a
+    chain that starts on this release, or `null` to keep the earlier
+    behaviour.
+  - A ZK attestation's public signals (nullifier, context, Merkle root)
+    count only in their canonical decimal form: digits only, no sign,
+    whitespace or leading zero, below the BN254 field order. The node
+    refuses any other form at admission (RPC, gossip and the mempool merge)
+    on every schedule, with `Invalid public signals: a ZK public signal
+    counts only in its canonical decimal form ...`; under the fork, block
+    apply refuses it too, before the proof check and without using one of
+    the block's proof checks. The SDK prover already emits this form, so no
+    client change. Stored nullifiers and Merkle roots read as before.
+  - During a rolling upgrade, and after it while a validator still pools
+    such an attestation admitted before it (until that transaction leaves
+    its pool), validators can differ on admitting such an attestation, which
+    can cost an extra attempt at a height (see `releasedTxSet` above), or
+    leave a validator on this release out of a height whose locked block
+    holds such an attestation. Every validator must run this release before
+    the activation height.
 
 ## Known limits
 

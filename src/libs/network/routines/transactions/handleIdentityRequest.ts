@@ -17,7 +17,10 @@ import { Referrals } from "@/features/incentive/referrals"
 import { verifyTLSNProof, TLSNIdentityPayload } from "@/libs/tlsnotary"
 import Datasource from "@/model/datasource"
 import { ProofVerifier } from "@/features/zk/proof/ProofVerifier"
-import { attestationContextError } from "@/features/zk/proof/publicSignals"
+import {
+    attestationContextError,
+    nonCanonicalSignalError,
+} from "@/features/zk/proof/publicSignals"
 import { WEB2_CONTEXTS } from "@/libs/identity/web2Contexts"
 import { keylessWeb2AssignRefusal, tlsnLinkContexts } from "@/forks/keylessWeb2IdentityGate"
 import { zkEnrollmentBindingActive } from "@/forks/zkEnrollmentBindingGate"
@@ -179,6 +182,11 @@ export default async function handleIdentityRequest(
                     message: "Invalid ZK attestation payload",
                 }
             }
+
+            // A signal counts only in its canonical decimal form: refused
+            // here on every fork schedule, at apply under zkCanonicalSignals.
+            const malformed = nonCanonicalSignalError(attestation.public_signals)
+            if (malformed) return { success: false, message: malformed }
 
             // Apply refuses another context; refusing it here too keeps a
             // client from being told an attestation passed that never lands.

@@ -147,6 +147,9 @@
     "zkEnrollmentBinding": {
       "activationHeight": 0
     },
+    "zkCanonicalSignals": {
+      "activationHeight": 0
+    },
     "atomicWork": {
       "activationHeight": null
     },

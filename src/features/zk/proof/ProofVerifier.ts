@@ -22,6 +22,7 @@ import * as snarkjs from "snarkjs"
 import {
     canonicalFieldElement,
     parseIdentityPublicSignals,
+    type IdentityPublicSignals,
 } from "./publicSignals"
 import { readFile } from "fs/promises"
 import { dirname, join } from "path"
@@ -72,11 +73,26 @@ export class ProofVerifier {
     private dataSource: DataSource
     private nullifierRepo: Repository<UsedNullifier>
     private merkleStateRepo: Repository<MerkleTreeState>
+    private readonly canonicalOnly: boolean
 
-    constructor(dataSource: DataSource) {
+    /**
+     * @param canonicalOnly - How public signals are read, as in
+     *   parseIdentityPublicSignals. When set, the proof is checked against the
+     *   signals as parsed, the values the nullifier and root checks use.
+     *   Block apply clears it below `zkCanonicalSignals`.
+     */
+    constructor(dataSource: DataSource, canonicalOnly = true) {
+        this.canonicalOnly = canonicalOnly
         this.dataSource = dataSource
         this.nullifierRepo = dataSource.getRepository(UsedNullifier)
         this.merkleStateRepo = dataSource.getRepository(MerkleTreeState)
+    }
+
+    /** The signals the proof is checked against; see the constructor. */
+    private pairingSignals(publicSignals: string[], parsed: IdentityPublicSignals): string[] {
+        return this.canonicalOnly
+            ? [parsed.nullifier, parsed.context, parsed.merkleRoot]
+            : publicSignals
     }
 
     /**
@@ -195,15 +211,13 @@ export class ProofVerifier {
     ): Promise<ProofVerificationResult> {
         const { proof, publicSignals } = attestation
 
-        // Signal order comes from the circuit this verification key belongs
-        // to: [nullifier, context, merkle_root]. Reading position 1 as the
-        // root checked the prover-chosen context against the tree state and
-        // left the real root unchecked — see parseIdentityPublicSignals.
-        const parsed = parseIdentityPublicSignals(publicSignals)
+        // Signals are [nullifier, context, merkle_root]; with canonicalOnly each must be in canonical decimal form (see parseIdentityPublicSignals).
+        const parsed = parseIdentityPublicSignals(publicSignals, this.canonicalOnly)
         if (!parsed.signals) {
             return { valid: false, reason: parsed.reason ?? "Invalid public signals" }
         }
         const { nullifier, context, merkleRoot } = parsed.signals
+        const pairingSignals = this.pairingSignals(publicSignals, parsed.signals)
 
         // REVIEW: CRITICAL FIX - Pessimistic locking approach
         // If EntityManager provided, use pessimistic lock within transaction
@@ -215,7 +229,7 @@ export class ProofVerifier {
 
             // REVIEW: PERFORMANCE FIX - Do expensive crypto verification BEFORE acquiring lock
             // Step 1: Cryptographic verification (no lock needed)
-            const cryptoValid = await ProofVerifier.verifyCryptographically(proof, publicSignals)
+            const cryptoValid = await ProofVerifier.verifyCryptographically(proof, pairingSignals)
             if (!cryptoValid) {
                 return {
                     valid: false,
@@ -289,7 +303,7 @@ export class ProofVerifier {
             }
 
             // Step 2: Cryptographic verification
-            const cryptoValid = await ProofVerifier.verifyCryptographically(proof, publicSignals)
+            const cryptoValid = await ProofVerifier.verifyCryptographically(proof, pairingSignals)
             if (!cryptoValid) {
                 return {
                     valid: false,
@@ -348,11 +362,12 @@ export class ProofVerifier {
         beforePairing?: (nullifier: string) => string | null,
     ): Promise<ProofVerificationResult> {
         const { proof, publicSignals } = attestation
-        const parsed = parseIdentityPublicSignals(publicSignals)
+        const parsed = parseIdentityPublicSignals(publicSignals, this.canonicalOnly)
         if (!parsed.signals) {
             return { valid: false, reason: parsed.reason ?? "Invalid public signals" }
         }
         const { nullifier, context, merkleRoot } = parsed.signals
+        const pairingSignals = this.pairingSignals(publicSignals, parsed.signals)
 
         const existing = await this.nullifierRepo.findOne({
             where: { nullifierHash: nullifier },
@@ -383,7 +398,7 @@ export class ProofVerifier {
             return { valid: false, reason: refusal, nullifier, merkleRoot, context }
         }
 
-        const cryptoValid = await ProofVerifier.verifyCryptographically(proof, publicSignals)
+        const cryptoValid = await ProofVerifier.verifyCryptographically(proof, pairingSignals)
         if (!cryptoValid) {
             return {
                 valid: false,

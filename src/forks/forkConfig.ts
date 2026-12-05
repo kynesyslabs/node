@@ -796,6 +796,23 @@ export type CanonicalSignersConfig = BaseForkConfig
 export type ZkProofBudgetConfig = BaseForkConfig
 
 /**
+ * `zkCanonicalSignals` fork: a ZK attestation's public signals (nullifier,
+ * context, Merkle root) count only in their canonical decimal form: digits
+ * only, no sign, whitespace or leading zero, below the BN254 field order. An
+ * attestation with any other signal fails before the database reads and the
+ * proof check, and uses none of the block's proof checks. The context rule,
+ * the nullifier record and the proof check read the same values.
+ *
+ * Admission refuses such an attestation whatever the schedule; the fork
+ * decides block apply. Activation at H binds from the block applied on tip
+ * H, which is block H + 1. Dormant by default (`activationHeight: null`), so
+ * a node carrying the code applies existing history exactly as before; a
+ * chain started from genesis with this build sets it to 0. No payload beyond
+ * the base.
+ */
+export type ZkCanonicalSignalsConfig = BaseForkConfig
+
+/**
  * `releasedTxSet` fork: every committee member forges the round's block
  * from one ordered transaction list, the one the secretary released for the
  * round, as it already forges with the secretary's timestamp and peerlist.
@@ -879,6 +896,7 @@ export type ForkConfig =
     | TlsnDisabledConfig
     | TlsnVerifiedConfig
     | ZkProofBudgetConfig
+    | ZkCanonicalSignalsConfig
 
 /**
  * Centralized registry of known fork names. Keeping this as a literal union
@@ -929,6 +947,7 @@ export type ForkName =
     | "zkProofBudget"
     | "zkEnrollmentBinding"
     | "releasedTxSet"
+    | "zkCanonicalSignals"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -978,6 +997,7 @@ export interface ForkConfigByName {
     zkProofBudget: ZkProofBudgetConfig
     zkEnrollmentBinding: ZkEnrollmentBindingConfig
     releasedTxSet: ReleasedTxSetConfig
+    zkCanonicalSignals: ZkCanonicalSignalsConfig
 }
 
 /**
@@ -1413,6 +1433,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "Committee members forge the ordered transaction list the secretary released " +
             "for the round, each after judging it by its own rules, instead of its own pool.",
     },
+    zkCanonicalSignals: {
+        // Dormant by default: it changes which attestations of a block
+        // apply, and a missing genesis entry hydrates from here. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A ZK attestation's public signals count only in their canonical decimal form; " +
+            "an attestation with any other signal fails before its proof is checked.",
+    },
 }
 
 /**
@@ -1466,5 +1495,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
         zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
         releasedTxSet: { ...DEFAULT_FORK_CONFIG.releasedTxSet },
+        zkCanonicalSignals: { ...DEFAULT_FORK_CONFIG.zkCanonicalSignals },
     }
 }

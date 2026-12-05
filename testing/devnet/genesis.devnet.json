@@ -127,6 +127,9 @@
     },
     "zkEnrollmentBinding": {
       "activationHeight": 0
+    },
+    "zkCanonicalSignals": {
+      "activationHeight": 0
     }
   },
   "balances": [
