@@ -114,10 +114,11 @@ export default class SecretaryManager {
     // tally and the pre-commit check cannot see a later redraw. Null pre-fork.
     public boundCommittee: string[] | null = null
     public get secretary() {
+        const key = this.shard.secretaryKey
+        // None when only the target is left (initializeShard ends the attempt)
         return (
-            this.shard.members.find(
-                m => m.identity === this.shard.secretaryKey,
-            ) ?? this.shard.members[0]
+            this.shard.members.find(m => m.identity === key) ??
+            (key === this.drawnSecretary ? undefined : this.shard.members[0])
         )
     }
 
@@ -163,6 +164,13 @@ export default class SecretaryManager {
      * serve the round, without asking them for a ping.
      */
     public passedOverSecretaries = new Set<string>()
+    /** Under secretaryPassOver: this attempt's pass-over target and lap. */
+    private drawnSecretary: string | null = null
+    private drawnLap = 0
+    /** The members this attempt drew, before any replacement. */
+    private drawnMembers: Peer[] = []
+    /** Under secretaryPassOver with a bound committee: its statements. */
+    private passOver: typeof import("../routines/passOver") | null = null
 
     constructor() {}
 
@@ -343,6 +351,9 @@ export default class SecretaryManager {
         this.unresponsiveMembers = new Set<string>()
         this.behindMembers = new Set<string>()
         this.passedOverSecretaries = new Set<string>()
+        this.drawnSecretary = null
+        this.drawnLap = 0
+        this.passOver = null
         this.blockTimestamp = null
         this.mergedPeerlist = null
         this.ownTxSet = null
@@ -418,13 +429,43 @@ export default class SecretaryManager {
         // drawn again, so the chain would stand until it caught up. The head
         // gets a short wait first, so a report still in flight does not make
         // nodes pick different secretaries.
-        const head = this.shard.members[0]
+        // Under secretaryPassOver with a bound committee, the attempt's target
+        // is its first member a quorum has not passed over at this height in
+        // the lap (after awaitPassOver; all are: next lap). The secretary is
+        // drawn as above from the live members not passed over, else no phase
+        // runs; an attempt without the block signs the target.
+        this.drawnMembers = [...this.shard.members]
+        if (
+            this.boundCommittee &&
+            isForkActive("secretaryPassOver", this.shard.blockRef - 1)
+        ) {
+            this.passOver = await import("../routines/passOver")
+            this.passOver.openPassOver(
+                this.shard.blockRef,
+                cVSA,
+                this.boundCommittee,
+            )
+            await this.passOver.awaitPassOver(this.shard.blockRef)
+        }
+        const bound = this.passOver && this.boundCommittee
+        while (bound?.every(id => this.passedOver(id))) this.drawnLap++
+        this.drawnSecretary = bound?.find(id => !this.passedOver(id)) ?? null
+        const leaders = this.shard.members.filter(
+            m => !this.passedOver(m.identity),
+        )
+        const head = leaders[0]
+        if (!head) {
+            this.shard.secretaryKey = this.drawnSecretary
+            throw new AbortConsensusError(
+                `No live member left to lead block ${this.shard.blockRef} in lap ${this.drawnLap}: ending the attempt, ${this.drawnSecretary} is its target`,
+            )
+        }
         const deadline = Date.now() + HEAD_ALIGN_WAIT_MS
         while (!this.canLead(head) && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 100))
         }
         this.shard.secretaryKey = (
-            this.shard.members.find(m => this.canLead(m)) ?? head
+            leaders.find(m => this.canLead(m)) ?? head
         ).identity
         // A member behind our tip cannot reach any phase of this round; the
         // secretary would otherwise wait out a timeout for it on every block.
@@ -493,6 +534,45 @@ export default class SecretaryManager {
             member.identity === this.ourKey ||
             (Boolean(member.connection.string) && this.holdsOurTip(member))
         )
+    }
+
+    /** Under secretaryPassOver: a quorum passed `id` over in this lap. */
+    private passedOver(id: string): boolean {
+        const { blockRef } = this.shard
+        return !!this.passOver?.passedOverAt(blockRef, this.drawnLap).has(id)
+    }
+
+    /**
+     * Under secretaryPassOver: an attempt that ends with the chain still
+     * below its height ended without that block. Whatever it received and
+     * whoever it followed, the member signs that the attempt's target is
+     * passed over there and exchanges its statements with the members it
+     * drew; the next target is drawn once a quorum of the committee signed.
+     */
+    private passOverIfNoBlock(): void {
+        const height = this.shard?.blockRef
+        if (
+            !this.passOver ||
+            !this.drawnSecretary ||
+            getSharedState.lastBlockNumber >= height
+        ) {
+            return
+        }
+        log.warning(
+            `[SECRETARY] The attempt at block ${height} with target ${this.drawnSecretary} ended without the block: signing its pass-over`,
+        )
+        void this.passOver
+            .passOverAndExchange(
+                height,
+                this.drawnLap,
+                this.drawnSecretary,
+                this.drawnMembers,
+            )
+            .catch(e => {
+                log.error(
+                    `[SECRETARY] Pass-over at block ${height} failed: ${getErrorMessage(e)}`,
+                )
+            })
     }
 
     // SECTION Methods called by the Secretary only
@@ -1688,6 +1768,7 @@ export default class SecretaryManager {
     public async endConsensusRoutine() {
         log.debug("Ending the consensus routine")
         this.ended = true
+        this.passOverIfNoBlock()
         let manager: SecretaryManager = null
 
         if (this.shard) {

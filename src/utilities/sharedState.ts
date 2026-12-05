@@ -574,7 +574,7 @@ export default class SharedState {
             consensusInfo.blockRef = secman.shard.blockRef
             consensusInfo.cvsa = cvsa.commonValidatorSeed
             consensusInfo.cvsaBlockRef = cvsa.lastBlockNumber
-            consensusInfo.secretary = secman.secretary.identity
+            consensusInfo.secretary = secman.secretary?.identity
             consensusInfo.shard = secman.shard.members.map(m => ({
                 identity: m.identity,
                 url: m.connection.string + "/info",

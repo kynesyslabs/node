@@ -40,6 +40,8 @@ export interface CallOptions {
      * little about the peer.
      */
     offlineOnTimeout?: boolean
+    /** Largest HTTP answer taken, in bytes; a larger one fails the call (default: none) */
+    maxResponseBytes?: number
 }
 
 export const DEFAULT_RPC_TIMEOUT_MS = 3000
@@ -270,7 +272,7 @@ export default class Peer {
         // if (this.isLocalNode || protocol === "http") {
         //     return await this.httpCall(request, isAuthenticated)
         // }
-        const onTimeout = { offlineOnTimeout: options?.offlineOnTimeout }
+        const onTimeout = { offlineOnTimeout: options?.offlineOnTimeout, maxResponseBytes: options?.maxResponseBytes }
 
         // Sync asks for HTTP: block batches have no size bound, Omni frames do.
         if (options?.protocol === "http") {
@@ -315,7 +317,7 @@ export default class Peer {
         request: RPCRequest,
         isAuthenticated = true,
         timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
-        { offlineOnTimeout = true }: { offlineOnTimeout?: boolean } = {},
+        { offlineOnTimeout = true, maxResponseBytes }: { offlineOnTimeout?: boolean; maxResponseBytes?: number } = {},
     ): Promise<RPCResponse> {
         const timestamp = nextAuthTimestamp()
         const timestampReadable = new Date(timestamp).toISOString()
@@ -406,6 +408,7 @@ export default class Peer {
                     },
                     timeout: RPC_TIMEOUT_MS,
                     signal: abortController.signal,
+                    maxContentLength: maxResponseBytes ?? -1,
                 },
             )
 

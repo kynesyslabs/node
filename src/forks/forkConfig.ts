@@ -819,6 +819,26 @@ export type ZkProofBudgetConfig = BaseForkConfig
 export type ReleasedTxSetConfig = BaseForkConfig
 
 /**
+ * `secretaryPassOver` fork: each attempt at a height has a target, the first
+ * member of the bound committee (of the parent block), in its order, that a
+ * quorum of it has not signed as passed over there in the current lap. A
+ * member whose attempt ends without that height's block signs that its
+ * target is passed over, whichever member it followed, and exchanges its
+ * statements with the committee. Once a quorum signed (the quorum a block
+ * needs) the next member is the target; a lap ends once every member is
+ * passed over. The secretary is the base draw among live members not passed
+ * over; if none is left, the attempt has no live secretary and only passes
+ * the target over (the lap then moves on). So a member can lead several
+ * attempts before it is the target. A secretary replaced inside an attempt is
+ * replaced as before.
+ * Applies where `committeeBinding` does. Activation at H binds from block
+ * H + 1 (on tip H). Dormant by default (`activationHeight: null`): it changes
+ * which secretary members follow; a missing genesis entry hydrates from here.
+ * A chain launched from genesis with this build sets 0. No payload.
+ */
+export type SecretaryPassOverConfig = BaseForkConfig
+
+/**
  * `gasFeeSeparation` fork (DEM-665): splits the single lump-sum gas fee
  * into three components (network / rpc / additional) with distinct
  * distribution rules, plus a new special-ops rule for TLSN.
@@ -929,6 +949,7 @@ export type ForkName =
     | "zkProofBudget"
     | "zkEnrollmentBinding"
     | "releasedTxSet"
+    | "secretaryPassOver"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -978,6 +999,7 @@ export interface ForkConfigByName {
     zkProofBudget: ZkProofBudgetConfig
     zkEnrollmentBinding: ZkEnrollmentBindingConfig
     releasedTxSet: ReleasedTxSetConfig
+    secretaryPassOver: SecretaryPassOverConfig
 }
 
 /**
@@ -1413,6 +1435,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "Committee members forge the ordered transaction list the secretary released " +
             "for the round, each after judging it by its own rules, instead of its own pool.",
     },
+    secretaryPassOver: {
+        // Dormant by default: it changes which secretary members follow at
+        // a height, and a missing genesis entry hydrates from here. A
+        // mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "An attempt at a height that ends without the block signs for its target, the first committee member " +
+            "a quorum has not passed over there; once a quorum signs, the next attempt's target is the next member.",
+    },
 }
 
 /**
@@ -1466,5 +1497,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
         zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
         releasedTxSet: { ...DEFAULT_FORK_CONFIG.releasedTxSet },
+        secretaryPassOver: { ...DEFAULT_FORK_CONFIG.secretaryPassOver },
     }
 }
