@@ -17,6 +17,7 @@ import { canonicallyOrderable } from "@/libs/consensus/v2/routines/deterministic
 import { takeTurns } from "@/libs/consensus/v2/routines/blockCaps"
 import { grantedChecks, type PresentationGrant } from "@/libs/tlsnotary/presentationGate"
 import { TLSN_PRESENTATION_CHECKS_PER_BLOCK } from "@/utilities/constants"
+import { keptRefusal, startBroadcastCheck, type KeptRefusal, type StorePass } from "@/libs/tlsnotary/broadcastChecks"
 import { verifyStoredPresentation } from "@/libs/tlsnotary/storedPresentation"
 import { TlsnVerifierUnavailableAtApplyError } from "@/libs/tlsnotary/verifiedIdentity"
 import { TlsnVerifierUnavailableError } from "@/libs/tlsnotary/wasmVerifier"
@@ -139,8 +140,9 @@ export interface TlsnTransitionContext {
     /** Height of the block the transactions apply in. */
     height: number
     isRollback: boolean
-    /** Called once per transaction that cannot apply under the fork; it joins the block's refused set. */
-    refuse: (tx: Transaction, reason: string) => void
+    /** Called once per transaction that cannot apply under the fork; it joins the block's refused set. `kept`: admission only. */
+    refuse: (tx: Transaction, reason: string, kept?: KeptRefusal) => void
+    passed?: StorePass // admission only: the pass the one store admitted holds at the tip (broadcastChecks)
     /** The checks the block granted its transactions (`tlsnProofBudget`); none at admission. */
     grant?: PresentationGrant
 }
@@ -263,6 +265,7 @@ export function prepareTlsnTransitions(
                 tip,
                 blockTimeSec,
                 checks: grantedChecks(ctx.grant, tx.hash),
+                passed: ctx.passed,
             })
         } catch (error) {
             // A StateReadError: consensus sits the round out instead of
@@ -273,7 +276,7 @@ export function prepareTlsnTransitions(
             throw error
         }
         if (verdict.ok === false) {
-            ctx.refuse(tx, `tlsn_store presentation refused: ${verdict.reason}`)
+            ctx.refuse(tx, `tlsn_store presentation refused: ${verdict.reason}`, keptRefusal(verdict, blockTimeSec))
             continue
         }
         prepared.set(tx.hash, mark(storeEdit(account, tx.hash, tokenId, verdict, ctx.height)))
@@ -332,25 +335,36 @@ export function withoutNodeDerivedTlsnEdits(tx: Transaction): Transaction {
  * the transaction at this node only, which is safe: nothing is admitted.
  * The edit is derived from `tx` as received and appended to `onto`, the
  * copy the block applies before it (its derived fee edits).
+ * Called only for broadcasts: a store's check is one broadcasts share, its pass at the tip reused (tlsnotary/broadcastChecks).
  */
 export function tlsnAdmissionCopy(
     tx: Transaction,
     onto: Transaction = tx,
-): { ok: true; tx: Transaction } | { ok: false; reason: string } {
-    if (!tlsnVerifiedAtTip() || !nativeOf(tx)) return { ok: true, tx: onto }
-    const refusal: { reason?: string } = {}
+): { ok: true; tx: Transaction } | { ok: false; reason: string; retryable?: boolean } {
+    const native = tlsnVerifiedAtTip() ? nativeOf(tx) : null
+    if (!native) return { ok: true, tx: onto }
+    const check = native.operation === "tlsn_store" ? startBroadcastCheck(tx) : null
+    if (check?.ok === false) {
+        return { ok: false, reason: check.reason, ...(check.retryable ? { retryable: true } : {}) }
+    }
+    const refusal: { reason?: string; kept?: KeptRefusal } = {}
     let prepared: Map<string, GCREditTlsnDerived>
     try {
         prepared = prepareTlsnTransitions([tx], {
             height: (getSharedState.lastBlockNumber ?? 0) + 1,
             isRollback: false,
-            refuse: (_, why) => {
+            passed: check?.passed?.facts,
+            refuse: (_, why, kept) => {
                 refusal.reason = why
+                refusal.kept = kept
             },
         })
     } catch (error) {
+        check?.end()
         return { ok: false, reason: `the TLSNotary verifier cannot run on this node: ${error instanceof Error ? error.message : String(error)}` }
     }
+    const d = (prepared.get(tx.hash) as GCREditTlsnVerifiedStore | undefined)?.data // a store's facts, kept without its proof
+    check?.end(refusal.reason === undefined ? "passed" : refusal.kept, d && { attestationId: d.attestationId, serverName: d.serverName, attestedTimeSec: d.attestedTimeSec })
     if (refusal.reason !== undefined) return { ok: false, reason: refusal.reason }
     return { ok: true, tx: withTlsnEdit(onto, prepared.get(tx.hash)) }
 }

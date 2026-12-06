@@ -15,6 +15,7 @@
 import { isTrustedNotaryKey, tlsnVerifiedParams } from "@/forks/tlsnVerifiedGate"
 import type { TlsnVerifiedParams } from "@/forks/forkConfig"
 import { TLSN_PRESENTATION_CHECKS_PER_BLOCK } from "@/utilities/constants"
+import { blockTimeSec } from "@/libs/blockchain/gcr/applyTime"
 import {
     TLSN_VERIFY_WASM_SHA256,
     TlsnVerifierLoadError,
@@ -39,7 +40,14 @@ export interface AcceptedPresentation {
 
 export type PresentationVerdict =
     | { ok: true; presentation: AcceptedPresentation }
-    | { ok: false; reason: string }
+    | {
+          ok: false
+          reason: string
+          /** Set when the bytes alone refuse it, at every height: malformed, too large, not verifying, or without what the chain requires of the attestation. Never for the notary key, attested time or block. Admission only. */
+          permanent?: true
+          /** Set on the other refusals after the verifier returned; admission keeps them for one tip (a store's "stale" one with its wall-clock time, not its "future" one). */
+          afterVerify?: true | "stale" | "future"
+      }
 
 /** Where in the chain the presentation is judged. */
 export interface PresentationClock {
@@ -100,12 +108,30 @@ export function setPresentationVerifierForTests(v: PresentationVerifier | null):
     activeVerifier = v ?? pinnedVerifier
 }
 
-const refuse = (reason: string): PresentationVerdict => ({ ok: false, reason })
+/** A refusal after the verifier returned that a later block may lift (`afterVerify`). */
+const refuse = (reason: string, afterVerify: true | "stale" | "future" = true): PresentationVerdict => ({ ok: false, reason, afterVerify })
+/** A refusal that follows from the bytes alone (`permanent`). */
+const refuseBytes = (reason: string): PresentationVerdict => ({ ok: false, reason, permanent: true })
 
 const HEX = /^[0-9a-fA-F]*$/
 
 function hexToBytes(hex: string): Uint8Array {
     return new Uint8Array(Buffer.from(hex, "hex"))
+}
+
+/** A notary signature's algorithm id (one byte) and length (u64). */
+const SIGNATURE_HEAD_BYTES = 9
+
+/** Why the pinned verifier's decode refuses `bytes` before reading past the notary signature, or null. It decodes a tlsn-core Presentation with
+ * bincode, fixint and little endian (native/tlsn-verify/src/lib.rs), whose first field is the attestation's signature: an algorithm id byte, then a
+ * u64 length and that many bytes (tlsn-core at the rev native/tlsn-verify/Cargo.toml pins: presentation.rs `Presentation`, attestation/proof.rs
+ * `AttestationProof`, signing.rs `Signature`). Bytes ending inside it cannot decode. Only the pinned verifier, whose format it is. */
+function signatureOverrun(bytes: Uint8Array): string | null {
+    if (bytes.length < SIGNATURE_HEAD_BYTES) return "decode: shorter than a notary signature"
+    const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(1, true)
+    return length > BigInt(bytes.length - SIGNATURE_HEAD_BYTES)
+        ? "decode: the notary signature runs past the end"
+        : null
 }
 
 function rangesOf(
@@ -179,17 +205,17 @@ function judgeWith(
     checks: PresentationChecks | undefined,
 ): PresentationVerdict {
     if (typeof dataHex !== "string" || dataHex.length === 0) {
-        return refuse("presentation data must be a non-empty hex string")
+        return refuseBytes("presentation data must be a non-empty hex string")
     }
     // Before any decode: the cap bounds what the node copies and hands to
     // the verifier, whose decode allocates by sizes the input declares.
     if (dataHex.length > params.maxPresentationBytes * 2) {
-        return refuse(
+        return refuseBytes(
             `presentation is larger than the ${params.maxPresentationBytes} bytes the chain verifies`,
         )
     }
     if (dataHex.length % 2 !== 0 || !HEX.test(dataHex)) {
-        return refuse("presentation data is not hex")
+        return refuseBytes("presentation data is not hex")
     }
 
     const verifier = activeVerifier
@@ -208,10 +234,17 @@ function judgeWith(
         checks.used++
     }
 
+    const bytes = hexToBytes(dataHex)
+    // Outside block apply, bytes the pinned verifier cannot decode are refused without an instance; apply runs the verifier on every input.
+    if (verifier === pinnedVerifier && blockTimeSec() === undefined) {
+        const overrun = signatureOverrun(bytes)
+        if (overrun) return refuseBytes(`presentation does not verify: ${overrun}`)
+    }
+
     let refusal = "presentation does not verify"
     let result: TlsnVerifyResult
     try {
-        result = verifier.verify(hexToBytes(dataHex), reason => {
+        result = verifier.verify(bytes, reason => {
             refusal = `presentation does not verify: ${reason}`
         })
     } catch (err) {
@@ -223,14 +256,16 @@ function judgeWith(
             `verifier failed: ${err instanceof Error ? err.message : String(err)}`,
         )
     }
-    if (result.ok === false) return refuse(refusal)
+    // A wasm refusal follows from the input alone; a trap may also come from a host short of memory, so it is kept for this tip only.
+    if (result.ok === false) return result.trap === true ? refuse(refusal) : refuseBytes(refusal)
     const out = result.out
 
     // The server identity proof is optional in TLSN: without it the
     // presentation proves a transcript with an unnamed server.
     if (typeof out.serverName !== "string" || out.serverName.length === 0) {
-        return refuse("presentation omits the server identity proof")
+        return refuseBytes("presentation omits the server identity proof")
     }
+    // Notary key refusals are never `permanent`: which keys a block trusts depends on its height (validFrom / validUntil).
     if (out.verifyingKey.alg !== "k256") {
         return refuse(`notary key algorithm ${out.verifyingKey.alg} is not k256`)
     }
@@ -238,26 +273,28 @@ function judgeWith(
         return refuse("presentation is not signed by a notary key the chain trusts at this height")
     }
     if (out.attestationVersionIsCurrent !== true) {
-        return refuse("attestation header version is not the one the chain verifies")
+        return refuseBytes("attestation header version is not the one the chain verifies")
     }
     if (!/^[0-9a-f]{2,128}$/.test(out.attestationId)) {
-        return refuse("attestation id is malformed")
+        return refuseBytes("attestation id is malformed")
     }
 
     // The notary's clock is the only time source the attestation has; it is
     // judged against the block, and a notary running ahead must not mint
     // attestations that stay fresh for longer than the window.
     if (!Number.isSafeInteger(out.time)) {
-        return refuse("attested time is not an integer")
+        return refuseBytes("attested time is not an integer")
     }
     if (out.time < clock.blockTimeSec - params.freshnessWindowSec) {
         return refuse(
             `attestation is stale: attested at ${out.time}, more than ${params.freshnessWindowSec}s before the block time ${clock.blockTimeSec}`,
+            "stale", // a store's admission judges it by the wall clock, which may be set back
         )
     }
     if (out.time > clock.blockTimeSec + params.futureSkewSec) {
         return refuse(
             `attestation is from the future: attested at ${out.time}, more than ${params.futureSkewSec}s after the block time ${clock.blockTimeSec}`,
+            "future", // a store's admission judges it by the wall clock, which catches up
         )
     }
 

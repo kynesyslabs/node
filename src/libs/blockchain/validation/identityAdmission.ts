@@ -12,11 +12,12 @@ export const IDENTITY_ADMISSION_TIMEOUT_MS = 5_000
 export type IdentityAdmission = { ok: true } | { ok: false; reason: string }
 
 /**
- * Where the transaction arrives from. "ingest" is gossip or RPC at an entry
- * node, and the consensus mempool merge before `blockCaps`; "merge" is the
+ * Where the transaction arrives from. "gossip" is gossip at this node, judged
+ * as "ingest" is, its TLSN check in a slot broadcasts share (broadcastChecks);
+ * "ingest" is the consensus mempool merge before `blockCaps`; "merge" is the
  * merge under `blockCaps`.
  */
-export type IdentityAdmissionMode = "ingest" | "merge"
+export type IdentityAdmissionMode = "ingest" | "gossip" | "merge"
 
 /**
  * Why a `zk_attestationadd` carries a public signal that is not in canonical
@@ -92,6 +93,7 @@ export async function checkIdentityAdmission(
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined
+    const deadlineAt = performance.now() + timeoutMs
     const deadline = new Promise<IdentityAdmission>(resolve => {
         timer = setTimeout(
             () =>
@@ -110,7 +112,7 @@ export async function checkIdentityAdmission(
             const { default: handleIdentityRequest } = await import(
                 "@/libs/network/routines/transactions/handleIdentityRequest"
             )
-            const result = await handleIdentityRequest(tx, sender)
+            const result = await handleIdentityRequest(tx, sender, { broadcast: mode === "gossip", deadlineAt })
             return result.success
                 ? { ok: true }
                 : { ok: false, reason: result.message }
@@ -122,6 +124,8 @@ export async function checkIdentityAdmission(
         }
     }
 
+    // The caller is answered at the deadline, the one a broadcast check runs to. That check keeps its slot until its
+    // work ends; reached after the deadline it starts nothing, answered at it neither the verifier nor another read.
     try {
         return await Promise.race([verify(), deadline])
     } finally {

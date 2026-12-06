@@ -29,6 +29,7 @@ import { keylessWeb2IdentityActive } from "@/forks/keylessWeb2IdentityGate"
 import { TlsnVerifierUnavailableError } from "./wasmVerifier"
 import { findTlsnLinkHits, findTlsnRequest, tipBlockTimestampSec } from "./tlsnChainReads"
 import { tlsnRequestOf, tlsnRequestRefusal, type TlsnRequestRefusal } from "./onchainRequests"
+import { NOT_IN_TIME } from "./broadcastChecks"
 import type { GCRTLSNotary } from "@/model/entities/GCRv2/GCR_TLSNotary"
 
 /** The verifier could not run while a block applied: no verdict, no block. */
@@ -59,6 +60,8 @@ export interface VerifiedIdentityInput {
     tokens?: ReadonlyMap<string, GCRTLSNotary | null>
     /** The checks the block granted this transaction (`tlsnProofBudget`); none outside a block's apply. */
     checks?: PresentationChecks
+    /** A broadcast check's: once false, the check starts neither the verifier nor a read (broadcastChecks). */
+    live?: () => boolean
 }
 
 export interface VerifiedIdentityResult {
@@ -72,9 +75,15 @@ export interface VerifiedIdentityResult {
     token?: GCRTLSNotary
     /** Set on a refusal that says nothing about the transaction. */
     retryable?: boolean
+    /** Set on a refusal that holds at every height (broadcastChecks): bytes the gate refuses as `permanent`, a transcript or a claim they do not prove. Never for a notary key, the attested time or chain state. */
+    presentationRefused?: boolean
+    /** Set on the other refusals after the verifier returned: kept for one tip (broadcastChecks). */
+    afterVerify?: boolean
 }
 
 const refuse = (message: string): VerifiedIdentityResult => ({ success: false, message })
+/** A refusal after the presentation verified (`afterVerify`). */
+const refuseAfterVerify = (message: string): VerifiedIdentityResult => ({ success: false, message, afterVerify: true })
 
 const REQUEST_REFUSALS: Record<TlsnRequestRefusal, string> = {
     NOT_FOUND: "names no tlsn_request on chain",
@@ -109,24 +118,40 @@ async function judge(input: VerifiedIdentityInput, applying: boolean): Promise<V
     }
 
     const blockTime = applying ? (blockTimeSec() as number) : await tipBlockTimestampSec()
+    if (input.live?.() === false) return refuse(NOT_IN_TIME)
 
     const verdict = judgePresentation(proof.data, { height, blockTimeSec: blockTime }, input.checks)
-    if (verdict.ok === false) return refuse(`Proof verification failed: ${verdict.reason}`)
+    if (verdict.ok === false) {
+        return {
+            ...refuse(`Proof verification failed: ${verdict.reason}`),
+            presentationRefused: verdict.permanent === true,
+            afterVerify: verdict.afterVerify !== undefined, // "stale" and "future" too: judged at the tip block's time
+        }
+    }
 
     const identity = judgeIdentityTranscript(verdict.presentation, context, sender, endpoints)
-    if (identity.ok === false) return refuse(`Proof verification failed: ${identity.reason}`)
+    if (identity.ok === false) {
+        return { ...refuse(`Proof verification failed: ${identity.reason}`), presentationRefused: true }
+    }
     const facts = identity.facts
 
     if (facts.username !== input.username) {
-        return refuse(`Username mismatch: claimed '${input.username}', proof contains '${facts.username}'`)
+        return {
+            ...refuse(`Username mismatch: claimed '${input.username}', proof contains '${facts.username}'`),
+            presentationRefused: true,
+        }
     }
     if (facts.userId !== String(input.userId)) {
-        return refuse(`UserId mismatch: claimed '${String(input.userId)}', proof contains '${facts.userId}'`)
+        return {
+            ...refuse(`UserId mismatch: claimed '${String(input.userId)}', proof contains '${facts.userId}'`),
+            presentationRefused: true,
+        }
     }
 
     // The request must be this sender's, for this server, on chain and
     // unused, so a presentation made under one request or for one account
     // cannot serve another, and one request backs one attestation.
+    if (input.live?.() === false) return refuse(NOT_IN_TIME)
     const token = await findTlsnRequest(facts.bind.requestTxHash, input.tokens)
     const request = tlsnRequestOf(token)
     const refusal = tlsnRequestRefusal(request, {
@@ -136,7 +161,7 @@ async function judge(input: VerifiedIdentityInput, applying: boolean): Promise<V
         domain: facts.serverName,
         pendingOnly: true,
     })
-    if (refusal) return refuse(`X-Demos-Bind ${REQUEST_REFUSALS[refusal]}`)
+    if (refusal) return refuseAfterVerify(`X-Demos-Bind ${REQUEST_REFUSALS[refusal]}`)
 
     // Links held in memory are this block's current state; the database is
     // read only for the accounts not among them.
@@ -145,16 +170,17 @@ async function judge(input: VerifiedIdentityInput, applying: boolean): Promise<V
         held.add(holder.pubkey)
         for (const link of linksOf(holder, context)) {
             if (link.attestationId === facts.attestationId) {
-                return refuse("this attestation already linked an identity")
+                return refuseAfterVerify("this attestation already linked an identity")
             }
             if (
                 bindSenderForm(holder.pubkey) !== bindSenderForm(sender) &&
                 (link.userId === facts.userId || sameWeb2UserId(link.userId, facts.userId))
             ) {
-                return refuse(`${context} account ${facts.userId} is linked to another account`)
+                return refuseAfterVerify(`${context} account ${facts.userId} is linked to another account`)
             }
         }
     }
+    if (input.live?.() === false) return refuse(NOT_IN_TIME)
     const hits = await findTlsnLinkHits({
         context,
         userId: facts.userId,
@@ -162,8 +188,8 @@ async function judge(input: VerifiedIdentityInput, applying: boolean): Promise<V
         account: sender,
         skip: [...held],
     })
-    if (hits.attestationUsed) return refuse("this attestation already linked an identity")
-    if (hits.userIdLinked) return refuse(`${context} account ${facts.userId} is linked to another account`)
+    if (hits.attestationUsed) return refuseAfterVerify("this attestation already linked an identity")
+    if (hits.userIdLinked) return refuseAfterVerify(`${context} account ${facts.userId} is linked to another account`)
 
     return {
         success: true,

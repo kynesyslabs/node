@@ -28,7 +28,10 @@ const quietLog = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), warning: 
 
 jest.mock("src/utilities/logger", () => ({ __esModule: true, default: quietLog }))
 jest.mock("src/utilities/sharedState", () => ({ getSharedState: sharedState }))
-jest.mock("src/libs/blockchain/chain", () => ({ __esModule: true, default: { getLastBlockNumber: async () => 100 } }))
+jest.mock("src/libs/blockchain/chain", () => ({
+    __esModule: true,
+    default: { getLastBlockNumber: async () => 100, checkTxExists: async () => false },
+}))
 jest.mock("@kynesyslabs/demosdk/encryption", () => ({
     ucrypto: { getIdentity: async () => ({ publicKey: new Uint8Array(32).fill(0xaa) }) },
     uint8ArrayToHex: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
@@ -58,7 +61,10 @@ jest.mock("src/libs/gossip/GossipManager", () => ({
     __esModule: true,
     default: { isEnabled: () => true },
 }))
-jest.mock("src/libs/blockchain/mempool", () => ({ __esModule: true, default: { nextBlockRef: () => 101 } }))
+jest.mock("src/libs/blockchain/mempool", () => ({
+    __esModule: true,
+    default: { nextBlockRef: () => 101, checkTransactionByHash: async () => null },
+}))
 jest.mock("src/libs/consensus/stakedSet", () => ({ isSelfStaked }))
 jest.mock("./routines/transactions/demosWork/handleDemosWorkRequest", () => ({ __esModule: true, default: jest.fn() }))
 jest.mock("src/features/multichain/XMDispatcher", () => ({ __esModule: true, default: {} }))

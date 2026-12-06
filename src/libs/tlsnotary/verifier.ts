@@ -735,6 +735,8 @@ export interface TLSNProofOptions {
     tokens?: ReadonlyMap<string, GCRTLSNotary | null>
     /** The checks the block granted this transaction (`tlsnProofBudget`), when a block is applied. */
     checks?: { used: number; limit: number }
+    /** A broadcast check's: false once its caller was answered (broadcastChecks). */
+    live?: () => boolean
 }
 
 export async function verifyTLSNProof(
@@ -748,6 +750,8 @@ export async function verifyTLSNProof(
     attestationId?: string
     token?: GCRTLSNotary
     retryable?: boolean
+    presentationRefused?: boolean
+    afterVerify?: boolean
 }> {
     const { context, proof, recvHash, revealedRecv, username, userId } = payload
 
@@ -762,6 +766,7 @@ export async function verifyTLSNProof(
             accounts: options.accounts,
             tokens: options.tokens,
             checks: options.checks,
+            live: options.live,
         })
     }
 

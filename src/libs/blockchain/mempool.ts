@@ -953,7 +953,7 @@ export default class Mempool {
             return { accepted: false, reason: edits.reason }
         }
 
-        const identity = await checkIdentityAdmission(tx)
+        const identity = await checkIdentityAdmission(tx, IDENTITY_ADMISSION_TIMEOUT_MS, "gossip")
         if (identity.ok === false) {
             return { accepted: false, reason: identity.reason }
         }
