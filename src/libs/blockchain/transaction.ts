@@ -232,11 +232,10 @@ export default class Transaction implements ITransaction {
         // truth for the crypto rules. The DB lookup that the PQC-no-co-signature
         // branch needs is pre-resolved here as a single-tx prefetch.
         const hints = await prefetchIdentities([tx])
-        const result = await validateTxSignature(
-            tx,
-            hints[tx.hash] ?? null,
-            domain ?? pendingTxSignatureContext(),
-        )
+        const result = await validateTxSignature(tx, hints[tx.hash] ?? null, {
+            ...(domain ?? pendingTxSignatureContext()),
+            ed25519SmallOrderRefusal: true,
+        })
 
         return {
             success: result.valid,

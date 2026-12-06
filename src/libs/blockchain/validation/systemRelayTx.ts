@@ -5,6 +5,7 @@ import {
 } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto.js"
 
 import Hashing from "@/libs/crypto/hashing"
+import { isRefusedEd25519 } from "@/libs/crypto/ed25519Refusal"
 import { BATCH_SIGNATURE_DOMAIN } from "@/libs/l2ps/constants"
 import type { TxValidationResult } from "./types"
 import { transactionRowRefusal } from "./postgresStorable"
@@ -58,9 +59,15 @@ export function systemRelayContentString(content: unknown): string {
  * transactions table after the block's contents are fixed and is never in a
  * block's `ordered_transactions`, so a block that does list one is rejected
  * rather than exempted.
+ *
+ * `refuseSmallOrderEd25519` refuses an ed25519 sender key of small order and
+ * an S that is zero or not below L (isRefusedEd25519), as the standard check
+ * does under `TxSignatureDomain.ed25519SmallOrderRefusal`: always at
+ * admission, and for a block where `ed25519SmallOrderRefusal` is active.
  */
 export async function verifySystemRelayTx(
     tx: Transaction,
+    refuseSmallOrderEd25519: boolean,
 ): Promise<TxValidationResult> {
     const hash = tx?.hash
     const invalid = (reason: string): TxValidationResult => ({
@@ -105,14 +112,22 @@ export async function verifySystemRelayTx(
     }
 
     try {
-        const ok = await ucrypto.verify({
-            algorithm: tx.signature.type,
-            message: new TextEncoder().encode(
-                `${BATCH_SIGNATURE_DOMAIN}:${contentString}`,
-            ),
-            signature: hexToUint8Array(tx.signature.data),
-            publicKey: hexToUint8Array(content.from),
-        })
+        const signature = hexToUint8Array(tx.signature.data)
+        const publicKey = hexToUint8Array(content.from)
+        const ok =
+            !(
+                refuseSmallOrderEd25519 &&
+                tx.signature.type === "ed25519" &&
+                isRefusedEd25519(publicKey, signature)
+            ) &&
+            (await ucrypto.verify({
+                algorithm: tx.signature.type,
+                message: new TextEncoder().encode(
+                    `${BATCH_SIGNATURE_DOMAIN}:${contentString}`,
+                ),
+                signature,
+                publicKey,
+            }))
         return ok
             ? { hash, valid: true }
             : invalid("system relay signature verification failed")

@@ -43,6 +43,7 @@ import type {
     ReleasedTxSetConfig,
     L2psSettlementBindingConfig,
     SecretaryPassOverConfig,
+    Ed25519SmallOrderRefusalConfig,
     SignatureDomainConfig,
     TlsnProofEnforcementConfig,
     UnpinnedCommitteeConfig,
@@ -536,6 +537,10 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.secretaryPassOver =
                 config as SecretaryPassOverConfig
             return
+        case "ed25519SmallOrderRefusal":
+            getSharedState.forkConfig.ed25519SmallOrderRefusal =
+                config as Ed25519SmallOrderRefusalConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -735,6 +740,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as L2psSettlementBindingConfig
         case "secretaryPassOver":
             return base as SecretaryPassOverConfig
+        case "ed25519SmallOrderRefusal":
+            return base as Ed25519SmallOrderRefusalConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

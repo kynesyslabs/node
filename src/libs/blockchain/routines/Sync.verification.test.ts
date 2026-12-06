@@ -367,7 +367,10 @@ describe("syncBlock verification", () => {
 
         const [, isPostFork, domain] = validate.mock.calls[0]
         expect(isPostFork).toBe(isForkActive("osDenomination", HEIGHT))
-        expect(domain).toEqual(txSignatureContext(HEIGHT))
+        expect(domain).toEqual({
+            ...txSignatureContext(HEIGHT),
+            ed25519SmallOrderRefusal: isForkActive("ed25519SmallOrderRefusal", HEIGHT),
+        })
     })
 })
 

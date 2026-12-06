@@ -875,6 +875,24 @@ export type L2psSettlementBindingConfig = BaseForkConfig
 export type SecretaryPassOverConfig = BaseForkConfig
 
 /**
+ * `ed25519SmallOrderRefusal` fork: a block's transactions are judged with
+ * the ed25519 refusal of src/libs/crypto/ed25519Refusal.ts. A signature by a
+ * key of small order, or with S zero or not below L, does not verify, so a
+ * block carrying one is invalid. At apply, a settlement transfer signature or
+ * Work authorization judged by the same rule fails its transaction, as any
+ * signature that does not verify there does.
+ *
+ * Admission refuses them on every height; this fork decides only what a
+ * block may carry (verifyBlockTxSignatures, sync, the forger's check of
+ * PQC-only transactions, a rebuilt block) and how its settlement batches and
+ * Work transactions apply. Activation at H applies to block H
+ * and later. Dormant by default (`activationHeight: null`), so a node
+ * carrying the code judges existing blocks as before; a chain launched from
+ * genesis with this build sets 0. No payload beyond the base.
+ */
+export type Ed25519SmallOrderRefusalConfig = BaseForkConfig
+
+/**
  * `gasFeeSeparation` fork (DEM-665): splits the single lump-sum gas fee
  * into three components (network / rpc / additional) with distinct
  * distribution rules, plus a new special-ops rule for TLSN.
@@ -936,6 +954,7 @@ export type ForkConfig =
     | TlsnVerifiedConfig
     | ZkProofBudgetConfig
     | IdentityQuorumConfig
+    | Ed25519SmallOrderRefusalConfig
 
 /**
  * Centralized registry of known fork names. Keeping this as a literal union
@@ -989,6 +1008,7 @@ export type ForkName =
     | "identityQuorum"
     | "l2psSettlementBinding"
     | "secretaryPassOver"
+    | "ed25519SmallOrderRefusal"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1041,6 +1061,7 @@ export interface ForkConfigByName {
     identityQuorum: IdentityQuorumConfig
     l2psSettlementBinding: L2psSettlementBindingConfig
     secretaryPassOver: SecretaryPassOverConfig
+    ed25519SmallOrderRefusal: Ed25519SmallOrderRefusalConfig
 }
 
 /**
@@ -1501,6 +1522,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "An attempt at a height that ends without the block signs for its target, the first committee member " +
             "a quorum has not passed over there; once a quorum signs, the next attempt's target is the next member.",
     },
+    ed25519SmallOrderRefusal: {
+        // Dormant by default: it changes which blocks are valid, and a
+        // missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A block's transaction signatures, settlement transfer signatures and Work " +
+            "authorizations by an ed25519 key of small order, or with S zero or not below " +
+            "the group order, do not verify.",
+    },
 }
 
 /**
@@ -1557,5 +1587,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         identityQuorum: { ...DEFAULT_FORK_CONFIG.identityQuorum },
         l2psSettlementBinding: { ...DEFAULT_FORK_CONFIG.l2psSettlementBinding },
         secretaryPassOver: { ...DEFAULT_FORK_CONFIG.secretaryPassOver },
+        ed25519SmallOrderRefusal: { ...DEFAULT_FORK_CONFIG.ed25519SmallOrderRefusal },
     }
 }

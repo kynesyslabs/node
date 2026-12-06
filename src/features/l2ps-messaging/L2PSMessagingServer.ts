@@ -12,6 +12,7 @@ import { getSharedState } from "@/utilities/sharedState"
 import log from "@/utilities/logger"
 import { sanitizeForLog } from "@/utilities/logSafe"
 import ParallelNetworks from "@/libs/l2ps/parallelNetworks"
+import { isRefusedEd25519 } from "@/libs/crypto/ed25519Refusal"
 import { l2psOff, L2PS_GATE_REFUSAL } from "@/forks/l2psGate"
 import {
     L2PSMessagingService,
@@ -496,7 +497,9 @@ export class L2PSMessagingServer {
         try {
             const proofBytes = this.hexToUint8Array(proof)
             const keyBytes = this.hexToUint8Array(publicKey)
-            for (const proofMessage of proofMessages) {
+            const refused =
+                getSharedState.signingAlgorithm === "ed25519" && isRefusedEd25519(keyBytes, proofBytes)
+            for (const proofMessage of refused ? [] : proofMessages) {
                 const valid = await ucrypto.verify({
                     algorithm: getSharedState.signingAlgorithm,
                     message: new TextEncoder().encode(proofMessage),
@@ -720,12 +723,16 @@ export class L2PSMessagingServer {
         // Verify proof: sign("history:{peerKey}:{timestamp}")
         const proofMessage = `history:${peerKey}:${msg.timestamp}`
         try {
-            const valid = await ucrypto.verify({
-                algorithm: getSharedState.signingAlgorithm,
-                message: new TextEncoder().encode(proofMessage),
-                publicKey: this.hexToUint8Array(myKey),
-                signature: this.hexToUint8Array(proof),
-            })
+            const publicKey = this.hexToUint8Array(myKey)
+            const signature = this.hexToUint8Array(proof)
+            const valid =
+                !(getSharedState.signingAlgorithm === "ed25519" && isRefusedEd25519(publicKey, signature)) &&
+                (await ucrypto.verify({
+                    algorithm: getSharedState.signingAlgorithm,
+                    message: new TextEncoder().encode(proofMessage),
+                    publicKey,
+                    signature,
+                }))
             if (!valid) {
                 this.sendError(ws, "INVALID_PROOF", "History proof failed", msg.requestId)
                 return

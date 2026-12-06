@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test"
+import crypto from "node:crypto"
 
 import { cloneDefaultForkConfig } from "@/forks/forkConfig"
 import { declareNativeOperationKinds } from "@/libs/atomic-work/effectBoundary"
@@ -514,6 +515,136 @@ describe("HandleGCR.applyTransaction binds Work edits to their intent", () => {
         expect(result.success).toBe(true)
         expect(entities.accounts.get("0xaa")!.balance).toBe(70n)
         expect(entities.accounts.get("0xbb")!.balance).toBe(35n)
+    })
+})
+
+describe("HandleGCR.applyTransaction judges Work authorizations by the ed25519 key and S rules", () => {
+    // A small-order key (the identity point) signing with R = identity and
+    // S = 0: refused once the fork is active, the earlier verdict below it.
+    const SMALL_ORDER_KEY = "0x01" + "00".repeat(31)
+    const ZERO_S_SIGNATURE = "01" + "00".repeat(63)
+    const SIGNED = "test-signed-v1"
+    const H = CLOCK.height
+    const honest = crypto.generateKeyPairSync("ed25519")
+    const HONEST_KEY =
+        "0x" + honest.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex")
+
+    beforeAll(() => {
+        registerAtomicWorkProfile({
+            name: SIGNED,
+            operationGraph: [{ operationId: "claim", kinds: ["resource-slot-cas"], dependsOn: [], requiredRoles: [] }],
+            roles: [],
+            domains: DOMAINS,
+            // Each authorization signs the Work id; a failed check throws, as
+            // the DACS profile's does.
+            verifyAuthorizations: (_intent, authorizations, workId, verifySignature) => {
+                for (const a of authorizations) {
+                    if (!verifySignature({ signer: a.signer, signedBytes: workId, signature: String(a.value) })) {
+                        throw new Error("invalid operation authorization signature")
+                    }
+                }
+            },
+        })
+    })
+
+    beforeEach(() => {
+        state.forkConfig.ed25519SmallOrderRefusal.activationHeight = H
+    })
+
+    /** A Work that claims one slot, authorized by `signer` with `sign(workId)`. */
+    function signedWorkTx(hash: string, signer: string, sign: (workId: string) => string): any {
+        const intent = { profile: SIGNED, seed: hash, operations: [op("claim", "resource-slot-cas")] }
+        const workId = computeWorkId(intent, DOMAINS.workId)
+        return {
+            hash,
+            content: {
+                type: "atomicWork",
+                from: "0xaa",
+                from_ed25519_address: "0xaa",
+                nonce: 1,
+                data: ["atomicWork", { intent, authorizations: [{ signer, value: sign(workId) }], transfers: [] }],
+                gcr_edits: [
+                    {
+                        type: "work-attempt",
+                        workId,
+                        attemptId: `${hash}-a1`,
+                        canonicalBytesHash: intentBytesHash(intent),
+                        isRollback: false,
+                        txhash: "",
+                    },
+                    {
+                        type: "resource-slot-cas",
+                        resourceKey: `slot-${hash}`,
+                        expected: { state: "vacant", generation: 0 },
+                        transition: "settle",
+                        workId,
+                        conflictDigest: "c1",
+                        isRollback: false,
+                        txhash: "",
+                    },
+                    ...envelope(),
+                ],
+            },
+        }
+    }
+    const smallOrderTx = (hash: string) => signedWorkTx(hash, SMALL_ORDER_KEY, () => ZERO_S_SIGNATURE)
+    const honestTx = (hash: string) =>
+        signedWorkTx(hash, HONEST_KEY, workId =>
+            crypto.sign(null, Buffer.from(workId, "utf8"), honest.privateKey).toString("hex"),
+        )
+
+    it("applies a small-order key's S = 0 authorization in block H - 1, as before", async () => {
+        const result = await HandleGCR.applyTransaction(caches(), smallOrderTx("0x40"), false, false, {
+            ...CLOCK,
+            height: H - 1,
+        })
+
+        expect(result.success).toBe(true)
+    })
+
+    it("refuses it in block H as a bad signature is refused, moving nothing", async () => {
+        const entities = caches()
+
+        const result = await HandleGCR.applyTransaction(entities, smallOrderTx("0x41"), false, false, CLOCK)
+
+        expect(result).toMatchObject({
+            success: false,
+            message: "invalid operation authorization signature",
+            appliedEditsCount: 0,
+        })
+        expect(entities.accounts.get("0xaa")!.balance).toBe(100n)
+        expect(entities.resourceSlots.size).toBe(0)
+    })
+
+    it("applies it in block H while the fork is off", async () => {
+        state.forkConfig.ed25519SmallOrderRefusal.activationHeight = null
+
+        const result = await HandleGCR.applyTransaction(caches(), smallOrderTx("0x42"), false, false, CLOCK)
+
+        expect(result.success).toBe(true)
+    })
+
+    it("refuses it at admission on every height, whatever the fork", async () => {
+        for (const activation of [null, 0, H + 100]) {
+            state.forkConfig.ed25519SmallOrderRefusal.activationHeight = activation
+
+            const result = await HandleGCR.applyTransaction(caches(), smallOrderTx("0x43"), false, true)
+
+            expect(result.success).toBe(false)
+            expect(result.message).toBe("invalid operation authorization signature")
+        }
+    })
+
+    it("applies an honest authorization on both sides of H, and admission passes its signature", async () => {
+        for (const height of [H - 1, H]) {
+            const result = await HandleGCR.applyTransaction(caches(), honestTx("0x44"), false, false, {
+                ...CLOCK,
+                height,
+            })
+            expect(result.success).toBe(true)
+        }
+        const simulated = await HandleGCR.applyTransaction(caches(), honestTx("0x45"), false, true)
+        expect(simulated.message).not.toContain("authorization signature")
     })
 })
 

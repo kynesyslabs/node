@@ -1,5 +1,6 @@
 import type { L2PSTransaction, Transaction } from "@kynesyslabs/demosdk/types"
 import { hexToUint8Array, ucrypto } from "@kynesyslabs/demosdk/encryption"
+import { isRefusedEd25519 } from "@/libs/crypto/ed25519Refusal"
 import { l2psTxSignaturePreimage, txSignaturePreimage } from "@/libs/crypto/txSignaturePreimage"
 import { serializeTxContent } from "@/libs/crypto/txContentSerializer"
 import Hashing from "@/libs/crypto/hashing"
@@ -146,11 +147,16 @@ async function openL2psDomainSigned(
 /** Whether `tx.content.from` signed `message` with `tx.signature`. */
 async function signedOver(tx: Transaction, message: Uint8Array): Promise<boolean> {
     try {
+        const publicKey = hexToUint8Array(tx.content.from as string)
+        const signature = hexToUint8Array(tx.signature.data)
+        if (tx.signature.type === "ed25519" && isRefusedEd25519(publicKey, signature)) {
+            return false
+        }
         return await ucrypto.verify({
             algorithm: tx.signature.type,
             message,
-            publicKey: hexToUint8Array(tx.content.from as string),
-            signature: hexToUint8Array(tx.signature.data),
+            publicKey,
+            signature,
         })
     } catch {
         // A malformed key or signature, or an unknown algorithm, is a

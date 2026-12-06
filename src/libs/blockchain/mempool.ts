@@ -1771,7 +1771,14 @@ export default class Mempool {
         )
         // Same story for the signature preimage: resolved here, where the
         // fork config and the chain tip live, and threaded into the workers.
-        const signatureDomain = pendingTxSignatureContext()
+        // Small-order ed25519 keys and out-of-range S are refused on entry;
+        // a block being rebuilt keeps the rule its block is judged by.
+        const signatureDomain = {
+            ...pendingTxSignatureContext(),
+            ed25519SmallOrderRefusal:
+                !options.rebuild ||
+                isForkActive("ed25519SmallOrderRefusal", (getSharedState.lastBlockNumber ?? 0) + 1),
+        }
         // A relay tx is hashed and signed by its producer's rule, which the
         // standard check never accepts. Judged here by the rule block and
         // sync verification apply, every member pools a peer's batch; refused,
@@ -1779,6 +1786,7 @@ export default class Mempool {
         // Not behind l2psSettlement: what a member pools is no apply rule,
         // and block and Sync verification judge relay txs this way on both
         // sides of the fork, so the old refusal stalled pre-fork batches too.
+        // Small-order ed25519 keys and out-of-range S: as for standard txs.
         const standardTxs = unseenTransactions.filter(tx => !isSystemRelayTx(tx))
         const standardResults = await TxValidatorPool.getInstance().validate(
             standardTxs,
@@ -1788,7 +1796,12 @@ export default class Mempool {
         const verdictByTx = new Map<Transaction, TxValidationResult>()
         standardTxs.forEach((tx, i) => verdictByTx.set(tx, standardResults[i]))
         for (const tx of unseenTransactions) {
-            if (isSystemRelayTx(tx)) verdictByTx.set(tx, await verifySystemRelayTx(tx))
+            if (isSystemRelayTx(tx)) {
+                verdictByTx.set(
+                    tx,
+                    await verifySystemRelayTx(tx, signatureDomain.ed25519SmallOrderRefusal),
+                )
+            }
         }
         const results = unseenTransactions.map(tx => verdictByTx.get(tx)!)
         const end = Date.now()

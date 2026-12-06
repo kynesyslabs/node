@@ -56,14 +56,19 @@ export class SyncBlockRejectedError extends Error {
 
 type PoolResults = Awaited<ReturnType<TxValidatorPool["validate"]>>
 
+/** Small-order ed25519 keys and out-of-range S go by the block's own height. */
 async function validateAtHeight(
     txs: Transaction[],
     height: number,
+    blockHeight = height,
 ): Promise<PoolResults> {
     return await TxValidatorPool.getInstance().validate(
         txs,
         isForkActive("osDenomination", height),
-        txSignatureContext(height),
+        {
+            ...txSignatureContext(height),
+            ed25519SmallOrderRefusal: isForkActive("ed25519SmallOrderRefusal", blockHeight),
+        },
     )
 }
 
@@ -96,8 +101,9 @@ export async function verifyBlockTransactions(
     const relayTxs = txs.filter(isSystemRelayTx)
     const userTxs = txs.filter(tx => !isSystemRelayTx(tx))
     try {
+        const refuseSmallOrder = isForkActive("ed25519SmallOrderRefusal", block.number)
         for (const tx of relayTxs) {
-            verdicts.set(tx.hash, await verifySystemRelayTx(tx))
+            verdicts.set(tx.hash, await verifySystemRelayTx(tx, refuseSmallOrder))
         }
 
         if (userTxs.length > 0) {
@@ -110,7 +116,7 @@ export async function verifyBlockTransactions(
                     tx => verdicts.get(tx.hash)?.valid !== true,
                 )
                 if (retry.length === 0) break
-                for (const result of await validateAtHeight(retry, height)) {
+                for (const result of await validateAtHeight(retry, height, block.number)) {
                     if (result.valid) verdicts.set(result.hash, result)
                 }
             }

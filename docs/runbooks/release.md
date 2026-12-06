@@ -1322,6 +1322,38 @@ this restart is a fallback there.
     height (mainnet: before block 0). Activation at H binds from the block
     made on tip H, which is block H + 1, as for the forks that gate on the
     tip; at 0 that is block 1, the first block after genesis.
+- From the release that adds the fork `ed25519SmallOrderRefusal` (at height
+  0 in the mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"ed25519SmallOrderRefusal": { "activationHeight": 0 }`
+    for a chain that starts on this release, or `null` to keep the earlier
+    rule for blocks.
+  - On every height, with or without the fork, the node refuses an ed25519
+    public key of small order, and a signature whose S is zero or not below
+    the group order L, at transaction admission, mempool merge and gossip,
+    RPC and peer header auth, the `auth` RPC, sessions, L2PS handlers and
+    Omni auth. Such a transaction is refused with "Transaction signature
+    verification failed" (or "Ed25519 signature verification failed" for a
+    PQC transaction's ed25519 key); such a header with "Invalid signature".
+    No key a wallet or node generates is of small order.
+  - Settlement transfer signatures and Work authorizations are judged by
+    the same key and S rules: on every height at admission (a member's
+    settlement transfer, a settlement batch at the producer's insert and the
+    mempool merge, a Work transaction at RPC), with the messages an invalid
+    signature already gets there ("settlement signature does not verify for
+    the sender", "transfer N signature does not verify for ...", "invalid
+    operation authorization signature").
+  - Under the fork the same refusal judges the transactions of a block
+    (block checks, sync, a rebuilt block), and at apply a block's settlement
+    batches and Work transactions: such a batch or Work fails as one with a
+    bad signature does, and the block stands. Before it, a block is judged
+    as before.
+  - A node without the fork and a node with it disagree on a block that
+    carries such a transaction from the activation height, so every
+    validator must run this release before that height (mainnet: before
+    block 0). On a running chain, schedule the height at least the deep
+    reference-block window after the last validator upgraded, so that no
+    transaction an earlier build admitted is still pooled when it applies.
 
 ## Known limits
 

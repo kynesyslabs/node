@@ -12,6 +12,7 @@ import {
     hexToUint8Array,
 } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto.js"
 import Hashing from "../../crypto/hashing"
+import { isRefusedEd25519 } from "../../crypto/ed25519Refusal"
 import { l2psTxSignaturePreimage, txSignaturePreimage } from "../../crypto/txSignaturePreimage"
 import { serializeTxContent } from "../../crypto/txContentSerializer"
 import type { PqcIdentityHint, TxValidationResult } from "./types"
@@ -33,6 +34,12 @@ export interface TxSignatureDomain {
      * transaction.
      */
     l2psUid?: string
+    /**
+     * Refuse an ed25519 key of small order and an S that is zero or not
+     * below L (isRefusedEd25519). Always set at admission; for a block, set
+     * where `ed25519SmallOrderRefusal` is active. Absent, the library decides.
+     */
+    ed25519SmallOrderRefusal?: boolean
 }
 
 const LEGACY_DOMAIN: TxSignatureDomain = { active: false, chainId: 0 }
@@ -97,6 +104,12 @@ export async function validateTxSignature(
         domain.l2psUid === undefined
             ? txSignaturePreimage(tx.hash, domain.chainId, domain.active)
             : l2psTxSignaturePreimage(tx.hash, domain.chainId, domain.l2psUid)
+    const verify = async (signed: Parameters<typeof ucrypto.verify>[0]) =>
+        !(
+            domain.ed25519SmallOrderRefusal &&
+            signed.algorithm === "ed25519" &&
+            isRefusedEd25519(signed.publicKey, signed.signature)
+        ) && (await ucrypto.verify(signed))
 
     if (tx.signature.type !== "ed25519") {
         if (!tx.ed25519_signature) {
@@ -110,7 +123,7 @@ export async function validateTxSignature(
                         tx.content.from_ed25519_address,
                 }
             }
-            ed25519SignatureVerified = await ucrypto.verify({
+            ed25519SignatureVerified = await verify({
                 algorithm: "ed25519",
                 message: new TextEncoder().encode(hint.address),
                 publicKey: hexToUint8Array(tx.content.from_ed25519_address),
@@ -118,7 +131,7 @@ export async function validateTxSignature(
             })
         } else {
             // PQC with co-signature: verify the supplied ed25519 signature against tx.hash.
-            ed25519SignatureVerified = await ucrypto.verify({
+            ed25519SignatureVerified = await verify({
                 algorithm: "ed25519",
                 message: signedBytes,
                 publicKey: hexToUint8Array(tx.content.from_ed25519_address),
@@ -157,7 +170,7 @@ export async function validateTxSignature(
         }
     }
 
-    const mainSignatureVerified = await ucrypto.verify({
+    const mainSignatureVerified = await verify({
         algorithm: tx.signature.type as SigningAlgorithm,
         message: signedBytes,
         publicKey: hexToUint8Array(tx.content.from as string),
