@@ -214,6 +214,69 @@ function describeEndpoint(url: string): string {
     }
 }
 
+/**
+ * The host name an endpoint counts as when endpoints must agree: lower-case,
+ * without port or one trailing dot. Null when the URL does not parse.
+ */
+export function endpointHostKey(url: string): string | null {
+    try {
+        const name = new URL(url).hostname.toLowerCase().replace(/\.$/, "")
+        return name === "" ? null : name
+    } catch {
+        return null
+    }
+}
+
+/**
+ * A warning when any configured endpoint is not known to keep full
+ * transaction history, or when those that keep it have fewer than two host
+ * names (endpointHostKey), naming by host the endpoints not known to keep
+ * it; null only when every endpoint keeps it and they span two host names.
+ * A challenge reads the seat's proof and its evidence through agreement
+ * (fetchAgreed in solanaProof.ts), which needs every endpoint that answers
+ * to return the same view: one endpoint that answers "not found" for an
+ * older proof or transfer makes the read disagree, however many others
+ * keep full history. And nothing bounds how old that proof is: a stake's
+ * proof is at most PROOF_MAX_AGE_SECONDS older than the stake, but the seat
+ * is then held without end, and a genesis or snapshot seat's proof is
+ * checked with no age bound (verifySeededNfts in seedNft.ts). So an
+ * endpoint is not flagged when its first available block is 0; that does
+ * not show it serves older transactions (nor does a higher value rule out
+ * an archive behind it). Every endpoint is asked at once, each within
+ * SOLANA_RPC_TIMEOUT_MS; an error, a timeout or a URL that cannot be asked
+ * counts as flagged, so no endpoint makes this throw.
+ */
+export async function solanaFullHistoryWarning(): Promise<string | null> {
+    const endpoints = resolveSolanaEndpoints()
+    const full = await Promise.all(
+        endpoints.map(async url => {
+            try {
+                const first = await withTimeout(
+                    connectionFor(url).getFirstAvailableBlock(),
+                    SOLANA_RPC_TIMEOUT_MS,
+                    "getFirstAvailableBlock",
+                )
+                return first === 0
+            } catch {
+                return false
+            }
+        }),
+    )
+    const hosts = new Set(endpoints.filter((_, i) => full[i]).map(endpointHostKey))
+    hosts.delete(null)
+    const lacking = [...new Set(endpoints.filter((_, i) => !full[i]).map(describeEndpoint))]
+    if (lacking.length === 0 && hosts.size >= 2) return null
+    return (
+        "challenges against older seats may not be admitted: every Solana endpoint must keep " +
+        "full transaction history, on at least two hosts. Set VALIDATOR_SOLANA_RPCS to such " +
+        "endpoints only (it replaces the public defaults); SOLANA_RPC and HELIUS_API_KEY, if " +
+        "set, are added to that list and must keep full history too" +
+        (lacking.length > 0
+            ? `; not known to keep full history (first available block above 0, or no answer): ${lacking.join(", ")}`
+            : "; the endpoints that keep it are on fewer than two hosts")
+    )
+}
+
 const connections = new Map<string, Connection>()
 
 function connectionFor(url: string): Connection {
@@ -277,6 +340,8 @@ export async function withSolana<T>(
 /** What every endpoint said to one read: each answer, and why the others gave none. */
 export interface SolanaPoll<T> {
     answers: T[]
+    /** endpointHostKey of the endpoint behind each answer, in the order of `answers`. */
+    hostKeys: (string | null)[]
     failures: string[]
     endpoints: number
 }
@@ -284,9 +349,8 @@ export interface SolanaPoll<T> {
 /**
  * Run `read` against every endpoint and wait for all of them (each bounded
  * by the read timeout), for a read whose answer depends on how current the
- * endpoint is, such as who holds a token now. withSolana's first answer is
- * enough for a finalized transaction, which reads the same everywhere; it
- * is not for state a lagging or pruned endpoint reports as empty.
+ * endpoint is, such as who holds a token now, and for a read that counts
+ * only when more than one endpoint gives it, such as challenge evidence.
  */
 export async function askEverySolana<T>(
     what: string,
@@ -300,17 +364,19 @@ export async function askEverySolana<T>(
             ),
         )
         const answers: T[] = []
+        const hostKeys: (string | null)[] = []
         const failures: string[] = []
         settled.forEach((result, i) => {
             if (result.status === "fulfilled") {
                 answers.push(result.value)
+                hostKeys.push(endpointHostKey(endpoints[i]))
                 return
             }
             const message = `${describeEndpoint(endpoints[i])}: ${describeError(result.reason)}`
             log.warning(`[SOLANA] ${what} failed at ${message}`)
             failures.push(message)
         })
-        return { answers, failures, endpoints: endpoints.length }
+        return { answers, hostKeys, failures, endpoints: endpoints.length }
     })
 }
 

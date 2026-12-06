@@ -100,6 +100,7 @@ SUITE_FILES=(
     src/libs/blockchain/routines/validateTransaction.nonceWindow.test.ts
     src/libs/blockchain/routines/validateTransaction.valueRules.test.ts
     src/libs/blockchain/routines/validatorsManagement.typecheck.test.ts
+    tests/staking/challengeEvidenceAgreement.test.ts
     src/libs/blockchain/sdkTypes.typecheck.test.ts
     src/libs/communications/broadcastManager.commit.test.ts
     src/libs/communications/broadcastManager.syncData.test.ts

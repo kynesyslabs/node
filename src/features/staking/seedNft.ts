@@ -1,5 +1,6 @@
 import { isAllowlistedMint } from "./nftAllowlist"
 import { verifyNftProof } from "./solanaProof"
+import { solanaFullHistoryWarning } from "./solanaRpc"
 import { VALIDATOR_STATUS_ACTIVE, VALIDATOR_STATUS_UNSTAKING } from "./constants"
 
 /** The columns of a seeded validator row the NFT rules read. */
@@ -128,6 +129,9 @@ export function seededNftReasons(
  * pruned. Whether the wallet still holds the NFT is not asked; a seat that
  * lost it is challenged in a later block. Age is not checked, a genesis
  * proof is as old as the launch. An unreachable chain is a reason too.
+ * A challenge against these seats reads their proofs again, from two
+ * agreeing endpoints, so it also warns (on stderr, never a reason) unless
+ * every endpoint keeps full history and they span two hosts.
  */
 export async function verifySeededNfts(
     rows: readonly SeededValidatorNft[],
@@ -136,6 +140,7 @@ export async function verifySeededNfts(
 ): Promise<string[]> {
     const reasons = seededNftReasons(rows, label, options)
     if (reasons.length > 0) return reasons
+    const history = solanaFullHistoryWarning()
     const checks = rows.map(async (row, index) => {
         if (!holdsSeat(row) || isNftExemptSeed(row, options)) return null
         const where = `${label}[${index}] (${row.address})`
@@ -148,5 +153,8 @@ export async function verifySeededNfts(
         if (proof.status !== "valid") return `${where}: NFT proof ${proof.status}: ${proof.reason}`
         return null
     })
-    return (await Promise.all(checks)).filter((r): r is string => r !== null)
+    const refused = (await Promise.all(checks)).filter((r): r is string => r !== null)
+    const warning = await history
+    if (warning !== null) console.error(`warning: ${warning}`)
+    return refused
 }

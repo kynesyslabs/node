@@ -20,6 +20,14 @@ jest.mock("@/features/staking/solanaProof", () => ({
     verifyChallengeEvidence: jest.fn(async () => ({ status: "valid", slot: 2 })),
 }))
 
+// seedNft imports the history-depth check from solanaRpc, which loads the real
+// config (import.meta, not parseable under jest's CommonJS transform). null is
+// what the real check returns when it has nothing to warn about.
+jest.mock("@/features/staking/solanaRpc", () => ({
+    __esModule: true,
+    solanaFullHistoryWarning: jest.fn(async () => null),
+}))
+
 const mockSharedState: { networkParameters: null; forkConfig: Record<string, unknown>; chainId: number | null } = {
     networkParameters: null,
     forkConfig: {},

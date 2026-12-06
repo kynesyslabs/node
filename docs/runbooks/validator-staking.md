@@ -37,7 +37,40 @@ challenge, so a node that cannot reach any endpoint leaves those transactions
 out of its blocks until it can. Whether a wallet still holds its NFT is asked
 of every endpoint: the node refuses a seat for it only when at least two
 endpoints answered (one if only one is configured) and all of them agree, so
-configure two or more.
+configure two or more. A challenge's transfer and the seat's proof count only
+when endpoints with at least two different host names return the same slot,
+outcome and balances of the recorded mint and owner, and no endpoint that
+answered returns otherwise or "not found" (a port does not count: two
+endpoints on one host name are one). Host names stand in for independent
+sources: list endpoints run by different providers, since two names of one
+provider, or `localhost` and `127.0.0.1`, are not independent. A node whose
+endpoints have fewer than two host names admits no challenge, and says so at
+boot. A seat's proof is as
+old as the seat, and an endpoint that keeps only recent transaction history
+answers "not found" for an older proof or transfer, which counts as
+disagreement however many other endpoints have it. So challenges against
+older seats need every configured endpoint to keep full transaction history,
+on at least two hosts; while one is not known to, they may not be admitted.
+Set `VALIDATOR_SOLANA_RPCS` to such endpoints only: a non-empty list replaces
+the two default endpoints, while `SOLANA_RPC` and `HELIUS_API_KEY` are added
+in front of it, so leave those unset or point them at full-history endpoints
+too. The node reads all three from `.env` (`src/config/loader.ts`). Move
+every validator to full-history endpoints together: while their endpoint
+sets differ, a challenge against an older seat can cost a failed consensus
+attempt at the heights a full-history node leads. At boot
+the node asks each endpoint for its first available block and warns, naming
+the hosts not known to keep full history, unless every endpoint reports 0
+and they span two hosts; `launch-go-no-go` and `genesis-seeds` print the same
+warning when they check the launch proofs. No warning does not show that an
+endpoint serves old transactions. Before relying on it, check that each
+endpoint returns an old transaction, such as a seat's recorded proof, with
+`getTransaction`. On the default endpoint list the
+boot check warns, and challenges against older seats may not be admitted
+until `VALIDATOR_SOLANA_RPCS` lists only endpoints that keep full history, on
+at least two hosts. An endpoint that reports a first available block above 0,
+or does not answer the check, is named as not known to keep full history (one
+backed by an archive may still serve older transactions). The warning does
+not stop the node.
 - The Solana wallet that holds the Node NFT, with a little SOL for one
 transaction fee. The mint must be on the node's allowlist
 (`src/features/staking/nft-allowlist.json`).
@@ -189,7 +222,16 @@ wallet after the proof:
 bun run validator:challenge --validator <0x...> --transfer <solana signature>
 ```
 
-The node verifies the transfer on Solana and the seat closes at once, with
+The node verifies the transfer on Solana, reading it and the seat's proof from
+every configured endpoint: both count only when endpoints with at least two
+different host names return the same slot, outcome and balances of the recorded
+mint and owner, and no endpoint that answered returns otherwise or "not found". Short
+of that the challenge `could not be verified` and can be sent again once every
+configured endpoint has the transfer and the seat's proof. The seat's proof is
+as old as the seat, so an endpoint that keeps only recent transaction history
+answers "not found" for it and no retry helps: challenges against older seats
+need every configured endpoint to keep full transaction history, on at least
+two hosts (see the requirements above). A verified challenge closes the seat at once, with
 no lock, unless closing it would leave the active set below the committee
 floor: then the challenge is refused and the seat stays until another
 validator enters, after which the same challenge can be sent again. Moving the NFT between two token accounts of the same wallet does
@@ -217,6 +259,7 @@ block numbers and the NFT mint, wallet and proof signature on record.
 | `NFT ... is not eligible`                                         | The mint is not on the allowlist                                                                |
 | `NFT ownership rejected: nft.owner no longer holds the NFT`       | The NFT left the proving wallet                                                                 |
 | `NFT proof could not be verified: ...`                            | No Solana endpoint answered; retry, check `SOLANA_RPC`, `VALIDATOR_SOLANA_RPCS` or `HELIUS_API_KEY` |
+| `Challenge evidence could not be verified: ...`                   | Endpoints with fewer than two different host names returned the same slot, outcome and balances of the recorded mint and owner for the transfer and proof, or one that answered returned otherwise or "not found"; retry once every endpoint has the transfer and the seat's proof, and configure endpoints with two or more host names. For an older seat, every configured endpoint must keep full transaction history, on at least two hosts: set `VALIDATOR_SOLANA_RPCS` to such endpoints only (the boot warning names those not known to): see the requirements above |
 | `A top-up cannot carry an NFT proof`                              | Drop `--nft-proof`; the seat already exists                                                     |
 | `An allowlisted node NFT proof is required to become a validator` | The node has no seat and the stake carried no proof                                             |
 | `Lock not elapsed`                                                | Exit sent before `unstake_available_at`; wait                                                   |

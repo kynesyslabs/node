@@ -19,12 +19,13 @@ const withSolana = jest.fn(async (_what: string, read: (c: unknown) => Promise<u
 })
 class SolanaUnreachableError extends Error {}
 class SolanaAbsentError extends Error {}
-// verifyCurrentOwner asks every endpoint; by default the one `connection`.
+// verifyCurrentOwner and challenge evidence ask every endpoint; by default the one `connection`.
 let ownerEndpoints: () => unknown[] = () => [connection]
 const askEverySolana = jest.fn(async (_what: string, read: (c: unknown) => Promise<unknown>) => {
     const settled = await Promise.allSettled(ownerEndpoints().map(c => read(c)))
     return {
         answers: settled.flatMap(r => (r.status === "fulfilled" ? [r.value] : [])),
+        hostKeys: settled.flatMap((r, i) => (r.status === "fulfilled" ? [`endpoint-${i}.example`] : [])),
         failures: settled.flatMap(r => (r.status === "rejected" ? [String(r.reason)] : [])),
         endpoints: settled.length,
     }
@@ -243,6 +244,12 @@ describe("verifyCurrentOwner", () => {
 describe("verifyChallengeEvidence", () => {
     const recorded = { mint: MINT, owner: OWNER, proofTx: SIG }
 
+    // Two endpoints on two host names that answer alike: evidence counts only
+    // when endpoints with two host names agree on its slot, outcome and balances.
+    beforeEach(() => {
+        ownerEndpoints = () => [connection, connection]
+    })
+
     function chain(proof: unknown, evidence: unknown) {
         connection.getParsedTransaction.mockImplementation(async (sig: string) =>
             sig === SIG ? proof : sig === SIG2 ? evidence : null,
@@ -309,10 +316,12 @@ describe("a fresh read (merge and block building)", () => {
     })
 
     it("reads the challenge evidence and the superseded proof again too", async () => {
+        // Challenge evidence reads the proof and the evidence at two endpoints each.
+        ownerEndpoints = () => [connection, connection]
         connection.getParsedTransaction.mockRejectedValue(new Error("timeout"))
         expect((await verifyChallengeEvidence(SIG2, recorded)).status).toBe("unreachable")
         expect((await verifyProofSupersedes(101, SIG)).status).toBe("unreachable")
-        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(2)
+        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(5)
 
         connection.getParsedTransaction.mockImplementation(async (sig: string) =>
             sig === SIG
@@ -321,7 +330,7 @@ describe("a fresh read (merge and block building)", () => {
         )
         expect(await verifyChallengeEvidence(SIG2, recorded, fresh)).toEqual({ status: "valid", slot: 200 })
         expect(await verifyProofSupersedes(101, SIG, fresh)).toEqual({ status: "valid", slot: 101 })
-        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(5)
+        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(10)
     })
 
     it("still records an outage it meets, so admission does not read again", async () => {
@@ -406,6 +415,7 @@ describe("evidence and superseding proofs from a partial answer", () => {
     const recorded = { mint: MINT, owner: OWNER, proofTx: SIG }
 
     it("reads evidence answered without its balances as unreachable, not refused", async () => {
+        ownerEndpoints = () => [connection, connection]
         connection.getParsedTransaction.mockImplementation(async (sig: string) =>
             sig === SIG ? parsedTx({ slot: 100 }) : { ...parsedTx({ slot: 200 }), meta: { err: null } },
         )
