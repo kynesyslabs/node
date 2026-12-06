@@ -25,7 +25,14 @@ import {
     validateHeightsMessage,
     validateTxMessage,
 } from "./validators"
-import { BLOCKS_TOPIC, HEIGHTS_TOPIC, TOPIC_MAX_BYTES, TXS_TOPIC } from "./topics"
+import {
+    BLOCKS_TOPIC,
+    HEIGHTS_TOPIC,
+    TOPIC_MAX_BYTES,
+    TOPIC_MAX_INFLIGHT,
+    TXS_TOPIC,
+} from "./topics"
+import { TopicInflight } from "./inflight"
 import {
     countHeightsRecord,
     countPublishSkipped,
@@ -38,6 +45,7 @@ import {
     setSidecarDegradedGauge,
     countInbound,
     countSilenceProbe,
+    recordVerdict,
 } from "./metrics"
 import {
     INBOUND_SILENCE_MS,
@@ -50,6 +58,12 @@ import { getStakedSet } from "src/libs/consensus/stakedSet"
 import { markSubsystem, subsystemError } from "src/utilities/subsystemRegistry"
 
 // v2: remember_block, which a v1 sidecar does not know.
+const TOPIC_LABELS: Readonly<Record<string, "heights" | "blocks" | "txs">> = {
+    [HEIGHTS_TOPIC]: "heights",
+    [BLOCKS_TOPIC]: "blocks",
+    [TXS_TOPIC]: "txs",
+}
+
 const PROTOCOL_VERSION = 2
 const READY_TIMEOUT_MS = 10_000
 const IPC_RETRY_INTERVAL_MS = 100
@@ -704,14 +718,37 @@ export class GossipManager {
                 )
                 continue
             }
-            this.onIpcMessage(msg).catch(e =>
-                log.error(
-                    `[GOSSIP] IPC message handler error: ${
-                        e instanceof Error ? e.message : String(e)
-                    }`,
-                ),
-            )
+            const topic = msg.type === "message" ? String(msg.topic) : null
+            if (topic !== null && !this.claimValidationSlot(topic)) continue
+            this.onIpcMessage(msg)
+                .catch(e =>
+                    log.error(
+                        `[GOSSIP] IPC message handler error: ${
+                            e instanceof Error ? e.message : String(e)
+                        }`,
+                    ),
+                )
+                .finally(() => {
+                    if (topic !== null) this.releaseValidationSlot(topic)
+                })
         }
+    }
+
+    private readonly inflight = new TopicInflight(TOPIC_MAX_INFLIGHT)
+
+    /** False, and the message is ignored, when its topic is at its cap. */
+    private claimValidationSlot(topic: string): boolean {
+        if (this.inflight.claim(topic)) return true
+        log.debug(
+            `[GOSSIP] ${topic} ignore: ${this.inflight.count(topic)} validations in flight`,
+        )
+        const label = TOPIC_LABELS[topic]
+        if (label) recordVerdict(label, "ignore")
+        return false
+    }
+
+    private releaseValidationSlot(topic: string): void {
+        this.inflight.release(topic)
     }
 
     private async onIpcMessage(msg: {

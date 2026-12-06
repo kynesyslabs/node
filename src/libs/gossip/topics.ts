@@ -46,3 +46,17 @@ export const TXS_ORIGIN_BYTES_PER_SEC = TXS_PUBLISHER_BYTES_PER_SEC
 export const TXS_ORIGIN_BYTES_BURST = TXS_PUBLISHER_BYTES_BURST
 export const TXS_UNVERIFIED_RATE_PER_SEC = 2 * TXS_GLOBAL_RATE_PER_SEC
 export const TXS_UNVERIFIED_BURST = 2 * TXS_GLOBAL_BURST
+
+/**
+ * Gossip messages a node validates at once, per topic. Past the cap a
+ * message is ignored instead of queued, so a burst cannot grow the queue
+ * without bound or push consensus work back in the validator pool. Tx
+ * messages are sized for the expected ~50 tx/s with room for a slow pool;
+ * heights for one record per validator per second; blocks arrive one per
+ * height.
+ */
+export const TOPIC_MAX_INFLIGHT: Readonly<Record<string, number>> = {
+    [HEIGHTS_TOPIC]: 64,
+    [BLOCKS_TOPIC]: 8,
+    [TXS_TOPIC]: 256,
+}

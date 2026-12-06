@@ -111,6 +111,7 @@ async function lockAndPrecommitLocked(
             const signed = await TxValidatorPool.getInstance().sign(
                 getSharedState.signingAlgorithm,
                 new TextEncoder().encode(message),
+                "consensus",
             )
             return uint8ArrayToHex(signed.signature)
         },

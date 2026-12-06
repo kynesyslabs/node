@@ -129,6 +129,7 @@ export async function createBlock(
     const blockSignature = await TxValidatorPool.getInstance().sign(
         getSharedState.signingAlgorithm,
         new TextEncoder().encode(block.hash),
+        "consensus",
     )
 
     // Persisted before the block is returned so the signature cannot leave
@@ -227,6 +228,7 @@ async function prevoteCandidate(
             new TextEncoder().encode(
                 prevoteMessage(block.number, round, block.hash),
             ),
+            "consensus",
         )
         block.validation_data = {
             signatures: {

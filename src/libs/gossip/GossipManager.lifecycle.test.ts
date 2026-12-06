@@ -100,6 +100,7 @@ mock.module("./metrics", () => ({
         degradedGauge.push(d)
     },
     countInbound: () => undefined,
+    recordVerdict: () => undefined,
     countSilenceProbe: () => undefined,
 }))
 
