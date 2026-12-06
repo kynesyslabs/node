@@ -11,7 +11,7 @@ import log from "src/utilities/logger"
 import { mergeMempools } from "./routines/mergeMempools"
 import { type CandidateOptions, createBlock } from "./routines/createBlock"
 import { getCommitteeFloor, getEligiblePool } from "./routines/getShard"
-import { producerCommits } from "./quorum"
+import { producerCommits, quorumThreshold } from "./quorum"
 import { producerCommitRefusal } from "./routines/committeeCommit"
 import { broadcastBlockHash } from "./routines/broadcastBlockHash"
 import { getNetworkTimestamp } from "src/libs/utils/calibrateTime"
@@ -83,6 +83,14 @@ import { endRoundTxs } from "./routines/roundTxs"
 import { LAST_PHASE, TX_SET_PHASE } from "./types/validationStatusTypes"
 import { blockCapsActive } from "@/forks/blockCapsGate"
 import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
+import {
+    noteOffers,
+    offerOrder,
+    settleIdentityQuorum,
+    sittingOutSince,
+} from "./routines/identityQuorum"
+import { proofJudgedAtAdmissionOnly } from "src/libs/blockchain/validation/identityProofKind"
+import { identityQuorumActive } from "@/forks/identityQuorumGate"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
 import { isForkActive } from "@/forks/forkGates"
 import { l2psOffAt } from "@/forks/l2psGate"
@@ -101,7 +109,7 @@ import {
     SigningRecordError,
 } from "@/libs/identity/signingRecord"
 import { commitLockActive } from "./commitLock/domain"
-import { CommitLockError } from "./commitLock/lockStore"
+import { CommitLockError, type LockInputs } from "./commitLock/lockStore"
 import { FinalityCommitmentError } from "src/libs/blockchain/finality/commitments"
 import {
     gatherRetryCandidates,
@@ -964,6 +972,15 @@ async function mergeAndOrderMempools(
     // the round reads its pool and never during it. Under the commit lock
     // mutex too, so no precommit writes a lock between the check and the
     // deletion; the open prevote's candidate may still be locked by one.
+    // Under identityQuorum the identity txs whose proof only admission judges
+    // go out whatever their sender holds, since offering one is vouching for
+    // it: the rest goes out as a member that holds none of them sends it.
+    // The ones that sat an earlier round out go out first, or last once two
+    // of this member's vouches brought them no quorum, so the order it vouches
+    // in does not leave one behind what arrived after it (see offerOrder).
+    const vouching = identityQuorumActive(blockRef)
+    const uncapped = vouching ? proofJudgedAtAdmissionOnly : () => false
+    const waiting = Mempool.sittingOut
     const preMempool = await withLockMutex(() =>
         Mempool.lock.runExclusive(async () => {
             const prevote = latestPrevote()
@@ -974,7 +991,9 @@ async function mergeAndOrderMempools(
             await Mempool.dropGenesisRows(blockRef)
             if (capped) await Mempool.capPoolSenders(blockRef)
             const pool = await Mempool.getMempool(blockRef)
-            return capped ? holdSendersToCap(pool) : pool
+            if (!capped) return offerOrder(blockRef, pool, waiting)
+            const rest = new Set(holdSendersToCap(pool.filter(tx => !uncapped(tx))).map(tx => tx.hash))
+            return offerOrder(blockRef, pool.filter(tx => rest.has(tx.hash) || uncapped(tx)), waiting)
         }),
     )
 
@@ -996,6 +1015,10 @@ async function mergeAndOrderMempools(
             ),
     )
 
+    // Our own pool vouches for its identity txs as each peer's request does:
+    // by the rows our requests carry.
+    if (vouching) noteOffers(blockRef, getSharedState.publicKeyHex, outboundPool)
+
     // Merge with peers
     await mergeMempools(outboundPool, shard, blockRef)
     await updateValidatorPhase(PEERLIST_PHASE, blockRef)
@@ -1011,7 +1034,50 @@ async function mergeAndOrderMempools(
         `[mergeAndOrderMempools] Merged peerlist: ${mergedPeerlist.length} validators`,
     )
 
-    const postPool = await Mempool.getMempool(blockRef)
+    let postPool = await Mempool.getMempool(blockRef)
+    if (vouching) {
+        // When every merge call was answered before the secretary released
+        // the members, every member has seen the same vouchers. A call that
+        // failed or timed out can leave its peer without part of the
+        // caller's pool, and a release on the secretary's timeout does not
+        // wait for a slow member's requests: in such a round members can
+        // count different vouchers for a tx, and the next round's requests
+        // vouch again. A member vouches for one share of its txs of the
+        // kind, in the order its requests carry them (see noteOffers): while
+        // it holds more, a peer that missed one of its requests can stop at
+        // a different tx than the others until the height moves on. The bar
+        // is the one the vote tally is held to (see producerCommits).
+        // The vouchers decide the first merge at a height; a later one
+        // leaves every tx of the kind out (see settleIdentityQuorum). A
+        // block a lock binds is rebuilt with its txs all the same: they
+        // stay pooled, and forgeLockedCandidate reads them by hash.
+        const committee =
+            manager.boundCommittee ??
+            manager.shard.members.map(member => member.identity)
+        const { adopt, sitsOut, later } = settleIdentityQuorum(
+            blockRef,
+            committee,
+            Math.max(
+                quorumThreshold(committee.length),
+                quorumThreshold(getSharedState.shardSize),
+            ),
+        )
+        if (adopt.length > 0) {
+            await Mempool.receive(adopt, false, { vouched: true })
+            postPool = await Mempool.getMempool(blockRef)
+        }
+        const out = new Set(postPool.filter(sitsOut).map(tx => tx.hash))
+        Mempool.sittingOut = sittingOutSince(out, waiting, blockRef, getSharedState.publicKeyHex)
+        postPool = postPool.filter(tx => !out.has(tx.hash))
+        if (out.size > 0) {
+            log.warning(
+                `[mergeAndOrderMempools] ${out.size} identity tx(s) sit block ${blockRef} out: ` +
+                    (later
+                        ? "this is not the first merge at the height"
+                        : "fewer than a quorum vouched for them"),
+            )
+        }
+    }
     const postMempool = capped ? holdSendersToCap(postPool) : postPool
     log.only(`[mergeAndOrderMempools] Post mempool: ${postMempool.length} txs`)
     const preChecked = new Set(preHashes)
@@ -1335,7 +1401,7 @@ export async function forgeLockedCandidate(
 
     for (const option of gathered.options) {
         for (const inputs of option.variants) {
-            const txs = await rebuildTransactions(
+            let txs = await rebuildTransactions(
                 blockRef,
                 inputs,
                 option.sources,
@@ -1348,6 +1414,9 @@ export async function forgeLockedCandidate(
                     inputs.peerlist,
                     { round, expectedHash: option.hash },
                 )
+                if (txs.held.length > 0) {
+                    txs = await poolHeldTransactions(block, option.hash, inputs, txs.held)
+                }
                 log.info(
                     `[commitLock] Prevoting ${option.origin === "lock" ? "our locked" : "a proof-of-lock"} block ${option.hash} ` +
                         `(proof of lock round ${option.round}) at height ${blockRef} in round ${round}`,
@@ -1376,6 +1445,33 @@ export async function forgeLockedCandidate(
         )
     }
     return null
+}
+
+/**
+ * Pools the txs a rebuild kept aside (identityQuorum, see
+ * rebuildTransactions), once `block` was rebuilt with them and has the hash
+ * its proof of lock was verified for: the committee voted for them, so they
+ * are pooled as vouched. Returns the block's txs read from the pool again,
+ * so the round goes on with the pool's rows, as after any rebuild.
+ */
+async function poolHeldTransactions(
+    block: Block,
+    provenHash: string,
+    inputs: LockInputs,
+    held: RebuiltTransactions["held"],
+): Promise<RebuiltTransactions> {
+    const listed = new Set(block.content.ordered_transactions)
+    let pooled: RebuiltTransactions | null = null
+    if (block.hash === provenHash && held.every(tx => listed.has(tx.hash))) {
+        await Mempool.receive(held, false, { rebuild: true, vouched: true })
+        pooled = await rebuildTransactions(block.number, inputs, [])
+    }
+    if (!pooled) {
+        throw new AbortConsensusError(
+            `[commitLock] Block ${block.hash} at height ${block.number} was rebuilt with ${held.length} tx(s) that could not be pooled; not voting on it further`,
+        )
+    }
+    return pooled
 }
 
 /**

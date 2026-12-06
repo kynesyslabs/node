@@ -80,6 +80,7 @@ SUITE_FILES=(
     src/libs/blockchain/mempool.caps.test.ts
     src/libs/blockchain/mempool.nonceIntegrity.test.ts
     src/libs/blockchain/mempool.editBinding.test.ts
+    src/libs/blockchain/mempool.identityAdmission.test.ts
     src/libs/blockchain/mempool.nextBlockRef.test.ts
     src/libs/blockchain/mempool.receive.test.ts
     src/libs/blockchain/mempool.rowLimits.test.ts
@@ -130,6 +131,7 @@ SUITE_FILES=(
     src/libs/network/manageConsensusRoutines.commitLock.test.ts
     src/libs/network/manageConsensusRoutines.committed.test.ts
     src/libs/network/manageConsensusRoutines.txSet.test.ts
+    src/libs/network/mempoolRpcAdmission.test.ts
     src/libs/network/outboundEntryGate.test.ts
     src/features/multichain/XMDispatcher.test.ts
     src/features/multichain/XMDispatcher.logs.test.ts

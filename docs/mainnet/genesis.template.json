@@ -147,6 +147,9 @@
     "zkEnrollmentBinding": {
       "activationHeight": 0
     },
+    "identityQuorum": {
+      "activationHeight": 0
+    },
     "atomicWork": {
       "activationHeight": null
     },

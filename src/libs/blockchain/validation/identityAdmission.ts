@@ -1,4 +1,5 @@
 import type { Transaction } from "@kynesyslabs/demosdk/types"
+import { proofRecheckedAtApply } from "./identityProofKind"
 
 /**
  * How long one identity transaction may spend on provider calls before it is
@@ -15,31 +16,6 @@ export type IdentityAdmission = { ok: true } | { ok: false; reason: string }
  * merge under `blockCaps`.
  */
 export type IdentityAdmissionMode = "ingest" | "merge"
-
-/**
- * Identity kinds whose proof block application checks again by itself,
- * without the network. Admitting one of these unverified cannot store an
- * unproven claim: a bad proof fails at apply on every node alike.
- */
-function proofRecheckedAtApply(tx: Transaction): boolean {
-    const payload = tx.content?.data?.[1] as
-        | { method?: string; payload?: { context?: string } }
-        | undefined
-    const method = payload?.method
-    if (typeof method !== "string") return false
-    if (method.endsWith("_identity_remove")) return true
-    if (
-        method === "tlsn_identity_assign" ||
-        method === "zk_attestationadd" ||
-        method === "zk_commitmentadd"
-    ) {
-        return true
-    }
-    return (
-        method === "web2_identity_assign" &&
-        payload.payload?.context === "telegram"
-    )
-}
 
 /**
  * Runs the identity proof checks the RPC confirm path runs (signatures, web2

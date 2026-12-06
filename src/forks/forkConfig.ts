@@ -819,6 +819,26 @@ export type ZkProofBudgetConfig = BaseForkConfig
 export type ReleasedTxSetConfig = BaseForkConfig
 
 /**
+ * `identityQuorum` fork: a block takes an identity transaction whose proof
+ * only admission judges (a provider score, a web2 post, a cross-chain
+ * signature) only when a quorum of the committee holds it.
+ *
+ * Under the fork a member's merge request vouches for the transactions of
+ * that kind it carries, and a round forges with one only when 2/3 + 1 of
+ * the committee vouched for it; a member whose own check refused it then
+ * pools it from a voucher's copy. Below that the transaction stays pooled
+ * where it is held, is offered again every round, and is left out of the
+ * block.
+ *
+ * Activation at H applies to the round that forges block H. Dormant by
+ * default (`activationHeight: null`): it changes which txs a member forges
+ * with, so every member must switch at the same height, and a missing
+ * genesis entry hydrates from here. A chain launched from genesis with this
+ * build sets 0. No payload beyond the base.
+ */
+export type IdentityQuorumConfig = BaseForkConfig
+
+/**
  * `gasFeeSeparation` fork (DEM-665): splits the single lump-sum gas fee
  * into three components (network / rpc / additional) with distinct
  * distribution rules, plus a new special-ops rule for TLSN.
@@ -879,6 +899,7 @@ export type ForkConfig =
     | TlsnDisabledConfig
     | TlsnVerifiedConfig
     | ZkProofBudgetConfig
+    | IdentityQuorumConfig
 
 /**
  * Centralized registry of known fork names. Keeping this as a literal union
@@ -929,6 +950,7 @@ export type ForkName =
     | "zkProofBudget"
     | "zkEnrollmentBinding"
     | "releasedTxSet"
+    | "identityQuorum"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -978,6 +1000,7 @@ export interface ForkConfigByName {
     zkProofBudget: ZkProofBudgetConfig
     zkEnrollmentBinding: ZkEnrollmentBindingConfig
     releasedTxSet: ReleasedTxSetConfig
+    identityQuorum: IdentityQuorumConfig
 }
 
 /**
@@ -1413,6 +1436,14 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "Committee members forge the ordered transaction list the secretary released " +
             "for the round, each after judging it by its own rules, instead of its own pool.",
     },
+    identityQuorum: {
+        // Dormant by default: it changes which txs a member forges with, and
+        // a missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A block takes an identity transaction whose proof only admission judges " +
+            "when a quorum of the committee holds it; otherwise it waits in the pool.",
+    },
 }
 
 /**
@@ -1466,5 +1497,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
         zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
         releasedTxSet: { ...DEFAULT_FORK_CONFIG.releasedTxSet },
+        identityQuorum: { ...DEFAULT_FORK_CONFIG.identityQuorum },
     }
 }

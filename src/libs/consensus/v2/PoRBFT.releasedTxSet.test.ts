@@ -77,6 +77,7 @@ mock.module("./commitLock/candidate", () => ({
         txs: (lockedBlock?.txs ?? []).map(t => structuredClone(t)),
         failedTxs: [],
         nonce: { nonceAccounts: new Set<string>(), startFilterNonces: {}, projectedEndNonces: {} },
+        held: [],
     }),
 }))
 mock.module("src/libs/utils/calibrateTime", () => ({ getNetworkTimestamp: () => NOW }))

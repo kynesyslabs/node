@@ -21,6 +21,7 @@ import { blockCapsRefusal, DEFAULT_BLOCK_CAPS } from "../routines/blockCaps"
 import { leaveOutRefusedPqcTxs } from "../routines/blockTransactions"
 import { blockCapsActive } from "src/forks/blockCapsGate"
 import { isForkActive } from "src/forks/forkGates"
+import { identityQuorumActive } from "src/forks/identityQuorumGate"
 import { closePrevotes, withLockMutex } from "./roundState"
 
 /**
@@ -193,12 +194,13 @@ export async function gatherRetryCandidates(
 async function fetchMissingTransactions(
     hashes: string[],
     sources: Peer[],
+    held: Map<string, MempoolTransaction> | null,
 ): Promise<void> {
     for (const source of sources) {
         const have = new Set(
             (await Mempool.getTransactionsByHashes(hashes)).map(t => t.hash),
         )
-        const missing = hashes.filter(h => !have.has(h))
+        const missing = hashes.filter(h => !have.has(h) && !held?.has(h))
         if (missing.length === 0) return
         // getTxsByHashes serves at most batchSyncTxLimit hashes per call, so
         // a large block is asked for in batches, as sync does.
@@ -240,7 +242,12 @@ async function fetchMissingTransactions(
             // Admitted only through the mempool's own validation. The
             // per-sender cap does not refuse them: they are the txs the block
             // was voted with, and a peer's later txs may have pushed them out.
-            await Mempool.receive(served, false, { rebuild: true })
+            // Those only our identity check refuses go to `held`, unpooled.
+            await Mempool.receive(
+                served,
+                false,
+                held ? { rebuild: true, held } : { rebuild: true },
+            )
         }
     }
 }
@@ -249,6 +256,12 @@ export interface RebuiltTransactions {
     txs: MempoolTransaction[]
     failedTxs: FailedTranscation[]
     nonce: Awaited<ReturnType<typeof filterMempoolByNonce>>
+    /**
+     * The txs among them that are not pooled (identityQuorum): the caller
+     * pools them once the block has the hash its proof of lock was verified
+     * for, and drops them otherwise.
+     */
+    held: MempoolTransaction[]
 }
 
 /**
@@ -256,6 +269,12 @@ export interface RebuiltTransactions {
  * judged as the fresh path judges them. Null when one is unavailable or
  * the filters would leave one out: the block could not be rebuilt as it
  * was voted.
+ *
+ * Under identityQuorum a served tx that only this node's own check of its
+ * identity proof refuses is taken from the copy served, which is not
+ * pooled: the reported inputs are not what the proof of lock covers, so
+ * whether the committee voted for the tx is known only once the block
+ * rebuilt with it has the proven hash.
  */
 export async function rebuildTransactions(
     height: number,
@@ -279,8 +298,11 @@ export async function rebuildTransactions(
         )
         return null
     }
+    const served = identityQuorumActive(height)
+        ? new Map<string, MempoolTransaction>()
+        : null
     if (hashes.length > 0) {
-        await fetchMissingTransactions(hashes, sources)
+        await fetchMissingTransactions(hashes, sources, served)
     }
 
     const stored =
@@ -288,6 +310,9 @@ export async function rebuildTransactions(
     const found = new Map(
         stored.map(t => [t.hash, t as unknown as MempoolTransaction]),
     )
+    // A pooled row is taken before the copy served.
+    const held = [...(served?.values() ?? [])].filter(tx => !found.has(tx.hash))
+    for (const tx of held) found.set(tx.hash, tx)
     const ordered: MempoolTransaction[] = []
     for (const hash of hashes) {
         const tx = found.get(hash)
@@ -330,5 +355,6 @@ export async function rebuildTransactions(
         txs: nonce.validTxs,
         failedTxs: [...ref.failedTxs, ...nonce.failedTxs],
         nonce,
+        held,
     }
 }
