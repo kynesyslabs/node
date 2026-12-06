@@ -155,7 +155,7 @@
     }
   },
   "snapshot": {
-    "manifestSha256": "FILL: sha256 of the launch snapshot's manifest.json bytes (keep this field: the launch checks require the snapshot)"
+    "manifestSha256": "6b22c19bf6a7d0f7c312e69e612a6f91d99534d83611e42c8b0a6309de1c8f70"
   },
   "balances": [
     [
