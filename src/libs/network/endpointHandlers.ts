@@ -163,7 +163,7 @@ export default class ServerHandlers {
         }
 
         try {
-            response = await Mempool.receive(txs)
+            response = await Mempool.receive(txs, true, { mergePeer: sender })
         } catch (error) {
             log.error("[handleMempool] Error receiving mempool: " + error)
         }

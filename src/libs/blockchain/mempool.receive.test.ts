@@ -101,10 +101,16 @@ jest.mock("src/libs/blockchain/validation/systemRelayTx", () => ({
 }))
 
 const editsVerdict: { ok: boolean; reason?: string } = { ok: true }
+/** The options of each admissionReads the merge made. */
+const admissionReadsOptions: unknown[] = []
 jest.mock("src/libs/blockchain/validation/editBinding", () => ({
     verifyAdmissionEdits: jest.fn(async () => editsVerdict),
-    // The reads feed verifyAdmissionEdits alone, mocked above.
-    admissionReads: () => ({}),
+    // The reads feed verifyAdmissionEdits, mocked above, and tell the merge whether the tip it judged at
+    // settles batches: as isForkActive above, every fork is active there.
+    admissionReads: (options: unknown) => {
+        admissionReadsOptions.push(options)
+        return { state: async () => ({ settling: true }) }
+    },
     loadAdmissionReads: jest.fn(async () => {}),
 }))
 
@@ -1059,12 +1065,31 @@ describe("Mempool per-sender cap: what stays queued past it", () => {
         await Mempool.receive([fromSender("0xlocked", 80)], false, { rebuild: true })
         expect(insertedRows.map(r => r.hash)).toEqual(["0xlocked"])
         expect(deletedHashes).toEqual([])
+        // The released list's fetch: a settlement batch's proof is still checked.
+        expect(admissionReadsOptions.at(-1)).toEqual({ lockedCandidate: false, merge: false })
     })
 
-    it("still refuses that tx to an ordinary merge", async () => {
+    it("tells admission when the txs restore a locked candidate", async () => {
+        heldBySender = hold(64)
+        await Mempool.receive([fromSender("0xlocked", 80)], false, { rebuild: true, lockedCandidate: true })
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xlocked"])
+        expect(admissionReadsOptions.at(-1)).toEqual({ lockedCandidate: true, merge: false })
+    })
+
+    it("hands admission the proof checks of the released list it fetches for", async () => {
+        heldBySender = hold(64)
+        const listChecks = { started: 0 }
+        await Mempool.receive([fromSender("0xlocked", 80)], false, { rebuild: true, listChecks })
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xlocked"])
+        expect(admissionReadsOptions.at(-1)).toEqual({ lockedCandidate: false, listChecks, merge: false })
+        expect((admissionReadsOptions.at(-1) as { listChecks: object }).listChecks).toBe(listChecks)
+    })
+
+    it("still refuses that tx to an ordinary merge, which admission judges as a peer's merge", async () => {
         heldBySender = hold(64)
         await Mempool.receive([fromSender("0xlocked", 80)], false)
         expect(insertedRows).toHaveLength(0)
+        expect(admissionReadsOptions.at(-1)).toEqual({ lockedCandidate: false, merge: true })
     })
 
     it("does not offer a locked tx to a full pool's eviction", async () => {

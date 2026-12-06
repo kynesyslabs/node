@@ -79,15 +79,22 @@ export async function createBlock(
         // ? Number check?
         return getSharedState.candidateBlock
     }
+    const hashes = orderedTransactions.map(transaction => transaction.hash)
+    const block = await formBlock(hashes, previousBlockHash, blockNumber, peerlist, blockTimestamp)
+    block.proposer = commonValidatorSeed // This is the shard identifier
+    return signBlock(block, blockNumber, options)
+}
+
+/** The block createBlock forms and hashes from these inputs: unsigned, and not kept as the candidate. */
+export async function formBlock(
+    hashes: string[], previousBlockHash: string, blockNumber: number, peerlist: string[], blockTimestamp: number,
+): Promise<Block> {
     // Creating the block
     const block = new Block()
-    block.content.ordered_transactions = orderedTransactions.map(
-        transaction => transaction.hash,
-    )
+    block.content.ordered_transactions = hashes
     block.content.previousHash = previousBlockHash
     block.content.peerlist =
         peerlist as unknown as typeof block.content.peerlist
-    block.proposer = commonValidatorSeed // This is the shard identifier
     block.number = blockNumber
     block.content.native_tables_hashes = await hashNativeTables(blockNumber)
     block.content.timestamp = await resolveBlockTimestamp(
@@ -104,6 +111,10 @@ export async function createBlock(
     block.hash = Hashing.sha256(
         serializeBlockContent(block.content, blockNumber),
     )
+    return block
+}
+
+async function signBlock(block: Block, blockNumber: number, options: CandidateOptions): Promise<Block> {
     // Signing the block and adding the signature to the block validation data
 
     const genesisHash = getSharedState.genesisBlockHash

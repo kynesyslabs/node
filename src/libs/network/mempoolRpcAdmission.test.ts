@@ -69,6 +69,8 @@ describe("handleMempool sender gate", () => {
         const res = await ServerHandlers.handleMempool(envelope([{ hash: "0x1" }]), STAKED)
         expect(res.result).toBe(200)
         expect(receive).toHaveBeenCalledTimes(1)
+        // The proof checks the merge starts are taken from this sender's bucket.
+        expect(receive).toHaveBeenCalledWith([{ hash: "0x1" }], true, { mergePeer: STAKED })
         expect(res.response).toEqual({
             txs: [{ hash: "0xdiff" }],
             peerlist: ["obs"],

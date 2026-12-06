@@ -61,6 +61,10 @@ describe("handleMempoolMerge sender gate", () => {
     it("merges for an eligible validator", async () => {
         expect(await call(STAKED)).toEqual({ status: 200, transactions: [] })
         expect(receive).toHaveBeenCalledTimes(1)
+        // The proof checks the merge starts are
+        // taken from this peer's bucket, as they are for the HTTP and omni
+        // control `mempool` method.
+        expect(receive).toHaveBeenCalledWith([{ hash: "0x1" }], true, { mergePeer: STAKED })
     })
 
     it("refuses a batch longer than a pool can be", async () => {

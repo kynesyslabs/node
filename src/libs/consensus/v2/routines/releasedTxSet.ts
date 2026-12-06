@@ -58,6 +58,8 @@ async function readListed(
     }
     await readPooled(hashes.filter(hash => !rows.has(hash)))
 
+    // The proof checks the fetched settlement batches start for this list.
+    const listChecks = { started: 0 }
     const deadline = Date.now() + RELEASED_SET_FETCH_MS
     for (const source of sources) {
         const missing = hashes.filter(hash => !rows.has(hash))
@@ -106,7 +108,7 @@ async function readListed(
                 tx => tx && wanted.has(tx.hash),
             )
             if (served.length === 0) continue
-            await Mempool.receive(served, false, { rebuild: true })
+            await Mempool.receive(served, false, { rebuild: true, listChecks })
             await readPooled(served.map(tx => tx.hash))
         }
     }

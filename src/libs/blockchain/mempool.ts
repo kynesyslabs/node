@@ -5,6 +5,7 @@ import Datasource from "@/model/datasource"
 import Chain from "./chain"
 import { recordDropped } from "./droppedTransactions"
 import log from "src/utilities/logger"
+import { StateReadError } from "@/libs/blockchain/gcr/stateReadError"
 import { pendingTxSignatureContext, isForkActive } from "@/forks"
 import { MempoolTx } from "@/model/entities/Mempool"
 import { Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
@@ -55,6 +56,7 @@ import { oversizeTxRefusal } from "../consensus/v2/routines/blockCaps"
 import { lockedTransactionHashes } from "../consensus/v2/commitLock/lockStore"
 import type { StakingTxResult } from "src/libs/network/routines/transactions/handleStakingTx"
 import { roundTxHashes } from "../consensus/v2/routines/roundTxs"
+import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
 import { MEMPOOL_MAX_NONCE_AHEAD, TRANSACTION_STATUS } from "@/utilities/constants"
 import {
     EvictionCandidate,
@@ -117,10 +119,24 @@ export interface AddTransactionOptions {
 export interface ReceiveOptions {
     /**
      * The txs restore a block being rebuilt (a locked or proof-of-lock
-     * candidate): the per-sender cap does not refuse them, since the block
-     * was voted with them and cannot be rebuilt without them.
+     * candidate, or the round's released list): the per-sender cap does not
+     * refuse them, since the block was voted with them and cannot be rebuilt
+     * without them.
      */
     rebuild?: boolean
+    /**
+     * The txs restore a locked or proof-of-lock candidate, which a quorum
+     * prevoted: a settlement batch's proof is left to block apply, which fails
+     * the batch, not the block, when it does not verify, and is checked once
+     * no lock binds the batch (see Mempool.dropUnprovenBatches). The round's
+     * released list is not one: a listed batch this node refuses is reported
+     * untaken.
+     */
+    lockedCandidate?: boolean
+    /** The txs are fetched for the round's released list: their settlement batches' new proof checks count for the list, not their senders. */
+    listChecks?: ProofChecks
+    /** The validator a merge transport authenticated as this merge request's sender. */
+    mergePeer?: string
 }
 
 const AGE_SWEEP_MIN_INTERVAL_MS = 2_000
@@ -254,6 +270,76 @@ export default class Mempool {
             )
         }
         return removed
+    }
+
+    /** Set by dropUnprovenBatches once a call with `l2psSettlement` active at the tip ends, unless intake cleared it since the call began; cleared while such a call runs, by a call while not active, and (null) once addTransaction or receive has stored a batch it admitted at a tip where it is not active. */
+    private static pooledBatchesChecked: boolean | null = false
+
+    /** Pooled settlement batches whose proof is not checked because a lock bound them: those a locked candidate's rebuild pooled (ReceiveOptions.lockedCandidate) and those dropUnprovenBatches kept as locked or in flight. Kept in memory only. */
+    private static unprovenLocked = new Set<string>()
+
+    /** Removes the pooled settlement batches admission refuses (proof checked last) while `l2psSettlement` is active at the tip: all at the first such call in a process, or after a call or intake below activation or a call that threw; else each in unprovenLocked once no lock binds it. */
+    public static async dropUnprovenBatches(height?: number, inFlight: ReadonlySet<string> = new Set()): Promise<number> {
+        return (await this.judgePooledBatches(height, inFlight))(inFlight)
+    }
+
+    /** dropUnprovenBatches's checks, with no lock held, skipping what our lock at `height` or `inFlight` binds. The deletes it returns (a round runs them under its locks) keep, tracked, a refused batch a lock or `inFlight` binds by then, and delete (1000 per query, under syncLock unless none) only while the judged tip is still the tip, else throw a StateReadError. */
+    public static async judgePooledBatches(height?: number, inFlight: ReadonlySet<string> = new Set()): Promise<(inFlight: ReadonlySet<string>) => Promise<number>> {
+        // lockedCandidate: admission's checks stop before the proof, which pooledProofRefusal checks next.
+        const reads = admissionReads({ lockedCandidate: true })
+        const { tip, settling: active } = await reads.state()
+        if (!active) this.pooledBatchesChecked = false
+        if (!active || (this.pooledBatchesChecked && this.unprovenLocked.size === 0)) return async () => 0
+        const checked = this.pooledBatchesChecked
+        this.pooledBatchesChecked = false
+        // Lazy: the settlement checks reach gcr.ts, which imports this module.
+        const { pooledProofRefusal } = await import("@/libs/l2ps/settlement/admission")
+        const locked = this.lockedHashes(height ?? tip + 1)
+        // Taken and cleared at once: a batch tracked after this (receive tracks after its insert) stays tracked.
+        const tracked = [...this.unprovenLocked]
+        this.unprovenLocked.clear()
+        const batches = (await (checked
+            ? this.repo.find({ where: { hash: In(tracked) } })
+            : this.repo
+                  .createQueryBuilder()
+                  .where("\"content\"->>'type' = :type", { type: "l2psBatch" })
+                  .getMany())) as unknown as Transaction[]
+        const refused: string[] = []
+        for (const tx of batches) {
+            if (locked.has(tx.hash) || inFlight.has(tx.hash)) this.unprovenLocked.add(tx.hash)
+            else if (((await settlementBatchRefusal(tx, reads)) ?? (await pooledProofRefusal(tx, tip))) !== null)
+                refused.push(tx.hash)
+        }
+        return async inFlightNow => {
+            const lockedNow = this.lockedHashes(height ?? tip + 1)
+            for (const hash of refused) if (lockedNow.has(hash) || inFlightNow.has(hash)) this.unprovenLocked.add(hash)
+            const unproven = refused.filter(hash => !lockedNow.has(hash) && !inFlightNow.has(hash))
+            // Lazy: Sync.ts imports this module. A block applied since the tip was read may admit what was refused on it.
+            const deleteAtTip = async () => {
+                if ((await admissionReads().state()).tip !== tip) throw new StateReadError("chain tip", `the tip moved from ${tip} while pooled batches were checked`)
+                let deleted = 0
+                for (let i = 0; i < unproven.length; i += 1000) {
+                    deleted += (await this.repo.delete({ hash: In(unproven.slice(i, i + 1000)) })).affected ?? 0
+                }
+                return deleted
+            }
+            const removed = await (unproven.length > 0 ? (await import("@/libs/blockchain/routines/Sync")).syncLock.runExclusive(deleteAtTip) : deleteAtTip())
+            if (this.pooledBatchesChecked === false) this.pooledBatchesChecked = true
+            if (removed > 0) {
+                log.warning(
+                    `[Mempool.dropUnprovenBatches] Removed ${removed} pooled settlement batch(es) that settlement admission or its proof check refuses on this node`,
+                )
+            }
+            return removed
+        }
+    }
+
+    /** dropUnprovenBatches for the startup clean: a StateReadError is logged and leaves every pooled batch to the first round's call. */
+    public static async dropUnprovenBatchesAtStartup(): Promise<void> {
+        await this.dropUnprovenBatches().catch((error: unknown) => {
+            if (!(error instanceof StateReadError)) throw error
+            log.warning(`[Mempool.dropUnprovenBatches] Left to the first round: ${error.message}`)
+        })
     }
 
     /**
@@ -847,6 +933,7 @@ export default class Mempool {
         }
         // The producer pools its batch on the verdict the merge gives it on
         // every peer: one only its producer holds keeps blocks from agreeing.
+        const uncheckedBatch = (transaction.content?.type as string) === "l2psBatch" && !l2psSettlementActive()
         if ((transaction.content?.type as string) === "l2psBatch" && l2psSettlementActive()) {
             let refusal: string | null
             try {
@@ -1108,6 +1195,7 @@ export default class Mempool {
                           evicted = await this.removeTransactionsByHashes(evict, em)
                           return await em.getRepository(MempoolTx).save(row)
                       })
+            if (uncheckedBatch) this.pooledBatchesChecked = null // once stored, so a check of pooled batches that read the pool before it ends unmarked
             noteEvicted()
 
             return {
@@ -1647,12 +1735,14 @@ export default class Mempool {
         // At ingress a gossiped tx is byte-identical to what the sender
         // signed: fee edits are derived at apply, so neither side of the
         // comparison carries them.
+        // A peer's merge checks the proofs of each sender's first settlement batches by rank, not arrival order (mergeUncheckedBatches).
+        const { lockedCandidate, listChecks, mergePeer } = options
+        const reads = admissionReads({ lockedCandidate: lockedCandidate === true, listChecks, merge: !options.rebuild, mergePeer })
         {
             const editVerifiedTransactions: Transaction[] = []
             // The tip and the validator set are read once for the merge. A
             // failed read fails the merge rather than drop transactions the
             // peers keep.
-            const reads = admissionReads()
             await loadAdmissionReads(validTransactions, reads)
             for (const tx of validTransactions) {
                 const edits = await verifyAdmissionEdits(tx, reads)
@@ -1802,6 +1892,9 @@ export default class Mempool {
                     console.error(error)
                 }
             }
+            // After the insert, so a check of pooled batches that read the pool before it still covers them: tracked until no lock binds them, or the pool unmarked.
+            for (const tx of validTransactions) if (options.lockedCandidate && (tx.content?.type as string) === "l2psBatch") this.unprovenLocked.add(tx.hash)
+            if (validTransactions.some(tx => (tx.content?.type as string) === "l2psBatch") && !(await reads.state()).settling) this.pooledBatchesChecked = null
         }
         if (capped) await this.lock.runExclusive(store)
         else await store()

@@ -2,7 +2,10 @@
  * The round's forging steps as consensusRoutine runs them, up to the
  * candidate. Before `releasedTxSet` a member forges what its own pool gave
  * and reports the phases it always did. Under the fork it also reports
- * phase 4 and forges the list the secretary released with it.
+ * phase 4 and forges the list the secretary released with it. The first
+ * round `l2psSettlement` is active in checks the proofs of the pooled
+ * settlement batches before it reads its pool, and a later round those of
+ * the batches it kept for a lock or an open prevote that no longer binds them.
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
@@ -110,6 +113,10 @@ const { default: SecretaryManager } = await import("./types/secretaryManager")
 /* eslint-enable @typescript-eslint/naming-convention */
 const { emptyValidationPhase } = await import("./types/validationStatusTypes")
 const { heldRoundTxs, noteUntakenTxs, resetRoundTxs, roundTxHashes } = await import("./routines/roundTxs")
+const { __resetRoundState: resetRoundState, recordPrevote, withLockMutex } = await import("./commitLock/roundState")
+const { __resetSettlementProofChecks: resetProofChecks } = await import("@/libs/l2ps/settlement/admission")
+const { admissionReads, settlementBatchRefusal } = await import("src/libs/blockchain/validation/editBinding")
+const { CHAIN_ID, batchTx, key, recordOf, signedTransfer } = await import("@/libs/l2ps/settlement/__fixtures__/settlementKit")
 const { consensusRoutine } = await import("./PoRBFT")
 
 const account = (i: number) => "0x" + i.toString(16).padStart(64, "0")
@@ -147,15 +154,19 @@ let heldAtPhase4: { kept: string[]; rows: string[] } | null
 let manager: InstanceType<typeof SecretaryManager>
 let dir: string
 
+/** Called each time the round reads its pool. */
+let onPoolRead: () => void = () => {}
+
 const removeFromPool = spyOn(Mempool, "removeTransactionsByHashes").mockImplementation(async () => undefined as any)
 const spies = [
     spyOn(process, "exit").mockImplementation((() => {
         throw new Error("process.exit called")
     }) as never),
     spyOn(Mempool, "capPoolSenders").mockImplementation(async () => []),
-    spyOn(Mempool, "getMempool").mockImplementation(
-        async () => [...pool.values()].map(t => structuredClone(t)) as any,
-    ),
+    spyOn(Mempool, "getMempool").mockImplementation(async () => {
+        onPoolRead()
+        return [...pool.values()].map(t => structuredClone(t)) as any
+    }),
     spyOn(Mempool, "getTransactionsByHashes").mockImplementation(
         async (hashes: string[]) => hashes.filter(h => pool.has(h)).map(h => structuredClone(pool.get(h))) as any,
     ),
@@ -230,6 +241,7 @@ beforeEach(() => {
     reported = []
     released = undefined
     heldAtPhase4 = null
+    onPoolRead = () => {}
     lockedBlock = null
     failedOfRounds.length = 0
     candidate = null
@@ -538,5 +550,200 @@ describe("the block the secretary forges at a height it tries again", () => {
         await consensusRoutine()
 
         expect(candidate.content.ordered_transactions).toEqual(released)
+    }, 30000)
+})
+
+describe("the first round l2psSettlement is active in", () => {
+    const OS = 1_000_000_000n
+    /**
+     * A settlement batch paying the native transfer fee of the default network parameters (11 OS),
+     * with recordOf's placeholder proof, which the node's verifier refuses.
+     */
+    const unproven = (nonce: bigint) =>
+        batchTx(recordOf([signedTransfer({ from: key(1), to: key(2).account, amount: 5n * OS, fee: 11n * OS, nonce })]))
+    type Row = ReturnType<typeof unproven>
+    /**
+     * The settlement batches the database pools, how often the check queried
+     * them all, and the hashes of each query of the batches a lock kept.
+     */
+    const stored = { rows: [] as Row[], queries: 0, tracked: [] as string[][] }
+    /** The process's marks, cleared so each test is a fresh process. */
+    const sweep = Mempool as unknown as { pooledBatchesChecked: boolean; unprovenLocked: Set<string> }
+    const savedRepo = Mempool.repo
+    let lockedAt: number[]
+    let lockedHashes: { mockRestore: () => void } | null = null
+    let validatorSet: { mockRestore: () => void } | null = null
+    const savedShared = { chainId: getSharedState.chainId, feeDistribution: (getSharedState as any).feeDistribution }
+
+    beforeEach(() => {
+        sweep.pooledBatchesChecked = false
+        sweep.unprovenLocked = new Set()
+        resetProofChecks()
+        // batchTx's sender is staked at the tip, and the transfers' chain and fee credits are the
+        // node's, so admission's other checks pass and the sweep checks the proofs.
+        validatorSet = spyOn(GCR, "getGCRValidatorsAtBlockOrThrow").mockImplementation(
+            async () => [{ address: key(200).account, status: "2", valid_at: 0 }] as any,
+        )
+        getSharedState.chainId = CHAIN_ID
+        ;(getSharedState as any).feeDistribution = {
+            burnAddress: "0x" + "00".repeat(32),
+            treasuryAddress: "0x" + "f7".repeat(32),
+            networkFee: { burnPct: 50, treasuryPct: 50 },
+            additionalFee: { burnPct: 50, treasuryPct: 50 },
+            specialOps: { burnPct: 50, rpcPct: 25, treasuryPct: 25 },
+        }
+        stored.rows = []
+        stored.queries = 0
+        stored.tracked = []
+        lockedAt = []
+        Mempool.repo = {
+            createQueryBuilder: () => ({
+                where: (_filter: string, params: { type: string }) => ({
+                    getMany: async () => {
+                        stored.queries++
+                        return stored.rows.filter(row => row.content.type === params.type)
+                    },
+                }),
+            }),
+            find: async ({ where }: { where: { hash: { value: string[] } } }) => {
+                stored.tracked.push([...where.hash.value])
+                return stored.rows.filter(row => where.hash.value.includes(row.hash))
+            },
+            delete: async ({ hash }: { hash: { value: string[] } }) => {
+                const before = stored.rows.length
+                stored.rows = stored.rows.filter(row => !hash.value.includes(row.hash))
+                return { affected: before - stored.rows.length }
+            },
+        } as any
+    })
+    afterEach(() => {
+        Mempool.repo = savedRepo
+        sweep.pooledBatchesChecked = false
+        sweep.unprovenLocked = new Set()
+        lockedHashes?.mockRestore()
+        lockedHashes = null
+        validatorSet?.mockRestore()
+        validatorSet = null
+        getSharedState.chainId = savedShared.chainId
+        ;(getSharedState as any).feeDistribution = savedShared.feeDistribution
+        resetRoundState()
+    })
+
+    it("checks the batches pooled while it was dormant before the round reads its pool, and the locked and prevoted ones it keeps before the first read of a round they no longer bind", async () => {
+        // Scheduled at our tip: dormant at the startup clean a block earlier
+        const config = forks(["blockCaps"])
+        config.l2psSettlement.activationHeight = HEAD
+        getSharedState.forkConfig = config
+        const failing = unproven(1n)
+        const locked = unproven(2n)
+        const prevoted = unproven(3n)
+        stored.rows = [failing, locked, prevoted]
+        getSharedState.lastBlockNumber = HEAD - 1
+        expect(await Mempool.dropUnprovenBatches()).toBe(0)
+        expect(stored.queries).toBe(0)
+        getSharedState.lastBlockNumber = HEAD
+        // They pass admission's other checks: the sweep removes them on their proofs.
+        for (const row of [failing, locked, prevoted]) {
+            expect(await settlementBatchRefusal(row as any, admissionReads({ lockedCandidate: true }))).toBeNull()
+        }
+
+        let lockBinds = true
+        lockedHashes = spyOn(Mempool, "lockedHashes").mockImplementation((height?: number) => {
+            lockedAt.push(height as number)
+            return new Set(lockBinds ? [locked.hash] : [])
+        })
+        recordPrevote({
+            height: HEIGHT,
+            round: 0,
+            hash: "0x" + "9f".repeat(32),
+            inputs: { orderedTransactions: [prevoted.hash] } as any,
+        })
+        const atRead: string[][] = []
+        onPoolRead = () => atRead.push(stored.rows.map(row => row.hash))
+
+        await consensusRoutine()
+
+        expect(atRead[0]).toEqual([locked.hash, prevoted.hash])
+        expect(stored.queries).toBe(1)
+        expect(stored.tracked).toEqual([])
+        expect(lockedAt).toContain(HEIGHT)
+        expect(candidate.content.ordered_transactions).toEqual([a1.hash, a2.hash, b1.hash])
+
+        // The next round: the lock still binds its block, the prevote is no
+        // longer open. The prevoted batch is checked and removed before the
+        // round reads its pool; the batch pooled since is left to admission.
+        const later = unproven(4n)
+        stored.rows.push(later)
+        resetRoundState()
+        const round = async () => {
+            atRead.length = 0
+            candidate = null
+            openRound(SECRETARY, NOW + 1)
+            await consensusRoutine()
+            expect(candidate.content.ordered_transactions).toEqual([a1.hash, a2.hash, b1.hash])
+        }
+        await round()
+        expect(atRead[0]).toEqual([locked.hash, later.hash])
+        expect(stored.tracked).toEqual([[locked.hash, prevoted.hash]])
+
+        // The lock no longer binds: its batch goes before the round's read.
+        lockBinds = false
+        resetRoundState()
+        await round()
+        expect(atRead[0]).toEqual([later.hash])
+        expect(stored.tracked).toEqual([[locked.hash, prevoted.hash], [locked.hash]])
+
+        // Each kept batch was checked once; nothing is queried again.
+        resetRoundState()
+        await round()
+        expect(stored.tracked).toHaveLength(2)
+        expect(stored.queries).toBe(1)
+        expect(stored.rows).toEqual([later])
+    }, 30000)
+
+    it("judges the pooled batches with the commit-lock mutex and the pool lock free, then deletes under both, before it reads its pool", async () => {
+        const config = forks(["blockCaps"])
+        config.l2psSettlement.activationHeight = HEAD
+        getSharedState.forkConfig = config
+        const failing = unproven(1n)
+        stored.rows = [failing]
+        /** Which of the two locks a section started now could take within 20 ms. */
+        const locks = async () => {
+            let mutexFree = false
+            const probe = withLockMutex(() => {
+                mutexFree = true
+            })
+            await new Promise(resolve => setTimeout(resolve, 20))
+            return { pool: Mempool.lock.isLocked() ? "held" : "free", mutex: mutexFree ? "free" : "held", probe }
+        }
+        const seen: { step: string; pool: string; mutex: string }[] = []
+        const probes: Promise<unknown>[] = []
+        const judge = Mempool.judgePooledBatches.bind(Mempool)
+        const judging = spyOn(Mempool, "judgePooledBatches").mockImplementation(async (height, inFlight) => {
+            const before = await locks()
+            probes.push(before.probe)
+            seen.push({ step: "judge", pool: before.pool, mutex: before.mutex })
+            const deletes = await judge(height, inFlight)
+            return async inFlightNow => {
+                const at = await locks()
+                probes.push(at.probe)
+                seen.push({ step: "deletes", pool: at.pool, mutex: at.mutex })
+                return deletes(inFlightNow)
+            }
+        })
+        const atRead: string[][] = []
+        onPoolRead = () => atRead.push(stored.rows.map(row => row.hash))
+        try {
+            await consensusRoutine()
+        } finally {
+            judging.mockRestore()
+        }
+        await Promise.all(probes)
+        expect(seen).toEqual([
+            { step: "judge", pool: "free", mutex: "free" },
+            { step: "deletes", pool: "held", mutex: "held" },
+        ])
+        expect(atRead[0]).toEqual([])
+        expect(stored.queries).toBe(1)
     }, 30000)
 })

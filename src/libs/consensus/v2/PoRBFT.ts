@@ -960,6 +960,9 @@ async function mergeAndOrderMempools(
     // cap counts a sender's rows, the pool gives up the genesis rows this
     // block does not take (genesisTxBinding).
     const capped = blockCapsActive(blockRef)
+    // The proofs of the batches pooled unchecked for a lock that no longer binds them and, in the first round l2psSettlement is active in after a
+    // startup or round whose check did not finish with it active, of every pooled batch: checked before the locks below, which take only the deletes.
+    const dropUnproven = await Mempool.judgePooledBatches(blockRef, new Set(latestPrevote()?.open ? latestPrevote()?.inputs.orderedTransactions : []))
     // Seat transactions the background re-judge refused leave here, before
     // the round reads its pool and never during it. Under the commit lock
     // mutex too, so no precommit writes a lock between the check and the
@@ -967,11 +970,10 @@ async function mergeAndOrderMempools(
     const preMempool = await withLockMutex(() =>
         Mempool.lock.runExclusive(async () => {
             const prevote = latestPrevote()
-            await Mempool.applySeatRefusals(
-                blockRef,
-                new Set(prevote?.open ? prevote.inputs.orderedTransactions : []),
-            )
+            const inFlight = new Set(prevote?.open ? prevote.inputs.orderedTransactions : [])
+            await Mempool.applySeatRefusals(blockRef, inFlight)
             await Mempool.dropGenesisRows(blockRef)
+            await dropUnproven(inFlight)
             if (capped) await Mempool.capPoolSenders(blockRef)
             const pool = await Mempool.getMempool(blockRef)
             return capped ? holdSendersToCap(pool) : pool
@@ -1339,7 +1341,11 @@ export async function forgeLockedCandidate(
                 blockRef,
                 inputs,
                 option.sources,
-            )
+                option.hash,
+            ).catch((e: unknown) => {
+                // Commitments this node cannot derive end the round, as in forgeBlock.
+                throw e instanceof FinalityCommitmentError ? new AbortConsensusError(e.message) : e
+            })
             if (!txs) continue
             try {
                 const block = await forgeBlock(
