@@ -71,6 +71,26 @@ at least two hosts. An endpoint that reports a first available block above 0,
 or does not answer the check, is named as not known to keep full history (one
 backed by an archive may still serve older transactions). The warning does
 not stop the node.
+
+A stake's NFT proof, and the proof of a seat it would
+evict, count only when endpoints on two different hosts (the host name; a port
+does not count) return the same transaction and no endpoint that answered
+returns it otherwise or not at all. A node whose endpoints have fewer than two
+host names admits no stake that takes a seat, and says so at boot; the two
+default public endpoints are two hosts. A stake whose NFT backs another
+address's seat is admitted only when the configured endpoints also agree on the
+proof that seat was taken with, however old it is: an endpoint that answers
+that it does not have it counts as disagreement, however many others return it.
+So such a stake may not be admitted while any configured endpoint is not known
+to keep full transaction history. List only endpoints that keep full
+transaction history in `VALIDATOR_SOLANA_RPCS`, on at least two hosts;
+`SOLANA_RPC` and `HELIUS_API_KEY`, when set, are added to that list and must
+keep it too. The boot check, launch-go-no-go and genesis-seeds warn (and do not
+refuse) when any configured endpoint is not known to keep full history: its
+first available block is above 0, or it did not answer. No warning does not
+show that an endpoint serves old transactions. Before relying on it, check that
+each endpoint returns an old transaction, such as a seat's recorded proof, with
+`getTransaction`.
 - The Solana wallet that holds the Node NFT, with a little SOL for one
 transaction fee. The mint must be on the node's allowlist
 (`src/features/staking/nft-allowlist.json`).
@@ -164,6 +184,9 @@ wallet must still hold the NFT when the stake is confirmed.
 
 If another validator's seat is backed by the same NFT, your stake evicts it:
 the newer proof wins. The reverse also holds, so keep the NFT where it is.
+A stake that evicts a seat is admitted only when the members' Solana
+endpoints return the proof that seat was taken with, so endpoints that do not
+keep history back to it can keep the stake out.
 
 Seat transactions pay no gas, so each node holds a sender to 3 stakes or
 challenges a minute and 2 waiting in its pool, and a proof Solana refused
@@ -237,7 +260,10 @@ floor: then the challenge is refused and the seat stays until another
 validator enters, after which the same challenge can be sent again. Moving the NFT between two token accounts of the same wallet does
 not count as leaving. Keep the NFT in the proving wallet for as long as you
 hold the seat; to hand the seat to a new address, move the NFT and let the
-new holder prove and stake, which evicts the old seat.
+new holder prove and stake, which evicts the old seat. That stake is admitted
+only when the members' Solana endpoints return the proof the old seat was
+taken with, so endpoints that do not keep history back to it can keep the
+stake out.
 
 A seat that still holds a DEM bond from before the fork is never evicted or
 taken over by an NFT proof; it leaves through unstake and exit, which refund
@@ -258,7 +284,7 @@ block numbers and the NFT mint, wallet and proof signature on record.
 | `proof ... names 0x..., not this node's address`                  | The proof was signed for another node address; sign a new one from this node's page or identity |
 | `NFT ... is not eligible`                                         | The mint is not on the allowlist                                                                |
 | `NFT ownership rejected: nft.owner no longer holds the NFT`       | The NFT left the proving wallet                                                                 |
-| `NFT proof could not be verified: ...`                            | No Solana endpoint answered; retry, check `SOLANA_RPC`, `VALIDATOR_SOLANA_RPCS` or `HELIUS_API_KEY` |
+| `NFT proof could not be verified: ...`                            | No two Solana endpoints on different hosts returned the proof alike (one down, lagging or answering otherwise; for a stake whose NFT backs another address's seat, also one that does not have that seat's older proof); retry, check `SOLANA_RPC`, `VALIDATOR_SOLANA_RPCS` or `HELIUS_API_KEY` and list only endpoints that keep full transaction history |
 | `Challenge evidence could not be verified: ...`                   | Endpoints with fewer than two different host names returned the same slot, outcome and balances of the recorded mint and owner for the transfer and proof, or one that answered returned otherwise or "not found"; retry once every endpoint has the transfer and the seat's proof, and configure endpoints with two or more host names. For an older seat, every configured endpoint must keep full transaction history, on at least two hosts: set `VALIDATOR_SOLANA_RPCS` to such endpoints only (the boot warning names those not known to): see the requirements above |
 | `A top-up cannot carry an NFT proof`                              | Drop `--nft-proof`; the seat already exists                                                     |
 | `An allowlisted node NFT proof is required to become a validator` | The node has no seat and the stake carried no proof                                             |

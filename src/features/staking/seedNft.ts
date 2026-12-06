@@ -1,6 +1,6 @@
 import { isAllowlistedMint } from "./nftAllowlist"
 import { verifyNftProof } from "./solanaProof"
-import { solanaFullHistoryWarning } from "./solanaRpc"
+import { endpointHostKey, resolveSolanaEndpoints, solanaFullHistoryWarning } from "./solanaRpc"
 import { VALIDATOR_STATUS_ACTIVE, VALIDATOR_STATUS_UNSTAKING } from "./constants"
 
 /** The columns of a seeded validator row the NFT rules read. */
@@ -128,8 +128,11 @@ export function seededNftReasons(
  * runs it, so block 0 builds the same with Solana down or its history
  * pruned. Whether the wallet still holds the NFT is not asked; a seat that
  * lost it is challenged in a later block. Age is not checked, a genesis
- * proof is as old as the launch. An unreachable chain is a reason too.
- * A challenge against these seats reads their proofs again, from two
+ * proof is as old as the launch. An unreachable chain is a reason too, and
+ * a proof counts only when endpoints with two different host names return
+ * it alike, as at a node's admission.
+ * A stake that rebinds one of these seats, or a challenge against one, reads
+ * their proofs again, from two
  * agreeing endpoints, so it also warns (on stderr, never a reason) unless
  * every endpoint keeps full history and they span two hosts.
  */
@@ -141,9 +144,17 @@ export async function verifySeededNfts(
     const reasons = seededNftReasons(rows, label, options)
     if (reasons.length > 0) return reasons
     const history = solanaFullHistoryWarning()
+    const hosts = new Set(resolveSolanaEndpoints().map(endpointHostKey).filter(key => key !== null)).size
     const checks = rows.map(async (row, index) => {
         if (!holdsSeat(row) || isNftExemptSeed(row, options)) return null
         const where = `${label}[${index}] (${row.address})`
+        if (hosts < 2) {
+            return (
+                `${where}: NFT proof not checked: the Solana endpoints have fewer than two different host ` +
+                "names, and a proof counts only when endpoints with two different host names return it " +
+                "(set VALIDATOR_SOLANA_RPCS, SOLANA_RPC or HELIUS_API_KEY)"
+            )
+        }
         const nft = {
             mint: row.nft_mint as string,
             owner: row.nft_owner as string,

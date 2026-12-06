@@ -24,9 +24,10 @@ import {
  *
  * A result is `invalid` only when a healthy endpoint answered and the
  * answer fails a rule. Every transport failure is `unreachable`, so a
- * caller can tell "reject" from "try again". Challenge evidence is judged,
- * either way, only when endpoints with two different host names return
- * the same slot, outcome and balances of the recorded mint and owner.
+ * caller can tell "reject" from "try again". A stake's NFT proof, the
+ * proof of the seat it would evict, and challenge evidence are judged only
+ * when endpoints with two different host names return the same view of
+ * the transaction (fetchAgreedBy).
  */
 
 export type SolanaCheck =
@@ -90,6 +91,11 @@ function remember<K, V>(cache: Map<K, V>, key: K, value: V): void {
  */
 export interface SolanaReadOptions {
     fresh?: boolean
+    /**
+     * Keep no outage mark: the read runs alongside another whose verdict
+     * decides whether its answer is needed. keepOutage keeps it once it is.
+     */
+    unmarked?: boolean
 }
 
 function recentlyUnreachable(key: string, options: SolanaReadOptions): Unreachable | null {
@@ -98,9 +104,25 @@ function recentlyUnreachable(key: string, options: SolanaReadOptions): Unreachab
     return recent !== undefined && recent.until > Date.now() ? recent.result : null
 }
 
-function markUnreachable(key: string, result: Unreachable): Unreachable {
-    remember(unreachableUntil, key, { until: Date.now() + UNREACHABLE_CACHE_MS, result })
+/** The outage key of each result an `unmarked` read did not mark. */
+const unkeptOutages = new WeakMap<Unreachable, string>()
+
+function markUnreachable(key: string, result: Unreachable, options: SolanaReadOptions = {}): Unreachable {
+    if (options.unmarked) unkeptOutages.set(result, key)
+    else remember(unreachableUntil, key, { until: Date.now() + UNREACHABLE_CACHE_MS, result })
     return result
+}
+
+/**
+ * Mark the outage an `unmarked` read met, now that its answer was needed.
+ * Once: a later read answered from that mark returns the same result, and
+ * must not extend it.
+ */
+export function keepOutage(check: SolanaCheck): void {
+    if (check.status !== "unreachable") return
+    const key = unkeptOutages.get(check)
+    unkeptOutages.delete(check)
+    if (key !== undefined) markUnreachable(key, check)
 }
 
 /** An answer came back, so admission need not wait out an outage already over. */
@@ -165,73 +187,64 @@ export function balanceOf(
     return total.toString()
 }
 
-/** A finalized transaction with what a challenge reads from it: its slot, outcome and token balances. */
-type ChallengeTransaction = ParsedTransactionWithMeta & {
+/** A finalized transaction with its metadata and both token balance lists. */
+type BalancedTransaction = ParsedTransactionWithMeta & {
     meta: ParsedTransactionMeta & { preTokenBalances: TokenBalance[]; postTokenBalances: TokenBalance[] }
 }
 
 /** A finalized transaction with everything the rules below read from it. */
-type FullTransaction = ChallengeTransaction & { blockTime: number }
+type FullTransaction = BalancedTransaction & { blockTime: number }
 
 /** Whether an answer carries its metadata and both token balance lists. */
-function hasBalances(tx: ParsedTransactionWithMeta): tx is ChallengeTransaction {
+function hasBalances(tx: ParsedTransactionWithMeta): tx is BalancedTransaction {
     return !!tx.meta && Array.isArray(tx.meta.preTokenBalances) && Array.isArray(tx.meta.postTokenBalances)
 }
 
-/** Whether an answer carries everything the rules below read. */
-function isFull(tx: ParsedTransactionWithMeta): tx is FullTransaction {
-    return hasBalances(tx) && typeof tx.blockTime === "number"
+/** Whether an answer carries a numeric slot; its metadata and balances are not read. */
+function hasSlot(tx: ParsedTransactionWithMeta): tx is ParsedTransactionWithMeta {
+    return typeof tx.slot === "number"
 }
 
-async function fetchParsed(signature: string, what: string): Promise<FullTransaction> {
-    // An endpoint with pruned history answers null, or the transaction
-    // without its metadata, balances or block time. That is no answer: the
-    // next endpoint is asked, and if none has it the read is unreachable
-    // rather than a refusal another node, asking a fuller endpoint, would
-    // not give.
-    return sharedSolanaRead(`tx:${signature}`, () =>
-        withSolana(what, async (connection: Connection): Promise<FullTransaction> => {
-            const tx = await connection.getParsedTransaction(signature, {
-                commitment: "finalized",
-                maxSupportedTransactionVersion: 0,
-            })
-            if (tx === null) throw new SolanaAbsentError("not found")
-            if (!isFull(tx)) {
-                throw new SolanaAbsentError("answered without metadata, token balances or block time")
-            }
-            return tx
-        }),
-    )
-}
+/** Whether an answer carries what a check reads from it. */
+type Carries<T extends ParsedTransactionWithMeta> = (tx: ParsedTransactionWithMeta) => tx is T
 
-/** What a challenge reads from a transaction: its slot, whether it failed, and the balances of the recorded mint and owner. */
-function challengeView(tx: ParsedTransactionWithMeta | null, recorded: ValidatorNftProof): string | null {
-    if (tx === null || !hasBalances(tx)) return null
-    return JSON.stringify([
-        tx.slot,
-        tx.meta.err === null,
-        balanceOf(tx.meta.preTokenBalances, recorded.mint, recorded.owner),
-        balanceOf(tx.meta.postTokenBalances, recorded.mint, recorded.owner),
-    ])
-}
+/** The fields of a transaction a check compares across endpoints. */
+type TransactionView<T> = (tx: T) => unknown[]
 
 /**
- * The slot, outcome and token balances of `signature` (nothing else) as the
- * first endpoint that answered returns them, when the endpoints that
- * answered have at least two different host names
- * (endpointHostKey; a port does not count) and all give the same
- * challengeView: the same slot, outcome and balances of the recorded mint
- * and owner. Only those are compared. An answer of "not found", a
- * transaction without its metadata or token balances, or a different slot,
- * outcome or balance is disagreement; an endpoint that failed or timed out
- * gave no answer. Anything short of agreement is unreachable, judged again
- * later, never a refusal.
+ * `signature` as endpoints with at least two different host names
+ * (endpointHostKey; a port does not count) return it, when every endpoint
+ * that answered gives the same `view` of it: the fields the check reads.
+ * Each check names what an answer must carry (`carries`): the stake's proof
+ * needs its metadata and both token balance lists (hasBalances), the seat's
+ * recorded proof a numeric slot (hasSlot). "Not found", an answer without
+ * what the check needs, or another view is disagreement; an endpoint that
+ * failed or timed out gave no answer. A `timed` check also reads the block
+ * time: an answer without one is held to the rest of the view but does not
+ * count toward the two, and the others must give the same. Anything short of
+ * agreement is unreachable, judged again later, never a refusal.
  */
-async function fetchAgreed(
+function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
     signature: string,
     what: string,
-    recorded: ValidatorNftProof,
-): Promise<ChallengeTransaction> {
+    carries: Carries<T>,
+    view: TransactionView<T>,
+    timed: true,
+): Promise<T & { blockTime: number }>
+function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
+    signature: string,
+    what: string,
+    carries: Carries<T>,
+    view: TransactionView<T>,
+    timed: false,
+): Promise<T>
+async function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
+    signature: string,
+    what: string,
+    carries: Carries<T>,
+    view: TransactionView<T>,
+    timed: boolean,
+): Promise<T> {
     const poll = await sharedSolanaRead(`agreed:${signature}`, async () => {
         const asked = await askEverySolana(what, connection =>
             connection.getParsedTransaction(signature, {
@@ -243,35 +256,61 @@ async function fetchAgreed(
         if (asked.answers.length === 0) {
             throw new SolanaUnreachableError(`${what}: ${asked.failures.join("; ")}`)
         }
-        // Share only what challengeView and verifyChallengeEvidence read, not
-        // each endpoint's whole transaction; an answer without it is null.
-        const answers = asked.answers.map(tx => {
-            if (tx === null || !hasBalances(tx)) return null
-            const { err, preTokenBalances, postTokenBalances } = tx.meta
-            return { slot: tx.slot, meta: { err, preTokenBalances, postTokenBalances } } as ChallengeTransaction
-        })
-        return { ...asked, answers }
+        return asked
     })
-    const views = poll.answers.map(tx => challengeView(tx, recorded))
-    if (views[0] !== null && views.every(view => view === views[0])) {
-        const hosts = new Set(poll.hostKeys.filter(key => key !== null)).size
-        if (hosts >= 2) return poll.answers[0] as ChallengeTransaction
+    const views = poll.answers.map(tx => (tx !== null && carries(tx) ? JSON.stringify(view(tx)) : null))
+    const found = views.filter(v => v !== null).length
+    if (found === 0) {
+        throw new SolanaUnreachableError(`${what}: not found at the ${views.length} endpoints that answered`)
+    }
+    if (views.some(v => v !== views[0])) {
         throw new SolanaUnreachableError(
-            `${what}: returned from ${hosts} host name(s) of ${poll.endpoints} endpoints; two must agree`,
+            `${what}: the endpoints that answered disagree (${found} of ${views.length} return it, not all alike)`,
         )
     }
-    const found = views.filter(view => view !== null).length
-    throw new SolanaUnreachableError(
-        found === 0
-            ? `${what}: not found at the ${views.length} endpoints that answered`
-            : `${what}: endpoints disagree (${found} of ${views.length} that answered return it)`,
-    )
+    const answers = poll.answers as T[]
+    const counted = answers.flatMap((tx, i) => (!timed || typeof tx.blockTime === "number" ? [i] : []))
+    if (timed && new Set(counted.map(i => answers[i].blockTime)).size > 1) {
+        throw new SolanaUnreachableError(`${what}: the endpoints that answered disagree on its block time`)
+    }
+    const hosts = new Set(counted.map(i => poll.hostKeys[i]).filter(key => key !== null)).size
+    if (hosts < 2) {
+        throw new SolanaUnreachableError(
+            `${what}: returned${timed ? " with a block time" : ""} from ${hosts} host name(s) ` +
+                `of ${poll.endpoints} endpoints; two must agree`,
+        )
+    }
+    return answers[counted[0]]
+}
+
+/** What the proof rules read from a transaction for `proof`'s mint and owner. */
+function proofView(tx: BalancedTransaction, proof: ValidatorNftProof): unknown[] {
+    return [
+        tx.slot,
+        tx.meta.err === null,
+        signedBy(tx, proof.owner),
+        balanceOf(tx.meta.preTokenBalances, proof.mint, proof.owner),
+        balanceOf(tx.meta.postTokenBalances, proof.mint, proof.owner),
+        memosOf(tx).filter(m => m.startsWith(PROOF_MEMO_PREFIX)),
+    ]
+
+/** What a challenge reads from a transaction: its slot, whether it failed, and the balances of the recorded mint and owner. */
+function challengeView(tx: BalancedTransaction, recorded: ValidatorNftProof): unknown[] {
+    return [
+        tx.slot,
+        tx.meta.err === null,
+        balanceOf(tx.meta.preTokenBalances, recorded.mint, recorded.owner),
+        balanceOf(tx.meta.postTokenBalances, recorded.mint, recorded.owner),
+    ]
+}
 }
 
 /**
  * Check a stake's NFT proof against the chain. `validatorAddress` is the
  * Demos address the memo must name; `txTimestampMs` is the stake tx's
- * signed timestamp, which bounds the proof's age by `maxAgeSeconds`.
+ * signed timestamp, which bounds the proof's age by `maxAgeSeconds`. The
+ * proof is judged, and its verdict kept, only when endpoints with two
+ * different host names return it alike (fetchAgreedBy, proofView).
  */
 export async function verifyNftProof(
     proof: ValidatorNftProof,
@@ -316,7 +355,7 @@ export async function verifyNftProof(
 async function inspectProof(proof: ValidatorNftProof): Promise<InspectedProof> {
     let tx: FullTransaction
     try {
-        tx = await fetchParsed(proof.proofTx, "getParsedTransaction(proof)")
+        tx = await fetchAgreedBy(proof.proofTx, "getParsedTransaction(proof)", hasBalances, t => proofView(t, proof), true)
     } catch (e) {
         return unreachable(e)
     }
@@ -386,7 +425,7 @@ export async function verifyCurrentOwner(
             return asked
         })
     } catch (e) {
-        return markUnreachable(key, unreachable(e))
+        return markUnreachable(key, unreachable(e), options)
     }
     const holding = poll.answers.map(holdsOne)
     if (holding.every(Boolean)) {
@@ -401,7 +440,7 @@ export async function verifyCurrentOwner(
     const why = holding.some(Boolean)
         ? `endpoints disagree on whether nft.owner holds the NFT (${holding.filter(Boolean).length} of ${holding.length} say it does)`
         : `only ${poll.answers.length} of ${poll.endpoints} endpoints answered that nft.owner no longer holds the NFT; ${needed} must agree`
-    return markUnreachable(key, { status: "unreachable", reason: why })
+    return markUnreachable(key, { status: "unreachable", reason: why }, options)
 }
 
 /**
@@ -410,7 +449,7 @@ export async function verifyCurrentOwner(
  * depend on anything the challenger claims. Both transactions are read
  * from every endpoint at once and count only when endpoints with two
  * different host names return the same slot, outcome and balances of the
- * recorded mint and owner (fetchAgreed), so a verdict either way rests on
+ * recorded mint and owner (fetchAgreedBy, challengeView), so a verdict either way rests on
  * that agreement.
  */
 export async function verifyChallengeEvidence(
@@ -423,8 +462,8 @@ export async function verifyChallengeEvidence(
     const recent = recentlyUnreachable(key, options)
     if (recent !== null) return recent
     const [proofRead, evidenceRead] = await Promise.allSettled([
-        fetchAgreed(recorded.proofTx, "getParsedTransaction(proof)", recorded),
-        fetchAgreed(evidenceTx, "getParsedTransaction(evidence)", recorded),
+        fetchAgreedBy(recorded.proofTx, "getParsedTransaction(proof)", hasBalances, tx => challengeView(tx, recorded), false),
+        fetchAgreedBy(evidenceTx, "getParsedTransaction(evidence)", hasBalances, tx => challengeView(tx, recorded), false),
     ])
     if (proofRead.status === "rejected" || evidenceRead.status === "rejected") {
         const why = [evidenceRead, proofRead].flatMap(read =>
@@ -446,11 +485,12 @@ export async function verifyChallengeEvidence(
 }
 
 /**
- * Check that a proof at `newSlot` is later on Solana than the proof a seat
- * was taken with, so a fresh binding evicts the seat and a stale one cannot.
+ * The slot of the proof a seat was taken with, for proofSupersedes. The
+ * seat's proof counts only when endpoints with two different host names
+ * return it at the same slot (fetchAgreedBy, hasSlot); its block time,
+ * metadata and token balances are not read.
  */
-export async function verifyProofSupersedes(
-    newSlot: number,
+export async function readRecordedProofSlot(
     recordedProofTx: string,
     options: SolanaReadOptions = {},
 ): Promise<SolanaCheck> {
@@ -458,13 +498,23 @@ export async function verifyProofSupersedes(
     const key = `supersedes:${recordedProofTx}`
     const recent = recentlyUnreachable(key, options)
     if (recent !== null) return recent
-    let recorded: FullTransaction
+    let recorded: ParsedTransactionWithMeta
     try {
-        recorded = await fetchParsed(recordedProofTx, "getParsedTransaction(recorded proof)")
+        recorded = await fetchAgreedBy(recordedProofTx, "getParsedTransaction(recorded proof)", hasSlot, tx => [tx.slot], false)
     } catch (e) {
-        return markUnreachable(key, unreachable(e))
+        return markUnreachable(key, unreachable(e), options)
     }
     answered(key)
+    return { status: "valid", slot: recorded.slot }
+}
+
+/**
+ * Check that a proof at `newSlot` is later on Solana than the proof a seat
+ * was taken with (`recorded`, from readRecordedProofSlot), so a fresh
+ * binding evicts the seat and a stale one cannot.
+ */
+export function proofSupersedes(newSlot: number, recorded: SolanaCheck): SolanaCheck {
+    if (recorded.status !== "valid") return recorded
     if (newSlot <= recorded.slot) {
         return invalid(`proof at slot ${newSlot} is not later than the seat's proof at slot ${recorded.slot}`)
     }

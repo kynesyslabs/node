@@ -51,13 +51,18 @@ export class SolanaNotFoundError extends SolanaUnreachableError {
 /**
  * Seat transactions are free and peers relay them, so whatever they name,
  * this node runs at most this many Solana reads at once (each asks every
- * endpoint) and queues at most SOLANA_MAX_QUEUED_READS more. A read past the
- * queue, or one queued longer than SOLANA_RPC_TIMEOUT_MS, is unreachable at
- * once rather than waiting: public endpoints rate-limit, and a flood must not
- * turn honest reads into a backlog every merge waits on.
+ * endpoint) and queues at most SOLANA_MAX_QUEUED_READS more. Running and
+ * queued together hold the reads of 40 stakes (8 + 32) at once, at most three
+ * for each (proof, owner, recorded proof; a challenge reads two): a merge
+ * judges the batch it merges while its own pooled seat txs are judged again,
+ * up to 16 each. A read past the queue, or one queued longer than
+ * SOLANA_RPC_TIMEOUT_MS, is unreachable at once rather than waiting: public
+ * endpoints rate-limit, and a flood must not turn honest reads into a backlog
+ * every merge waits on.
  */
 export const SOLANA_MAX_CONCURRENT_READS = 8
-export const SOLANA_MAX_QUEUED_READS = 32
+export const SOLANA_MAX_QUEUED_READS =
+    3 * (SOLANA_MAX_CONCURRENT_READS + 32) - SOLANA_MAX_CONCURRENT_READS
 
 let activeReads = 0
 const queuedReads: Array<() => void> = []
@@ -232,17 +237,17 @@ export function endpointHostKey(url: string): string | null {
  * transaction history, or when those that keep it have fewer than two host
  * names (endpointHostKey), naming by host the endpoints not known to keep
  * it; null only when every endpoint keeps it and they span two host names.
- * A challenge reads the seat's proof and its evidence through agreement
- * (fetchAgreed in solanaProof.ts), which needs every endpoint that answers
- * to return the same view: one endpoint that answers "not found" for an
- * older proof or transfer makes the read disagree, however many others
- * keep full history. And nothing bounds how old that proof is: a stake's
- * proof is at most PROOF_MAX_AGE_SECONDS older than the stake, but the seat
- * is then held without end, and a genesis or snapshot seat's proof is
- * checked with no age bound (verifySeededNfts in seedNft.ts). So an
- * endpoint is not flagged when its first available block is 0; that does
- * not show it serves older transactions (nor does a higher value rule out
- * an archive behind it). Every endpoint is asked at once, each within
+ * A stake whose NFT backs another address's seat reads the proof that seat
+ * was taken with, and a challenge reads the seat's proof and its evidence,
+ * through agreement (fetchAgreedBy in solanaProof.ts), which needs every
+ * endpoint that answers to return the same view: one endpoint that answers
+ * "not found" for an older proof or transfer makes the read disagree,
+ * however many others keep full history. And nothing bounds how old that
+ * proof is: a seat, once taken, is held without end, and a genesis or
+ * snapshot seat's proof is checked with no age bound (verifySeededNfts in
+ * seedNft.ts). So an endpoint is not flagged when its first available block
+ * is 0; that does not show it serves older transactions (nor does a higher
+ * value rule out an archive behind it). Every endpoint is asked at once, each within
  * SOLANA_RPC_TIMEOUT_MS; an error, a timeout or a URL that cannot be asked
  * counts as flagged, so no endpoint makes this throw.
  */
@@ -267,7 +272,7 @@ export async function solanaFullHistoryWarning(): Promise<string | null> {
     const lacking = [...new Set(endpoints.filter((_, i) => !full[i]).map(describeEndpoint))]
     if (lacking.length === 0 && hosts.size >= 2) return null
     return (
-        "challenges against older seats may not be admitted: every Solana endpoint must keep " +
+        "stakes that rebind an older seat's NFT and challenges against older seats may not be admitted: every Solana endpoint must keep " +
         "full transaction history, on at least two hosts. Set VALIDATOR_SOLANA_RPCS to such " +
         "endpoints only (it replaces the public defaults); SOLANA_RPC and HELIUS_API_KEY, if " +
         "set, are added to that list and must keep full history too" +
@@ -350,7 +355,7 @@ export interface SolanaPoll<T> {
  * Run `read` against every endpoint and wait for all of them (each bounded
  * by the read timeout), for a read whose answer depends on how current the
  * endpoint is, such as who holds a token now, and for a read that counts
- * only when more than one endpoint gives it, such as challenge evidence.
+ * only when more than one endpoint gives it, such as a stake's NFT proof or challenge evidence.
  */
 export async function askEverySolana<T>(
     what: string,

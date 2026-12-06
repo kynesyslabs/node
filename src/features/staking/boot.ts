@@ -36,16 +36,16 @@ export async function ensureNftGatingReady(): Promise<void> {
                 "and leaves seat transactions out until one does (set VALIDATOR_SOLANA_RPCS)",
         )
     }
-    // Challenge evidence counts only when endpoints with two different host
-    // names (endpointHostKey: no port) return the same slot, outcome and
-    // balances of the recorded mint and owner, as fetchAgreed in solanaProof.ts.
+    // A stake's NFT proof and challenge evidence count only when endpoints
+    // with two different host names (endpointHostKey: no port) return the
+    // same view of the transaction, as fetchAgreedBy in solanaProof.ts.
     const hostKeys = resolveSolanaEndpoints().map(endpointHostKey)
     if (new Set(hostKeys.filter(key => key !== null)).size < 2) {
         log.warning(
             "[BOOT] the Solana endpoints have fewer than two different host names, so this node " +
-                "admits no validatorChallenge: challenge evidence counts only when endpoints with " +
-                "two different host names return the same slot, outcome and balances of the " +
-                "recorded mint and owner (set VALIDATOR_SOLANA_RPCS)",
+                "admits no stake that takes a seat and no validatorChallenge: their Solana " +
+                "transactions count only when endpoints with two different host names " +
+                "return them alike (set VALIDATOR_SOLANA_RPCS)",
         )
     }
     if (history !== null) log.warning(`[BOOT] ${history}`)

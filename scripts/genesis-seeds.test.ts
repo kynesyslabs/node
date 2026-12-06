@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 
-import { parseSeatUrl, parseSelection, seedRow } from "./genesis-seeds"
+import { parseSeatUrl, parseSelection, seedRow, seedsRefusal } from "./genesis-seeds"
 
 describe("parseSelection", () => {
     it("keeps the order given and accepts commas", () => {
@@ -45,5 +45,36 @@ describe("parseSeatUrl", () => {
         expect(() => parseSeatUrl("ws://v1.example", new Set())).toThrow("http or https")
         expect(() => parseSeatUrl("https://v1.example:70000", new Set())).toThrow("1-65535")
         expect(() => parseSeatUrl("https://v1.example", new Set(["https://v1.example"]))).toThrow("another seat")
+    })
+})
+
+describe("seedsRefusal", () => {
+    // Reasons in the form verifySeededNfts builds: `${where}: NFT proof ${status}: ${reason}`.
+    const unread = "seeds[0] (0xa): NFT proof unreachable: no two endpoints returned the proof alike"
+    const invalid = "seeds[1] (0xb): NFT proof invalid: memo does not name 0xb"
+    const unchecked = "seeds[2] (0xc): NFT proof not checked: the Solana endpoints have fewer than two different host names"
+
+    it("is null when every seat verifies", () => {
+        expect(seedsRefusal([])).toBeNull()
+    })
+
+    it("keeps 'do not verify on Solana' for seats that fail or were not checked", () => {
+        expect(seedsRefusal([invalid, unchecked])).toBe(`the seats above do not verify on Solana: ${invalid}; ${unchecked}`)
+    })
+
+    it("reports a seat whose proof could not be read alike from two hosts apart, not as failing", () => {
+        const refusal = seedsRefusal([unread])
+        expect(refusal).toBe(
+            "the seats above could not be read alike from two hosts (an endpoint may be down, lagging or answering otherwise); " +
+                `re-run launch-go-no-go before sealing: ${unread}`,
+        )
+        expect(refusal).not.toContain("do not verify on Solana")
+    })
+
+    it("names each group once when both are present, and still refuses", () => {
+        const refusal = seedsRefusal([unread, invalid])
+        expect(refusal).toContain(`do not verify on Solana: ${invalid}`)
+        expect(refusal).toContain(`re-run launch-go-no-go before sealing: ${unread}`)
+        expect(refusal).not.toContain(`do not verify on Solana: ${unread}`)
     })
 })

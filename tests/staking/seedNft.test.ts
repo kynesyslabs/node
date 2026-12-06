@@ -13,6 +13,15 @@ jest.mock("@/features/staking/solanaProof", () => ({
     verifyCurrentOwner,
 }))
 
+// Two endpoints on different hosts, so the proofs are read (verifyNftProof above).
+const solanaFullHistoryWarning = jest.fn<() => Promise<string | null>>(async () => null)
+jest.mock("@/features/staking/solanaRpc", () => ({
+    __esModule: true,
+    resolveSolanaEndpoints: () => ["https://a.example", "https://b.example"],
+    endpointHostKey: (url: string) => new URL(url).hostname,
+    solanaFullHistoryWarning,
+}))
+
 jest.mock("@/utilities/sharedState", () => ({
     __esModule: true,
     getSharedState: { networkParameters: { minValidatorStake: "1000" } },
@@ -130,7 +139,8 @@ describe("a seeded validator set checked against Solana", () => {
     it("refuses when Solana cannot be reached, and never asks for an exempt or exited row", async () => {
         verifyNftProof.mockResolvedValue({ status: "unreachable", reason: "all endpoints timed out" })
         const down = await verifySeededNfts([row()], "g")
-        expect(down[0]).toContain("unreachable")
+        // genesis-seeds (seedsRefusal) tells these seats apart by this text.
+        expect(down[0]).toContain("NFT proof unreachable: all endpoints timed out")
         verifyNftProof.mockClear()
         const exempt = { address: "0x" + "c".repeat(64), status: "2", staked_amount: "1000", nft_exempt: true }
         const exited = row({ status: "0", nft_mint: null, nft_owner: null, nft_proof_tx: null })
@@ -139,6 +149,7 @@ describe("a seeded validator set checked against Solana", () => {
     })
 
     it("stops at the shape rules before touching Solana", async () => {
+        solanaFullHistoryWarning.mockClear()
         const reasons = await verifySeededNfts([row({ nft_mint: "3BadMintxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" })], "g")
         expect(reasons[0]).toContain("allowlist")
         expect(verifyNftProof).not.toHaveBeenCalled()
@@ -174,6 +185,22 @@ describe("a seeded validator set checked against Solana", () => {
         await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
         expect(firstAvailable).toHaveBeenCalledTimes(2)
         expect(printed).not.toHaveBeenCalled()
+        expect(solanaFullHistoryWarning).not.toHaveBeenCalled()
+    })
+
+    it("warns on stderr, never as a reason, when an endpoint is not known to keep full history", async () => {
+        const stderr = jest.spyOn(console, "error").mockImplementation(() => {})
+        try {
+            solanaFullHistoryWarning.mockResolvedValueOnce("a stake that rebinds an older seat's NFT may not be admitted: c.example")
+            await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+            expect(stderr).toHaveBeenCalledWith("warning: a stake that rebinds an older seat's NFT may not be admitted: c.example")
+
+            stderr.mockClear()
+            await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+            expect(stderr).not.toHaveBeenCalled()
+        } finally {
+            stderr.mockRestore()
+        }
     })
 })
 
