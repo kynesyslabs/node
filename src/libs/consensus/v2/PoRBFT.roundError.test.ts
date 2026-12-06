@@ -54,6 +54,7 @@ const {
 const { haltSigning, signingHaltReason, __resetSigningHalt } = await import(
     "src/libs/identity/signingRecord"
 )
+const secretaryModule = await import("./types/secretaryManager")
 const { consensusRoutine } = await import("./PoRBFT")
 
 const exitSpy = spyOn(process, "exit").mockImplementation((() => {
@@ -96,6 +97,30 @@ describe("an unexpected error in a round", () => {
         roundError = () => new TypeError("fetch failed")
         await consensusRoutine()
         expect(exitSpy).not.toHaveBeenCalled()
+    }, 30000)
+
+    it("ends an attempt the draw ends (no live member left to lead) as an aborted attempt, not a diverged round", async () => {
+        const warnSpy = spyOn(log, "warning").mockImplementation(() => undefined as any)
+        const txsSpy = spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([])
+        debugAssertions = true
+        const message = "No live member left to lead block 8 in lap 0: ending the attempt, 0x11 is its target"
+        roundError = () => new secretaryModule.AbortConsensusError(message)
+
+        try {
+            await consensusRoutine()
+            await new Promise(resolve => setTimeout(resolve, 0))
+
+            expect(warnSpy).toHaveBeenCalledWith(`[consensusRoutine] ${message}`)
+            expect(exitSpy).not.toHaveBeenCalled()
+            expect(gracefulShutdown).not.toHaveBeenCalled()
+            expect(signingHaltReason()).toBeNull()
+            expect(getSharedState.inConsensusLoop).toBe(false)
+            expect(getSharedState.runMainLoop).toBe(true)
+        } finally {
+            txsSpy.mockRestore()
+            warnSpy.mockRestore()
+            debugAssertions = false
+        }
     }, 30000)
 
     it("still stops the node when a committed block's follow-up failed, gracefully and with signing stopped", async () => {

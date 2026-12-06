@@ -224,6 +224,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "releasedTxSet",
     "identityQuorum",
     "l2psSettlementBinding",
+    "secretaryPassOver",
 ]
 
 /**

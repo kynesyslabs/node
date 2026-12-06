@@ -29,6 +29,7 @@ export interface ConsensusMethod {
         | "proposeBlockHash"
         | "precommitBlockHash"
         | "getLock"
+        | "passOver"
         | "broadcastBlock"
         | "getCommonValidatorSeed"
         | "getValidatorTimestamp"
@@ -68,7 +69,7 @@ async function handleGreenlight(
         }
 
         // INFO: Check if the sender is the secretary, in the peer table's spelling
-        if (peerIdentityKey(sender) !== manager.secretary.identity) {
+        if (peerIdentityKey(sender) !== manager.secretary?.identity) {
             log.debug("returning a 401")
             response.result = 401
             response.response = "Greenlight not accepted: secretary identity mismatch"
@@ -153,6 +154,14 @@ export default async function manageConsensusRoutines(
             "../consensus/v2/commitLock/getLock"
         )
         return await manageGetLock(sender, payload.params)
+    }
+    // Pass-over statements come as an attempt ends, often outside the
+    // window, and never start a round.
+    if (payload.method === "passOver") {
+        const { managePassOver } = await import(
+            "../consensus/v2/routines/passOver"
+        )
+        return await managePassOver(sender, payload.params)
     }
 
     /* REVIEW

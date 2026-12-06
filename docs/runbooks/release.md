@@ -1211,6 +1211,117 @@ this restart is a fallback there.
     with it apply such a transaction differently from block H + 1, so every
     validator must run this release before height H (mainnet: before
     block 0).
+- From the release that adds the fork `secretaryPassOver` (at height 0 in
+  the mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"secretaryPassOver": { "activationHeight": 0 }` for a
+    chain that starts on this release, or `null` to keep the earlier
+    behaviour. Its hashes and fork schedule digest change with the entry.
+  - Under the fork each attempt at a height has a target: the first member
+    of the bound committee, in the committee's order, that a quorum has not
+    passed over at that height in the current lap. The bound committee is
+    the parent block's committee, the same list on every node, so the
+    target depends only on that list and the statements the node holds,
+    not on which members the node sees online or on its tip.
+  - A node whose attempt at a height ends without the block signs that the
+    attempt's target is passed over at that height, whatever the node
+    itself received and whichever member it followed, and sends the
+    statements it holds in its draw lap and the lap before it to the other
+    members it drew (consensus method
+    `passOver`); each answers with the statements it holds in the sender's
+    draw lap and the next lap. The draw lap is the first lap in which the
+    statements the sender sent do not pass over every member; the answering
+    node counts their signers there and does not verify them. The log says
+    `The attempt at block N with target <key> ended without the block:
+    signing its pass-over`. A statement signs
+    `demos-passover:<height>:<parent seed>:<lap>:<secretary>` and counts
+    only from a member of the bound committee of that height.
+  - A target is passed over once a quorum of the bound committee has
+    signed for it: the quorum a block needs, 2/3 + 1 of a full committee.
+    The next attempt at that height then has the next member of the bound
+    committee as its target. Without that quorum the target stays, and the
+    next attempt draws as before, so one node's view, or a minority's, does
+    not move the secretary.
+  - The secretary of an attempt is the target when the node sees it
+    reachable and on its tip. Otherwise it is chosen as before the fork,
+    from the members of the node's draw not passed over: the first that is
+    the node itself or a reachable member on its tip, else the first of
+    them. If every member of the node's draw is passed over in the lap,
+    the attempt has no live secretary and only passes the target over;
+    the lap then moves on. Such an attempt ends before any phase, takes no
+    member's greenlight, and logs `No live member left to lead block
+    <height>` instead of a `SECRETARY:` line. The `SECRETARY:` line names
+    the secretary; the pass-over statement is always for the target.
+  - So each attempt at a height that ends without the block passes over
+    the committee's next member in order once a quorum signs, and a member
+    leads the attempts in which it is the first live member not yet passed
+    over (by the rule above). A member is passed over at the end of the
+    attempt in which it is the target, after the members ahead of it in
+    committee order: with k of them offline or behind the members' tip, a
+    member whose attempts end without the block leads up to k + 1 of the
+    attempts it is drawn to lead and a quorum signs as ended at that
+    height, the last as the target, before it is passed over; a member
+    replaced inside an attempt is replaced as before the fork, as below.
+  - The next attempt at a height after one that ended without the block
+    waits before it draws: until that attempt's exchange has finished and
+    a quorum has signed for its target, or for 3.5 s
+    (`PASS_OVER_WAIT_MS`: the exchange's first call, which times out after
+    3 s, and the 500 ms pause before its retry), whichever comes first.
+    Statements that come in meanwhile count. A member that does not answer
+    delays the draw by 3.5 s at most, and after that the draw is as above;
+    a member that answers only on the retry is counted at the following
+    draw. So the next attempt can start up to 3.5 s later than before.
+    There is no wait once the chain holds the height, or without the fork.
+  - Of each exchange, request or answer, a node reads only the keys a node
+    writes, `<lap>:<member>`, for each member of the bound committee and
+    each lap up to its first open lap and the next one, lowest laps first,
+    and leaves the rest to its following exchanges: a node behind reaches
+    the higher laps over several exchanges. Other keys are not read. The node asks for each answer over HTTP and reads at
+    most two laps of statements, one per member in each, at 256 bytes per
+    key or signature; a larger answer fails the exchange with that member,
+    like an answer that does not come. A request is held to the RPC body
+    limits (`RPC_MAX_BODY_BYTES`, `RPC_PEER_MAX_BODY_BYTES`). A request
+    carries the sender's two open laps only: its statements in the lap it
+    draws in and in the lap before. Its size depends on the committee
+    size, not on the laps held at the height: with a committee of 10, two
+    laps of about 21 KB each at any lap (an estimate from the encoding),
+    far below those limits. A member counts the sender's draw lap from
+    the lowest lap of the request, up to its own open lap, and answers
+    that lap and the next.
+  - A secretary replaced inside an attempt is replaced as before the fork,
+    by the next member of the attempt that holds the node's tip, whatever
+    statements the node holds; the next attempt at the height still draws
+    past the members passed over. Once every member of the bound committee
+    has been passed over at a height, the next attempt's target is again
+    the first member of the committee, in a new lap whose statements are
+    signed apart. The exchange does not mark a member offline when its
+    answer times out. Statements are per height and in memory: a restarted node
+    starts with none, draws as before, and takes in the members'
+    statements, lowest laps first and up to the bound above each time,
+    from the exchanges members send it (each member sends one to every
+    member it drew when its attempt ends without the block) and from the
+    answers to its own. Each answer carries at most two laps, one statement
+    per member in each, which is within what the node reads at any lap, so
+    a restarted node catches up over successive exchanges, two laps per
+    answer, until it has the same target as the members.
+  - The fork applies where `committeeBinding` does: without a bound
+    committee there are no statements and the draw is unchanged.
+  - The committee and its votes do not change: a member passed over as
+    secretary keeps its seat and its vote.
+  - With `releasedTxSet`, a member reports the listed transactions it
+    could not use to the secretary of that attempt, and only that node's
+    next list at the height leaves them out; the empty-list release after
+    two lists of its own pool is counted on that node too. Once a quorum
+    has passed over the secretary of an attempt at a height (after an
+    attempt in which it is the target), the next attempt can be led by
+    another member, so a report sent to that secretary takes effect only
+    when the draw comes back to it.
+  - A node without the fork and a node with it can follow different
+    secretaries at a height once a quorum has passed a target over there,
+    so every validator must run this release before the activation
+    height (mainnet: before block 0). Activation at H binds from the block
+    made on tip H, which is block H + 1, as for the forks that gate on the
+    tip; at 0 that is block 1, the first block after genesis.
 
 ## Known limits
 

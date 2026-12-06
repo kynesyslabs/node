@@ -67,6 +67,9 @@
     "releasedTxSet": {
       "activationHeight": 0
     },
+    "secretaryPassOver": {
+      "activationHeight": 0
+    },
     "unpinnedCommittee": {
       "activationHeight": 0
     },
