@@ -1,4 +1,5 @@
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
+import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import type { HumanPassportClaim } from "@/libs/identity/humanPassportClaim"
 import _ from "lodash"
 import IdentityManager from "../blockchain/gcr/gcr_routines/identityManager"
@@ -37,7 +38,7 @@ interface GCRRoutinePayload {
 // starve every wallet on this node, and one bucket per IPv6 address would
 // hand a /64 holder a fresh quota per address.
 function claimCaller(sender: string, clientIP?: string): string {
-    if (sender) return sender
+    if (sender) return foldAddress(sender)
     return clientIP ? `ip:${rateLimitSubject(clientIP)}` : ""
 }
 
@@ -121,7 +122,7 @@ export default async function manageGCRRoutines(
             break
 
         case "getPoints":
-            response.response = await IncentiveManager.getPoints(params[0])
+            response.response = await IncentiveManager.getPoints(foldAddress(params[0]))
             break
 
         case "getTopAccountsByPoints":

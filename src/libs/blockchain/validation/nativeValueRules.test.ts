@@ -38,14 +38,13 @@ const saved = {
 const sdkParams = demos._getNetworkParametersCached
 const sdkApplyFee = demos._calculateAndApplyGasFee
 
-type Rules = { send?: boolean; canonical?: boolean; fee?: boolean; gasFee?: boolean; editBinding?: number | null }
+type Rules = { send?: boolean; fee?: boolean; gasFee?: boolean; editBinding?: number | null }
 
 function forks(rules: Rules, postFork = true) {
     chainIs(postFork, rules.editBinding === undefined ? 0 : rules.editBinding)
     const config = getSharedState.forkConfig as ForkConfigByName & Record<string, { activationHeight: number | null }>
     config.gasFeeSeparation.activationHeight = rules.gasFee ? 0 : null
     config.nativeSendBinding = { activationHeight: rules.send ? 0 : null }
-    config.canonicalAddresses = { activationHeight: rules.canonical ? 0 : null }
     config.feeBinding = { activationHeight: rules.fee ? 0 : null }
     tip = 100
 }
@@ -175,6 +174,34 @@ describe("nonCanonicalAddressRefusal", () => {
         expect(nonCanonicalAddressRefusal(work)).toContain("balance edit")
     })
 
+    it("refuses an upper-case content.to, edit account, storage writer, owner or ACL member", async () => {
+        forks({})
+        const withEdit = async (edit: Record<string, unknown>) => {
+            const tx = await honest()
+            tx.content.type = "atomicWork" as never
+            ;(tx.content.gcr_edits as any[]).push(edit)
+            return nonCanonicalAddressRefusal(tx)
+        }
+        const to = await honest()
+        to.content.type = "identity" as never
+        to.content.to = PEER_UPPER
+        expect(nonCanonicalAddressRefusal(to)).toContain("content.to")
+
+        expect(await withEdit({ type: "identity", context: "web2", operation: "add", account: PEER_UPPER })).toContain(
+            "identity edit account",
+        )
+        expect(await withEdit({ type: "validatorStake", account: PEER_UPPER.slice(2) })).toContain("validatorStake edit account")
+        expect(await withEdit({ type: "storage-program-put", target: "stor-" + "a".repeat(40), writer: PEER_UPPER })).toContain("writer")
+        const program = (context: Record<string, unknown>) =>
+            withEdit({ type: "storageProgram", target: "stor-" + "a".repeat(40), context: { operation: "CREATE_STORAGE_PROGRAM", sender: PEER, ...context } })
+        expect(await program({ sender: PEER_UPPER })).toContain("sender")
+        for (const acl of [{ allowed: [PEER_UPPER] }, { blacklisted: [PEER_UPPER] }, { groups: { team: { members: [PEER, PEER_UPPER] } } }]) {
+            expect(await program({ data: { variables: { acl } } })).toContain("ACL")
+        }
+        const lower = { mode: "restricted", allowed: [PEER], groups: { team: { members: [PEER] } }, blacklisted: "junk" }
+        expect(await program({ data: { variables: { acl: lower } } })).toBeNull()
+    })
+
     it("refuses a send recipient that is not a full address", async () => {
         forks({})
         const tx = await honest()
@@ -268,10 +295,10 @@ describe("feeBindingRefusal", () => {
 })
 
 describe("pool admission (gossip ingest and consensus merge)", () => {
-    it("admits a mismatched, upper-case or underpaying native transaction while the forks are dormant", async () => {
+    it("admits a mismatched or underpaying native transaction while the forks are dormant, never an upper-case one", async () => {
         forks({ gasFee: true })
         expect((await verifyAdmissionEdits(await send({ to: SENDER, amount: 3n * OS, argsTo: PEER }))).ok).toBe(true)
-        expect((await verifyAdmissionEdits(onTheWire(await DemosTransactions.pay(PEER_UPPER, 3n * OS, demos)))).ok).toBe(true)
+        expect((await verifyAdmissionEdits(onTheWire(await DemosTransactions.pay(PEER_UPPER, 3n * OS, demos)))).ok).toBe(false)
         expect(
             (await verifyAdmissionEdits(await payWithFee({ network_fee: "0", rpc_fee: "0", additional_fee: "0", rpc_address: null }))).ok,
         ).toBe(true)
@@ -279,7 +306,7 @@ describe("pool admission (gossip ingest and consensus merge)", () => {
 
     for (const editBinding of [0, null]) {
         it(`refuses each behind its fork, with editBinding ${editBinding === null ? "dormant" : "active"}`, async () => {
-            forks({ gasFee: true, send: true, canonical: true, fee: true, editBinding })
+            forks({ gasFee: true, send: true, fee: true, editBinding })
             const mismatched = await verifyAdmissionEdits(await send({ to: SENDER, amount: 3n * OS, argsTo: PEER }))
             expect(mismatched).toEqual({ ok: false, reason: "native send pays another recipient than content.to" })
             const upper = await verifyAdmissionEdits(onTheWire(await DemosTransactions.pay(PEER_UPPER, 3n * OS, demos)))
@@ -296,7 +323,7 @@ describe("pool admission (gossip ingest and consensus merge)", () => {
     }
 
     it("refuses them at RPC submission behind the forks too", async () => {
-        forks({ gasFee: true, send: true, canonical: true, fee: true, editBinding: null })
+        forks({ gasFee: true, send: true, fee: true, editBinding: null })
         expect((await verifyRpcEdits(await send({ to: SENDER, amount: 3n * OS, argsTo: PEER }))).ok).toBe(false)
         expect((await verifyRpcEdits(await honest())).ok).toBe(true)
     })

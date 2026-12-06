@@ -20,7 +20,6 @@ import type {
     TxTypeAllowListConfig,
     InstantMessagingBindingConfig,
     NativeSendBindingConfig,
-    CanonicalAddressesConfig,
     FeeBindingConfig,
     BlockCapsConfig,
     CanonicalSignersConfig,
@@ -413,10 +412,6 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.nativeSendBinding =
                 config as NativeSendBindingConfig
             return
-        case "canonicalAddresses":
-            getSharedState.forkConfig.canonicalAddresses =
-                config as CanonicalAddressesConfig
-            return
         case "feeBinding":
             getSharedState.forkConfig.feeBinding = config as FeeBindingConfig
             return
@@ -625,8 +620,6 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as InstantMessagingBindingConfig
         case "nativeSendBinding":
             return base as NativeSendBindingConfig
-        case "canonicalAddresses":
-            return base as CanonicalAddressesConfig
         case "feeBinding":
             return base as FeeBindingConfig
         case "blockCaps":

@@ -3,7 +3,6 @@
 import HandleGCR from "../handleGCR"
 import Datasource from "src/model/datasource"
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
-import { validateEd25519Address } from "@kynesyslabs/demosdk/utils"
 import type { EntityManager } from "typeorm"
 
 function normalizedPubkey(pubkey: string): string {
@@ -11,8 +10,8 @@ function normalizedPubkey(pubkey: string): string {
         pubkey = `0x${pubkey}`
     }
 
-    const isValidPubKey = validateEd25519Address(pubkey)
-    if (!isValidPubKey) {
+    // Lowercase only: a row created under another spelling is another account.
+    if (!/^0x[0-9a-f]{64}$/.test(pubkey)) {
         throw new Error("Invalid public key")
     }
     return pubkey

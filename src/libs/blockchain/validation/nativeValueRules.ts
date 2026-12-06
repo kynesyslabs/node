@@ -15,14 +15,14 @@ KyneSys Labs: https://www.kynesys.xyz/
  *  - `nativeSendBinding`: the edits of a native send are regenerated from its
  *    payload args, while receipts, explorers and the RPC balance check read
  *    `content.to` and `content.amount`; the two must name one payment.
- *  - `canonicalAddresses`: the ledger keys an account by its exact string, so
+ *  - canonical addresses: the ledger keys an account by its exact string, so
  *    an upper-case spelling of an address is another account, one no wallet
- *    reads.
+ *    reads. Always on.
  *  - `feeBinding`: a native transaction ships the network's fee.
  *
- * Pool admission and apply run them, each behind its fork, read from the
- * chain tip like `editBinding`. RPC confirm runs the first two whatever the
- * forks say: refusing there changes only what this node accepts.
+ * Pool admission and apply run the fork-gated ones behind their forks, read
+ * from the chain tip like `editBinding`. RPC confirm runs the first two
+ * whatever the forks say: refusing there changes only what this node accepts.
  */
 
 import type { Transaction } from "@kynesyslabs/demosdk/types"
@@ -31,7 +31,6 @@ import { feeBindingRefusal } from "./feeBinding"
 
 export interface ValueRules {
     sendBound: boolean
-    canonical: boolean
     feeBound: boolean
     /** osDenomination, which sets the unit amounts are paid and named in. */
     postFork: boolean
@@ -95,11 +94,23 @@ function upperCaseHex(value: unknown): boolean {
     return typeof value === "string" && HEX.test(value) && value !== value.toLowerCase()
 }
 
+/** The accounts an ACL names: allowed, blacklisted and every group's members. */
+function aclAccounts(acl: unknown): unknown[] {
+    if (typeof acl !== "object" || acl === null) return []
+    const { allowed, blacklisted, groups } = acl as Record<string, unknown>
+    const lists: unknown[] = [allowed, blacklisted]
+    if (typeof groups === "object" && groups !== null) {
+        for (const group of Object.values(groups)) lists.push((group as { members?: unknown } | null)?.members)
+    }
+    return lists.flatMap(list => (Array.isArray(list) ? list : []))
+}
+
 /**
  * Why a transaction names an account by a non-canonical spelling, or null:
- * its sender, the recipient of a native send (which must be a full lowercase
- * address), the account its fee names for the rpc share, or the account of a
- * balance edit it ships.
+ * its sender, its recipient (for a native send a full lowercase address), the
+ * account its fee names for the rpc share, or an account one of its edits
+ * names: the account it acts on, the writer or owner of a storage program,
+ * or a member of its ACL.
  */
 export function nonCanonicalAddressRefusal(tx: Transaction): string | null {
     const content = tx.content as unknown as Record<string, unknown>
@@ -113,12 +124,17 @@ export function nonCanonicalAddressRefusal(tx: Transaction): string | null {
             return "native send recipient is not a lowercase 0x-prefixed 32-byte hex address"
         }
     }
+    if (upperCaseHex(content.to)) return "content.to is not lowercase hex"
     const fee = content.transaction_fee as { rpc_address?: unknown } | null | undefined
     if (upperCaseHex(fee?.rpc_address)) return "transaction_fee.rpc_address is not lowercase hex"
-    const edits = (tx.content?.gcr_edits ?? []) as unknown as Array<Record<string, unknown>>
+    const edits = Array.isArray(content.gcr_edits) ? (content.gcr_edits as Array<Record<string, any>>) : []
     for (const edit of edits) {
-        if (edit?.type === "balance" && upperCaseHex(edit.account)) {
-            return "balance edit account is not lowercase hex"
+        if (upperCaseHex(edit?.account)) return `${edit.type} edit account is not lowercase hex`
+        if (upperCaseHex(edit?.writer)) return `${edit.type} edit writer is not lowercase hex`
+        if (edit?.type !== "storageProgram") continue
+        if (upperCaseHex(edit.context?.sender)) return "storageProgram edit sender is not lowercase hex"
+        if (aclAccounts(edit.context?.data?.variables?.acl).some(upperCaseHex)) {
+            return "storageProgram ACL names an account that is not lowercase hex"
         }
     }
     return null
@@ -129,10 +145,8 @@ export async function valueRulesRefusal(
     tx: Transaction,
     rules: ValueRules,
 ): Promise<string | null> {
-    if (rules.canonical) {
-        const reason = nonCanonicalAddressRefusal(tx)
-        if (reason) return reason
-    }
+    const canonical = nonCanonicalAddressRefusal(tx)
+    if (canonical) return canonical
     if (rules.sendBound) {
         const reason = nativeSendRefusal(tx, rules.postFork)
         if (reason) return reason

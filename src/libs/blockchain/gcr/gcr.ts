@@ -45,6 +45,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 // TODO insert it in the gcr automatically so that the parameters of the
 // TODO chain are both immutable and editable at the same time
 
+import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import {
     VALIDATOR_STATUS_ACTIVE,
     VALIDATOR_STATUS_UNSTAKING,
@@ -137,6 +138,7 @@ export default class GCR {
      * @returns The balance of the account
      */
     static async getAccountBalance(pubkey: string): Promise<bigint> {
+        pubkey = foldAddress(pubkey)
         const db = await Datasource.getInstance()
         const gcrRepository = db.getDataSource().getRepository(GCRMain)
 
@@ -154,6 +156,7 @@ export default class GCR {
     }
 
     static async getAccountNonce(pubkey: string): Promise<number> {
+        pubkey = foldAddress(pubkey)
         const db = await Datasource.getInstance()
         const gcrRepository = db.getDataSource().getRepository(GCRMain)
 
@@ -171,14 +174,14 @@ export default class GCR {
         const gcrRepository = db.getDataSource().getRepository(GCRMain)
 
         const accounts = await gcrRepository.find({
-            where: { pubkey: In(pubkeys) },
+            where: { pubkey: In(pubkeys.map(foldAddress)) },
             select: ["pubkey", "nonce"],
         })
 
         // return a map of pubkey to nonce, 0 for missing accounts
         return pubkeys.reduce((acc, pubkey) => {
             acc[pubkey] =
-                accounts.find(account => account.pubkey === pubkey)?.nonce ?? 0
+                accounts.find(account => account.pubkey === foldAddress(pubkey))?.nonce ?? 0
             return acc
         }, {})
     }
@@ -336,7 +339,7 @@ export default class GCR {
         const info = await repository.findOne({
             where: {
                 first_seen: LessThanOrEqual(blockNumber),
-                address: publicKeyHex,
+                address: foldAddress(publicKeyHex),
             },
         })
         return info || null

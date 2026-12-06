@@ -2270,7 +2270,7 @@ export default class HandleGCR {
      * not signed by a staked validator (`instantMessagingBinding`), those of
      * a feature that is off (`l2psGate`, `tlsnDisabled`), those the
      * `networkGovernance` or `tokenStakingGate` rule or a value rule
-     * (`nativeSendBinding`, `canonicalAddresses`, `feeBinding`) refuses,
+     * (`nativeSendBinding`, `feeBinding`, canonical addresses) refuses,
      * whether or not `editBinding` is active, and those whose shipped edits
      * are not the ones their signed body implies (`editBinding` fork). Apply
      * runs the shipped edits as they are, so a block must never reach it with

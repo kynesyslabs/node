@@ -148,7 +148,7 @@ async function osDenominationActive(): Promise<boolean> {
  * `stakeChecks` are the `networkGovernance`, `txTypeAllowList`,
  * `instantMessagingBinding` and `stakeApplyChecks` states, read from the same
  * tip so admission and apply judge them alike, and so are the value rules
- * (`nativeSendBinding`, `canonicalAddresses`, `feeBinding`) and
+ * (`nativeSendBinding`, `feeBinding`) and
  * `stakingOpen`, whether token staking is open (`tokenStakingGate`,
  * `tokenStaking`), and `l2psOff` and `tlsnOff`, the `l2psGate` and
  * `tlsnDisabled` states, and `nftGating`, the `nftValidatorGating` state;
@@ -187,7 +187,6 @@ export async function editBindingState(): Promise<EditBindingState> {
         nftGating: nftGatingActive(tip),
         settling: isForkActive("l2psSettlement", tip),
         sendBound: isForkActive("nativeSendBinding", tip),
-        canonical: isForkActive("canonicalAddresses", tip),
         feeBound: isForkActive("feeBinding", tip),
         tip,
     }
@@ -612,7 +611,7 @@ export function verifyNonceEditBinding(tx: Transaction): EditVerdict {
  * bound as well: the value-edit projection does not look at it. The
  * `networkGovernance`, `tokenStakingGate`, `txTypeAllowList`, `l2psGate`,
  * `tlsnDisabled` and `instantMessagingBinding` rules and the value rules (`nativeSendBinding`,
- * `canonicalAddresses`, `feeBinding`) also hold on either side of
+ * `feeBinding`, canonical addresses) also hold on either side of
  * `editBinding`.
  *
  * Fails closed: a transaction that cannot be checked is refused. A batch
