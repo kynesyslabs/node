@@ -19,6 +19,7 @@ export class IdentityLiveError extends Error {
 
 const candidates = new Set<string>()
 const reported = new Set<string>()
+let lastTwinSeenAt = 0
 
 /** Record a URL where a hello responder says our identity is already online. */
 export function noteCallerKnownAt(url: unknown): void {
@@ -30,6 +31,7 @@ export function noteCallerKnownAt(url: unknown): void {
 /** Log once per location that another process is using our identity, and count it. */
 export function reportTwin(source: "hello" | "heights", where: string): void {
     countSelfIdentitySeen(source)
+    lastTwinSeenAt = Date.now()
     if (reported.has(where)) return
     reported.add(where)
     log.error(
@@ -121,8 +123,14 @@ export async function assertIdentityNotLive(): Promise<void> {
     }
 }
 
+/** Whether another process using our identity was seen in the last `ms`. */
+export function twinSeenWithin(ms: number, now = Date.now()): boolean {
+    return lastTwinSeenAt > 0 && now - lastTwinSeenAt < ms
+}
+
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export function __resetIdentityLiveness(): void {
     candidates.clear()
     reported.clear()
+    lastTwinSeenAt = 0
 }

@@ -9,9 +9,12 @@ import log from "src/utilities/logger"
 import { Config, isLoopbackHost, parseNodeUrl } from "src/config"
 import { getSharedState } from "@/utilities/sharedState"
 import { Peer, PeerManager } from "src/libs/peer"
-import { reportTwin } from "src/libs/peer/identityLiveness"
+import { reportTwin, twinSeenWithin } from "src/libs/peer/identityLiveness"
 import { URL_BOUND_TO_OTHER } from "src/libs/peer/helloAuth"
-import { signingStopState } from "src/libs/identity/signingRecord"
+import {
+    signedAnyBlockThisProcess,
+    signingStopState,
+} from "src/libs/identity/signingRecord"
 
 import {
     buildHeightsRecord,
@@ -61,6 +64,9 @@ const RESTART_WINDOW_MS = 5 * 60_000
 const SILENCE_PROBE_PEERS = 3
 /** Sidecar stderr lines kept for the fatal report. */
 const SIDECAR_TAIL_LINES = 30
+// How long after the last sight of another process using our key a copy
+// that has not signed yet keeps from announcing its URL.
+const TWIN_YIELD_MS = 60_000
 
 interface SidecarStats {
     connections: number
@@ -1044,6 +1050,20 @@ export class GossipManager {
         if (signingStopState(getSharedState.identityFile).stopped) {
             countPublishSkipped("signing_stopped")
             this.logPublishSkipped(HEIGHTS_TOPIC, "block signing is stopped")
+            return false
+        }
+        // Two live copies of one key each announce their own URL, and peers
+        // follow whichever record came last. Until this copy has signed a
+        // block, one that already signs keeps the key's URL.
+        if (
+            twinSeenWithin(TWIN_YIELD_MS) &&
+            !signedAnyBlockThisProcess()
+        ) {
+            countPublishSkipped("twin_yield")
+            this.logPublishSkipped(
+                HEIGHTS_TOPIC,
+                "another process using this key was seen and this one has not signed yet",
+            )
             return false
         }
         const advertised = this.getListenAddr()

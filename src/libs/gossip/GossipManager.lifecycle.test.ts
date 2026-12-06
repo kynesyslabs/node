@@ -55,7 +55,7 @@ mock.module("src/libs/peer", () => ({
         sayHelloToPeer: async () => "unreachable",
     },
 }))
-mock.module("src/libs/peer/identityLiveness", () => ({ reportTwin: () => undefined }))
+mock.module("src/libs/peer/identityLiveness", () => ({ reportTwin: () => undefined, twinSeenWithin: () => false }))
 // A slow stake lookup widens the window between "ready" and the end of a launch.
 let stakeLookupMs = 0
 mock.module("src/libs/consensus/stakedSet", () => ({
