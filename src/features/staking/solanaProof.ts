@@ -293,6 +293,7 @@ function proofView(tx: BalancedTransaction, proof: ValidatorNftProof): unknown[]
         balanceOf(tx.meta.postTokenBalances, proof.mint, proof.owner),
         memosOf(tx).filter(m => m.startsWith(PROOF_MEMO_PREFIX)),
     ]
+}
 
 /** What a challenge reads from a transaction: its slot, whether it failed, and the balances of the recorded mint and owner. */
 function challengeView(tx: BalancedTransaction, recorded: ValidatorNftProof): unknown[] {
@@ -302,7 +303,6 @@ function challengeView(tx: BalancedTransaction, recorded: ValidatorNftProof): un
         balanceOf(tx.meta.preTokenBalances, recorded.mint, recorded.owner),
         balanceOf(tx.meta.postTokenBalances, recorded.mint, recorded.owner),
     ]
-}
 }
 
 /**

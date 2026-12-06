@@ -60,6 +60,8 @@ export const TOPIC_MAX_INFLIGHT: Readonly<Record<string, number>> = {
     [BLOCKS_TOPIC]: 8,
     [TXS_TOPIC]: 256,
 }
+
+/**
  * Heights topic limits. A validator publishes one record per
  * `heightsIntervalMs` (1 s by default), so a key gets five times that. The
  * transport origin pays for each signature check before the record's key

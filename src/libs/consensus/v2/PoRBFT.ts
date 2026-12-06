@@ -1470,7 +1470,7 @@ async function poolHeldTransactions(
     let pooled: RebuiltTransactions | null = null
     if (block.hash === provenHash && held.every(tx => listed.has(tx.hash))) {
         await Mempool.receive(held, false, { rebuild: true, vouched: true })
-        pooled = await rebuildTransactions(block.number, inputs, [])
+        pooled = await rebuildTransactions(block.number, inputs, [], provenHash)
     }
     if (!pooled) {
         throw new AbortConsensusError(
