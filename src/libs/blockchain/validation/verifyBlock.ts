@@ -16,6 +16,7 @@ import log from "src/utilities/logger"
 import Hashing from "src/libs/crypto/hashing"
 import { serializeBlockContent } from "@/forks"
 import TxValidatorPool from "./txValidatorPool"
+import { signatureBytesOf } from "./signatureBytes"
 import { verifyBlockTxSignatures } from "./verifyBlockTxSignatures"
 import { blockRowRefusal } from "./postgresStorable"
 import { getSharedState } from "@/utilities/sharedState"
@@ -178,8 +179,9 @@ export async function checkKnownBlockOwnSignature(block: Block): Promise<void> {
  * its lowercase identity with its first signature in map order, if that verifies.
  * Without it they compare as written, as they always have.
  * The keys whose verify threw are added to `unverified`: they are not counted.
- * A peer can cause a throw (a 3-byte signature); withCountedSignatures treats
- * one in its tally as this node's failure, see there.
+ * Nor is a signature that is not hex or has the wrong length for the signing
+ * algorithm. withCountedSignatures treats a throw in its tally as this node's
+ * failure, see there.
  */
 export async function countedSignatures(
     signedMessage: string,
@@ -209,16 +211,15 @@ export async function countedSignatures(
                 if (tried.has(identity)) return null
                 tried.add(identity)
             }
-            // A signature that is not hex is the block's fault and is not
+            // A signature that is not hex or of the wrong length is not
             // reported in `unverified`; a verify that throws is, and the caller
             // decides whose failure it is.
-            let signatureBytes: Uint8Array
-            try {
-                signatureBytes = hexToUint8Array(signature as string)
-            } catch (e) {
-                log.error(
-                    `[verifyBlock] signature for ${key} is not hex: ${getErrorMessage(e)}`,
-                )
+            const signatureBytes = signatureBytesOf(
+                getSharedState.signingAlgorithm,
+                signature,
+            )
+            if (signatureBytes === null) {
+                log.error(`[verifyBlock] signature for ${key} is malformed`)
                 return null
             }
             try {

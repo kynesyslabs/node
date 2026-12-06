@@ -25,6 +25,7 @@ import {
     validateHeightsMessage,
     validateTxMessage,
 } from "./validators"
+import type { GossipVerdict } from "./validators"
 import {
     BLOCKS_TOPIC,
     HEIGHTS_TOPIC,
@@ -57,14 +58,15 @@ import {
 import { getStakedSet } from "src/libs/consensus/stakedSet"
 import { markSubsystem, subsystemError } from "src/utilities/subsystemRegistry"
 
-// v2: remember_block, which a v1 sidecar does not know.
 const TOPIC_LABELS: Readonly<Record<string, "heights" | "blocks" | "txs">> = {
     [HEIGHTS_TOPIC]: "heights",
     [BLOCKS_TOPIC]: "blocks",
     [TXS_TOPIC]: "txs",
 }
 
-const PROTOCOL_VERSION = 2
+// v2: remember_block, which a v1 sidecar does not know.
+// v3: verdict, which a v2 sidecar does not know.
+const PROTOCOL_VERSION = 3
 const READY_TIMEOUT_MS = 10_000
 const IPC_RETRY_INTERVAL_MS = 100
 const STOP_KILL_ESCALATION_MS = 2000
@@ -799,11 +801,19 @@ export class GossipManager {
                     this.aloneLogged = false
                     log.info("[GOSSIP] mesh traffic resumed")
                 }
-                await this.onGossipMessage(
-                    String(msg.topic),
-                    Buffer.from(String(msg.data), "base64"),
-                    String(msg.from ?? ""),
-                )
+                const id = typeof msg.id === "string" ? msg.id : undefined
+                try {
+                    await this.onGossipMessage(
+                        String(msg.topic),
+                        Buffer.from(String(msg.data), "base64"),
+                        String(msg.from ?? ""),
+                        id,
+                    )
+                } catch (e) {
+                    // The sidecar keeps the first verdict on a message and drops later ones.
+                    this.sendVerdict(id, "ignore")
+                    throw e
+                }
                 break
             }
             case "publish_result": {
@@ -1161,12 +1171,21 @@ export class GossipManager {
         return peer?.connection.string || fromPeerId
     }
 
-    // Phase-1 validation placement: the sidecar relays without app-level
-    // gating, so every delivered message is validated here before applying.
+    /**
+     * Answers a message the sidecar holds (it sent an `id`): the sidecar
+     * forwards it on "accept", and a "reject" lowers the sender's score.
+     */
+    private sendVerdict(id: string | undefined, result: GossipVerdict): void {
+        if (id !== undefined) this.send({ type: "verdict", id, result })
+    }
+
+    // Every delivered message is validated here; the verdict goes back to
+    // the sidecar before anything is applied.
     private async onGossipMessage(
         topic: string,
         data: Buffer,
         from: string,
+        id?: string,
     ): Promise<void> {
         if (topic !== HEIGHTS_TOPIC) {
             let seq: number | undefined
@@ -1184,12 +1203,14 @@ export class GossipManager {
                 new Uint8Array(data),
                 from,
             )
+            this.sendVerdict(id, result)
             if (result !== "accept" || !record) return
             await this.applyHeightsRecord(record)
         } else if (topic === BLOCKS_TOPIC) {
             const { result, block, knownHash } = await validateBlockMessage(
                 new Uint8Array(data),
             )
+            this.sendVerdict(id, result)
             if (knownHash) this.send({ type: "remember_block", hash: knownHash })
             if (result !== "accept" || !block) return
             if (applyingBlocks.has(block.hash)) return
@@ -1212,8 +1233,11 @@ export class GossipManager {
                 new Uint8Array(data),
                 from,
             )
+            this.sendVerdict(id, result)
             if (result !== "accept" || !validityData) return
             await this.applyTx(validityData)
+        } else {
+            this.sendVerdict(id, "ignore")
         }
     }
 

@@ -45,6 +45,12 @@ import { TxRateLimiter } from "./rateLimit"
 import type { ValidityData } from "@kynesyslabs/demosdk/types"
 import { verifyValidityDataSignature } from "src/libs/blockchain/validation/validityData"
 
+/**
+ * The sidecar forwards a message only on "accept", and a "reject" costs the
+ * peer that sent it gossipsub score, so "reject" is kept for faults in the
+ * message itself that every node sees alike. Results that depend on this
+ * node's own state are "ignore".
+ */
 export type GossipVerdict = "accept" | "reject" | "ignore"
 
 const BLOCK_HEIGHT_WINDOW = 2
@@ -147,12 +153,13 @@ export async function validateHeightsMessage(
         return { result: "reject" }
     }
 
+    // The staked set is this node's own state.
     if (!(await isStaked(record.pubkey))) {
         log.debug(
-            `[GOSSIP] heights reject: ${record.pubkey} not in staked set (${(await getStakedSet()).size} entries at height ${getStakedSetHeight()})`,
+            `[GOSSIP] heights ignore: ${record.pubkey} not in staked set (${(await getStakedSet()).size} entries at height ${getStakedSetHeight()})`,
         )
-        recordVerdict("heights", "reject")
-        return { result: "reject" }
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
     }
 
     if (!seqIsFresh(record.pubkey, record.seq)) {
@@ -178,7 +185,18 @@ export async function validateHeightsMessage(
         return { result: "ignore" }
     }
 
-    if (!(await verifyHeightsRecord(record))) {
+    let unavailable = false
+    const verified = await verifyHeightsRecord(record, () => {
+        unavailable = true
+    })
+    if (unavailable) {
+        log.debug(
+            `[GOSSIP] heights ignore: signature check unavailable for ${record.pubkey}`,
+        )
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
+    }
+    if (!verified) {
         log.debug(
             `[GOSSIP] heights reject: bad signature from ${record.pubkey}`,
         )
@@ -328,20 +346,21 @@ export async function validateBlockMessage(
             return { result: "ignore", knownHash: block.hash }
         }
 
+        // Past the hash, a verifyBlock refusal can depend on this node's own
+        // state, such as the pool or committee it counts signers in: "ignore".
         const verdict = await verifyBlock(block)
         if (!verdict.valid) {
             if (verdict.reason?.includes("not found")) {
                 log.debug(
                     `[GOSSIP] block ignore: ${verdict.reason} (local lag)`,
                 )
-                recordVerdict("blocks", "ignore")
-                return { result: "ignore" }
+            } else {
+                log.warning(
+                    `[GOSSIP] ignoring block ${block.number}: ${verdict.reason}`,
+                )
             }
-            log.warning(
-                `[GOSSIP] rejecting block ${block.number}: ${verdict.reason}`,
-            )
-            recordVerdict("blocks", "reject")
-            return { result: "reject" }
+            recordVerdict("blocks", "ignore")
+            return { result: "ignore" }
         }
     } catch (e) {
         log.warning(
@@ -463,19 +482,23 @@ export async function validateTxMessage(
     const validityData = parsed
     const publisher = validityData.rpc_public_key.data
 
-    if (validityData.rpc_public_key.type !== getSharedState.signingAlgorithm) {
+    // Both on our algorithm, so the verifier is never handed one it lacks
+    if (
+        validityData.rpc_public_key.type !== getSharedState.signingAlgorithm ||
+        validityData.signature.type !== getSharedState.signingAlgorithm
+    ) {
         log.debug(
-            `[GOSSIP] tx reject: publisher ${publisher} uses ${validityData.rpc_public_key.type}, we use ${getSharedState.signingAlgorithm}`,
+            `[GOSSIP] tx reject: publisher ${publisher} uses a ${validityData.rpc_public_key.type} key and a ${validityData.signature.type} signature, we use ${getSharedState.signingAlgorithm}`,
         )
         recordVerdict("txs", "reject")
         return { result: "reject" }
     }
     if (!(await isStaked(publisher))) {
         log.debug(
-            `[GOSSIP] tx reject: publisher ${publisher} not in staked set at height ${getStakedSetHeight()}`,
+            `[GOSSIP] tx ignore: publisher ${publisher} not in staked set at height ${getStakedSetHeight()}`,
         )
-        recordVerdict("txs", "reject")
-        return { result: "reject" }
+        recordVerdict("txs", "ignore")
+        return { result: "ignore" }
     }
     // Check the publisher's budget before paying for the signature check,
     // but charge it only once the signature proves the message is theirs.
@@ -495,7 +518,16 @@ export async function validateTxMessage(
         recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
-    if (!(await verifyValidityDataSignature(validityData))) {
+    let unavailable = false
+    const signed = await verifyValidityDataSignature(validityData, () => {
+        unavailable = true
+    })
+    if (unavailable) {
+        log.debug(`[GOSSIP] tx ignore: signature check unavailable for ${publisher}`)
+        recordVerdict("txs", "ignore")
+        return { result: "ignore" }
+    }
+    if (!signed) {
         log.debug(`[GOSSIP] tx reject: bad envelope signature from ${publisher}`)
         recordVerdict("txs", "reject")
         return { result: "reject" }

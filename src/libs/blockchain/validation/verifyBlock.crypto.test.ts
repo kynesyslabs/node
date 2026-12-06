@@ -5,7 +5,7 @@
  * TxValidatorPool. Only chain storage and the validator set are stubbed.
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest, mock } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -47,8 +47,15 @@ jest.mock("src/libs/debug/nonceTrace", () => ({
 jest.mock("./verifyBlockTxSignatures", () => ({
     verifyBlockTxSignatures: async () => ({ valid: true }),
 }))
+mock.module("src/libs/gossip/metrics", () => ({
+    recordVerdict: () => undefined,
+    countTxRateLimited: () => undefined,
+}))
 
 const { verifyBlock } = await import("./verifyBlock")
+// The gossip block validator, on this real verifyBlock and verifier pool
+const { validateBlockMessage } = await import("src/libs/gossip/validators")
+const storedChain = (await import("src/libs/blockchain/chain")).default as any
 const { getBoundCommittee, __resetValidatorCache: resetPoolCache } = await import(
     "src/libs/consensus/v2/routines/getShard"
 )
@@ -162,6 +169,100 @@ describe("verifyBlock with real ed25519 signatures", () => {
 
         expect(await verifyBlock(block)).toEqual({ valid: true })
     })
+})
+
+describe("a committee member's signature that cannot count, through the gossip block validator", () => {
+    const encode = (block: unknown) => new TextEncoder().encode(JSON.stringify(block))
+    const flip = (sig: string) => sig.slice(0, -2) + (sig.slice(-2) === "00" ? "01" : "00")
+
+    const shortOfCommittee = {
+        valid: false,
+        reason: expect.stringContaining("2 of a bound committee of 4"),
+    }
+
+    beforeEach(() => {
+        // Not a block this node has stored
+        storedChain.getBlockByHash = async () => null
+    })
+
+    afterEach(() => {
+        chain.staked = null
+    })
+
+    it.each([
+        ["not hex", "zz"],
+        ["an odd number of hex digits", "0e0"],
+        ["3 bytes of hex", "0e0e0e"],
+        ["65 bytes of hex", "0e".repeat(65)],
+    ])("does not count a member whose signature is %s, and the validator ignores the block", async (label, signature) => {
+        const block = await signedBy(makeBlock(`malformed ${label}`), committeeSigners.slice(0, 2))
+        block.validation_data.signatures[committeeSigners[2].identity] = signature
+        const result = await verifyBlock(block)
+        expect(result.valid).toBe(false)
+        expect(result.reason).toContain("2 of a bound committee of 4")
+        expect(result).toEqual(shortOfCommittee)
+        expect(await validateBlockMessage(encode(block))).toEqual({ result: "ignore" })
+    })
+
+    it("does not count a member whose signature verifies false, and the validator ignores the block", async () => {
+        const block = await signedBy(makeBlock("verifies false"), committeeSigners.slice(0, 3))
+        const id = committeeSigners[2].identity
+        block.validation_data.signatures[id] = flip(block.validation_data.signatures[id])
+        expect(await verifyBlock(block)).toEqual(shortOfCommittee)
+        expect(await validateBlockMessage(encode(block))).toEqual({ result: "ignore" })
+    })
+
+    it("ignores a block short of its quorum whose every signature is well formed and verifies", async () => {
+        const block = await signedBy(makeBlock("short"), committeeSigners.slice(0, 2))
+        expect(await verifyBlock(block)).toEqual(shortOfCommittee)
+        expect(await validateBlockMessage(encode(block))).toEqual({ result: "ignore" })
+    })
+
+    it("refuses when the verifier throws, and the validator ignores the block", async () => {
+        const block = await signedBy(makeBlock("verifier throws"), committeeSigners.slice(0, 3))
+        block.validation_data.signatures[committeeSigners[3].identity] = "0e0e0e"
+        const verify = jest.spyOn(validatorPool, "verify").mockImplementation(async () => {
+            throw new Error("validator request timed out after 30000ms")
+        })
+        try {
+            const result = await verifyBlock(block)
+            expect(result.valid).toBe(false)
+            expect(await validateBlockMessage(encode(block))).toEqual({ result: "ignore" })
+        } finally {
+            verify.mockRestore()
+        }
+    })
+
+    // Without committeeBinding the pool is the parent's peerlist filtered by
+    // this node's live staked set, so two honest nodes can count different
+    // signers on one block. One accepts and forwards it; the other must not
+    // answer "reject", which would cost the relay its score.
+    it.each(["malformed", "verifying false"])(
+        "ignores a block with a %s signature by a pool member, which a node whose pool lacks that member accepts",
+        async kind => {
+            sharedState.forkConfig.committeeBinding.activationHeight = null
+            const [a, b, c, d] = committeeSigners
+            chain.peerlist = [a, b, c, d].map(s => s.identity)
+            const block = await signedBy(makeBlock(`pools differ, ${kind}`), [a, b, d])
+            block.validation_data.signatures[c.identity] =
+                kind === "malformed" ? "0e0e0e" : flip(await c.sign(block.hash))
+
+            // The relay's view: its staked set holds A, B and D
+            chain.staked = [a, b, d].map(s => s.identity)
+            resetPoolCache()
+            expect(await verifyBlock(block)).toEqual({ valid: true })
+            expect((await validateBlockMessage(encode(block))).result).toBe("accept")
+
+            // This node's view: its staked set holds A, B and C
+            chain.staked = [a, b, c].map(s => s.identity)
+            resetPoolCache()
+            expect(await validateBlockMessage(encode(block))).toEqual({ result: "ignore" })
+            expect(await verifyBlock(block)).toEqual({
+                valid: false,
+                reason: "insufficient verified pool signatures: 2 of a pool of 3 (need 3)",
+            })
+        },
+    )
 })
 
 describe("verifyBlock with the node's own pool signature", () => {

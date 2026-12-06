@@ -4,7 +4,8 @@
     "type": "module",
     "description": "Node.js libp2p gossipsub sidecar for the Demos node",
     "scripts": {
-        "build": "node build.mjs"
+        "build": "node build.mjs",
+        "test": "node --test"
     },
     "dependencies": {
         "@chainsafe/libp2p-gossipsub": "14.1.2",

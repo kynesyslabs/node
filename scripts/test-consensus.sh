@@ -109,9 +109,11 @@ SUITE_FILES=(
     src/libs/debug/nonceTrace.test.ts
     src/libs/gossip/GossipManager.lifecycle.test.ts
     src/libs/gossip/blockValidator.test.ts
+    src/libs/gossip/validatorVerdicts.test.ts
     sidecar/src/blockPolicy.test.js
     src/libs/gossip/inflight.test.ts
     src/libs/gossip/heightsValidator.test.ts
+    sidecar/src/verdicts.test.js
     src/libs/gossip/sidecarHealth.test.ts
     src/libs/gossip/sidecarLimits.test.ts
     src/libs/gossip/txPublishPeers.test.ts
