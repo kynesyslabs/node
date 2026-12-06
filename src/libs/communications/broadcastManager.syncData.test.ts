@@ -44,6 +44,7 @@ let addPeerResult: [boolean, string] = [true, ""]
 
 let gossipReady = false
 const publish = jest.fn(async () => true)
+const probe = jest.fn()
 
 mock.module("src/utilities/logger", () => ({
     __esModule: true,
@@ -98,7 +99,7 @@ mock.module("src/libs/gossip/metrics", () => ({ observeBlockFirstSeen: () => und
 mock.module("src/libs/consensus/v2/routines/committedBlock", () => ({
     adoptCommittedBlock: jest.fn(),
     checkConflictingBlock: jest.fn(),
-    scheduleHeightProbe: jest.fn(),
+    scheduleHeightProbe: probe,
 }))
 mock.module("src/libs/blockchain/routines/Sync", () => ({}))
 
@@ -117,6 +118,7 @@ beforeEach(() => {
     gossipReady = false
     publish.mockReset()
     publish.mockImplementation(async () => true)
+    probe.mockClear()
     ;(BroadcastManager as any).deliveredSyncData.clear()
     ;(BroadcastManager as any).lastBroadcastSyncData = null
 })
@@ -201,5 +203,12 @@ describe("a peer's sync data report", () => {
         const reply = await BroadcastManager.handleUpdatePeerSyncData("a", "1:5:h5")
         expect(reply.result).toBe(400)
         expect(reply.message).toBe("URL already bound to another identity: http://a")
+    })
+
+    // The path every gossip heights record takes (GossipManager.applyHeightsRecord)
+    it("is not stored above our head, and goes to the height probe with its hash", async () => {
+        const reply = await BroadcastManager.handleUpdatePeerSyncData("a", "1:100011:h100011")
+        expect(reply.result).toBe(400)
+        expect(probe).toHaveBeenCalledWith(online[0], 100011, "h100011")
     })
 })

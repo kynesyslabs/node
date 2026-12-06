@@ -1248,6 +1248,8 @@ export class GossipManager {
         const { BroadcastManager: broadcaster } =
             await import("src/libs/communications/broadcastManager")
 
+        // From a known peer, a height above our head is not stored as sync
+        // data: it goes to the height probe, and counts once its blocks verify
         const status =
             record.height >= getSharedState.lastBlockNumber ? "1" : "0"
         const res = await broadcaster.handleUpdatePeerSyncData(
