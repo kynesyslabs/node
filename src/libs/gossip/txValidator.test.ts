@@ -65,3 +65,45 @@ describe("validateTxMessage origin budget", () => {
         expect((await validateTxMessage(envelope(TXS_ORIGIN_BURST + 1), "honest")).result).toBe("accept")
     })
 })
+
+function signedEnvelope(sig: string, extra: Record<string, unknown> = {}, space?: number): Uint8Array {
+    return new TextEncoder().encode(
+        JSON.stringify(
+            {
+                data: { reference_block: 100, transaction: { hash: "0x" + "cd".repeat(32) } },
+                signature: { type: "ed25519", data: sig },
+                rpc_public_key: { type: "ed25519", data: PUBLISHER },
+                ...extra,
+            },
+            null,
+            space,
+        ),
+    )
+}
+
+describe("validateTxMessage byte-distinct copies", () => {
+    it("accepts one envelope once, and ignores padded or re-spaced copies without a signature check", async () => {
+        verify.mockImplementation(async () => true)
+        const sig = "c1".repeat(64)
+        expect((await validateTxMessage(signedEnvelope(sig), "a")).result).toBe("accept")
+        expect(verify).toHaveBeenCalledTimes(1)
+
+        const copies = [
+            signedEnvelope(sig, { pad: "x".repeat(200_000) }),
+            signedEnvelope(sig, {}, 2),
+            signedEnvelope(sig, { other: 1 }),
+        ]
+        for (const copy of copies) {
+            expect((await validateTxMessage(copy, "b")).result).toBe("ignore")
+        }
+        expect(verify).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not remember an envelope whose signature failed", async () => {
+        const sig = "c2".repeat(64)
+        verify.mockImplementation(async () => false)
+        expect((await validateTxMessage(signedEnvelope(sig), "c")).result).toBe("reject")
+        verify.mockImplementation(async () => true)
+        expect((await validateTxMessage(signedEnvelope(sig), "d")).result).toBe("accept")
+    })
+})

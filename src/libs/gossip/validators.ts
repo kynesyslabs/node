@@ -438,6 +438,19 @@ export function isValidityDataShape(x: unknown): x is ValidityData {
     )
 }
 
+// Signatures of envelopes this node accepted recently. The signature covers
+// only the envelope's data, so copies that differ in whitespace or carry an
+// extra field are new messages to the sidecar but the same envelope here.
+const ACCEPTED_TX_ENVELOPES_MAX = 8192
+const acceptedTxEnvelopes = new Set<string>()
+
+function rememberTxEnvelope(signature: string): void {
+    acceptedTxEnvelopes.add(signature)
+    if (acceptedTxEnvelopes.size > ACCEPTED_TX_ENVELOPES_MAX) {
+        acceptedTxEnvelopes.delete(acceptedTxEnvelopes.values().next().value)
+    }
+}
+
 export interface TxValidation {
     result: GossipVerdict
     validityData?: ValidityData
@@ -481,6 +494,14 @@ export async function validateTxMessage(
     }
     const validityData = parsed
     const publisher = validityData.rpc_public_key.data
+
+    // Ignore, not reject: an honest relay forwards whichever copy reached it
+    // first, so a second copy is no proof against the peer that sent it.
+    if (acceptedTxEnvelopes.has(validityData.signature.data)) {
+        log.debug(`[GOSSIP] tx ignore: envelope from ${publisher} already accepted`)
+        recordVerdict("txs", "ignore")
+        return { result: "ignore" }
+    }
 
     // Both on our algorithm, so the verifier is never handed one it lacks
     if (
@@ -539,6 +560,7 @@ export async function validateTxMessage(
         recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
+    rememberTxEnvelope(validityData.signature.data)
     recordVerdict("txs", "accept")
     return { result: "accept", validityData }
 }
