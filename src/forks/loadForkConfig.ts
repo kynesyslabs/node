@@ -315,6 +315,7 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
 
     assertCommitLockHasCommittee()
     assertAtomicWorkAfterNonceEnforcement()
+    assertSettlementHasReleasedList()
 
     primeFeeDistributionFromForkConfig()
 }
@@ -357,6 +358,18 @@ function assertCommitLockHasCommittee(): void {
                 (binding === null ? "not scheduled" : `scheduled only at ${binding}`) +
                 "; commitLock needs the bound committee at every height it applies to",
         )
+    }
+}
+
+/** l2psSettlement needs releasedTxSet, blockCaps and nonceIntegrity scheduled at its height or earlier. */
+function assertSettlementHasReleasedList(): void {
+    const settlement = getSharedState.forkConfig.l2psSettlement?.activationHeight ?? null
+    for (const name of ["releasedTxSet", "blockCaps", "nonceIntegrity"] as const) {
+        const height = getSharedState.forkConfig[name]?.activationHeight ?? null
+        if (settlement !== null && (height === null || height > settlement)) {
+            const late = height === null ? "not scheduled" : `scheduled only at ${height}`
+            throw new ForkConfigValidationError(`[FORKS] l2psSettlement is scheduled at ${settlement} but ${name} is ${late}`)
+        }
     }
 }
 

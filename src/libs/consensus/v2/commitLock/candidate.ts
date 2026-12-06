@@ -20,6 +20,7 @@ import { committeePeers } from "./precommit"
 import { blockCapsRefusal, DEFAULT_BLOCK_CAPS } from "../routines/blockCaps"
 import { leaveOutRefusedPqcTxs } from "../routines/blockTransactions"
 import { blockCapsActive } from "src/forks/blockCapsGate"
+import { formBlock } from "../routines/createBlock"
 import { isForkActive } from "src/forks/forkGates"
 import { identityQuorumActive } from "src/forks/identityQuorumGate"
 import { closePrevotes, withLockMutex } from "./roundState"
@@ -242,11 +243,13 @@ async function fetchMissingTransactions(
             // Admitted only through the mempool's own validation. The
             // per-sender cap does not refuse them: they are the txs the block
             // was voted with, and a peer's later txs may have pushed them out.
+            // A settlement batch's proof is left to block apply, and is
+            // checked once no lock binds it (Mempool.dropUnprovenBatches).
             // Those only our identity check refuses go to `held`, unpooled.
             await Mempool.receive(
                 served,
                 false,
-                held ? { rebuild: true, held } : { rebuild: true },
+                held ? { rebuild: true, held, lockedCandidate: true } : { rebuild: true, lockedCandidate: true },
             )
         }
     }
@@ -280,6 +283,7 @@ export async function rebuildTransactions(
     height: number,
     inputs: LockInputs,
     sources: Peer[],
+    lockedHash: string,
 ): Promise<RebuiltTransactions | null> {
     if (inputs.previousHash !== getSharedState.lastBlockHash) {
         log.warning(
@@ -296,6 +300,12 @@ export async function rebuildTransactions(
         log.warning(
             `[commitLock] The block to rebuild at ${height} has ${hashes.length} txs, over the block cap`,
         )
+        return null
+    }
+    // Nothing is fetched or pooled for inputs that do not form the locked block.
+    const formed = await formBlock(hashes, inputs.previousHash, height, inputs.peerlist, inputs.timestamp)
+    if (formed.hash !== lockedHash) {
+        log.warning(`[commitLock] Inputs for height ${height} form ${formed.hash}, not ${lockedHash}`)
         return null
     }
     const served = identityQuorumActive(height)

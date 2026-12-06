@@ -225,6 +225,7 @@ SUITE_FILES=(
     src/libs/l2ps/l2psAggregatorTeardown.test.ts
     src/libs/l2ps/l2psApplyTime.test.ts
     src/libs/l2ps/l2psSettlementOldPath.test.ts
+    src/libs/l2ps/settlement/admission.test.ts
     src/libs/l2ps/settlement/aggregator.test.ts
     src/libs/l2ps/settlement/bootCheck.test.ts
     src/libs/l2ps/settlement/ed25519.test.ts

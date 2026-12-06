@@ -168,6 +168,7 @@ export default class ServerHandlers {
             response = await Mempool.receive(txs, true, {
                 from: sender,
                 round: envelope?.blockRef,
+                mergePeer: sender,
             })
         } catch (error) {
             log.error("[handleMempool] Error receiving mempool: " + error)

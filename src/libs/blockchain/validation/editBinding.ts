@@ -59,6 +59,7 @@ import {
 import { awardBucketRefusal } from "@/libs/blockchain/gcr/awardBuckets"
 import { getSharedState } from "@/utilities/sharedState"
 import { carriesWorkEdits } from "@/libs/atomic-work/atomicApply"
+import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
 import { generateGcrEdits } from "./generateGcrEdits"
 import { valueRulesRefusal, type ValueRules } from "./nativeValueRules"
 import {
@@ -230,9 +231,23 @@ export interface AdmissionReads {
     state(): Promise<EditBindingState>
     validators(): Promise<ReadonlySet<string>>
     parameters(): Promise<void>
+    /** The txs restore a locked candidate (`ReceiveOptions.lockedCandidate`). */
+    readonly lockedCandidate: boolean
+    /** The txs are a released list's (`ReceiveOptions.listChecks`). */
+    readonly listChecks?: ProofChecks
+    /**
+     * Set for a peer's merge (`Mempool.receive` without `rebuild`): the
+     * settlement batches whose proofs it leaves unchecked, which
+     * `loadAdmissionReads` adds.
+     */
+    readonly mergeUnchecked?: Set<string>
+    /** The merge request's authenticated sender (`ReceiveOptions.mergePeer`). */
+    readonly mergePeer?: string
 }
 
-export function admissionReads(): AdmissionReads {
+export function admissionReads(
+    options: { lockedCandidate?: boolean; listChecks?: ProofChecks; merge?: boolean; mergePeer?: string } = {},
+): AdmissionReads {
     let state: Promise<EditBindingState> | undefined
     let validators: Promise<ReadonlySet<string>> | undefined
     let parameters: Promise<void> | undefined
@@ -246,6 +261,10 @@ export function admissionReads(): AdmissionReads {
             (parameters ??= readState("network parameters", () =>
                 ensureNetworkParametersCurrent(),
             )),
+        lockedCandidate: options.lockedCandidate === true,
+        listChecks: options.listChecks,
+        mergeUnchecked: options.merge ? new Set() : undefined,
+        mergePeer: options.mergePeer,
     }
     return reads
 }
@@ -257,6 +276,8 @@ export function admissionReads(): AdmissionReads {
  * leave this node alone without transactions every peer keeps. Under
  * `feeBinding` that includes the network parameters the fees are judged on:
  * after a failed refresh they may predate a fee change every peer applied.
+ * For a peer's merge it also picks, from all of `txs`, the settlement batches
+ * whose proofs the merge leaves unchecked (see mergeUncheckedBatches).
  */
 export async function loadAdmissionReads(
     txs: Transaction[],
@@ -264,6 +285,11 @@ export async function loadAdmissionReads(
 ): Promise<void> {
     const { messageBinding, feeBound, settling } = await reads.state()
     const batches = settling && txs.some(isSettlementBatch)
+    if (batches && reads.mergeUnchecked) {
+        // Lazy: the settlement checks reach gcr.ts, which imports this module.
+        const { mergeUncheckedBatches } = await import("@/libs/l2ps/settlement/admission")
+        for (const hash of mergeUncheckedBatches(txs)) reads.mergeUnchecked.add(hash)
+    }
     if ((feeBound || batches) && txs.length > 0) await reads.parameters()
     if ((messageBinding && txs.some(isNodeMessage)) || batches) await reads.validators()
 }
@@ -706,7 +732,9 @@ function isSettlementBatch(tx: { content?: unknown }): boolean {
 /**
  * Why a settlement batch may not be pooled, or null: the same verdict for the
  * producer's own insert and for a peer's batch in the merge, so every member
- * holds the batches the producer does. Throws when a read fails.
+ * holds the batches the producer does. Its proof is checked here too, except
+ * in a locked candidate's rebuild (see settlementAdmissionRefusal). Throws when
+ * a read fails.
  */
 export async function settlementBatchRefusal(
     tx: Transaction,
@@ -715,7 +743,8 @@ export async function settlementBatchRefusal(
     // Lazy: the settlement checks reach gcr.ts, which imports this module.
     const { settlementAdmissionRefusal } = await import("@/libs/l2ps/settlement/admission")
     await reads.parameters()
-    return settlementAdmissionRefusal(tx, await reads.validators())
+    const { lockedCandidate, listChecks, mergeUnchecked, mergePeer } = reads
+    return settlementAdmissionRefusal(tx, await reads.validators(), { tip: (await reads.state()).tip, lockedCandidate, listChecks, mergeUnchecked, mergePeer })
 }
 
 /** What admission checked before `editBinding`, kept for nodes on either side of its height. */
