@@ -54,6 +54,7 @@ import {
     nearKeyBytes,
 } from "@/libs/identity/xmProof"
 import { verifyNearNamedAccountKey } from "@/libs/identity/nearAccessKey"
+import { xmEd25519Refusal } from "@/libs/identity/xmEd25519"
 
 function normalizeComparableAddress(address: string | undefined | null): string {
     return (address || "").trim().toLowerCase()
@@ -323,6 +324,11 @@ export default class IdentityManager {
             if (bound.ok === false) {
                 return { success: false, message: bound.message }
             }
+        }
+
+        const refusal = xmEd25519Refusal(chainId, signature, publicKey, targetAddress)
+        if (refusal) {
+            return { success: false, message: refusal }
         }
 
         // @ts-expect-error - This is a workaround to avoid type errors
