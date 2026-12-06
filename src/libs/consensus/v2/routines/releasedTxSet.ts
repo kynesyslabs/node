@@ -6,6 +6,7 @@ import type Peer from "src/libs/peer/Peer"
 import { getSharedState } from "src/utilities/sharedState"
 import log from "src/utilities/logger"
 import { isForkActive } from "@/forks/forkGates"
+import { isStakingTxType } from "@/features/staking/types"
 import { judgeBlockTransactions, type BlockTransactions } from "./blockTransactions"
 import { compareTxDeterministic } from "./deterministicOrder"
 import type { FailedTranscation, MempoolTransaction } from "./mempoolFilters"
@@ -133,7 +134,9 @@ function inCanonicalOrder(txs: MempoolTransaction[]): boolean {
  * own rules give for a pool holding exactly these transactions: none of
  * them on chain, the canonical order, the per-sender cap, and the
  * reference-block and nonce filters and block caps as
- * `judgeBlockTransactions` applies them to its own pool.
+ * `judgeBlockTransactions` applies them to its own pool, and under
+ * `nftValidatorGating` its own verdict on each staking tx it did not admit
+ * itself (see Mempool.releasedSeatRefusals).
  *
  * When this member cannot forge the list as released, `txs` is null and
  * `untaken` names the listed transactions that kept it from doing so. The
@@ -200,7 +203,28 @@ export async function rebuildReleasedSet(
             hashes.filter(hash => !taken.includes(hash)),
         )
     }
-    return { txs: judged, untaken: [] }
+    return (await refuseSeats(height, listed)) ?? { txs: judged, untaken: [] }
+}
+
+/**
+ * The refusal of the list released for block `height`, whose transactions
+ * are `txs`, when it names a staking tx this member's own judgement does not
+ * take (see Mempool.releasedSeatRefusals); null when it names none. Pooled,
+ * fetched or of the member's own list, a listed staking tx is forged on this
+ * member's own verdict, as a merge takes it: no vote binds the list yet.
+ */
+async function refuseSeats(
+    height: number,
+    txs: MempoolTransaction[],
+): Promise<TakenSet | null> {
+    if (!txs.some(tx => isStakingTxType(String(tx.content?.type ?? "")))) return null
+    const seatRefusals = await Mempool.releasedSeatRefusals(txs, height)
+    if (seatRefusals.size === 0) return null
+    const [first, reason] = [...seatRefusals][0]
+    log.warning(
+        `[releasedTxSet] The list released for block ${height} names ${seatRefusals.size} staking tx(s) our own judgement does not take (first: ${first}: ${reason})`,
+    )
+    return { txs: null, untaken: [...seatRefusals.keys()] }
 }
 
 /**
@@ -289,7 +313,8 @@ export interface ReleasedSetRound {
  * round and held for it, so this node serves and forges those rows whatever
  * its pool takes in from here on. `reportPhase` reports phase 4 and returns
  * once the secretary's greenlight, which carries the secretary's list, has
- * arrived. When the two are the same list, `own` is forged as it is.
+ * arrived. When the two are the same list, `own` is forged as it is, once
+ * its staking txs pass the same check as a rebuilt list's (refuseSeats).
  * Otherwise the released list is rebuilt from the rows this node holds and
  * the committee (`sources`, read after the phase, the secretary first).
  * Transactions of the member's own pool that the list leaves out stay
@@ -315,7 +340,9 @@ export async function takeReleasedSet(
 
     const released = round.resolveTxSet()
     if (!released) return { txs: null, untaken: [] }
-    if (sameTxSet(released, ownSet)) return { txs: own, untaken: [] }
+    if (sameTxSet(released, ownSet)) {
+        return (await refuseSeats(height, own.txs)) ?? { txs: own, untaken: [] }
+    }
     log.info(
         `[releasedTxSet] Block ${height}: forging the ${released.length} released txs; our own pool gave ${ownSet.length}`,
     )
