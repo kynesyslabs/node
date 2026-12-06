@@ -83,6 +83,7 @@ import {
 import { ensureNetworkParametersCurrent } from "src/libs/blockchain/routines/loadNetworkParameters"
 import {
     blockTxTypeRefusal,
+    genesisTxRefusal,
     isNodeMessage,
     nodeMessageRefusal,
     validatorKeysAt,
@@ -240,6 +241,13 @@ export interface GCRTLSNotaryResult extends GCRResult {
     tlsNotary: GCRTLSNotary | null
 }
 
+/** The account and linked identity an identity commitment is enrolled for. */
+export interface ZkEnrollment {
+    account: string
+    provider: string
+    providerUserId: string
+}
+
 export interface GCREntityCaches {
     accounts: Map<string, GCRMain>
     storagePrograms: Map<string, GCRStorageProgram | null>
@@ -256,10 +264,20 @@ export interface GCREntityCaches {
     networkUpgrades?: Map<string, NetworkUpgrade>
     /** Vote rows staged by this set, by proposal id and voter. */
     networkUpgradeVotes?: Map<string, NetworkUpgradeVote>
-    /** ZK commitment hashes claimed by this set. */
-    zkCommitments?: Map<string, true>
+    /**
+     * ZK commitment hashes claimed by this set. Under zkEnrollmentBinding a
+     * claim holds the account and linked identity it was enrolled for, so a
+     * later commitment of the block cannot take either again.
+     */
+    zkCommitments?: Map<string, true | ZkEnrollment>
     /** ZK nullifiers claimed by this set. */
     zkNullifiers?: Map<string, true>
+    /**
+     * ZK attestation proof checks this set has started (`zkProofBudget`).
+     * Not a staged cache: a transaction whose proof check fails or throws
+     * keeps the check it used.
+     */
+    zkProofChecks?: { used: number }
     /** What this set's identity unlinks removed, for their undo. */
     removedIdentities?: RemovedIdentities
     /**
@@ -2266,8 +2284,9 @@ export default class HandleGCR {
 
     /**
      * The transactions of a block refused before apply: those of a type the
-     * node does not implement (`txTypeAllowList` fork), a fee-free message
-     * not signed by a staked validator (`instantMessagingBinding`), those of
+     * node does not implement (`txTypeAllowList` fork), a `genesis`
+     * transaction, which belongs to block 0 (`genesisTxBinding`), a fee-free
+     * message not signed by a staked validator (`instantMessagingBinding`), those of
      * a feature that is off (`l2psGate`, `tlsnDisabled`), those the
      * `networkGovernance` or `tokenStakingGate` rule or a value rule
      * (`nativeSendBinding`, `feeBinding`, canonical addresses) refuses,
@@ -2321,6 +2340,7 @@ export default class HandleGCR {
         for (const tx of txs) {
             const reason =
                 (typeAllowList ? blockTxTypeRefusal(tx, state.nftGating) : null) ??
+                (state.genesisBound ? genesisTxRefusal(tx) : null) ??
                 featureGateRefusal(tx, state) ??
                 governanceGateRefusal(tx, governance) ??
                 tokenStakingRefusal(tx, stakingOpen) ??

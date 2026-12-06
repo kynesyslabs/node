@@ -474,6 +474,53 @@ describe("reference block room of the block's own tip", () => {
     })
 })
 
+describe("a block under executedTxsOnly lists only what it applies", () => {
+    const executedOnlyFrom = (height: number | null) => {
+        getSharedState.forkConfig.executedTxsOnly = { activationHeight: height }
+    }
+    const expiredFailed = () =>
+        makeTx(alice, {
+            status: "failed",
+            attrs: { reference_block: HEIGHT - 4, code: "TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE" },
+        })
+
+    it("refuses a block that lists a transaction past its reference window as failed", async () => {
+        executedOnlyFrom(HEIGHT)
+        const expired = expiredFailed()
+        await expect(planBlockOutcome(makeBlock([expired]), [expired])).rejects.toBeInstanceOf(
+            SyncBlockRejectedError,
+        )
+    })
+
+    it("refuses a block that lists a transaction whose nonce is already used as failed", async () => {
+        executedOnlyFrom(HEIGHT)
+        getAccountNonces.mockResolvedValue({ [alice.address]: 5 })
+        const stale = makeTx(alice, { nonce: 3, status: "failed" })
+        await expect(planBlockOutcome(makeBlock([stale]), [stale])).rejects.toBeInstanceOf(
+            SyncBlockRejectedError,
+        )
+    })
+
+    it("verifies a block below the activation height by the rule it was forged under", async () => {
+        executedOnlyFrom(HEIGHT + 1)
+        const expired = expiredFailed()
+        const plan = await planBlockOutcome(makeBlock([expired]), [expired])
+        expect(plan.failedBeforeApply.get(expired.hash)).toBe(
+            "TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE",
+        )
+    })
+
+    it("still plans every transaction the block applies", async () => {
+        executedOnlyFrom(0)
+        const confirmed = makeTx(alice, { nonce: 1 })
+        const failedInApply = makeTx(bob, { nonce: 1, status: "failed" })
+        const txs = [confirmed, failedInApply]
+        const plan = await planBlockOutcome(makeBlock(txs), txs)
+        expect(plan.toApply).toHaveLength(2)
+        expect(plan.failedBeforeApply.size).toBe(0)
+    })
+})
+
 describe("local statuses", () => {
     it("derives confirmed from apply success or a skipped type, failed from the rest", async () => {
         const ok = makeTx(alice, { nonce: 1 })

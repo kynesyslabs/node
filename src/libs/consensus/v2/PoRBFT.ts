@@ -70,8 +70,19 @@ import { signedReferenceBlock } from "@/libs/blockchain/referenceBlockWindow"
 import { TRANSACTION_STATUS } from "@/utilities/constants"
 import Hashing from "@/libs/crypto/hashing"
 import { orderDeterministically } from "./routines/deterministicOrder"
-import { judgeBlockTransactions } from "./routines/blockTransactions"
+import {
+    type BlockTransactions,
+    judgeBlockTransactions,
+} from "./routines/blockTransactions"
+import {
+    failedOfRound,
+    takeReleasedSet,
+    withoutUntaken,
+} from "./routines/releasedTxSet"
+import { endRoundTxs } from "./routines/roundTxs"
+import { LAST_PHASE, TX_SET_PHASE } from "./types/validationStatusTypes"
 import { blockCapsActive } from "@/forks/blockCapsGate"
+import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
 import { isForkActive } from "@/forks/forkGates"
 import { l2psOffAt } from "@/forks/l2psGate"
@@ -279,20 +290,34 @@ export async function consensusRoutine(): Promise<void> {
         // Under blockCaps the block takes a bounded share of the pool; the
         // rest stays pooled for later blocks.
         const capped = blockCapsActive(blockRef)
-        const judged = await judgeBlockTransactions(mergedMempool, blockRef, {
+        // Under releasedTxSet the block is forged from the list the
+        // secretary released for the round, not from each member's own
+        // pool. The secretary's list leaves out what a member could not
+        // forge of its last list at this height.
+        const released = releasedTxSetActive(blockRef)
+        const pool =
+            released && manager.checkIfWeAreSecretary()
+                ? withoutUntaken(blockRef, mergedMempool)
+                : mergedMempool
+        const own = await judgeBlockTransactions(pool, blockRef, {
             capped,
             osDenominationActive: isForkActive("osDenomination", blockRef),
         })
-        failedTxs.push(...judged.failedTxs)
-        let resNonce = judged.nonce
-        if (capped && judged.txs.length < mergedMempool.length) {
+        // Null when this member cannot forge the round's list: it then
+        // prevotes only a block its lock binds (see below).
+        const judged = released
+            ? await releasedSetOfRound(blockRef, own)
+            : own
+        failedTxs.push(...failedOfRound(own, judged))
+        let resNonce = (judged ?? own).nonce
+        if (capped && judged === own && own.txs.length < pool.length) {
             log.info(
-                `[consensusRoutine] Block ${blockRef} takes ${judged.txs.length} of ${mergedMempool.length} pooled txs (block caps)`,
+                `[consensusRoutine] Block ${blockRef} takes ${own.txs.length} of ${pool.length} pooled txs (block caps)`,
             )
         }
 
         // Write final mempool used to forge the block
-        blockTxs.push(...judged.txs)
+        blockTxs.push(...(judged?.txs ?? []))
 
         // Generate map of txs by hash
         for (const tx of blockTxs) {
@@ -360,6 +385,17 @@ export async function consensusRoutine(): Promise<void> {
             }
         }
         if (!block) {
+            if (!judged) {
+                // No lock binds a block and the round's list is not one we
+                // can forge: nothing is prevoted in this attempt. The last
+                // phase is still reported, naming what we could not forge,
+                // so the round ends on its reports instead of the
+                // secretary's timeout, and we leave it with the committee.
+                await updateValidatorPhase(LAST_PHASE, blockRef)
+                throw new AbortConsensusError(
+                    `Cannot forge the transaction list released for block ${blockRef}; not prevoting in this attempt`,
+                )
+            }
             // The captured round, not blockTimestamp again: the lock
             // exchange above awaits, and the content timestamp must equal
             // the round the block is prevoted in.
@@ -786,6 +822,8 @@ export async function consensusRoutine(): Promise<void> {
         markStep("consensus", null)
         releaseSyncLock?.()
 
+        // The round is over: its lists' transactions are the pool's again.
+        endRoundTxs(blockRef)
         cleanupConsensusState()
         manager.endConsensusRoutine()
 
@@ -918,7 +956,9 @@ async function mergeAndOrderMempools(
     // first gives up what the per-sender cap leaves out, as every peer's
     // merge does with the same txs. What stays queued past the cap (our own
     // relay txs, our locked block's txs) is left out of the round, so the
-    // round's pool is the one peers holding the same txs keep.
+    // round's pool is the one peers holding the same txs keep. Before the
+    // cap counts a sender's rows, the pool gives up the genesis rows this
+    // block does not take (genesisTxBinding).
     const capped = blockCapsActive(blockRef)
     // Seat transactions the background re-judge refused leave here, before
     // the round reads its pool and never during it. Under the commit lock
@@ -931,6 +971,7 @@ async function mergeAndOrderMempools(
                 blockRef,
                 new Set(prevote?.open ? prevote.inputs.orderedTransactions : []),
             )
+            await Mempool.dropGenesisRows(blockRef)
             if (capped) await Mempool.capPoolSenders(blockRef)
             const pool = await Mempool.getMempool(blockRef)
             return capped ? holdSendersToCap(pool) : pool
@@ -1022,6 +1063,47 @@ async function mergeAndOrderMempools(
         txs: orderDeterministically<MempoolTransaction>(finalMempool),
         peerlist: mergedPeerlist,
     }
+}
+
+/**
+ * Under `releasedTxSet`: the transactions this member forges the round's
+ * block from, which are the ones the secretary released with phase 4 (see
+ * takeReleasedSet). `own` is what this member judged from its own pool.
+ *
+ * Null when no list arrived or this member cannot forge it by its own
+ * rules. The round then records what it could not forge for its last phase
+ * report, and the caller prevotes only a block its commit lock binds.
+ */
+async function releasedSetOfRound(
+    blockRef: number,
+    own: BlockTransactions,
+): Promise<BlockTransactions | null> {
+    const manager = SecretaryManager.getInstance(blockRef)
+    if (!manager) {
+        throw new ForgingEndedError("Secretary manager not found")
+    }
+    const taken = await takeReleasedSet(
+        blockRef,
+        own,
+        manager,
+        () => updateValidatorPhase(TX_SET_PHASE, blockRef),
+        () => {
+            // The secretary first: it holds every transaction of its list.
+            const secretary = manager.secretary
+            return [
+                secretary,
+                ...manager.shard.members.filter(m => m !== secretary),
+            ].filter(
+                m =>
+                    m &&
+                    m.identity !== getSharedState.publicKeyHex &&
+                    Boolean(m.connection?.string),
+            )
+        },
+    )
+    preventForgingEnded(blockRef)
+    manager.untakenTxs = taken.untaken
+    return taken.txs
 }
 
 /**

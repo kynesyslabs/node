@@ -14,6 +14,7 @@ import {
 } from "../consensus/v2/PoRBFT"
 import log from "src/utilities/logger"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
+import { LAST_PHASE } from "../consensus/v2/types/validationStatusTypes"
 import { Waiter } from "src/utilities/waiter"
 import { PeerManager } from "../peer"
 import { fastSync } from "../blockchain/routines/Sync"
@@ -51,11 +52,12 @@ async function handleGreenlight(
     response: RPCResponse,
 ): Promise<RPCResponse | null> {
     try {
-        const [blockRef, timestamp, validatorPhase, peerlist] = params as [
+        const [blockRef, timestamp, validatorPhase, peerlist, txSet] = params as [
             number, // blockRef
             number, // timestamp
             number, // validatorPhase
             unknown?, // merged peerlist, phase 3 only
+            unknown?, // released transaction list, phase 4 only
         ]
 
         const manager = SecretaryManager.getInstance(blockRef)
@@ -88,6 +90,7 @@ async function handleGreenlight(
             timestamp,
             validatorPhase,
             peerlist,
+            txSet,
         )
         response.result = greenLightReceived ? 200 : 400
         response.response = greenLightReceived
@@ -362,7 +365,7 @@ export default async function manageConsensusRoutines(
         // SECTION: New Secretary Manager class handlers
         case "setValidatorPhase": {
             try {
-                const [phase, seed, blockRef] = payload.params
+                const [phase, seed, blockRef, untakenTxs] = payload.params
                 const manager = SecretaryManager.getInstance(blockRef)
 
                 if (!manager) {
@@ -459,6 +462,11 @@ export default async function manageConsensusRoutines(
                         peer.connection.string,
                 )
                 log.debug("Is us: " + isUs)
+                // A member's last report may name listed transactions it
+                // could not forge.
+                if (phase === LAST_PHASE && untakenTxs !== undefined) {
+                    manager.receiveUntakenTxs(peerKey, untakenTxs)
+                }
                 const data = await manager.receiveValidatorPhase(peerKey, phase)
                 response.result = 200
                 response.response = `Validator phase set to ${phase}`
@@ -469,6 +477,12 @@ export default async function manageConsensusRoutines(
                 data["blockRef"] = manager.shard.blockRef
                 if (manager.mergedPeerlist) {
                     data["peerlist"] = manager.mergedPeerlist
+                }
+                // A member released on its phase 4 report takes the round's
+                // transaction list from this answer.
+                const txSet = data.greenlight ? manager.txSetForPhase(phase) : null
+                if (txSet) {
+                    data["txSet"] = txSet
                 }
                 response.extra = data
             } catch (error) {

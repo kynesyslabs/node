@@ -81,6 +81,18 @@ export function isWithinDeepWindow(
     return referenceBlock >= deepWindowCutoff(head) && referenceBlock <= head
 }
 
+/**
+ * The oldest reference block a pool keeps once `lastBlock` is the head.
+ * Behind the deep window a tx is never listed. Under `executedTxsOnly`
+ * neither is one behind the window of the next block, so it is not kept
+ * for a block that would have had to list it as failed.
+ */
+export function poolCutoffAfter(lastBlock: number): number {
+    return isForkActive("executedTxsOnly", lastBlock + 1)
+        ? lastBlock - referenceBlockRoomAt(lastBlock)
+        : deepWindowCutoff(lastBlock)
+}
+
 const SIGNATURE_RULE_FORKS = ["osDenomination", "signatureDomain"] as const
 
 /**

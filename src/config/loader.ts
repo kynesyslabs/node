@@ -163,7 +163,6 @@ export function loadConfig(): Readonly<AppConfig> {
                 prod,
                 serverPort,
             ),
-            sudoPubkey: envStr(EnvKey.SUDO_PUBKEY, "") || null,
             maxMessageSize: envInt(
                 EnvKey.MAX_MESSAGE_SIZE,
                 d.core.maxMessageSize,

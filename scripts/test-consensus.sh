@@ -62,6 +62,7 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines.recreate.test.ts
     src/libs/blockchain/gcr/gcr_routines/hashGCR.storageRoot.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/zkRoutines.test.ts
+    src/libs/blockchain/gcr/gcr_routines/routines/zkEnrollmentBinding.test.ts
     src/libs/blockchain/gcr/handleGCR.atomic.test.ts
     src/libs/blockchain/gcr/handleGCR.failedTx.test.ts
     src/libs/blockchain/gcr/handleGCR.identityRollback.test.ts
@@ -82,6 +83,9 @@ SUITE_FILES=(
     src/libs/blockchain/mempool.nextBlockRef.test.ts
     src/libs/blockchain/mempool.receive.test.ts
     src/libs/blockchain/mempool.rowLimits.test.ts
+    src/libs/blockchain/mempool.txTypes.test.ts
+    src/libs/blockchain/nodeTxNonce.test.ts
+    src/libs/blockchain/referenceBlockWindow.test.ts
     src/libs/blockchain/routines/Sync.mergePeerlist.test.ts
     src/libs/blockchain/routines/Sync.orphanRollback.test.ts
     src/libs/blockchain/routines/Sync.verification.test.ts
@@ -125,6 +129,7 @@ SUITE_FILES=(
     src/libs/network/helloGenesisGate.test.ts
     src/libs/network/manageConsensusRoutines.commitLock.test.ts
     src/libs/network/manageConsensusRoutines.committed.test.ts
+    src/libs/network/manageConsensusRoutines.txSet.test.ts
     src/libs/network/outboundEntryGate.test.ts
     src/features/multichain/XMDispatcher.test.ts
     src/features/multichain/XMDispatcher.logs.test.ts
@@ -134,6 +139,7 @@ SUITE_FILES=(
     src/libs/network/rpcGossipSize.test.ts
     src/libs/network/routines/nodecalls/finalityProofCalls.test.ts
     src/libs/network/routines/nodecalls/getFinalizedHead.test.ts
+    src/libs/network/routines/nodecalls/getTxsByHashes.test.ts
     src/libs/network/routines/nodecalls/readApi.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.head.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.status.test.ts
@@ -141,6 +147,7 @@ SUITE_FILES=(
     src/libs/network/rpcEditBinding.test.ts
     src/libs/network/web2BroadcastReplay.test.ts
     src/libs/omniprotocol/integration/BaseAdapter.test.ts
+    src/libs/omniprotocol/integration/omniEndpoint.test.ts
     src/libs/omniprotocol/peerAuthBinding.test.ts
     src/libs/omniprotocol/peerLiveness.test.ts
     src/libs/peer/routines/anchorPairing.test.ts

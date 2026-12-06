@@ -70,7 +70,6 @@ services:
       - OMNI_PORT=${NODE1_OMNI_PORT:-53552}
       - EXPOSED_URL=http://node-1:${NODE1_PORT:-53551}
       - CONSENSUS_TIME=${CONSENSUS_TIME:-10}
-      - SUDO_PUBKEY=${SUDO_PUBKEY:-}
       - TLSNOTARY_ENABLED=true
       - TLSNOTARY_MODE=docker
       - TLSNOTARY_HOST=tlsnotary
@@ -112,7 +111,6 @@ services:
       - OMNI_PORT=${NODE2_OMNI_PORT:-53554}
       - CONSENSUS_TIME=${CONSENSUS_TIME:-10}
       - EXPOSED_URL=http://node-2:${NODE2_PORT:-53553}
-      - SUDO_PUBKEY=${SUDO_PUBKEY:-}
       - TLSNOTARY_ENABLED=true
       - TLSNOTARY_MODE=docker
       - TLSNOTARY_HOST=tlsnotary
@@ -154,7 +152,6 @@ services:
       - CONSENSUS_TIME=${CONSENSUS_TIME:-10}
       - OMNI_PORT=${NODE3_OMNI_PORT:-53556}
       - EXPOSED_URL=http://node-3:${NODE3_PORT:-53555}
-      - SUDO_PUBKEY=${SUDO_PUBKEY:-}
       - TLSNOTARY_ENABLED=true
       - TLSNOTARY_MODE=docker
       - TLSNOTARY_HOST=tlsnotary
@@ -196,7 +193,6 @@ services:
       - PORT=${NODE4_PORT:-53557}
       - OMNI_PORT=${NODE4_OMNI_PORT:-53558}
       - EXPOSED_URL=http://node-4:${NODE4_PORT:-53557}
-      - SUDO_PUBKEY=${SUDO_PUBKEY:-}
       - TLSNOTARY_ENABLED=true
       - TLSNOTARY_MODE=docker
       - TLSNOTARY_HOST=tlsnotary
@@ -249,7 +245,6 @@ services:
       - PORT=${NODE5_PORT:-53559}
       - OMNI_PORT=${NODE5_OMNI_PORT:-53560}
       - EXPOSED_URL=http://node-5:${NODE5_PORT:-53559}
-      - SUDO_PUBKEY=${SUDO_PUBKEY:-}
       - TLSNOTARY_ENABLED=true
       - TLSNOTARY_MODE=docker
       - TLSNOTARY_HOST=tlsnotary

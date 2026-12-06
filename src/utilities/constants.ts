@@ -93,6 +93,15 @@ export const BLOCK_MAX_TXS = 1_000
  */
 export const BLOCK_MAX_CONTENT_BYTES = 4 * 1024 * 1024
 
+// --- ZK proof budget (`zkProofBudget` fork) ---
+/**
+ * Most ZK attestation proofs one block checks under the `zkProofBudget`
+ * fork. An attestation past the limit fails without a proof check and can
+ * be sent again. A consensus value: every node counts with the same number,
+ * so it changes only with a fork.
+ */
+export const ZK_PROOF_CHECKS_PER_BLOCK = 8
+
 /**
  * Validator identities guaranteed a committee slot whenever they are
  * eligible and online, placed at the front of the shard in this order so

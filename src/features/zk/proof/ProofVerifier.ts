@@ -330,12 +330,22 @@ export class ProofVerifier {
 
     /**
      * The checks of `verifyIdentityAttestation` without marking the
-     * nullifier: unused nullifier, cryptographic validity and a current
-     * Merkle root. For a dry run, or before the marking happens in the
+     * nullifier: unused nullifier, a current Merkle root and cryptographic
+     * validity. For a dry run, or before the marking happens in the
      * transaction that commits the attestation.
+     *
+     * The two table reads come first and the pairing last. `beforePairing`
+     * runs between them, only for an attestation both reads let through, and
+     * is given the nullifier the public signals carry; a reason it returns
+     * refuses the attestation without running the pairing. Block apply
+     * refuses there a nullifier its block has already claimed, and then
+     * meters its proof checks (`zkProofBudget`), so under that fork this
+     * order is a consensus rule: it decides which attestations use the
+     * block's budget.
      */
     async checkIdentityAttestation(
         attestation: IdentityAttestationProof,
+        beforePairing?: (nullifier: string) => string | null,
     ): Promise<ProofVerificationResult> {
         const { proof, publicSignals } = attestation
         const parsed = parseIdentityPublicSignals(publicSignals)
@@ -357,22 +367,27 @@ export class ProofVerifier {
             }
         }
 
-        const cryptoValid = await ProofVerifier.verifyCryptographically(proof, publicSignals)
-        if (!cryptoValid) {
+        const rootIsCurrent = await this.isMerkleRootCurrent(merkleRoot)
+        if (!rootIsCurrent) {
             return {
                 valid: false,
-                reason: "Proof failed cryptographic verification",
+                reason: "Merkle root does not match current tree state",
                 nullifier,
                 merkleRoot,
                 context,
             }
         }
 
-        const rootIsCurrent = await this.isMerkleRootCurrent(merkleRoot)
-        if (!rootIsCurrent) {
+        const refusal = beforePairing?.(nullifier) ?? null
+        if (refusal !== null) {
+            return { valid: false, reason: refusal, nullifier, merkleRoot, context }
+        }
+
+        const cryptoValid = await ProofVerifier.verifyCryptographically(proof, publicSignals)
+        if (!cryptoValid) {
             return {
                 valid: false,
-                reason: "Merkle root does not match current tree state",
+                reason: "Proof failed cryptographic verification",
                 nullifier,
                 merkleRoot,
                 context,

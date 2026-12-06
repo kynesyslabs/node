@@ -110,6 +110,7 @@ export default class GCRIdentityRoutines {
                     identityEdit,
                     simulate,
                     entities,
+                    accountGCR,
                 )
                 break
             case "zk_attestationadd":

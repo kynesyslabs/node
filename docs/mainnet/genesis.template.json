@@ -49,6 +49,9 @@
     "instantMessagingBinding": {
       "activationHeight": 0
     },
+    "genesisTxBinding": {
+      "activationHeight": 0
+    },
     "nativeSendBinding": {
       "activationHeight": 0
     },
@@ -56,6 +59,9 @@
       "activationHeight": 0
     },
     "blockCaps": {
+      "activationHeight": 0
+    },
+    "releasedTxSet": {
       "activationHeight": 0
     },
     "unpinnedCommittee": {
@@ -127,6 +133,15 @@
       "activationHeight": 0
     },
     "peerlistFloor": {
+      "activationHeight": 0
+    },
+    "zkProofBudget": {
+      "activationHeight": 0
+    },
+    "executedTxsOnly": {
+      "activationHeight": 0
+    },
+    "zkEnrollmentBinding": {
       "activationHeight": 0
     },
     "atomicWork": {

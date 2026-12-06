@@ -98,6 +98,17 @@ export function blockTxTypeRefusal(tx: TxView, nftGating = false): string | null
 }
 
 /**
+ * Why a `genesis` transaction is refused outside block 0, or null. Applied
+ * under the `genesisTxBinding` fork: genesis transactions belong to block 0,
+ * which every node builds from its genesis file.
+ */
+export function genesisTxRefusal(tx: TxView): string | null {
+    return typeOf(tx) === "genesis"
+        ? "genesis transactions belong to block 0 only"
+        : null
+}
+
+/**
  * A message the signalling server stores: an `instantMessaging` transaction
  * with no edits, so it pays no fee and spends no nonce.
  */

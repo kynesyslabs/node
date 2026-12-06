@@ -415,8 +415,8 @@ this restart is a fallback there.
     keeps sending bytes. The GitHub and RapidAPI (Twitter) lookups behind
     web2 identity verification have the same 30 s deadline and the
     `web2MaxResponseBytes` size cap.
-  - `docker-compose.yml` passes `SUDO_PUBKEY` to the container; set it in
-    `.env` to answer the admin RPC. INSTALL gives the minimum per validator:
+  - The admin RPC answers only to the genesis `properties.sudoPubkey`; the
+    `SUDO_PUBKEY` setting is removed. INSTALL gives the minimum per validator:
     2 dedicated vCPU and 3 GB RAM. Keep host NTP synced: the rehearsal
     clock skew of 4.5 s left 0.5 s before the 5 s refusal.
   - A client whose transaction a launch gate (`l2psGate`, `tlsnDisabled`)
@@ -704,6 +704,15 @@ this restart is a fallback there.
     under the L1 nonce could settle again. Start it from a fresh genesis.
     The launch rehearsal restarts from a fresh genesis on this release;
     mainnet starts with it at block 0.
+  - An award naming the `validatorRewards` bucket is credited to the
+    account's `points.validatorPoints` (`total` and the dated `awards`) and
+    is not added to `points.totalPoints` or its breakdown, so validator
+    points and the other points can be converted at different rates. This
+    is not fork-gated: every validator must run a release with it.
+  - The `awardPoints` call now requires a `bucket` beside `message`, on
+    every network: `"weeklyChallenge"` for the account's ordinary points, as
+    before, or `"validatorRewards"`. A call that names none, or another, is
+    refused with the two options in the error. Callers must add the field.
   - New fork `keylessWeb2Identity`, at height 0 in the mainnet set. Under
     it `web2_identity_assign` with context `github`, `discord` or `twitter`
     is refused at admission and at apply; those accounts link only through
@@ -1078,6 +1087,90 @@ this restart is a fallback there.
     no batch of the cycle carries is closed as confirmed with no L1 batch.
     The settlement record and proof cover transfers only. An L2PS message
     row signed by an older node still fails, since it cannot be opened.
+- From `v1.0.0-rc.17`:
+  - Four new forks, all at height 0 in the mainnet set (37 forks at 0):
+    `genesisTxBinding`, `zkProofBudget`, `executedTxsOnly` and
+    `zkEnrollmentBinding`. A network that schedules none of them applies
+    blocks as before. A genesis for a mainnet chain id drafted before this
+    release needs the four entries (the node refuses one that leaves a fork
+    it knows undeclared), and its hashes and fork schedule digest change
+    with them.
+  - `genesisTxBinding`: a transaction of type `genesis` belongs to block 0:
+    it is refused at admission and at apply in any later block, and a pool
+    drops such rows before a round. Rows merged from peers are queued for
+    the local round, not for the block number the sending node gave them.
+  - `zkProofBudget`: a block checks at most 8 ZK attestation proofs; an
+    attestation past the limit fails without a proof check, spends its nonce
+    and can be sent again with a new nonce while its Merkle root is current.
+  - `executedTxsOnly`: a pooled transaction whose reference block has left
+    the window, or whose nonce another transaction used first, is no longer
+    written into a block as failed
+    (`TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE`, `TX_NONCE_INVALID_LOW`):
+    nodes drop it from their pools and `getTransactionStatus` goes from
+    `pending` to `dropped` or `unknown`, never `failed`. Sync refuses a
+    block at or above the fork height that lists one. An L2PS settlement
+    batch that waits past its window is dropped the same way, and the
+    aggregator plans its transfers again more than 51 blocks after it sent
+    the batch (five times the 10-block window, plus one), where before it
+    did so once a block listed the batch as failed.
+  - `zkEnrollmentBinding`: a `zk_commitmentadd` enrols an identity
+    commitment only from an account that holds a linked web2 identity for
+    the commitment's provider, one commitment per account and provider and
+    one per linked identity. A link that only came over in the genesis
+    snapshot does not count (`docs/mainnet/genesis-import.md`).
+  - New migration `BindIdentityCommitmentsToAccount1794441600000` on
+    `identity_commitments` (two columns, two unique indexes). Run `bun run
+    migration:run` before starting the node; it refuses to boot with a
+    migration pending.
+- From the release that adds the fork `releasedTxSet` (at height 0 in the
+  mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"releasedTxSet": { "activationHeight": 0 }` for a
+    chain that starts on this release, or `null` to keep the earlier
+    behaviour. It applies only where `blockCaps` and `nonceIntegrity` are
+    active.
+  - Under the fork a round has one more step. After the mempool merge each
+    committee member judges its pool as before and reports phase 4; the
+    secretary answers with the ordered transaction hashes of the block it
+    judged, and every member forges that list. A member that lacks a listed
+    transaction asks the committee for it (`getTxsByHashes`) and admits it
+    through its own checks. The transactions of a round's lists stay pooled
+    and are served from memory until the round ends, whatever a merge
+    brings for their senders meanwhile.
+  - A member that cannot forge the list prevotes only a block its commit
+    lock binds. With no such block it signs nothing in that attempt: its
+    log says `Cannot forge the transaction list released for block N`, and
+    the line before names the reason. It still reports its last phase, so
+    the round ends without the secretary's 30 s wait, and the report names
+    the listed transactions it could not forge.
+  - The secretary's log then says `<member> could not forge K tx(s) of the
+    list for block N`, and its next list at that height leaves those
+    transactions out (`our list leaves out K pooled tx(s)`). They stay
+    pooled for later blocks. Seen for the same transactions on several
+    validators, compare their admission of that transaction type (for an
+    identity transaction, whether each validator can fetch its proof).
+    A transaction that only some validators accept can cost one extra
+    attempt at a height where the validator that accepted it is the
+    secretary and so chooses the list. The identity admission change,
+    merged separately, removes the usual source of such transactions.
+  - The log line `Block N: forging the M released txs; our own pool gave K`
+    means this validator's pool differed from the secretary's when the
+    round forged. Now and then is normal (a transaction that arrived during
+    the round). On every round, check this validator's connections to the
+    rest of the committee: its pool keeps differing from the secretary's.
+  - A transaction that reaches the secretary only after it judged its pool
+    waits for the next block. No change for clients: no transaction format,
+    RPC method or block field changes.
+  - A height is tried again only when an attempt ended without a block.
+    The secretary's second list at a height already leaves out what a
+    member reported it could not forge of the first. After two attempts
+    with the list of its own pool, the secretary releases the empty list
+    for that height (`releasing the empty list` in its log): the block
+    then holds no transaction, and the pooled ones wait for the next
+    height. The count is kept by the node that releases, in memory.
+  - A node without the fork and a node with it do not form a block
+    together from the activation height, so every validator must run this
+    release before that height (mainnet: before block 0).
 
 ## Known limits
 

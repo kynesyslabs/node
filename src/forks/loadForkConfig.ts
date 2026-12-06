@@ -19,6 +19,7 @@ import type {
     NetworkGovernanceConfig,
     TxTypeAllowListConfig,
     InstantMessagingBindingConfig,
+    GenesisTxBindingConfig,
     NativeSendBindingConfig,
     FeeBindingConfig,
     BlockCapsConfig,
@@ -36,11 +37,15 @@ import type {
     ReferenceBlockRoom10Config,
     KeylessWeb2IdentityConfig,
     PeerlistFloorConfig,
+    ExecutedTxsOnlyConfig,
+    ZkEnrollmentBindingConfig,
+    ReleasedTxSetConfig,
     SignatureDomainConfig,
     TlsnProofEnforcementConfig,
     UnpinnedCommitteeConfig,
     Web2ProofBindingConfig,
     XmProofBindingConfig,
+    ZkProofBudgetConfig,
 } from "./forkConfig"
 import { NON_MAINNET_CHAIN_IDS } from "./forkConfig"
 import { tlsnVerifiedParamsOf, tlsnVerifiedProblems } from "./tlsnVerifiedPayload"
@@ -408,6 +413,10 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.instantMessagingBinding =
                 config as InstantMessagingBindingConfig
             return
+        case "genesisTxBinding":
+            getSharedState.forkConfig.genesisTxBinding =
+                config as GenesisTxBindingConfig
+            return
         case "nativeSendBinding":
             getSharedState.forkConfig.nativeSendBinding =
                 config as NativeSendBindingConfig
@@ -463,6 +472,10 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.referenceBlockRoom10 =
                 config as ReferenceBlockRoom10Config
             return
+        case "executedTxsOnly":
+            getSharedState.forkConfig.executedTxsOnly =
+                config as ExecutedTxsOnlyConfig
+            return
         case "tlsnVerified":
             getSharedState.forkConfig.tlsnVerified = config as TlsnVerifiedConfig
             return
@@ -472,6 +485,16 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             return
         case "peerlistFloor":
             getSharedState.forkConfig.peerlistFloor = config as PeerlistFloorConfig
+            return
+        case "zkProofBudget":
+            getSharedState.forkConfig.zkProofBudget = config as ZkProofBudgetConfig
+            return
+        case "zkEnrollmentBinding":
+            getSharedState.forkConfig.zkEnrollmentBinding =
+                config as ZkEnrollmentBindingConfig
+            return
+        case "releasedTxSet":
+            getSharedState.forkConfig.releasedTxSet = config as ReleasedTxSetConfig
             return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
@@ -618,6 +641,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as TxTypeAllowListConfig
         case "instantMessagingBinding":
             return base as InstantMessagingBindingConfig
+        case "genesisTxBinding":
+            return base as GenesisTxBindingConfig
         case "nativeSendBinding":
             return base as NativeSendBindingConfig
         case "feeBinding":
@@ -648,12 +673,20 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as StorageFeeSettlementConfig
         case "referenceBlockRoom10":
             return base as ReferenceBlockRoom10Config
+        case "executedTxsOnly":
+            return base as ExecutedTxsOnlyConfig
         case "tlsnVerified":
             return validateTlsnVerifiedEntry(base, entry)
         case "keylessWeb2Identity":
             return base as KeylessWeb2IdentityConfig
         case "peerlistFloor":
             return base as PeerlistFloorConfig
+        case "zkProofBudget":
+            return base as ZkProofBudgetConfig
+        case "zkEnrollmentBinding":
+            return base as ZkEnrollmentBindingConfig
+        case "releasedTxSet":
+            return base as ReleasedTxSetConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

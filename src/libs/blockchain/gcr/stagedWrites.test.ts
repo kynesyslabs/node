@@ -484,6 +484,95 @@ describe("ZK claims within a block", () => {
         expect(entities.zkCommitments.has("1" + "d".repeat(63))).toBe(true)
         expect(entities.validators).toBeUndefined()
     })
+
+    describe("attestation proof checks under zkProofBudget", () => {
+        /**
+         * Applies one attestation transaction of 0xabc per nullifier, in
+         * order, as one block with the fork on. A stand-in for the pairing
+         * counts its calls and answers `proofsHold`.
+         */
+        const applyAttestations = async (proofsHold: boolean, nullifiers: string[]) => {
+            // The verifier class, untyped: its private Groth16 check is replaced below.
+            const verifierClass: any = (await import("@/features/zk/proof/ProofVerifier")).ProofVerifier
+            const { ATTESTATION_CONTEXT_SIGNAL } = await import("@/features/zk/proof/publicSignals")
+            const { getSharedState } = await import("@/utilities/sharedState")
+            seeded = { MerkleTreeState: [{ treeId: "global", rootHash: "456" }] }
+            const attestationTx = (n: number): any => ({
+                hash: `0xattestation${n}`,
+                content: {
+                    type: "identity",
+                    from_ed25519_address: "0xabc",
+                    gcr_edits: [
+                        {
+                            type: "identity",
+                            context: "zk",
+                            operation: "zk_attestationadd",
+                            account: "0xabc",
+                            data: [
+                                {
+                                    nullifier_hash: nullifiers[n],
+                                    merkle_root: "456",
+                                    proof: { pi_a: [], pi_b: [], pi_c: [], protocol: "groth16" },
+                                    public_signals: [nullifiers[n], ATTESTATION_CONTEXT_SIGNAL, "456"],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            })
+            const entities = caches()
+            entities.accounts.set("0xabc", { pubkey: "0xabc", balance: 10n, nonce: 0 })
+
+            let pairings = 0
+            const pairing = verifierClass.verifyCryptographically
+            // An earlier describe deletes forkConfig after each test; set the whole object.
+            const state = getSharedState as unknown as { forkConfig?: Record<string, unknown> }
+            const saved = state.forkConfig
+            verifierClass.verifyCryptographically = async () => {
+                pairings++
+                return proofsHold
+            }
+            state.forkConfig = { ...(saved ?? {}), zkProofBudget: { activationHeight: 0 } }
+            const applied: boolean[] = []
+            try {
+                for (let n = 0; n < nullifiers.length; n++) {
+                    const result = await HandleGCR.applyTransaction(entities, attestationTx(n), false, false)
+                    applied.push(result.success)
+                }
+            } finally {
+                verifierClass.verifyCryptographically = pairing
+                if (saved === undefined) delete state.forkConfig
+                else state.forkConfig = saved
+            }
+            return { entities, applied, pairings }
+        }
+
+        it("does not give a transaction whose proof fails its proof check back", async () => {
+            const { ZK_PROOF_CHECKS_PER_BLOCK } = await import("@/utilities/constants")
+            const nullifiers = Array.from({ length: ZK_PROOF_CHECKS_PER_BLOCK + 3 }, (_, n) => String(1000 + n))
+            const { entities, applied, pairings } = await applyAttestations(false, nullifiers)
+
+            // Every failure put the staged ZK claims back; the checks stay used.
+            expect(applied).toEqual(nullifiers.map(() => false))
+            expect(pairings).toBe(ZK_PROOF_CHECKS_PER_BLOCK)
+            expect(entities.zkProofChecks).toEqual({ used: ZK_PROOF_CHECKS_PER_BLOCK })
+        })
+
+        it("refuses a repeat of a nullifier the block has claimed without a proof check", async () => {
+            const { ZK_PROOF_CHECKS_PER_BLOCK } = await import("@/utilities/constants")
+            // One attestation, its repeats (more of them than the block has
+            // checks), then a new one.
+            const repeats = Array.from({ length: ZK_PROOF_CHECKS_PER_BLOCK + 3 }, () => "1000")
+            const { entities, applied, pairings } = await applyAttestations(true, ["1000", ...repeats, "1001"])
+
+            expect(applied).toEqual([true, ...repeats.map(() => false), true])
+            // The repeats used none of the block's checks, and their failure
+            // left the first transaction's claim in place.
+            expect(pairings).toBe(2)
+            expect(entities.zkProofChecks).toEqual({ used: 2 })
+            expect([...entities.zkNullifiers.keys()]).toEqual(["1000", "1001"])
+        })
+    })
 })
 
 describe("a set applied on top of a pending one", () => {

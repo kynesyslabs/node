@@ -20,6 +20,7 @@ jest.mock("src/utilities/logger", () => ({
 }))
 
 const { default: getTxsByHashes } = await import("./getTxsByHashes")
+const { resetRoundTxs, endRoundTxs, holdRoundTxs } = await import("src/libs/consensus/v2/routines/roundTxs")
 
 beforeEach(() => {
     getTransactionsFromHashes.mockReset()
@@ -70,5 +71,63 @@ describe("getTxsByHashes", () => {
         expect(byHash["0xstored"].blockNumber).toBe(4200)
         expect(byHash["0xpending"].pending).toBe(true)
         expect(byHash["0xpending"].blockNumber).toBe(4242)
+    })
+})
+
+describe("getTxsByHashes: the rows a running round holds for its lists", () => {
+    const HEIGHT = 4243
+    const row = { hash: "0xlisted", content: { nonce: 1 }, reference_block: 4242, blockNumber: HEIGHT }
+
+    beforeEach(() => resetRoundTxs())
+
+    it("serves a listed transaction the pool no longer holds, as a pooled one", async () => {
+        holdRoundTxs(HEIGHT, ["0xlisted"], [row as any])
+
+        const reply = await getTxsByHashes({ hashes: ["0xlisted"] })
+
+        expect(reply.result).toBe(200)
+        expect(reply.response).toEqual([{ ...row, blockNumber: 4242, pending: true }])
+        // Not read from the pool a second time
+        expect(getTransactionsByHashes).not.toHaveBeenCalled()
+    })
+
+    it("serves it without the verdict the round's own judgement wrote on the row", async () => {
+        const judged = { ...row, status: "failed", attrs: { code: "TX_NONCE_INVALID_LOW" } }
+        holdRoundTxs(HEIGHT, ["0xlisted"], [judged as any])
+
+        const reply = await getTxsByHashes({ hashes: ["0xlisted"] })
+
+        expect(reply.response[0].status).toBe("pending")
+        expect("attrs" in reply.response[0]).toBe(false)
+        // The row the round forges from is left as judged
+        expect(judged.status).toBe("failed")
+    })
+
+    it("still reads the rest of a request from the pool", async () => {
+        holdRoundTxs(HEIGHT, ["0xlisted"], [row as any])
+        getTransactionsByHashes.mockResolvedValue([{ hash: "0xpending" }])
+
+        const reply = await getTxsByHashes({ hashes: ["0xlisted", "0xpending"] })
+
+        expect(getTransactionsByHashes).toHaveBeenCalledWith(["0xpending"])
+        expect(reply.response.map((tx: any) => tx.hash)).toEqual(["0xlisted", "0xpending"])
+    })
+
+    it("serves nothing from memory once the round has ended", async () => {
+        holdRoundTxs(HEIGHT, ["0xlisted"], [row as any])
+        endRoundTxs(HEIGHT)
+
+        const reply = await getTxsByHashes({ hashes: ["0xlisted"] })
+
+        expect(reply.result).toBe(404)
+        expect(getTransactionsByHashes).toHaveBeenCalledWith(["0xlisted"])
+    })
+
+    it("holds a row only for a hash the round listed", async () => {
+        holdRoundTxs(HEIGHT, ["0xlisted"], [row as any, { ...row, hash: "0xother" } as any])
+
+        const reply = await getTxsByHashes({ hashes: ["0xother"] })
+
+        expect(reply.result).toBe(404)
     })
 })

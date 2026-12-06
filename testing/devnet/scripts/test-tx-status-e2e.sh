@@ -76,7 +76,11 @@ fi
 # shardSize exceeds its validator count never forges a block. The nodes get a
 # copy sized to the validators instead. The devnet image does not build the
 # gossip sidecar, so gossip is off.
-jq '.properties.shardSize = (.validators | length)' genesis.devnet.json > "${RUN_TMP}/genesis.json"
+#
+# tx_status_failed.mjs and finality_proofs.mjs read a transaction a block
+# lists as failed because its nonce is already used. From executedTxsOnly no
+# block lists one, so this run leaves that fork unscheduled.
+jq '.properties.shardSize = (.validators | length) | .forks.executedTxsOnly.activationHeight = null' genesis.devnet.json > "${RUN_TMP}/genesis.json"
 {
     echo "services:"
     for n in 1 2 3 4; do

@@ -29,7 +29,7 @@ const sharedState: Record<string, any> = {
     lastBlockNumber: 10,
     keypair: { publicKey: new Uint8Array(32).fill(7) },
     publicKeyHex: OUR_NODE,
-    SUDO_PUBKEY: "",
+    genesisSudoPubkey: "",
     connectionString: "http://us:53550",
     genesisBlockHash: OUR_GENESIS,
     serverPort: 0,
@@ -521,7 +521,7 @@ describe("sudo methods", () => {
         setSystemTime(new Date(NOW))
         monotonic = spyOn(performance, "now").mockReturnValue(PROCESS_START_MONO_MS + UPTIME)
         floorDir = mkdtempSync(join(tmpdir(), "sudo-floor-"))
-        sharedState.SUDO_PUBKEY = SENDER
+        sharedState.genesisSudoPubkey = SENDER
     })
     // Signed at the frozen clock, calls in different tests can carry the
     // same message; each test starts with an empty replay memory.
@@ -533,7 +533,7 @@ describe("sudo methods", () => {
         setSystemTime()
         monotonic.mockRestore()
         rmSync(floorDir, { recursive: true, force: true })
-        sharedState.SUDO_PUBKEY = ""
+        sharedState.genesisSudoPubkey = ""
     })
 
     const award = { method: "awardPoints", params: [{ message: [{ address: SENDER, points: 1 }] }] }
@@ -647,12 +647,12 @@ describe("sudo methods", () => {
     })
 
     it("does not let a sudo call from another key raise the floor", async () => {
-        sharedState.SUDO_PUBKEY = "0x" + "99".repeat(32)
+        sharedState.genesisSudoPubkey = "0x" + "99".repeat(32)
         try {
             const body = JSON.stringify(award)
             await deliver(body, await operatorHeaders(body, OUR_KEY, NOW + 4_000))
         } finally {
-            sharedState.SUDO_PUBKEY = SENDER
+            sharedState.genesisSudoPubkey = SENDER
         }
         const body = JSON.stringify(award)
         expect((await deliver(body, await operatorHeaders(body, OUR_KEY, NOW))).status).toBe(200)

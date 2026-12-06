@@ -236,6 +236,39 @@ describe("an HTTP timeout", () => {
         expect(response.extra.inconclusive).toBe(true)
         expect(marked).toBe(0)
     })
+
+    // A caller on a short budget of its own, such as a member fetching a
+    // round's listed transactions, asks for this through call().
+    async function callTimedOut(adapter: unknown, options: { timeoutMs: number; offlineOnTimeout?: boolean }) {
+        const post = jest.spyOn(axios, "post").mockImplementation(async () => {
+            throw Object.assign(new Error("timeout"), { isAxiosError: true, code: "ECONNABORTED" })
+        })
+        const markPeerOffline = jest.spyOn(PeerManager, "markPeerOffline").mockImplementation(() => undefined)
+        sharedState.omniAdapter = adapter
+        const response = await new Peer(URL_A, PEER).call({ method: "nodeCall", params: [] }, false, options)
+        const marked = markPeerOffline.mock.calls.length
+        sharedState.omniAdapter = null
+        post.mockRestore()
+        markPeerOffline.mockRestore()
+        return { response, marked }
+    }
+    const httpOnly = () => Object.assign(new PeerOmniAdapter(), { migrationMode: "HTTP_ONLY" })
+
+    it("of a call that asked for it does not take the peer offline, with or without an adapter", async () => {
+        for (const adapter of [null, httpOnly()]) {
+            const { response, marked } = await callTimedOut(adapter, { timeoutMs: 100, offlineOnTimeout: false })
+            expect(response.result).toBe(504)
+            expect(response.extra.inconclusive).toBe(true)
+            expect(marked).toBe(0)
+        }
+    })
+
+    it("of any other call still does", async () => {
+        for (const adapter of [null, httpOnly()]) {
+            const { marked } = await callTimedOut(adapter, { timeoutMs: 100 })
+            expect(marked).toBe(1)
+        }
+    })
 })
 
 describe("a liveness ping", () => {

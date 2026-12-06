@@ -56,12 +56,14 @@ import {
     nftGatingAtTip,
     nftGatingRefusal,
 } from "@/forks/nftValidatorGatingGate"
+import { awardBucketRefusal } from "@/libs/blockchain/gcr/awardBuckets"
 import { getSharedState } from "@/utilities/sharedState"
 import { carriesWorkEdits } from "@/libs/atomic-work/atomicApply"
 import { generateGcrEdits } from "./generateGcrEdits"
 import { valueRulesRefusal, type ValueRules } from "./nativeValueRules"
 import {
     blockTxTypeRefusal,
+    genesisTxRefusal,
     isNodeMessage,
     nodeMessageRefusal,
     validatorKeysAt,
@@ -160,6 +162,8 @@ export interface EditBindingState extends ValueRules {
     nonceBound: boolean
     governance: boolean
     typeAllowList: boolean
+    /** genesisTxBinding: a genesis transaction belongs to block 0 only. */
+    genesisBound: boolean
     messageBinding: boolean
     stakeChecks: boolean
     stakingOpen: boolean
@@ -179,6 +183,7 @@ export async function editBindingState(): Promise<EditBindingState> {
         nonceBound: isForkActive("nonceIntegrity", tip),
         governance: isForkActive("networkGovernance", tip),
         typeAllowList: isForkActive("txTypeAllowList", tip),
+        genesisBound: isForkActive("genesisTxBinding", tip),
         messageBinding: isForkActive("instantMessagingBinding", tip),
         stakeChecks: isForkActive("stakeApplyChecks", tip),
         stakingOpen: tokenStakingOpen(tip),
@@ -300,12 +305,11 @@ export async function nonceIntegrityActive(): Promise<boolean> {
 
 /**
  * Why this node cannot create an award transaction that the network would
- * accept, or null. Once `editBinding` is active a peer drops an award not
- * signed by the genesis award signer, so a node signing with another key must
- * say so instead of reporting an award that never lands.
+ * accept, or null. A peer drops an award not signed by the genesis award
+ * signer, so a node signing with another key must say so instead of
+ * reporting an award that never lands.
  */
 export async function awardSignerProblem(): Promise<string | null> {
-    if (!(await editBindingState()).active) return null
     const signer = getSharedState.genesisSudoPubkey
     if (!signer) return "genesis names no award signer, so no award is accepted"
     if (getSharedState.publicKeyHex?.toLowerCase() !== signer) {
@@ -347,7 +351,8 @@ const AWARD_EDIT_KEYS = new Set([
  * addresses were resolved from the node's own records when the award was
  * created and travel in the signed data. So the rule is explicit: it is
  * signed by the award signer committed in genesis, and its edits are exactly
- * one points credit per resolved account in its own data.
+ * one points credit per resolved account in its own data. The data may name
+ * a bucket as its third element, and then every edit names the same one.
  *
  * The signer is read from block 0, never from node configuration, because apply
  * depends on it and every node must decide alike. A genesis that names none
@@ -363,10 +368,15 @@ function verifyAwardPoints(tx: Transaction): EditVerdict {
         return refuse("awardPoints: not signed by the genesis award signer")
     }
 
-    const accounts = (tx.content.data as unknown as [string, unknown])[1]
+    const data = tx.content.data as unknown as unknown[]
+    const accounts = data[1]
     if (!Array.isArray(accounts)) {
         return refuse("awardPoints: data carries no account list")
     }
+    if (data.length > 3) return refuse("awardPoints: data carries unexpected elements")
+    const bucket: unknown = data.length === 3 ? data[2] : undefined
+    const bucketProblem = awardBucketRefusal(bucket)
+    if (bucketProblem) return refuse(`awardPoints: ${bucketProblem}`)
     const expected = accounts.filter(
         a => typeof a?.address === "string" && a.address.length > 0,
     ) as Array<{ address: string; points: unknown }>
@@ -387,7 +397,7 @@ function verifyAwardPoints(tx: Transaction): EditVerdict {
         if (!Number.isFinite(points) || points <= 0) {
             return refuse(`awardPoints: invalid points for ${expected[i].address}`)
         }
-        if (Object.keys(edit).some(k => !AWARD_EDIT_KEYS.has(k))) {
+        if (Object.keys(edit).some(k => !AWARD_EDIT_KEYS.has(k) && k !== "bucket")) {
             return refuse(`awardPoints: edit ${i} carries unexpected fields`)
         }
         if (
@@ -399,6 +409,9 @@ function verifyAwardPoints(tx: Transaction): EditVerdict {
             edit.amount !== points
         ) {
             return refuse(`awardPoints: edit ${i} is not the credit its data implies`)
+        }
+        if ("bucket" in edit !== (bucket !== undefined) || edit.bucket !== bucket) {
+            return refuse(`awardPoints: edit ${i} does not name the bucket its data names`)
         }
         // One award has one date; rollback finds its entries by it.
         const d = edit.date
@@ -609,7 +622,7 @@ export function verifyNonceEditBinding(tx: Transaction): EditVerdict {
  *
  * Under `nonceIntegrity`, on either side of `editBinding`, the nonce edit is
  * bound as well: the value-edit projection does not look at it. The
- * `networkGovernance`, `tokenStakingGate`, `txTypeAllowList`, `l2psGate`,
+ * `networkGovernance`, `tokenStakingGate`, `txTypeAllowList`, `genesisTxBinding`, `l2psGate`,
  * `tlsnDisabled` and `instantMessagingBinding` rules and the value rules (`nativeSendBinding`,
  * `feeBinding`, canonical addresses) also hold on either side of
  * `editBinding`.
@@ -627,6 +640,8 @@ export async function verifyAdmissionEdits(
             state
         const typeRefusal = typeAllowList ? blockTxTypeRefusal(tx, state.nftGating) : null
         if (typeRefusal) return refuse(typeRefusal)
+        const genesisRefusal = state.genesisBound ? genesisTxRefusal(tx) : null
+        if (genesisRefusal) return refuse(genesisRefusal)
         const featureRefusal = featureGateRefusal(tx, state)
         if (featureRefusal) return refuse(featureRefusal)
         if (messageBinding && isNodeMessage(tx)) {
@@ -680,10 +695,10 @@ export async function settlementBatchRefusal(
 
 /** What admission checked before `editBinding`, kept for nodes on either side of its height. */
 async function verifyAdmissionEditsBeforeBinding(tx: Transaction): Promise<EditVerdict> {
-    // The award cannot be regenerated by the SDK, so before the fork it
-    // keeps the value-edit projection it always had.
+    // The award rule holds on either side of the fork.
+    if (isAwardPointsTx(tx)) return verifyAwardPoints(tx)
     const type = tx.content?.type
-    const wholeIdentity = type === "identity" && !isAwardPointsTx(tx)
+    const wholeIdentity = type === "identity"
     if (type === "native" || wholeIdentity || carriesWorkEdits(tx)) {
         const { match } = await verifyGcrEditsMatch(tx, { expectFeeEdits: false })
         return match ? OK : refuse("gcr_edits do not match regenerated set")

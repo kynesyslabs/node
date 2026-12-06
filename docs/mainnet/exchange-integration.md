@@ -142,14 +142,16 @@ Ask more than one node, run by different operators, before a large credit.
 
 ## Fee on a failed transaction
 
-There are two kinds of `failed`:
+A `failed` transaction was executed and refused (for example, not enough
+balance for the amount). The sender pays the fee and the nonce is used. The
+amount does not move. If the sender cannot pay the fee either, only the
+nonce is used.
 
-- Executed and refused (for example, not enough balance for the amount).
-  The sender pays the fee and the nonce is used. The amount does not move.
-  If the sender cannot pay the fee either, only the nonce is used.
-- Never executed (for example `TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE` or
-  `TX_NONCE_INVALID_LOW`). It is recorded as failed and pays nothing. An
-  expired transaction does not use its nonce.
+A transaction that is never executed is not `failed`: it is not included in
+a block at all. That is a transaction whose reference block expired (below)
+or whose nonce another transaction used first. Nodes drop it without a
+record, it pays nothing and does not use its nonce, and
+`getTransactionStatus` goes from `pending` to `unknown`.
 
 ### Expiry
 
@@ -160,15 +162,14 @@ it):
 | Reference block is | Outcome |
 |---|---|
 | up to 10 blocks behind | can execute |
-| 11 to 50 blocks behind | included as `failed` (`TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE`), no fee, nonce not used |
-| more than 50 blocks behind | not included at all; a node that held it answers `dropped` (`reference_block_expired`, not terminal) for a while, others `unknown` |
+| more than 10 blocks behind | not included; a node that held it answers `dropped` (`reference_block_expired`, not terminal) for a while, others `unknown` |
 
 Separately, a node drops a pending transaction 10 minutes after its signed
 timestamp (`dropped`, `expired`: a peer that has not dropped it yet can still
 include it), and refuses one whose timestamp is more than 5 minutes in its
 future. Sign withdrawals with a fresh reference block and the current time.
 
-Either way, never credit a failed transaction.
+Never credit a failed transaction, or one that was dropped.
 
 ## Sending withdrawals
 
@@ -197,7 +198,7 @@ After a timeout:
 3. Treat it as dead only when all of these hold:
    - a synced node returns `unknown` (`result` 404), or `dropped` with
      `checkedThroughBlock` at the current chain head;
-   - the chain head is more than 50 blocks past the transaction's reference
+   - the chain head is more than 10 blocks past the transaction's reference
      block (see "Expiry");
    - more than 10 minutes have passed since its signed timestamp;
    - `getAddressNonce` for the hot wallet is still below its nonce (equal

@@ -205,6 +205,11 @@ const statusOf = (tx: Transaction) => tx.status
  * nonce is already spent. Everything else was applied and its status is
  * decided by the apply itself, which the caller runs locally.
  *
+ * Under `executedTxsOnly` the forger of the block left out every
+ * transaction past its window or behind its account's nonce, so one of
+ * either kind marks a block no forger following the rule built, and the
+ * block is refused.
+ *
  * The reference block is the one the sender signed in the transaction
  * content, which the hash check has already covered.
  */
@@ -215,6 +220,7 @@ export async function planBlockOutcome(
     const sorted = orderDeterministically(txs)
     const head = block.number - 1
     const failedBeforeApply = new Map<string, string>()
+    const executedOnly = isForkActive("executedTxsOnly", block.number)
 
     for (const tx of sorted) {
         const status = statusOf(tx)
@@ -255,8 +261,9 @@ export async function planBlockOutcome(
 
         if (!isReferenceBlockAllowed(reference, head)) {
             // Outside the deep window the forger never admits the tx at all,
-            // so it cannot be in a block, failed or not.
-            if (!isWithinDeepWindow(reference, head)) {
+            // so it cannot be in a block, failed or not. Under
+            // executedTxsOnly it lists none whose window has closed.
+            if (executedOnly || !isWithinDeepWindow(reference, head)) {
                 throw new SyncBlockRejectedError(
                     `tx ${tx.hash} of block ${block.number} has reference block ${reference} outside the admissible window at ${head}`,
                 )
@@ -274,13 +281,14 @@ export async function planBlockOutcome(
 
     // The forger's own nonce pass, on the nonces this node holds before the
     // block: it marks stale nonces failed and leaves out the ones ahead of
-    // the account, which a block cannot carry.
-    const nonceVerdict = await filterMempoolByNonce(candidates)
+    // the account, which a block cannot carry. Under executedTxsOnly it
+    // leaves out the stale ones too.
+    const nonceVerdict = await filterMempoolByNonce(candidates, block.number)
     const kept = new Set(nonceVerdict.validTxs.map(tx => tx.hash))
     for (const tx of candidates) {
         if (!kept.has(tx.hash)) {
             throw new SyncBlockRejectedError(
-                `tx ${tx.hash} of block ${block.number} has a nonce ahead of its account`,
+                `tx ${tx.hash} of block ${block.number} has a nonce its account cannot take in this block`,
             )
         }
     }

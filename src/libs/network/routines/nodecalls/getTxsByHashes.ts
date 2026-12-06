@@ -3,6 +3,7 @@ import { getSharedState } from "@/utilities/sharedState"
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
 import { handleError } from "src/errors"
 import Chain from "src/libs/blockchain/chain"
+import { heldRoundTxs } from "src/libs/consensus/v2/routines/roundTxs"
 import log from "src/utilities/logger"
 
 interface InterfaceGetTxsByHashesData {
@@ -56,20 +57,30 @@ export default async function getTxsByHashes(
             // and it's possible that this peer might be slow)
             // the block txs will not be in the transactions table yet,
             // fetch them from the mempool.
-            // In practice only the commitLock rebuild (candidate.ts) can use
-            // these: block sync (Sync.ts) rejects a tx whose blockNumber
-            // differs from the block's number, and this stamp is this node's
-            // own last height, not that block's.
+            // In practice two readers can use these: the commitLock rebuild
+            // (candidate.ts) and, under releasedTxSet, a member fetching the
+            // rows of the list the secretary released. Block sync (Sync.ts)
+            // cannot: it rejects a tx whose blockNumber differs from the
+            // block's number, and this stamp is this node's own last height,
+            // not that block's.
             // blockNumber is this node's last applied height. It is not an
             // inclusion claim: `pending: true` tells readers these are
-            // unconfirmed. Peers do act on the value: Sync compares it with
-            // the block's number, and Mempool.receive requires an integer and
-            // stores it as the row's blockNumber. Do not change it without a
-            // protocol review.
+            // unconfirmed. Peers do read it: Sync compares it with the block's
+            // number, and Mempool.receive requires an integer and stores its
+            // own round instead. Do not change it without a protocol review.
             // Stored txs carry no such key.
-            const missing = await Mempool.getTransactionsByHashes(
-                Array.from(toGet),
-            )
+            // The rows a running round holds for its lists are served from
+            // memory, so a member forging the released list gets them from
+            // us whatever our pool has given up since the list was made.
+            const held = heldRoundTxs(Array.from(toGet))
+            for (const tx of held) {
+                toGet.delete(tx.hash)
+            }
+            const pooled =
+                toGet.size > 0
+                    ? await Mempool.getTransactionsByHashes(Array.from(toGet))
+                    : []
+            const missing = [...(held as unknown as typeof pooled), ...pooled]
             transactions.push(
                 ...missing.map(tx => ({
                     ...tx,

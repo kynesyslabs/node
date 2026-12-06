@@ -22,7 +22,7 @@ import {
     verifyAdmissionEdits,
 } from "./validation/editBinding"
 import { checkTxAdmissible } from "./validation/txAdmission"
-import { clientTxTypeRefusal } from "./validation/txTypes"
+import { clientTxTypeRefusal, genesisTxRefusal } from "./validation/txTypes"
 import {
     admissionRefusal,
     transactionRowRefusal,
@@ -33,8 +33,8 @@ import {
 } from "./validation/identityAdmission"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
 import {
-    deepWindowCutoff,
     isWithinDeepWindow,
+    poolCutoffAfter,
     referenceBlockRoomAt,
     signedReferenceBlock,
 } from "./referenceBlockWindow"
@@ -54,6 +54,7 @@ import {
 import { oversizeTxRefusal } from "../consensus/v2/routines/blockCaps"
 import { lockedTransactionHashes } from "../consensus/v2/commitLock/lockStore"
 import type { StakingTxResult } from "src/libs/network/routines/transactions/handleStakingTx"
+import { roundTxHashes } from "../consensus/v2/routines/roundTxs"
 import { MEMPOOL_MAX_NONCE_AHEAD, TRANSACTION_STATUS } from "@/utilities/constants"
 import {
     EvictionCandidate,
@@ -176,6 +177,16 @@ function pendingHeight(): number {
     return (getSharedState.lastBlockNumber ?? 0) + 1
 }
 
+/**
+ * Whether block `height` takes no `genesis` transaction (`genesisTxBinding`):
+ * judged from the tip the block is applied on, as admission and apply judge
+ * it. The pool decides on this and the row's type alone, so every member
+ * reads the same pool for a block whatever its own rows are.
+ */
+function genesisBoundFor(height: number): boolean {
+    return isForkActive("genesisTxBinding", height - 1)
+}
+
 export default class Mempool {
     public static lock = new Mutex()
 
@@ -188,6 +199,11 @@ export default class Mempool {
     /**
      * Returns the mempool. If `blockNumber` is not provided, returns all transactions.
      * When `blockNumber` is transaction past from a previous block number are included.
+     *
+     * With `blockNumber` this is the pool a round selects from and offers
+     * peers, so under `genesisTxBinding` it leaves out the `genesis` rows a
+     * node may still hold from before the fork: block `blockNumber` takes
+     * none (see dropGenesisRows, which removes them).
      *
      * @param blockNumber - The block number to filter by
      */
@@ -206,9 +222,38 @@ export default class Mempool {
             }
         }
 
-        return (await this.repo.find(options)) as (Transaction & {
+        const rows = (await this.repo.find(options)) as (Transaction & {
             reference_block: number
         })[]
+        return blockNumber && genesisBoundFor(blockNumber)
+            ? rows.filter(tx => genesisTxRefusal(tx) === null)
+            : rows
+    }
+
+    /**
+     * Removes the `genesis` rows from the pool when block `height` takes none
+     * (`genesisTxBinding`), and returns how many went. A node can hold such
+     * rows from before the fork, in the database across a restart too; they
+     * are removed after each block, by the startup clean and when a round
+     * begins.
+     */
+    public static async dropGenesisRows(
+        height: number = pendingHeight(),
+    ): Promise<number> {
+        if (!genesisBoundFor(height)) return 0
+        const res = await this.repo
+            .createQueryBuilder()
+            .delete()
+            .from(MempoolTx)
+            .where("\"content\"->>'type' = :type", { type: "genesis" })
+            .execute()
+        const removed = res.affected ?? 0
+        if (removed > 0) {
+            log.warning(
+                `[Mempool.dropGenesisRows] Removed ${removed} genesis tx(s): block ${height} takes none`,
+            )
+        }
+        return removed
     }
 
     /**
@@ -328,6 +373,18 @@ export default class Mempool {
         return counts
     }
 
+    /**
+     * The highest signed nonce among `sender`'s pending txs, 0 if none. The
+     * node's relay txs are left out: their nonce is a timestamp, not a count.
+     */
+    public static async highestPendingNonce(sender: string): Promise<number> {
+        const rows = await this.repo.query(
+            `SELECT MAX(("content"->>'nonce')::numeric) AS nonce FROM "mempooltx" WHERE LOWER("content"->>'from') = $1 AND NOT ("content"->>'type' = ANY($2))`,
+            [sender.toLowerCase(), [...SYSTEM_RELAY_TX_TYPES]],
+        )
+        return Number(rows[0]?.nonce ?? 0)
+    }
+
     /** Hash, sender, signed nonce and type of every pending tx from `addresses`. */
     public static async listPendingBySenders(
         addresses: string[],
@@ -358,6 +415,17 @@ export default class Mempool {
         )
     }
 
+    /**
+     * Txs no eviction takes at `height`: those of our locked block and those
+     * of the lists the running round forges from (see roundTxs). A member
+     * forging the round's list fetches them from us until the round ends.
+     */
+    private static keptHashes(height: number = pendingHeight()): Set<string> {
+        const keep = this.lockedHashes(height)
+        for (const hash of roundTxHashes(height)) keep.add(hash)
+        return keep
+    }
+
     /** Under blockCaps, why no block can take `tx` (see oversizeTxRefusal), or null. */
     private static blockSizeRefusal(tx: Transaction): string | null {
         if (!blockCapsActiveForPendingBlock()) return null
@@ -377,7 +445,7 @@ export default class Mempool {
         const rows = await this.repo.query(
             `SELECT "hash", ${SIGNED_TS_SQL} AS ts, "content"->'transaction_fee' AS fee, (${STORED_BYTES_SQL}) AS bytes FROM "mempooltx" WHERE ${notOwnRelaySql()}`,
         )
-        const locked = this.lockedHashes()
+        const locked = this.keptHashes()
         return rows.filter((row: { hash: string }) => !locked.has(row.hash)).map(
             (row: { hash: string; ts: string | null; fee: unknown; bytes: string }) => ({
                 hash: row.hash,
@@ -1077,8 +1145,10 @@ export default class Mempool {
     /**
      * Post-block hygiene: drop the txs the block included and anything
      * whose reference block has aged out of the deep window at the new
-     * height. Two indexed deletes, no table scan — cheap enough to run
-     * after every inserted block (see chainBlocks.insertBlock).
+     * height (under `executedTxsOnly`, out of the window of the next block:
+     * no later block lists it). Two indexed deletes, no table scan — cheap
+     * enough to run after every inserted block (see
+     * chainBlocks.insertBlock).
      */
     public static async pruneAfterBlock(
         blockNumber: number,
@@ -1093,11 +1163,13 @@ export default class Mempool {
             .createQueryBuilder()
             .delete()
             .from(MempoolTx)
-            .where("\"reference_block\" < :cutoff", { cutoff: deepWindowCutoff(blockNumber) })
+            .where("\"reference_block\" < :cutoff", { cutoff: poolCutoffAfter(blockNumber) })
             .returning("\"hash\"")
             .execute()
         recordDropped(returnedHashes(res.raw), "reference_block_expired", blockNumber)
         const aged = await this.pruneExpiredByAge(Date.now(), true)
+        // The next block is applied on this one.
+        await this.dropGenesisRows(blockNumber + 1)
         return { included, expired: (res.affected ?? 0) + aged }
     }
 
@@ -1326,12 +1398,18 @@ export default class Mempool {
             })
         }
         const slots = [...incoming.values()]
-        const held = await this.listPendingBySenders([
-            ...new Set(slots.map(slot => slot.sender)),
-        ])
+        // A `genesis` row the pending block does not take (see getMempool)
+        // is not counted, so the sender ranks here as on a member without it.
+        const leftOut = genesisBoundFor(pendingHeight())
+        const held = (
+            await this.listPendingBySenders([
+                ...new Set(slots.map(slot => slot.sender)),
+            ])
+        ).filter(slot => !(leftOut && slot.type === "genesis"))
         // The node's own relay txs past the cap stay queued, as do the txs
-        // of a locked block; the round leaves them out (see holdSendersToCap).
-        const keep = this.lockedHashes()
+        // of a locked block and of the running round's lists; the round's
+        // own judgement leaves them out (see holdSendersToCap).
+        const keep = this.keptHashes()
         for (const slot of held) {
             if (isOwnRelay(slot.sender, slot.type)) keep.add(slot.hash)
         }
@@ -1372,6 +1450,7 @@ export default class Mempool {
      * which the aggregator cannot create again, and the txs of the block
      * our lock binds at `height`. The round still leaves them out of what
      * it exchanges and forges from (holdSendersToCap), as every peer does.
+     * The txs of a running round's lists stay as well (see keptHashes).
      */
     public static async capPoolSenders(
         height: number = pendingHeight(),
@@ -1381,7 +1460,7 @@ export default class Mempool {
             `SELECT "hash", LOWER("content"->>'from') AS sender, "content"->>'nonce' AS nonce, "content"->>'type' AS type FROM "mempooltx" WHERE LOWER("content"->>'from') IN (SELECT LOWER("content"->>'from') FROM "mempooltx" GROUP BY 1 HAVING COUNT(*) > $1)`,
             [limit],
         )
-        const keep = this.lockedHashes(height)
+        const keep = this.keptHashes(height)
         const slots: SenderSlot[] = rows.map(
             (row: SenderSlot & { type?: unknown }) => {
                 if (isOwnRelay(row.sender, row.type)) keep.add(row.hash)
@@ -1464,8 +1543,9 @@ export default class Mempool {
         const unseenTransactions = unseenCandidates.filter(tx => {
             // blockNumber is unsigned and copied into an integer column as
             // the peer sent it: one Postgres refuses fails the insert of
-            // every tx merged with it. The reference block is the signed one;
-            // the peer's own value beside the tx is replaced by it.
+            // every tx merged with it (the stored row takes this node's round,
+            // see the insert). The reference block is the signed one; the
+            // peer's own value beside the tx is replaced by it.
             const peerColumns = tx as unknown as { blockNumber?: unknown; reference_block?: unknown }
             const signedReference = signedReferenceBlock(tx)
             if (!isInt4(peerColumns.blockNumber) || signedReference === null) {
@@ -1704,12 +1784,17 @@ export default class Mempool {
             if (validTransactions.length > 0) {
                 // The peer's own timestamp, nonce and reference block are
                 // unsigned: the row takes the signed ones, which the validator
-                // checked Postgres reads, as addTransaction does.
+                // checked Postgres reads, as addTransaction does. The block the
+                // row is queued for is unsigned too and is this node's to say,
+                // as it is at RPC and gossip intake: the round this merge
+                // serves, which the next pool read takes. The upsert below
+                // writes it on a row this node already holds as well.
                 const rows = validTransactions.map(tx => ({
                     ...tx,
                     timestamp: tx.content.timestamp,
                     nonce: tx.content.nonce,
                     reference_block: signedReferenceBlock(tx),
+                    blockNumber,
                 }))
                 try {
                     const { inserted } = await chunkedInsert(
@@ -1817,7 +1902,8 @@ export default class Mempool {
      * (5x the room of the head). Rows in the expired-but-includable band —
      * outside the inclusion window isReferenceBlockAllowed enforces on
      * inbound RPC, but inside the deep window — are retained so consensus
-     * can include them as failed.
+     * can include them as failed. Under `executedTxsOnly` no block lists
+     * them, so they are old as well (`poolCutoffAfter`).
      *
      * Executed: already committed to the chain.
      */
@@ -1825,6 +1911,11 @@ export default class Mempool {
         staleRemoved: number
         executedRemoved: number
     }> {
+        const lastBlock = await Chain.getLastBlockNumber()
+        // Rows the database kept across a restart that the next block does
+        // not take.
+        await this.dropGenesisRows(lastBlock + 1)
+
         const all = await this.repo.find({
             select: ["hash", "reference_block"],
         })
@@ -1833,8 +1924,7 @@ export default class Mempool {
             return { staleRemoved: 0, executedRemoved: 0 }
         }
 
-        const lastBlock = await Chain.getLastBlockNumber()
-        const cutoff = deepWindowCutoff(lastBlock)
+        const cutoff = poolCutoffAfter(lastBlock)
 
         const staleHashes: string[] = []
         const survivorHashes: string[] = []

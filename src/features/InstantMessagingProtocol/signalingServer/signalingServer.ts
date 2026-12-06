@@ -67,6 +67,7 @@ import {
     uint8ArrayToHex,
 } from "@kynesyslabs/demosdk/encryption"
 import Mempool from "@/libs/blockchain/mempool"
+import { withNodeTxNonce } from "@/libs/blockchain/nodeTxNonce"
 
 import type { SerializedEncryptedObject } from "@kynesyslabs/demosdk/types"
 import Hashing from "@/libs/crypto/hashing"
@@ -99,11 +100,6 @@ export class SignalingServer {
     private readonly registrationChallenges = new WeakMap<WebSocket, string>()
     private readonly registerMode = Config.getInstance().core.signalingRegisterMode
     private server: Server
-    /** Per-sender nonce counter for transaction uniqueness and replay prevention */
-    private readonly senderNonces: Map<string, number> = new Map()
-    /** Mutex to protect senderNonces from race conditions */
-    // REVIEW: PR Fix #2 - Add mutex for thread-safe nonce management
-    private readonly nonceMutex: Mutex = new Mutex()
     /** Basic DoS protection: track offline message count per sender (reset on successful delivery) */
     private readonly offlineMessageCounts: Map<string, number> = new Map()
     /** Mutex to protect offlineMessageCounts from race conditions */
@@ -777,18 +773,13 @@ export class SignalingServer {
      * @param message - The encrypted message content
      */
     private async storeMessageOnBlockchain(senderId: string, targetId: string, message: SerializedEncryptedObject) {
-        // REVIEW: PR Fix #2 - Use mutex to prevent nonce race conditions
-        // Acquire lock before reading/modifying nonce to ensure atomic operation
-        return await this.nonceMutex.runExclusive(async () => {
+        // The nonce comes from the node's account and pool, not a counter
+        // that a restart resets to 0 below the account nonce.
+        return await withNodeTxNonce(async nonce => {
             const nodeIdentity = getSharedState.publicKeyHex
             if (!nodeIdentity) {
                 throw new Error("[Signaling Server] Node public key not available for message persistence")
             }
-
-            // REVIEW: PR Fix #6 - Implement per-sender nonce counter for transaction uniqueness
-            const currentNonce = this.senderNonces.get(nodeIdentity) || 0
-            const nonce = currentNonce + 1
-            // Don't increment yet - wait for mempool success for better error handling
 
             const timestamp = Date.now()
             const transaction = new Transaction()
@@ -842,8 +833,6 @@ export class SignalingServer {
                 if (error) {
                     throw new Error(error)
                 }
-                // REVIEW: PR Fix #6 - Only increment nonce after successful mempool addition
-                this.senderNonces.set(nodeIdentity, nonce)
             } catch (error) {
                 handleError(error, "NETWORK", { source: "signaling server" })
                 throw error // Rethrow to be caught by caller's error handling
