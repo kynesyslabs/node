@@ -41,6 +41,7 @@ import type {
     ExecutedTxsOnlyConfig,
     ZkEnrollmentBindingConfig,
     ReleasedTxSetConfig,
+    L2psSettlementBindingConfig,
     SignatureDomainConfig,
     TlsnProofEnforcementConfig,
     UnpinnedCommitteeConfig,
@@ -527,6 +528,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.identityQuorum =
                 config as IdentityQuorumConfig
             return
+        case "l2psSettlementBinding":
+            getSharedState.forkConfig.l2psSettlementBinding = config as L2psSettlementBindingConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -722,6 +726,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as ReleasedTxSetConfig
         case "identityQuorum":
             return base as IdentityQuorumConfig
+        case "l2psSettlementBinding":
+            return base as L2psSettlementBindingConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

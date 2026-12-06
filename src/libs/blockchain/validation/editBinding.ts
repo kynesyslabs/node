@@ -66,6 +66,7 @@ import {
     genesisTxRefusal,
     isNodeMessage,
     nodeMessageRefusal,
+    settlementBoundNativeRefusal,
     validatorKeysAt,
 } from "./txTypes"
 import {
@@ -172,6 +173,8 @@ export interface EditBindingState extends ValueRules {
     nftGating: boolean
     /** l2psSettlement: a batch settles through its record, so it is admitted as one. */
     settling: boolean
+    /** l2psSettlementBinding: an L2PS transfer's inner transaction moves value only through settlement. */
+    settlementBound: boolean
     tip: number
 }
 
@@ -191,11 +194,26 @@ export async function editBindingState(): Promise<EditBindingState> {
         tlsnOff: tlsnDisabledAt(tip),
         nftGating: nftGatingActive(tip),
         settling: isForkActive("l2psSettlement", tip),
+        settlementBound: isForkActive("l2psSettlementBinding", tip),
         sendBound: isForkActive("nativeSendBinding", tip),
         canonical: isForkActive("canonicalAddresses", tip),
         feeBound: isForkActive("feeBinding", tip),
         tip,
     }
+}
+
+/**
+ * `state` for block `blockNumber` when its height is known (block apply and
+ * sync): `l2psSettlementBinding` judged on the tip that block is applied on,
+ * `blockNumber - 1`, not on the live tip. Without one (pool admission, the
+ * consensus merge) the live tip stands, the tip the next block is built on.
+ */
+export function settlementBoundForBlock(
+    state: EditBindingState,
+    blockNumber: number | undefined,
+): EditBindingState {
+    if (blockNumber === undefined) return state
+    return { ...state, settlementBound: isForkActive("l2psSettlementBinding", blockNumber - 1) }
 }
 
 /**
@@ -253,17 +271,23 @@ export async function loadAdmissionReads(
 /**
  * Why `tx` is refused because the feature it uses is off on this network
  * (`l2psGate`, `tlsnDisabled`), or an edit `nftValidatorGating` confines to
- * another transaction type, or null. Judged before any edit is looked
- * at, so a refused transaction pays no fee and spends no nonce.
+ * another transaction type, or under `l2psSettlementBinding` it is an L2PS
+ * transfer's inner transaction, accepted only through settlement, or null.
+ * Judged before any edit is looked at, so a refused transaction pays no fee
+ * and spends no nonce.
  */
 export function featureGateRefusal(
     tx: { content?: unknown },
-    state: Pick<EditBindingState, "l2psOff" | "tlsnOff"> & { nftGating?: boolean },
+    state: Pick<EditBindingState, "l2psOff" | "tlsnOff"> & {
+        nftGating?: boolean
+        settlementBound?: boolean
+    },
 ): string | null {
     return (
         l2psGateRefusal(tx, state.l2psOff) ??
         tlsnDisabledRefusal(tx, state.tlsnOff) ??
-        nftGatingRefusal(tx, state.nftGating === true)
+        nftGatingRefusal(tx, state.nftGating === true) ??
+        (state.settlementBound === true ? settlementBoundNativeRefusal(tx) : null)
     )
 }
 

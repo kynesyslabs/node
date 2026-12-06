@@ -1186,6 +1186,31 @@ this restart is a fallback there.
     later merge requests carry (the largest the SDK builds is about 24 kB).
     A mainnet genesis must declare the fork, and the fork-schedule digest
     changes with it.
+- From the release that adds the fork `l2psSettlementBinding` (at height 0
+  in the mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"l2psSettlementBinding": { "activationHeight": 0 }`
+    for a chain that starts on this release, or `null` to keep the earlier
+    behaviour.
+  - A native transaction whose payload carries `l2ps_uid` or `settlement`
+    (the inner transaction of an L2PS transfer) is accepted only through
+    settlement. From this release, RPC confirm and broadcast and gossip
+    intake refuse it whatever the schedule says (`[TYPE ERROR] a native
+    transaction carrying L2PS settlement fields is accepted only through
+    settlement`). Under the fork, pool admission and the consensus merge
+    refuse it too, and a block that carries one fails it with no edits.
+    `l2psBatch` settlement and the `l2psEncryptedTx` envelope are not
+    affected.
+  - Once signatureDomain is active, a member also accepts an inner L2PS
+    transaction signed over `demos-l2ps:v1:<chainId>:<l2ps_uid>:<hash>`,
+    next to the `demos-tx:v1:` form it accepted before.
+  - As for every fork, activation at H binds from the block applied on tip
+    H, which is block H + 1: pool admission and the consensus merge judge
+    it on the live tip, and block apply and sync on the tip the block is
+    applied on (its height minus one). A node without the fork and a node
+    with it apply such a transaction differently from block H + 1, so every
+    validator must run this release before height H (mainnet: before
+    block 0).
 
 ## Known limits
 

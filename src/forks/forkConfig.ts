@@ -839,6 +839,22 @@ export type ReleasedTxSetConfig = BaseForkConfig
 export type IdentityQuorumConfig = BaseForkConfig
 
 /**
+ * `l2psSettlementBinding` fork: a native transaction whose payload carries
+ * `l2ps_uid` or `settlement`, the inner transaction of an L2PS transfer, is
+ * accepted only through settlement. Pool admission and the consensus merge
+ * refuse it, and a block that carries one fails it with no edits. RPC and
+ * gossip intake refuse it whatever the forks say (clientTxTypeRefusal). A
+ * settlement batch is an `l2psBatch`, not a native transaction, so it applies
+ * as before.
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. Dormant by default: it fails transactions a running chain applies,
+ * and a missing genesis entry hydrates from here. A mainnet genesis sets 0.
+ * No payload beyond the base.
+ */
+export type L2psSettlementBindingConfig = BaseForkConfig
+
+/**
  * `gasFeeSeparation` fork (DEM-665): splits the single lump-sum gas fee
  * into three components (network / rpc / additional) with distinct
  * distribution rules, plus a new special-ops rule for TLSN.
@@ -951,6 +967,7 @@ export type ForkName =
     | "zkEnrollmentBinding"
     | "releasedTxSet"
     | "identityQuorum"
+    | "l2psSettlementBinding"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1001,6 +1018,7 @@ export interface ForkConfigByName {
     zkEnrollmentBinding: ZkEnrollmentBindingConfig
     releasedTxSet: ReleasedTxSetConfig
     identityQuorum: IdentityQuorumConfig
+    l2psSettlementBinding: L2psSettlementBindingConfig
 }
 
 /**
@@ -1444,6 +1462,14 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A block takes an identity transaction whose proof only admission judges " +
             "when a quorum of the committee holds it; otherwise it waits in the pool.",
     },
+    l2psSettlementBinding: {
+        // Dormant by default: it refuses transactions a running chain applies,
+        // and a missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A native transaction carrying L2PS settlement fields (l2ps_uid, settlement) is " +
+            "refused in pool admission and fails at apply: it is accepted only through settlement.",
+    },
 }
 
 /**
@@ -1498,5 +1524,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
         releasedTxSet: { ...DEFAULT_FORK_CONFIG.releasedTxSet },
         identityQuorum: { ...DEFAULT_FORK_CONFIG.identityQuorum },
+        l2psSettlementBinding: { ...DEFAULT_FORK_CONFIG.l2psSettlementBinding },
     }
 }

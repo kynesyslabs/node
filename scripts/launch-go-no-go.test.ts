@@ -966,6 +966,7 @@ describe("checkLaunch", () => {
 
     it("launches with L2PS settling, TLSNotary verified and both kill switches unscheduled", () => {
         expect(MAINNET_FORKS).toContain("l2psSettlement")
+        expect(MAINNET_FORKS).toContain("l2psSettlementBinding")
         expect(MAINNET_FORKS).not.toContain("l2psGate")
         expect(LAUNCH_DORMANT_FORKS).toContain("l2psGate")
         expect(MAINNET_FORKS).toContain("tlsnVerified")

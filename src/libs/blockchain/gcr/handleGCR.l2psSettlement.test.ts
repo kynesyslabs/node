@@ -233,6 +233,20 @@ describe("l2psBatch settlement under the fork", () => {
         expect(verified).toHaveLength(1)
     })
 
+    it("pays a transfer once under l2psSettlementBinding: a batch is not a native transaction", async () => {
+        ;(getSharedState.forkConfig as any).l2psSettlementBinding = { activationHeight: 0 }
+        const tx = batch(proven([pay(ALICE, BOB.account, 5n * OS, 5n)]))
+
+        const out = await apply([tx])
+
+        expect(out.successfulTxs).toEqual([tx.hash])
+        expect(out.failedTxs).toEqual([])
+        expect(balanceOf(ALICE.account)).toBe(100n * OS - 5n * OS - FEE)
+        expect(balanceOf(BOB.account)).toBe(10n * OS + 5n * OS)
+        expect(l2psNonce(ALICE.account)).toBe(5)
+        expect(nonceOf(ALICE.account)).toBe(9)
+    })
+
     it("lets two batches over the same account in one block see each other's effects", async () => {
         const first = [pay(ALICE, BOB.account, 5n * OS, 5n)]
         const firstRecord = proven(first)

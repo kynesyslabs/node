@@ -12,7 +12,7 @@ import {
     hexToUint8Array,
 } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto.js"
 import Hashing from "../../crypto/hashing"
-import { txSignaturePreimage } from "../../crypto/txSignaturePreimage"
+import { l2psTxSignaturePreimage, txSignaturePreimage } from "../../crypto/txSignaturePreimage"
 import { serializeTxContent } from "../../crypto/txContentSerializer"
 import type { PqcIdentityHint, TxValidationResult } from "./types"
 import { transactionRowRefusal } from "./postgresStorable"
@@ -26,6 +26,13 @@ import { transactionRowRefusal } from "./postgresStorable"
 export interface TxSignatureDomain {
     active: boolean
     chainId: number
+    /**
+     * Set only for an L2PS inner transaction that `decryptInnerTx` opened
+     * under the L2PS domain: its signature covers
+     * `l2psTxSignaturePreimage(hash, chainId, l2psUid)`. Never set for an L1
+     * transaction.
+     */
+    l2psUid?: string
 }
 
 const LEGACY_DOMAIN: TxSignatureDomain = { active: false, chainId: 0 }
@@ -86,11 +93,10 @@ export async function validateTxSignature(
     domain: TxSignatureDomain = LEGACY_DOMAIN,
 ): Promise<TxValidationResult> {
     let ed25519SignatureVerified = false
-    const signedBytes = txSignaturePreimage(
-        tx.hash,
-        domain.chainId,
-        domain.active,
-    )
+    const signedBytes =
+        domain.l2psUid === undefined
+            ? txSignaturePreimage(tx.hash, domain.chainId, domain.active)
+            : l2psTxSignaturePreimage(tx.hash, domain.chainId, domain.l2psUid)
 
     if (tx.signature.type !== "ed25519") {
         if (!tx.ed25519_signature) {
