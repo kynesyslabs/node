@@ -338,10 +338,11 @@ async function compareWithPeers(tip: number, plan: CheckPlan): Promise<void> {
     const answers = requestedChecks
     const { getSharedState } = await import("@/utilities/sharedState")
     const forkConfig = getSharedState.forkConfig as unknown as ForkConfigLike
-    const [{ default: PeerManager }, { default: log }, agreement] = await Promise.all([
+    const [{ default: PeerManager }, { default: log }, agreement, { audienceKey }] = await Promise.all([
         import("../PeerManager"),
         import("@/utilities/logger"),
         import("./forkScheduleAgreement"),
+        import("@/libs/network/peerHttpAuth"),
     ])
     const ours = agreement.localScheduleView(forkConfig, getSharedState.chainId)
     // Only staked validators count: a non-validator can open a connection and
@@ -364,6 +365,8 @@ async function compareWithPeers(tip: number, plan: CheckPlan): Promise<void> {
         )
         return
     }
+    // Each identity votes once, however many peer entries spell its key.
+    const counted = new Set<string>()
     const peers = PeerManager.getInstance()
         .getPeers()
         .filter(peer => peer.identity !== getSharedState.publicKeyHex)
@@ -372,6 +375,12 @@ async function compareWithPeers(tip: number, plan: CheckPlan): Promise<void> {
                 validators === null ||
                 validators.has(String(peer.identity).toLowerCase()),
         )
+        .filter(peer => {
+            const key = audienceKey(String(peer.identity))
+            if (counted.has(key)) return false
+            counted.add(key)
+            return true
+        })
     const outcome: RoundOutcome = {
         mismatched: [],
         agreed: 0,

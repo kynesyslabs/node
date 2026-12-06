@@ -6,6 +6,7 @@
  */
 
 import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { peerIdentityKey } from "src/libs/network/peerHttpAuth"
 
 const state = {
     lastBlockNumber: 5,
@@ -85,6 +86,7 @@ jest.mock("src/libs/peer/PeerManager", () => ({
             getPeer: (id: string) => knownPeers[id],
             getPeers: () => Object.values(knownPeers),
             getOfflinePeers: () => offlinePeers,
+            getOfflinePeer: (id: string) => offlinePeers[peerIdentityKey(id)],
         }),
     },
 }))
@@ -470,6 +472,14 @@ describe("a round short of its bound committee", () => {
         const signer = peer("0xAbC", [b5, x6])
         offlinePeers = { "0xAbC": signer }
         probeCommitteeForHeight(6, ["self", "0xabc"], [{ identity: "self" } as any])
+        await new Promise(r => setTimeout(r, 10))
+        expect(signer.calls).toBe(1)
+    })
+
+    it("finds a member marked offline under its lower-case key by another spelling", async () => {
+        const signer = peer("0xabc", [b5, x6])
+        offlinePeers = { "0xabc": signer }
+        probeCommitteeForHeight(6, ["self", "0xABC"], [{ identity: "self" } as any])
         await new Promise(r => setTimeout(r, 10))
         expect(signer.calls).toBe(1)
     })
