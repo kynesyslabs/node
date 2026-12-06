@@ -572,4 +572,28 @@ describe("forkConfigLoaded", () => {
             getSharedState.chainId = chainId
         }
     })
+
+    it("refuses atomicWork scheduled before nonceEnforcement", () => {
+        const genesis = (forks: Record<string, unknown>) => ({
+            properties: { id: 7, name: "DEMOS", currency: "DEM" },
+            balances: [],
+            forks,
+        })
+        expect(() =>
+            loadForkConfigFromGenesis(genesis({
+                nonceEnforcement: { activationHeight: 100 },
+                atomicWork: { activationHeight: 50 },
+            })),
+        ).toThrow(ForkConfigValidationError)
+        getSharedState.forkConfig = cloneDefaultForkConfig()
+        expect(() =>
+            loadForkConfigFromGenesis(genesis({
+                nonceEnforcement: { activationHeight: null },
+                atomicWork: { activationHeight: 0 },
+            })),
+        ).toThrow(ForkConfigValidationError)
+        getSharedState.forkConfig = cloneDefaultForkConfig()
+        loadForkConfigFromGenesis(genesis({ atomicWork: { activationHeight: 0 } }))
+        expect(getSharedState.forkConfig.atomicWork.activationHeight).toBe(0)
+    })
 })

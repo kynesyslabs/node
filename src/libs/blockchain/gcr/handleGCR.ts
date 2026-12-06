@@ -138,6 +138,7 @@ import {
     settledEdits,
     splitSettlement,
 } from "@/libs/atomic-work/feeAndNonce"
+import { assertTransfersApplied } from "@/libs/atomic-work/transferBinding"
 import {
     canonicallyOrderable,
     orderDeterministically,
@@ -1665,10 +1666,11 @@ export default class HandleGCR {
                 if ((tx.content.type as string) !== "atomicWork") {
                     return refusal("Work edits travel only in an atomicWork transaction")
                 }
+                const declaredTransfers = payload?.transfers ?? []
                 const envelope = assertWorkEnvelope(
                     payload,
                     gcrEdits as never,
-                    payload?.transfers?.length ?? 0,
+                    declaredTransfers,
                     DEFAULT_ATOMIC_WORK_LIMITS,
                     ed25519SignerVerifier,
                     normalizePubkey(
@@ -1676,6 +1678,30 @@ export default class HandleGCR {
                     ),
                 )
                 if (!envelope.success) return refusal(envelope.message)
+                // The envelope bound the payload's transfers; this binds the
+                // balance edits that will actually move funds to them, on
+                // every forward apply, whatever edit regeneration covers.
+                try {
+                    assertTransfersApplied(
+                        gcrEdits as never,
+                        declaredTransfers,
+                        normalizePubkey(
+                            tx.content.from_ed25519_address || tx.content.from,
+                        ),
+                    )
+                } catch (error) {
+                    return refusal(
+                        error instanceof Error ? error.message : String(error),
+                    )
+                }
+                const workBalanceEdits = parts.work.filter(
+                    e => (e.type as string) === "balance",
+                ).length
+                if (workBalanceEdits !== 2 * declaredTransfers.length) {
+                    return refusal(
+                        "a Work moves no balance beyond its declared transfers",
+                    )
+                }
                 const shape = assertWorkEditSet(
                     gcrEdits,
                     normalizePubkey(
