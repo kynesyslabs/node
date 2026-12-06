@@ -33,6 +33,7 @@ import {
 } from "../routines/peerlistMerge"
 import { BLOCK_MAX_TXS } from "@/utilities/constants"
 import { noteUntakenTxs } from "../routines/roundTxs"
+import { quorumThreshold } from "../quorum"
 
 /** The phase whose greenlight carries the secretary's merged peerlist. */
 export const PEERLIST_PHASE = 3
@@ -97,6 +98,10 @@ function isCommitteeView(value: unknown): value is CommitteeView {
 export default class SecretaryManager {
     private _greenlight_timeout = 60_000 // 60 seconds
     private _set_validator_phase_timeout = 30_000 // 30 seconds
+    // How long a gated phase still waits for the rest of the committee once
+    // a quorum has reported it. A member that answers ping but never reports
+    // would otherwise cost a full phase timeout at every gated phase.
+    private _phase_grace_ms = 5_000
 
     // A map of block numbers to SecretaryManager instances
     private static instances: Map<number, SecretaryManager> = new Map()
@@ -130,6 +135,14 @@ export default class SecretaryManager {
     // wait reads it; the vote still goes to them, in case their report was
     // only in flight.
     public behindMembers = new Set<string>()
+    /**
+     * Members that missed a gated phase this round: no later phase of the
+     * round waits for them. Their own report is still answered at once.
+     */
+    public missedPhaseMembers = new Set<string>()
+    /** The quorum grace timer and the phase it was armed for. */
+    private phaseGraceTimer: ReturnType<typeof setTimeout> | null = null
+    private phaseGracePhase = 0
     /** The timeout release in flight, so a second timeout does not start another. */
     private timeoutRelease: Promise<void> | null = null
     /** A timeout that fired while a release was in flight; rerun when it finishes. */
@@ -348,6 +361,8 @@ export default class SecretaryManager {
         this.ownTxSet = null
         this.releasedTxSet = null
         this.untakenTxs = []
+        this.clearPhaseGrace()
+        this.missedPhaseMembers = new Set<string>()
         this.releasedPhase = 0
         this.supersededBy = null
         this.registerUnderShardBlockRef()
@@ -648,6 +663,9 @@ export default class SecretaryManager {
             await this.handleNodesGoneOffline(waitingMembers)
 
         const ourPhase = this.ourValidatorPhase.currentPhase
+        // Answering ping is not taking part: a member that let the phase time
+        // out is not waited for again this round.
+        this.markMissedPhase(ourPhase)
         this.releasedPhase = Math.max(this.releasedPhase, ourPhase)
         const notAhead = (pubKey: string) =>
             (this.shard.validationPhases[pubKey]?.currentPhase ?? 0) <=
@@ -1008,12 +1026,80 @@ export default class SecretaryManager {
                 this.timeoutReleaseQueued = false
             }
 
+            this.clearPhaseGrace()
             this.releaseWaitingMembers([], null, "releaseWaitingRoutine")
             log.debug("[SECRETARY ROUTINE] Released the waiting members")
             return true
         }
 
+        this.armPhaseGrace()
         return false
+    }
+
+    /**
+     * Once a quorum has reported our phase, gives the rest a short grace and
+     * then releases the phase without them. A block needs only the quorum's
+     * signatures; a member that reports later is answered on its report.
+     */
+    private armPhaseGrace() {
+        const ourPhase = this.ourValidatorPhase.currentPhase
+        if (!this.runSecretaryRoutine || this.releasedPhase >= ourPhase) return
+        if (this.phaseGraceTimer !== null && this.phaseGracePhase === ourPhase) {
+            return
+        }
+        const phases = Object.values(this.shard.validationPhases)
+        const reported = phases.filter(
+            phase =>
+                phase.currentPhase > ourPhase ||
+                (phase.currentPhase === ourPhase && phase.waitStatus),
+        ).length
+        if (reported < quorumThreshold(phases.length)) return
+
+        this.clearPhaseGrace()
+        this.phaseGracePhase = ourPhase
+        this.phaseGraceTimer = setTimeout(() => {
+            this.phaseGraceTimer = null
+            void this.releaseAfterGrace(ourPhase).catch(error => {
+                log.error(
+                    `[SECRETARY ROUTINE] Grace release failed: ${getErrorMessage(error)}`,
+                )
+            })
+        }, this._phase_grace_ms)
+    }
+
+    private clearPhaseGrace() {
+        if (this.phaseGraceTimer !== null) clearTimeout(this.phaseGraceTimer)
+        this.phaseGraceTimer = null
+        this.phaseGracePhase = 0
+    }
+
+    private async releaseAfterGrace(phase: number) {
+        if (
+            !this.runSecretaryRoutine ||
+            this.ourValidatorPhase.currentPhase !== phase ||
+            this.releasedPhase >= phase
+        ) {
+            return
+        }
+        this.markMissedPhase(phase)
+        await this.releaseWaitingRoutine(true)
+    }
+
+    /** Records every member that has not reported `phase` as having missed it. */
+    private markMissedPhase(phase: number) {
+        for (const [pubKey, state] of Object.entries(
+            this.shard.validationPhases,
+        )) {
+            if (pubKey === this.ourKey) continue
+            const reported =
+                state.currentPhase > phase ||
+                (state.currentPhase === phase && state.waitStatus)
+            if (reported || this.missedPhaseMembers.has(pubKey)) continue
+            this.missedPhaseMembers.add(pubKey)
+            log.warning(
+                `[SECRETARY ROUTINE] ${pubKey} did not report phase ${phase} of block ${this.shard.blockRef}: not waited for again this round`,
+            )
+        }
     }
 
     /**
@@ -1038,7 +1124,11 @@ export default class SecretaryManager {
         for (const [pubKey, phase] of Object.entries(
             this.shard.validationPhases,
         )) {
-            if (this.unresponsiveMembers.has(pubKey) || this.behindMembers.has(pubKey)) {
+            if (
+                this.unresponsiveMembers.has(pubKey) ||
+                this.behindMembers.has(pubKey) ||
+                this.missedPhaseMembers.has(pubKey)
+            ) {
                 continue
             }
             if (phase.currentPhase !== ourPhase || !phase.waitStatus) {
