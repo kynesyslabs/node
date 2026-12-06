@@ -226,6 +226,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "l2psSettlementBinding",
     "secretaryPassOver",
     "ed25519SmallOrderRefusal",
+    "tlsnProofBudget",
 ]
 
 /**

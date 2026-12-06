@@ -49,8 +49,12 @@ import {
 import { tokenStakingRefusal } from "@/forks/tokenStakingGate"
 import { isL2psTx } from "@/forks/l2psGate"
 import { carriesTlsn } from "@/forks/tlsnDisabledGate"
+import { tlsnProofBudgetActiveAt } from "@/forks/tlsnProofBudgetGate"
+import type { PresentationGrant } from "@/libs/tlsnotary/presentationGate"
 import {
+    appliesAsTlsnLink,
     type GCREditTlsnVerifiedStore,
+    grantPresentationChecks,
     isNodeDerivedTlsnEdit,
     prepareTlsnTransitions,
     shippedTlsnEditRefusal,
@@ -280,6 +284,13 @@ export interface GCREntityCaches {
      * keeps the check it used.
      */
     zkProofChecks?: { used: number }
+    /**
+     * The TLSNotary presentation checks this block granted each transaction
+     * (`tlsnProofBudget`), by tx hash. Set by the block's apply only. Not a
+     * staged cache: a transaction whose check fails or throws keeps the
+     * check it used.
+     */
+    tlsnPresentationGrant?: PresentationGrant
     /** What this set's identity unlinks removed, for their undo. */
     removedIdentities?: RemovedIdentities
     /**
@@ -2169,7 +2180,13 @@ export default class HandleGCR {
                     // block already holds the same web2 account, so links
                     // and unlinks must apply in block order, not in
                     // concurrent groups whose interleaving varies by node.
-                    if (edit.type === "identity" && WEB2_LINK_CONTEXTS.has(String((edit as { context?: unknown }).context))) {
+                    // So do the edits the routines apply as TLSN links
+                    // (context + operation "tlsnadd").
+                    if (
+                        (edit.type === "identity" &&
+                            WEB2_LINK_CONTEXTS.has(String((edit as { context?: unknown }).context))) ||
+                        appliesAsTlsnLink(edit)
+                    ) {
                         keys.push("web2-links")
                     }
                     // A proposal reads the proposer's validator row as
@@ -2634,11 +2651,22 @@ export default class HandleGCR {
             isRollback,
             clock?.height,
         )
+        // Under tlsnProofBudget the block's presentation checks go to its
+        // senders in turns, in an order drawn per block; each transaction
+        // uses only its own, its store here and its links in apply. A
+        // rollback checks none. Judged at the tip the block is applied on.
+        const tlsnTxs = txs.filter(tx => !refused.has(tx.hash))
+        const blockHeight = clock?.height ?? (getSharedState.lastBlockNumber ?? 0) + 1
+        const tlsnGrant =
+            !isRollback && tlsnProofBudgetActiveAt(blockHeight - 1)
+                ? grantPresentationChecks(tlsnTxs, blockHeight)
+                : undefined
         const tlsnEdits = prepareTlsnTransitions(
-            txs.filter(tx => !refused.has(tx.hash)),
+            tlsnTxs,
             {
-                height: clock?.height ?? (getSharedState.lastBlockNumber ?? 0) + 1,
+                height: blockHeight,
                 isRollback,
+                grant: tlsnGrant,
                 refuse: (tx, reason) => {
                     log.error(
                         `[applyTransactions] Refusing TLSNotary tx ${tx.hash}` +
@@ -2802,6 +2830,7 @@ export default class HandleGCR {
         }
 
         const entities = await this.prepareEntities(finalTxs)
+        if (tlsnGrant) entities.tlsnPresentationGrant = tlsnGrant
         const groups = this.partitionIndependentTxs(finalTxs)
 
         log.debug(

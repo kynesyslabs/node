@@ -796,6 +796,29 @@ export type CanonicalSignersConfig = BaseForkConfig
 export type ZkProofBudgetConfig = BaseForkConfig
 
 /**
+ * `tlsnProofBudget` fork: a block checks at most
+ * TLSN_PRESENTATION_CHECKS_PER_BLOCK TLSNotary presentations, for its
+ * `tlsn_store` and `tlsn_identity_assign` transactions together.
+ *
+ * Before its stores are checked, the block grants its checks to its
+ * senders in turns, one transaction per turn in block order, in an order
+ * drawn per block from its height; a transaction gets all the checks its
+ * store and its links can use or none. A presentation that passes the checks
+ * that need no verify (shape, size, hex, the pinned verifier) uses one of
+ * its transaction's checks when the verify starts, whether it then holds or
+ * not. A transaction without a check left fails without a verify and can be
+ * sent again: a store is refused with no edits, a link fails like any failed
+ * transaction. The grant depends only on the block, so every node grants
+ * the same.
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. Dormant by default (`activationHeight: null`), so a node carrying
+ * the code applies existing history exactly as before; a chain started from
+ * genesis with this build sets it to 0. No payload beyond the base.
+ */
+export type TlsnProofBudgetConfig = BaseForkConfig
+
+/**
  * `releasedTxSet` fork: every committee member forges the round's block
  * from one ordered transaction list, the one the secretary released for the
  * round, as it already forges with the secretary's timestamp and peerlist.
@@ -955,6 +978,7 @@ export type ForkConfig =
     | ZkProofBudgetConfig
     | IdentityQuorumConfig
     | Ed25519SmallOrderRefusalConfig
+    | TlsnProofBudgetConfig
 
 /**
  * Centralized registry of known fork names. Keeping this as a literal union
@@ -1009,6 +1033,7 @@ export type ForkName =
     | "l2psSettlementBinding"
     | "secretaryPassOver"
     | "ed25519SmallOrderRefusal"
+    | "tlsnProofBudget"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1062,6 +1087,7 @@ export interface ForkConfigByName {
     l2psSettlementBinding: L2psSettlementBindingConfig
     secretaryPassOver: SecretaryPassOverConfig
     ed25519SmallOrderRefusal: Ed25519SmallOrderRefusalConfig
+    tlsnProofBudget: TlsnProofBudgetConfig
 }
 
 /**
@@ -1531,6 +1557,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "authorizations by an ed25519 key of small order, or with S zero or not below " +
             "the group order, do not verify.",
     },
+    tlsnProofBudget: {
+        // Dormant by default: it changes which TLSNotary transactions of a
+        // block apply, and a missing genesis entry hydrates from here. A
+        // mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A block checks a bounded number of TLSNotary presentations; transactions " +
+            "past the bound fail without a check and can be sent again.",
+    },
 }
 
 /**
@@ -1588,5 +1623,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         l2psSettlementBinding: { ...DEFAULT_FORK_CONFIG.l2psSettlementBinding },
         secretaryPassOver: { ...DEFAULT_FORK_CONFIG.secretaryPassOver },
         ed25519SmallOrderRefusal: { ...DEFAULT_FORK_CONFIG.ed25519SmallOrderRefusal },
+        tlsnProofBudget: { ...DEFAULT_FORK_CONFIG.tlsnProofBudget },
     }
 }

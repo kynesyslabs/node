@@ -733,6 +733,8 @@ export interface TLSNProofOptions {
     accounts?: Iterable<{ pubkey: string; identities?: { web2?: Record<string, unknown> } | null }>
     /** Token rows the caller holds in memory (the block being applied), by token id. */
     tokens?: ReadonlyMap<string, GCRTLSNotary | null>
+    /** The checks the block granted this transaction (`tlsnProofBudget`), when a block is applied. */
+    checks?: { used: number; limit: number }
 }
 
 export async function verifyTLSNProof(
@@ -759,6 +761,7 @@ export async function verifyTLSNProof(
             sender: options.sender ?? "",
             accounts: options.accounts,
             tokens: options.tokens,
+            checks: options.checks,
         })
     }
 

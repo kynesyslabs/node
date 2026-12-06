@@ -150,6 +150,9 @@
     "zkProofBudget": {
       "activationHeight": 0
     },
+    "tlsnProofBudget": {
+      "activationHeight": 0
+    },
     "executedTxsOnly": {
       "activationHeight": 0
     },

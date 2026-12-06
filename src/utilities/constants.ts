@@ -102,6 +102,17 @@ export const BLOCK_MAX_CONTENT_BYTES = 4 * 1024 * 1024
  */
 export const ZK_PROOF_CHECKS_PER_BLOCK = 8
 
+// --- TLSN presentation budget (`tlsnProofBudget` fork) ---
+/**
+ * Most TLSNotary presentations one block checks under the `tlsnProofBudget`
+ * fork, for its `tlsn_store` and `tlsn_identity_assign` transactions
+ * together. The checks go to the block's senders in turns, in an order drawn
+ * per block; a transaction granted none fails without a check and can be
+ * sent again. A consensus value: every node counts with the same number, so
+ * it changes only with a fork.
+ */
+export const TLSN_PRESENTATION_CHECKS_PER_BLOCK = 8
+
 /**
  * Validator identities guaranteed a committee slot whenever they are
  * eligible and online, placed at the front of the shard in this order so

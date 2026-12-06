@@ -135,6 +135,8 @@ import { tlsnTableDigest } from "./gcr_routines/hashGCR"
 import { tlsnAdmissionCopy } from "./tlsnTransitions"
 import { setPresentationVerifierForTests } from "@/libs/tlsnotary/presentationGate"
 import { TlsnVerifierUnavailableAtApplyError } from "@/libs/tlsnotary/verifiedIdentity"
+import { TLSN_PRESENTATION_CHECKS_PER_BLOCK } from "@/utilities/constants"
+import { senderOf, senderRank } from "@/libs/consensus/v2/routines/blockCaps"
 import { StateReadError } from "./stateReadError"
 
 const { default: HandleGCR, withDerivedFeeEdits } = await import("./handleGCR")
@@ -752,6 +754,152 @@ describe("one request backs one attestation, and a node without a verdict", () =
         expect(tlsnRequestOf(a.row(req.hash))!.status).toBe("pending")
         // Admission refuses it on this node only, with a reason to retry.
         expect(await admissionRefusal(a, 102, st)).toContain("cannot run on this node")
+    })
+})
+
+describe("stores under tlsnProofBudget", () => {
+    it("checks the block's budget of stores; the next is refused unpaid, its token pending, and stores when sent again", async () => {
+        getSharedState.forkConfig.tlsnProofBudget.activationHeight = 0
+        const v = new Validator(0)
+        const reqs: Transaction[] = []
+        for (let n = 0; n <= TLSN_PRESENTATION_CHECKS_PER_BLOCK; n++) reqs.push(await request(demos, 8 + n))
+        expect((await v.apply(101, reqs)).successfulTxs).toHaveLength(reqs.length)
+        const balance = () => BigInt(v.caches.accounts.get(SENDER)!.balance)
+        const before = balance()
+
+        const stores: Transaction[] = []
+        for (const [n, req] of reqs.entries()) {
+            stores.push(await store(req.hash, facts(req.hash), { nonce: 20 + n }))
+        }
+        verifierCalls = 0
+        const out = await v.apply(102, stores)
+
+        const last = reqs[reqs.length - 1].hash
+        expect(verifierCalls).toBe(TLSN_PRESENTATION_CHECKS_PER_BLOCK)
+        expect(out.failedTxs).toEqual([stores[stores.length - 1].hash])
+        expect(out.successfulTxs).toHaveLength(TLSN_PRESENTATION_CHECKS_PER_BLOCK)
+        expect(tlsnRequestOf(v.row(last))!.status).toBe("pending")
+        const afterBlock = balance()
+
+        const again = await store(last, facts(last), { nonce: 40 })
+        expect((await v.apply(103, [again])).successfulTxs).toEqual([again.hash])
+        expect(v.row(last)!.status).toBe("stored")
+        // The refused store paid nothing: block 102 cost exactly its stored ones.
+        const perStore = afterBlock - balance()
+        expect(perStore > 0n).toBe(true)
+        expect(before - afterBlock).toBe(BigInt(TLSN_PRESENTATION_CHECKS_PER_BLOCK) * perStore)
+    })
+
+    it("stores another sender's valid store beside one sender's failing ones, whichever sender ranks first", async () => {
+        getSharedState.forkConfig.tlsnProofBudget.activationHeight = 0
+        const N = TLSN_PRESENTATION_CHECKS_PER_BLOCK
+        const req = await request(other, 8)
+        const honest = await store(req.hash, facts(req.hash, { bind: bind(req.hash, OTHER) }), {
+            wallet: other,
+            nonce: 9,
+        })
+        // N + 1 stores whose presentations do not verify, first in the block.
+        const junk: Transaction[] = []
+        for (let n = 0; n <= N; n++) {
+            const tokenId = (0xb000 + n).toString(16).padStart(64, "0")
+            junk.push(await store(tokenId, { id: "aa", time: BLOCK_TIME - 30, invalid: true }, { nonce: 20 + n }))
+        }
+        const ranksFirst = (first: Transaction, then: Transaction) => {
+            let height = 102
+            while (senderRank(height, senderOf(first)) > senderRank(height, senderOf(then))) height++
+            expect(height).toBeLessThanOrEqual(101 + TLSN_REQUEST_TTL_BLOCKS)
+            return height
+        }
+
+        for (const height of [ranksFirst(junk[0], honest), ranksFirst(honest, junk[0])]) {
+            const v = new Validator(0)
+            expect((await v.apply(101, [req])).successfulTxs).toEqual([req.hash])
+            verifierCalls = 0
+            const out = await v.apply(height, [...junk, honest])
+
+            expect(out.successfulTxs).toEqual([honest.hash])
+            expect(v.row(req.hash)!.status).toBe("stored")
+            expect(verifierCalls).toBe(N)
+        }
+    })
+
+    describe("with the fork at 101, judged at the tip the block is applied on", () => {
+        const N = TLSN_PRESENTATION_CHECKS_PER_BLOCK
+
+        beforeEach(() => {
+            getSharedState.forkConfig.tlsnProofBudget.activationHeight = 101
+        })
+
+        /** A validator holding N + 1 unexpired requests from block 100, and a valid store for each. */
+        async function overBudget(): Promise<{ v: Validator; stores: Transaction[] }> {
+            const v = new Validator(0)
+            const reqs: Transaction[] = []
+            for (let n = 0; n <= N; n++) reqs.push(await request(demos, 8 + n))
+            expect((await v.apply(100, reqs)).successfulTxs).toHaveLength(N + 1)
+            const stores: Transaction[] = []
+            for (const [n, req] of reqs.entries()) {
+                stores.push(await store(req.hash, facts(req.hash), { nonce: 20 + n }))
+            }
+            verifierCalls = 0
+            return { v, stores }
+        }
+
+        /** Applies `txs` as block `height` (no clock when null) with the shared tip at `lastBlock`. */
+        async function applyOn(
+            v: Validator,
+            height: number | null,
+            lastBlock: number,
+            txs: Transaction[],
+        ) {
+            current = v
+            getSharedState.lastBlockNumber = lastBlock
+            tip = lastBlock
+            return await HandleGCR.applyTransactions(
+                txs,
+                false,
+                height === null ? undefined : { height, timestampSec: BLOCK_TIME },
+            )
+        }
+
+        it("block 101, applied on tip 100, checks every presentation, as below the fork", async () => {
+            const { v, stores } = await overBudget()
+            const out = await v.apply(101, stores)
+            expect(verifierCalls).toBe(N + 1)
+            expect(out.failedTxs).toEqual([])
+            expect(out.successfulTxs).toHaveLength(N + 1)
+        })
+
+        it("block 102, applied on tip 101, checks at most TLSN_PRESENTATION_CHECKS_PER_BLOCK", async () => {
+            const { v, stores } = await overBudget()
+            const out = await v.apply(102, stores)
+            expect(verifierCalls).toBe(N)
+            expect(out.failedTxs).toEqual([stores[N].hash])
+            expect(out.successfulTxs).toHaveLength(N)
+        })
+
+        it("the block's own height sets the tip, not the shared last block number", async () => {
+            const at101 = await overBudget()
+            const out101 = await applyOn(at101.v, 101, 101, at101.stores)
+            expect(verifierCalls).toBe(N + 1)
+            expect(out101.failedTxs).toEqual([])
+
+            const at102 = await overBudget()
+            const out102 = await applyOn(at102.v, 102, 100, at102.stores)
+            expect(verifierCalls).toBe(N)
+            expect(out102.failedTxs).toEqual([at102.stores[N].hash])
+        })
+
+        it("with no clock, the shared last block number is the tip", async () => {
+            const onTip100 = await overBudget()
+            const out100 = await applyOn(onTip100.v, null, 100, onTip100.stores)
+            expect(verifierCalls).toBe(N + 1)
+            expect(out100.failedTxs).toEqual([])
+
+            const onTip101 = await overBudget()
+            const out101 = await applyOn(onTip101.v, null, 101, onTip101.stores)
+            expect(verifierCalls).toBe(N)
+            expect(out101.failedTxs).toEqual([onTip101.stores[N].hash])
+        })
     })
 })
 

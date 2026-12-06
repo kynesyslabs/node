@@ -1354,6 +1354,25 @@ this restart is a fallback there.
     block 0). On a running chain, schedule the height at least the deep
     reference-block window after the last validator upgraded, so that no
     transaction an earlier build admitted is still pooled when it applies.
+- From the release that adds the fork `tlsnProofBudget` (at height 0 in the
+  mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"tlsnProofBudget": { "activationHeight": 0 }` for a
+    chain that starts on this release, or `null` to leave it unscheduled.
+    Its hashes and fork schedule digest change with it.
+  - Under the fork a block checks at most 8 TLSNotary presentations
+    (`TLSN_PRESENTATION_CHECKS_PER_BLOCK`), its `tlsn_store` and
+    `tlsn_identity_assign` transactions together. The checks go to the
+    block's senders in turns, one transaction per turn, in an order drawn
+    per block from its height; a transaction gets all the checks its store
+    and links can use or none. A transaction granted none fails without a
+    check, with `this block grants this transaction no TLSNotary
+    presentation check (a block runs at most 8); send the transaction
+    again`: a store is refused with no edits, a link fails like any failed
+    transaction. Sign and send it again while its `tlsn_request` is
+    unexpired and its attestation fresh.
+  - Every validator applies the same limit, so every validator must run
+    this release before the activation height (mainnet: before block 0).
 
 ## Known limits
 

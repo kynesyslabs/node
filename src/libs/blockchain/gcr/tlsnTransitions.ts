@@ -13,6 +13,10 @@ import type { GCREdit, Transaction } from "@kynesyslabs/demosdk/types"
 
 import { isForkActive } from "@/forks/forkGates"
 import { TLSN_REQUEST_TTL_BLOCKS, TLSN_TOKEN_ID } from "@/libs/tlsnotary/onchainRequests"
+import { canonicallyOrderable } from "@/libs/consensus/v2/routines/deterministicOrder"
+import { takeTurns } from "@/libs/consensus/v2/routines/blockCaps"
+import { grantedChecks, type PresentationGrant } from "@/libs/tlsnotary/presentationGate"
+import { TLSN_PRESENTATION_CHECKS_PER_BLOCK } from "@/utilities/constants"
 import { verifyStoredPresentation } from "@/libs/tlsnotary/storedPresentation"
 import { TlsnVerifierUnavailableAtApplyError } from "@/libs/tlsnotary/verifiedIdentity"
 import { TlsnVerifierUnavailableError } from "@/libs/tlsnotary/wasmVerifier"
@@ -137,6 +141,46 @@ export interface TlsnTransitionContext {
     isRollback: boolean
     /** Called once per transaction that cannot apply under the fork; it joins the block's refused set. */
     refuse: (tx: Transaction, reason: string) => void
+    /** The checks the block granted its transactions (`tlsnProofBudget`); none at admission. */
+    grant?: PresentationGrant
+}
+
+/**
+ * Whether the identity routines apply `edit` as a TLSN link, which judges
+ * one presentation: an identity edit whose context and operation make
+ * "tlsnadd" (GCRIdentityRoutines.apply).
+ */
+export function appliesAsTlsnLink(edit: unknown): boolean {
+    const { type, context, operation } = (edit ?? {}) as { type?: unknown; context?: unknown; operation?: unknown }
+    return type === "identity" && String(context) + String(operation) === "tlsnadd"
+}
+
+/** How many presentations a block's apply can judge for `tx`: its store's and its TLSN links'. */
+function presentationsOf(tx: Transaction): number {
+    const edits: unknown[] = Array.isArray(tx.content?.gcr_edits) ? tx.content.gcr_edits : []
+    return (nativeOf(tx)?.operation === "tlsn_store" ? 1 : 0) + edits.filter(appliesAsTlsnLink).length
+}
+
+/**
+ * The presentation checks block `height` grants its transactions under
+ * `tlsnProofBudget`, by tx hash. Senders take turns, one transaction per
+ * turn in block order, in an order drawn per block from the height
+ * (takeTurns). A transaction gets all the checks it can use or none, a
+ * sender whose next transaction does not fit what is left gets no more, and
+ * the block grants at most TLSN_PRESENTATION_CHECKS_PER_BLOCK. Depends only
+ * on `txs`, their order and the height, so every node grants the same.
+ */
+export function grantPresentationChecks(txs: readonly Transaction[], height: number): PresentationGrant {
+    const need = new Map<Transaction, number>()
+    for (const tx of txs) {
+        const count = presentationsOf(tx)
+        // A sender the canonical order cannot place gets no turn.
+        if (count > 0 && canonicallyOrderable(tx)) need.set(tx, count)
+    }
+    const grant: PresentationGrant = new Map()
+    const granted = takeTurns([...need.keys()], height, tx => need.get(tx), TLSN_PRESENTATION_CHECKS_PER_BLOCK)
+    for (const tx of granted) grant.set(tx.hash, { used: 0, limit: need.get(tx) })
+    return grant
 }
 
 /**
@@ -218,6 +262,7 @@ export function prepareTlsnTransitions(
                 requestTxHash: tokenId,
                 tip,
                 blockTimeSec,
+                checks: grantedChecks(ctx.grant, tx.hash),
             })
         } catch (error) {
             // A StateReadError: consensus sits the round out instead of
