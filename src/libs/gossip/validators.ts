@@ -20,6 +20,12 @@ import {
 import {
     BLOCKS_MAX_BYTES,
     HEIGHTS_MAX_BYTES,
+    HEIGHTS_ORIGIN_BURST,
+    HEIGHTS_ORIGIN_RATE_PER_SEC,
+    HEIGHTS_PUBKEY_BURST,
+    HEIGHTS_PUBKEY_RATE_PER_SEC,
+    HEIGHTS_UNVERIFIED_BURST,
+    HEIGHTS_UNVERIFIED_RATE_PER_SEC,
     TXS_GLOBAL_BURST,
     TXS_GLOBAL_RATE_PER_SEC,
     TXS_MAX_BYTES,
@@ -63,13 +69,56 @@ function rememberSeq(pubkey: string, seq: number): void {
     }
 }
 
+/** Message budgets only: the byte buckets never bind at HEIGHTS_MAX_BYTES. */
+function heightsLimiter(ratePerSec: number, burst: number, globalRate: number, globalBurst: number) {
+    return new TxRateLimiter({
+        publisherMessages: { ratePerSec, burst },
+        publisherBytes: { ratePerSec: ratePerSec * HEIGHTS_MAX_BYTES, burst: burst * HEIGHTS_MAX_BYTES },
+        globalMessages: { ratePerSec: globalRate, burst: globalBurst },
+    })
+}
+
+const heightsKeyLimiter = heightsLimiter(
+    HEIGHTS_PUBKEY_RATE_PER_SEC,
+    HEIGHTS_PUBKEY_BURST,
+    // Verified records are bounded per key; the global bucket only caps the sum.
+    HEIGHTS_UNVERIFIED_RATE_PER_SEC,
+    HEIGHTS_UNVERIFIED_BURST,
+)
+const heightsOriginLimiter = heightsLimiter(
+    HEIGHTS_ORIGIN_RATE_PER_SEC,
+    HEIGHTS_ORIGIN_BURST,
+    HEIGHTS_UNVERIFIED_RATE_PER_SEC,
+    HEIGHTS_UNVERIFIED_BURST,
+)
+
+// Records whose signature already failed: a replay of one is dropped
+// without another check, whatever its sequence number.
+const FORGED_HEIGHTS_MAX = 2048
+const forgedHeights = new Set<string>()
+
+function rememberForged(payload: string): void {
+    forgedHeights.add(payload)
+    if (forgedHeights.size > FORGED_HEIGHTS_MAX) {
+        forgedHeights.delete(forgedHeights.values().next().value)
+    }
+}
+
 export interface HeightsValidation {
     result: GossipVerdict
     record?: HeightsRecord
 }
 
+/**
+ * Gate for gossiped heights records: size, shape, a staked key, a fresh
+ * sequence, then the key's and the transport origin's budgets before the
+ * signature check, as on the tx topic. `origin` is the libp2p peer that
+ * signed the gossipsub message; it pays for the check, so a forged record
+ * costs the key it claims nothing. Over-budget records are `ignore`.
+ */
 export async function validateHeightsMessage(
     data: Uint8Array,
+    origin = "",
 ): Promise<HeightsValidation> {
     if (data.length > HEIGHTS_MAX_BYTES) {
         log.debug(`[GOSSIP] heights reject: oversized (${data.length} bytes)`)
@@ -77,9 +126,16 @@ export async function validateHeightsMessage(
         return { result: "reject" }
     }
 
+    const payload = new TextDecoder().decode(data)
+    if (forgedHeights.has(payload)) {
+        log.debug("[GOSSIP] heights ignore: replay of a forged record")
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
+    }
+
     let record: unknown
     try {
-        record = JSON.parse(new TextDecoder().decode(data))
+        record = JSON.parse(payload)
     } catch {
         log.debug("[GOSSIP] heights reject: payload is not JSON")
         recordVerdict("heights", "reject")
@@ -107,12 +163,34 @@ export async function validateHeightsMessage(
         return { result: "ignore" }
     }
 
+    const keyBudget = heightsKeyLimiter.peek(record.pubkey, data.length)
+    if (keyBudget !== "ok") {
+        log.debug(`[GOSSIP] heights ignore: ${keyBudget} for ${record.pubkey}`)
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
+    }
+    const originBudget = heightsOriginLimiter.admit(origin || "unknown", data.length)
+    if (originBudget !== "ok") {
+        log.debug(
+            `[GOSSIP] heights ignore: origin_${originBudget} for origin ${origin || "unknown"} claiming ${record.pubkey}`,
+        )
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
+    }
+
     if (!(await verifyHeightsRecord(record))) {
         log.debug(
             `[GOSSIP] heights reject: bad signature from ${record.pubkey}`,
         )
+        rememberForged(payload)
         recordVerdict("heights", "reject")
         return { result: "reject" }
+    }
+    const charged = heightsKeyLimiter.admit(record.pubkey, data.length)
+    if (charged !== "ok") {
+        log.debug(`[GOSSIP] heights ignore: ${charged} for ${record.pubkey}`)
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
     }
     rememberSeq(record.pubkey, record.seq)
 

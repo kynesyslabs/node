@@ -60,3 +60,17 @@ export const TOPIC_MAX_INFLIGHT: Readonly<Record<string, number>> = {
     [BLOCKS_TOPIC]: 8,
     [TXS_TOPIC]: 256,
 }
+ * Heights topic limits. A validator publishes one record per
+ * `heightsIntervalMs` (1 s by default), so a key gets five times that. The
+ * transport origin pays for each signature check before the record's key
+ * does, as on the tx topic; with gossipsub's strict signing the origin is
+ * the publishing node itself, so it gets the same budget. The pool-wide
+ * cap on unverified checks covers a network of up to 40 validators at that
+ * rate.
+ */
+export const HEIGHTS_PUBKEY_RATE_PER_SEC = 5
+export const HEIGHTS_PUBKEY_BURST = 20
+export const HEIGHTS_ORIGIN_RATE_PER_SEC = HEIGHTS_PUBKEY_RATE_PER_SEC
+export const HEIGHTS_ORIGIN_BURST = HEIGHTS_PUBKEY_BURST
+export const HEIGHTS_UNVERIFIED_RATE_PER_SEC = 200
+export const HEIGHTS_UNVERIFIED_BURST = 400
