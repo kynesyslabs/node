@@ -819,6 +819,23 @@ export type ZkProofBudgetConfig = BaseForkConfig
 export type TlsnProofBudgetConfig = BaseForkConfig
 
 /**
+ * `zkCanonicalSignals` fork: a ZK attestation's public signals (nullifier,
+ * context, Merkle root) count only in their canonical decimal form: digits
+ * only, no sign, whitespace or leading zero, below the BN254 field order. An
+ * attestation with any other signal fails before the database reads and the
+ * proof check, and uses none of the block's proof checks. The context rule,
+ * the nullifier record and the proof check read the same values.
+ *
+ * Admission refuses such an attestation whatever the schedule; the fork
+ * decides block apply. Activation at H binds from the block applied on tip
+ * H, which is block H + 1. Dormant by default (`activationHeight: null`), so
+ * a node carrying the code applies existing history exactly as before; a
+ * chain started from genesis with this build sets it to 0. No payload beyond
+ * the base.
+ */
+export type ZkCanonicalSignalsConfig = BaseForkConfig
+
+/**
  * `releasedTxSet` fork: every committee member forges the round's block
  * from one ordered transaction list, the one the secretary released for the
  * round, as it already forges with the secretary's timestamp and peerlist.
@@ -979,6 +996,7 @@ export type ForkConfig =
     | IdentityQuorumConfig
     | Ed25519SmallOrderRefusalConfig
     | TlsnProofBudgetConfig
+    | ZkCanonicalSignalsConfig
 
 /**
  * Centralized registry of known fork names. Keeping this as a literal union
@@ -1034,6 +1052,7 @@ export type ForkName =
     | "secretaryPassOver"
     | "ed25519SmallOrderRefusal"
     | "tlsnProofBudget"
+    | "zkCanonicalSignals"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1088,6 +1107,7 @@ export interface ForkConfigByName {
     secretaryPassOver: SecretaryPassOverConfig
     ed25519SmallOrderRefusal: Ed25519SmallOrderRefusalConfig
     tlsnProofBudget: TlsnProofBudgetConfig
+    zkCanonicalSignals: ZkCanonicalSignalsConfig
 }
 
 /**
@@ -1566,6 +1586,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A block checks a bounded number of TLSNotary presentations; transactions " +
             "past the bound fail without a check and can be sent again.",
     },
+    zkCanonicalSignals: {
+        // Dormant by default: it changes which attestations of a block
+        // apply, and a missing genesis entry hydrates from here. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A ZK attestation's public signals count only in their canonical decimal form; " +
+            "an attestation with any other signal fails before its proof is checked.",
+    },
 }
 
 /**
@@ -1624,5 +1653,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         secretaryPassOver: { ...DEFAULT_FORK_CONFIG.secretaryPassOver },
         ed25519SmallOrderRefusal: { ...DEFAULT_FORK_CONFIG.ed25519SmallOrderRefusal },
         tlsnProofBudget: { ...DEFAULT_FORK_CONFIG.tlsnProofBudget },
+        zkCanonicalSignals: { ...DEFAULT_FORK_CONFIG.zkCanonicalSignals },
     }
 }

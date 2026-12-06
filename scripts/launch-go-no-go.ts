@@ -227,6 +227,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "secretaryPassOver",
     "ed25519SmallOrderRefusal",
     "tlsnProofBudget",
+    "zkCanonicalSignals",
 ]
 
 /**

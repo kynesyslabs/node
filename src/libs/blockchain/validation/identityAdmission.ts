@@ -1,5 +1,6 @@
 import type { Transaction } from "@kynesyslabs/demosdk/types"
 import { proofRecheckedAtApply } from "./identityProofKind"
+import { nonCanonicalSignalError } from "@/features/zk/proof/publicSignals"
 
 /**
  * How long one identity transaction may spend on provider calls before it is
@@ -18,6 +19,22 @@ export type IdentityAdmission = { ok: true } | { ok: false; reason: string }
 export type IdentityAdmissionMode = "ingest" | "merge"
 
 /**
+ * Why a `zk_attestationadd` carries a public signal that is not in canonical
+ * decimal form, or null. Read from the signed payload alone, so every member
+ * decides it alike and the merge refuses it too.
+ */
+function nonCanonicalAttestation(tx: Transaction): string | null {
+    const payload = tx.content?.data?.[1] as
+        | { method?: string; payload?: unknown }
+        | undefined
+    if (payload?.method !== "zk_attestationadd" || !Array.isArray(payload.payload)) {
+        return null
+    }
+    const first = payload.payload[0] as { public_signals?: unknown } | undefined
+    return nonCanonicalSignalError(first?.public_signals)
+}
+
+/**
  * Runs the identity proof checks the RPC confirm path runs (signatures, web2
  * posts, provider scores) for a transaction reaching this node by gossip or by
  * the consensus mempool merge. Without it, a transaction pushed straight into
@@ -34,7 +51,9 @@ export type IdentityAdmissionMode = "ingest" | "merge"
  * Fails closed: an unreachable provider, a thrown error or the deadline
  * refuses the transaction. The one exception is the merge, for kinds whose
  * proof apply checks again: there the check is not run and the transaction
- * is admitted. Whether a check finishes in time differs between members, so
+ * is admitted, unless it is a ZK attestation with a public signal not in
+ * canonical decimal form, which the payload alone decides. Whether a check
+ * finishes in time differs between members, so
  * admitting only on a timeout, or refusing only on a definite failure, would
  * have members keep different txs and forge different blocks; admitting
  * every one is the same decision on every member, and apply refuses a bad
@@ -68,7 +87,8 @@ export async function checkIdentityAdmission(
     }
 
     if (mode === "merge" && proofRecheckedAtApply(tx)) {
-        return { ok: true }
+        const malformed = nonCanonicalAttestation(tx)
+        return malformed ? { ok: false, reason: malformed } : { ok: true }
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined
