@@ -1,6 +1,19 @@
 import { RPCRequest } from "@kynesyslabs/demosdk/types"
 import { getSharedState } from "src/utilities/sharedState"
-import { RateLimiter } from "./middleware/rateLimiter"
+import type { RateLimiter } from "./middleware/rateLimiter"
+
+/** The address an Omni socket reports, without the IPv4-mapped prefix. */
+export function normaliseClientIP(ip: string): string {
+    return ip.startsWith("::ffff:") ? ip.slice("::ffff:".length) : ip
+}
+
+/** Whether an execute request's content is an identity confirmTx. */
+export function isIdentityConfirm(content: any): boolean {
+    return (
+        content?.extra === "confirmTx" &&
+        content?.data?.content?.data?.[0] === "identity"
+    )
+}
 
 /**
  * Rate limit identity transactions per IP address per block.
@@ -31,32 +44,11 @@ export function handleIdentityTxRateLimit(
         return null
     }
 
-    const rateFirstParam = payload.params?.[0]
-    if (!rateFirstParam) {
+    if (!isIdentityConfirm(payload.params?.[0])) {
         return null
     }
 
-    if (rateFirstParam.extra !== "confirmTx") {
-        return null
-    }
-
-    const contentData = rateFirstParam.data?.content?.data?.[0]
-    if (contentData !== "identity") {
-        return null
-    }
-
-    const currentBlockNumber = getSharedState.lastBlockNumber
-
-    if (ipData.lastSeenBlockNumber === currentBlockNumber) {
-        ipData.lastSeenWithinBlockCount++
-    } else {
-        ipData.lastSeenWithinBlockCount = 1
-        ipData.lastSeenBlockNumber = currentBlockNumber
-    }
-
-    if (ipData.lastSeenWithinBlockCount > rateLimiter.config.txPerBlock) {
-        rateLimiter.setEntry("POST", ip, ipData)
-
+    if (!rateLimiter.admitIdentityConfirm(ip)) {
         return new Response(
             JSON.stringify({
                 error: "Rate limit exceeded",

@@ -23,8 +23,10 @@ import {
 import {
     attestationContextError,
     BN254_FIELD_ORDER,
+    nonCanonicalSignalError,
 } from "@/features/zk/proof/publicSignals"
 import { zkProofBudgetActiveAtApply } from "@/forks/zkProofBudgetGate"
+import { zkCanonicalSignalsActiveAtApply } from "@/forks/zkCanonicalSignalsGate"
 import { ZK_PROOF_CHECKS_PER_BLOCK } from "@/utilities/constants"
 import {
     zkEnrollmentBindingActive,
@@ -372,14 +374,22 @@ export async function applyZkAttestationAdd(
         }
     }
 
+    // Under zkCanonicalSignals a signal counts only in its canonical decimal
+    // form, and the context rule, the nullifier and the proof check, here and
+    // in the deferred write, read the same values; earlier blocks keep the
+    // reading they were applied with.
+    const canonicalOnly = zkCanonicalSignalsActiveAtApply()
+
     // Before any database work, so a syncing node reaches the same verdict.
-    const contextError = attestationContextError(payload.public_signals)
+    const malformed = canonicalOnly ? nonCanonicalSignalError(payload.public_signals) : null
+    if (malformed) return { success: false, message: malformed }
+    const contextError = attestationContextError(payload.public_signals, canonicalOnly)
     if (contextError) return { success: false, message: contextError }
 
     // Get datasource for verification
     const db = await Datasource.getInstance()
     const dataSource = db.getDataSource()
-    const verifier = new ProofVerifier(dataSource)
+    const verifier = new ProofVerifier(dataSource, canonicalOnly)
 
     // REVIEW: HIGH FIX - Validate env configuration BEFORE transaction to avoid wasting resources
     // Get configurable points from config (default: 10)

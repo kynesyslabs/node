@@ -840,6 +840,21 @@ describe("fork activation blocks", () => {
         expect(later.message).toMatch(/signature/i)
     })
 
+    it("refuses a small-order key by the block's own ed25519SmallOrderRefusal, also under the rules before another fork", async () => {
+        activate("signatureDomain")
+        getSharedState.forkConfig.ed25519SmallOrderRefusal.activationHeight = ACTIVATION
+        const smallOrder = { address: "0x01" + "00".repeat(31), privateKey: alice.privateKey }
+        const tx = makeSignedTx(smallOrder, bob, { height: ACTIVATION, legacyAmounts: true })
+        tx.signature.data = "01" + "00".repeat(63)
+
+        const rejection = await verifyBlockTransactions(
+            makeBlock([tx], undefined, ACTIVATION),
+            [tx],
+        ).catch(e => e)
+        expect(rejection).toBeInstanceOf(SyncBlockRejectedError)
+        expect(rejection.message).toContain("signature verification failed")
+    })
+
     it("judges each fork against the height before its own activation", async () => {
         const config = getSharedState.forkConfig
         config.osDenomination.activationHeight = ACTIVATION
@@ -923,6 +938,32 @@ describe("L2PS batch transactions", () => {
     it("accepts a batch hashed and signed as the aggregator does", async () => {
         const tx = batchTx()
         await verifyBlockTransactions(makeBlock([tx]), [tx])
+    })
+
+    it("refuses a small-order sender with a zero S from the block's own ed25519SmallOrderRefusal height", async () => {
+        getSharedState.forkConfig.ed25519SmallOrderRefusal.activationHeight = HEIGHT
+        const tx = batchTx()
+        tx.content.from = "0x01" + "00".repeat(31)
+        tx.hash = createHash("sha256").update(JSON.stringify(tx.content)).digest("hex")
+        tx.signature.data = "01" + "00".repeat(63)
+        const honest = batchTx()
+
+        // Below the height the verdict is the signature library's, as before.
+        const library = await ucrypto.verify({
+            algorithm: "ed25519",
+            message: new TextEncoder().encode(`L2PS_BATCH_TX_V1:${JSON.stringify(tx.content)}`),
+            publicKey: hexToUint8Array(tx.content.from),
+            signature: hexToUint8Array(tx.signature.data),
+        })
+        const below = await verifyBlockTransactions(makeBlock([tx], undefined, HEIGHT - 1), [
+            tx,
+        ]).catch(e => e)
+        expect(below instanceof SyncBlockRejectedError).toBe(!library)
+
+        const rejection = await verifyBlockTransactions(makeBlock([tx]), [tx]).catch(e => e)
+        expect(rejection).toBeInstanceOf(SyncBlockRejectedError)
+        expect(rejection.message).toContain("system relay signature verification failed")
+        await verifyBlockTransactions(makeBlock([honest]), [honest])
     })
 
     it("rejects a batch whose content was altered, or signed by another key or domain", async () => {

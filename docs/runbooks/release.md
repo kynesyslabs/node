@@ -1171,6 +1171,284 @@ this restart is a fallback there.
   - A node without the fork and a node with it do not form a block
     together from the activation height, so every validator must run this
     release before that height (mainnet: before block 0).
+  - New fork `identityQuorum`, at height 0 in the mainnet set. A block
+    takes an identity transaction whose proof is checked only at admission
+    (a cross-chain signature, a web2 post, a provider score) only when a
+    quorum of the committee holds it; with fewer it waits in the pool, is
+    offered again every round, and is left out of the block. A member whose
+    own check refuses such a transaction keeps the copy a validator's merge
+    request brings. One that has reached only its entry validator when a
+    round starts is left out of that block; the other members receive it in
+    that round's merge. The network takes a bounded amount of these
+    transactions per block, as a rule the ones that have waited longest
+    first, so one may wait several blocks. Under the fork no node admits one
+    that is larger than 128 KiB as it arrives or as its stored row, which
+    later merge requests carry (the largest the SDK builds is about 24 kB).
+    A mainnet genesis must declare the fork, and the fork-schedule digest
+    changes with it.
+- From the release that adds the fork `l2psSettlementBinding` (at height 0
+  in the mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"l2psSettlementBinding": { "activationHeight": 0 }`
+    for a chain that starts on this release, or `null` to keep the earlier
+    behaviour.
+  - A native transaction whose payload carries `l2ps_uid` or `settlement`
+    (the inner transaction of an L2PS transfer) is accepted only through
+    settlement. From this release, RPC confirm and broadcast and gossip
+    intake refuse it whatever the schedule says (`[TYPE ERROR] a native
+    transaction carrying L2PS settlement fields is accepted only through
+    settlement`). Under the fork, pool admission and the consensus merge
+    refuse it too, and a block that carries one fails it with no edits.
+    `l2psBatch` settlement and the `l2psEncryptedTx` envelope are not
+    affected.
+  - Once signatureDomain is active, a member also accepts an inner L2PS
+    transaction signed over `demos-l2ps:v1:<chainId>:<l2ps_uid>:<hash>`,
+    next to the `demos-tx:v1:` form it accepted before.
+  - As for every fork, activation at H binds from the block applied on tip
+    H, which is block H + 1: pool admission and the consensus merge judge
+    it on the live tip, and block apply and sync on the tip the block is
+    applied on (its height minus one). A node without the fork and a node
+    with it apply such a transaction differently from block H + 1, so every
+    validator must run this release before height H (mainnet: before
+    block 0).
+- From the release that adds the fork `secretaryPassOver` (at height 0 in
+  the mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"secretaryPassOver": { "activationHeight": 0 }` for a
+    chain that starts on this release, or `null` to keep the earlier
+    behaviour. Its hashes and fork schedule digest change with the entry.
+  - Under the fork each attempt at a height has a target: the first member
+    of the bound committee, in the committee's order, that a quorum has not
+    passed over at that height in the current lap. The bound committee is
+    the parent block's committee, the same list on every node, so the
+    target depends only on that list and the statements the node holds,
+    not on which members the node sees online or on its tip.
+  - A node whose attempt at a height ends without the block signs that the
+    attempt's target is passed over at that height, whatever the node
+    itself received and whichever member it followed, and sends the
+    statements it holds in its draw lap and the lap before it to the other
+    members it drew (consensus method
+    `passOver`); each answers with the statements it holds in the sender's
+    draw lap and the next lap. The draw lap is the first lap in which the
+    statements the sender sent do not pass over every member; the answering
+    node counts their signers there and does not verify them. The log says
+    `The attempt at block N with target <key> ended without the block:
+    signing its pass-over`. A statement signs
+    `demos-passover:<height>:<parent seed>:<lap>:<secretary>` and counts
+    only from a member of the bound committee of that height.
+  - A target is passed over once a quorum of the bound committee has
+    signed for it: the quorum a block needs, 2/3 + 1 of a full committee.
+    The next attempt at that height then has the next member of the bound
+    committee as its target. Without that quorum the target stays, and the
+    next attempt draws as before, so one node's view, or a minority's, does
+    not move the secretary.
+  - The secretary of an attempt is the target when the node sees it
+    reachable and on its tip. Otherwise it is chosen as before the fork,
+    from the members of the node's draw not passed over: the first that is
+    the node itself or a reachable member on its tip, else the first of
+    them. If every member of the node's draw is passed over in the lap,
+    the attempt has no live secretary and only passes the target over;
+    the lap then moves on. Such an attempt ends before any phase, takes no
+    member's greenlight, and logs `No live member left to lead block
+    <height>` instead of a `SECRETARY:` line. The `SECRETARY:` line names
+    the secretary; the pass-over statement is always for the target.
+  - So each attempt at a height that ends without the block passes over
+    the committee's next member in order once a quorum signs, and a member
+    leads the attempts in which it is the first live member not yet passed
+    over (by the rule above). A member is passed over at the end of the
+    attempt in which it is the target, after the members ahead of it in
+    committee order: with k of them offline or behind the members' tip, a
+    member whose attempts end without the block leads up to k + 1 of the
+    attempts it is drawn to lead and a quorum signs as ended at that
+    height, the last as the target, before it is passed over; a member
+    replaced inside an attempt is replaced as before the fork, as below.
+  - The next attempt at a height after one that ended without the block
+    waits before it draws: until that attempt's exchange has finished and
+    a quorum has signed for its target, or for 3.5 s
+    (`PASS_OVER_WAIT_MS`: the exchange's first call, which times out after
+    3 s, and the 500 ms pause before its retry), whichever comes first.
+    Statements that come in meanwhile count. A member that does not answer
+    delays the draw by 3.5 s at most, and after that the draw is as above;
+    a member that answers only on the retry is counted at the following
+    draw. So the next attempt can start up to 3.5 s later than before.
+    There is no wait once the chain holds the height, or without the fork.
+  - Of each exchange, request or answer, a node reads only the keys a node
+    writes, `<lap>:<member>`, for each member of the bound committee and
+    each lap up to its first open lap and the next one, lowest laps first,
+    and leaves the rest to its following exchanges: a node behind reaches
+    the higher laps over several exchanges. Other keys are not read. The node asks for each answer over HTTP and reads at
+    most two laps of statements, one per member in each, at 256 bytes per
+    key or signature; a larger answer fails the exchange with that member,
+    like an answer that does not come. A request is held to the RPC body
+    limits (`RPC_MAX_BODY_BYTES`, `RPC_PEER_MAX_BODY_BYTES`). A request
+    carries the sender's two open laps only: its statements in the lap it
+    draws in and in the lap before. Its size depends on the committee
+    size, not on the laps held at the height: with a committee of 10, two
+    laps of about 21 KB each at any lap (an estimate from the encoding),
+    far below those limits. A member counts the sender's draw lap from
+    the lowest lap of the request, up to its own open lap, and answers
+    that lap and the next.
+  - A secretary replaced inside an attempt is replaced as before the fork,
+    by the next member of the attempt that holds the node's tip, whatever
+    statements the node holds; the next attempt at the height still draws
+    past the members passed over. Once every member of the bound committee
+    has been passed over at a height, the next attempt's target is again
+    the first member of the committee, in a new lap whose statements are
+    signed apart. The exchange does not mark a member offline when its
+    answer times out. Statements are per height and in memory: a restarted node
+    starts with none, draws as before, and takes in the members'
+    statements, lowest laps first and up to the bound above each time,
+    from the exchanges members send it (each member sends one to every
+    member it drew when its attempt ends without the block) and from the
+    answers to its own. Each answer carries at most two laps, one statement
+    per member in each, which is within what the node reads at any lap, so
+    a restarted node catches up over successive exchanges, two laps per
+    answer, until it has the same target as the members.
+  - The fork applies where `committeeBinding` does: without a bound
+    committee there are no statements and the draw is unchanged.
+  - The committee and its votes do not change: a member passed over as
+    secretary keeps its seat and its vote.
+  - With `releasedTxSet`, a member reports the listed transactions it
+    could not use to the secretary of that attempt, and only that node's
+    next list at the height leaves them out; the empty-list release after
+    two lists of its own pool is counted on that node too. Once a quorum
+    has passed over the secretary of an attempt at a height (after an
+    attempt in which it is the target), the next attempt can be led by
+    another member, so a report sent to that secretary takes effect only
+    when the draw comes back to it.
+  - A node without the fork and a node with it can follow different
+    secretaries at a height once a quorum has passed a target over there,
+    so every validator must run this release before the activation
+    height (mainnet: before block 0). Activation at H binds from the block
+    made on tip H, which is block H + 1, as for the forks that gate on the
+    tip; at 0 that is block 1, the first block after genesis.
+- From the release that adds the fork `ed25519SmallOrderRefusal` (at height
+  0 in the mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"ed25519SmallOrderRefusal": { "activationHeight": 0 }`
+    for a chain that starts on this release, or `null` to keep the earlier
+    rule for blocks.
+  - On every height, with or without the fork, the node refuses an ed25519
+    public key of small order, and a signature whose S is zero or not below
+    the group order L, at transaction admission, mempool merge and gossip,
+    RPC and peer header auth, the `auth` RPC, sessions, L2PS handlers and
+    Omni auth. Such a transaction is refused with "Transaction signature
+    verification failed" (or "Ed25519 signature verification failed" for a
+    PQC transaction's ed25519 key); such a header with "Invalid signature".
+    No key a wallet or node generates is of small order.
+  - Settlement transfer signatures and Work authorizations are judged by
+    the same key and S rules: on every height at admission (a member's
+    settlement transfer, a settlement batch at the producer's insert and the
+    mempool merge, a Work transaction at RPC), with the messages an invalid
+    signature already gets there ("settlement signature does not verify for
+    the sender", "transfer N signature does not verify for ...", "invalid
+    operation authorization signature").
+  - Under the fork the same refusal judges the transactions of a block
+    (block checks, sync, a rebuilt block), and at apply a block's settlement
+    batches and Work transactions: such a batch or Work fails as one with a
+    bad signature does, and the block stands. Before it, a block is judged
+    as before.
+  - A node without the fork and a node with it disagree on a block that
+    carries such a transaction from the activation height, so every
+    validator must run this release before that height (mainnet: before
+    block 0). On a running chain, schedule the height at least the deep
+    reference-block window after the last validator upgraded, so that no
+    transaction an earlier build admitted is still pooled when it applies.
+- From the release that adds the fork `tlsnProofBudget` (at height 0 in the
+  mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"tlsnProofBudget": { "activationHeight": 0 }` for a
+    chain that starts on this release, or `null` to leave it unscheduled.
+    Its hashes and fork schedule digest change with it.
+  - Under the fork a block checks at most 8 TLSNotary presentations
+    (`TLSN_PRESENTATION_CHECKS_PER_BLOCK`), its `tlsn_store` and
+    `tlsn_identity_assign` transactions together. The checks go to the
+    block's senders in turns, one transaction per turn, in an order drawn
+    per block from its height; a transaction gets all the checks its store
+    and links can use or none. A transaction granted none fails without a
+    check, with `this block grants this transaction no TLSNotary
+    presentation check (a block runs at most 8); send the transaction
+    again`: a store is refused with no edits, a link fails like any failed
+    transaction. Sign and send it again while its `tlsn_request` is
+    unexpired and its attestation fresh.
+  - Every validator applies the same limit, so every validator must run
+    this release before the activation height (mainnet: before block 0).
+- From the release whose gossip sidecar speaks IPC protocol version 3:
+  - A message the sidecar receives on `demos/blocks/1`, `demos/heights/1`
+    or `demos/txs/1` is held for the node's verdict and is forwarded to its
+    mesh when the node accepts it. At most 64 blocks, 128 transactions or
+    256 heights records are held per topic, and at most one eighth of that
+    (8 blocks, 16 transactions or 32 heights records) per propagation
+    source. The verdict timeout is 3 s. Messages the node has not judged
+    are not forwarded. The node still receives every message that passes
+    the sidecar's early checks (size bound, block object shape, known
+    block), so what it applies does not change.
+  - The sidecar rejects a message over its topic's size bound, and its
+    sender loses gossipsub score. The node's checks answer `reject`, in the
+    order they run:
+    - a block: a payload that is not JSON or not of block shape; after the
+      height-window, known-block and in-progress checks, a hash that is not
+      the hash of its content. A block `verifyBlock` refuses, its signer
+      quorum included, is answered `ignore`: which signers count depends on
+      this node's own pool or committee;
+    - a heights record: a payload that is not JSON or not of record shape;
+      after the staked-set and sequence checks, a signature that is not
+      hex, has the wrong length for the signing algorithm or verifies
+      false;
+    - a transaction: a payload that is not JSON or not of envelope shape;
+      then a key or signature on another signing algorithm; after the
+      staked-set and rate checks, a signature that is not hex, has the
+      wrong length for its algorithm or verifies false.
+
+    The sidecar reports the node's answer on each message it holds for a
+    verdict, and the sender of a message the node rejects loses gossipsub
+    score. A message the node answers `ignore` is not forwarded either.
+  - Gossipsub scores peers by the messages rejected (the node's or the
+    size bound's) and by its own protocol penalty. Each message the node
+    answers `reject`, or the size bound refuses, adds 1 to the sender's
+    count on that topic, the count decays by 0.997 a second, and that part
+    of the score is minus the sum of the squared counts. One such message
+    takes the sender out of this node's meshes until the count decays
+    (about 13 minutes). The protocol penalty keeps gossipsub's default: a
+    GRAFT during backoff or an IWANT promise not kept adds 1 to a count
+    that decays by 0.2 a second, at -10 times its square.
+    Below -10 the node exchanges no gossip with the peer, below -50 it
+    publishes nothing to it, and below -80 it drops everything the peer
+    sends (9 messages the node rejects on one topic in a short time, or 20
+    it rejects within a minute, on one topic or several).
+  - The node and its sidecar speak IPC protocol version 3. A sidecar
+    bundle on an earlier protocol version exits at startup with
+    `protocol version mismatch`; the node keeps relaunching it with a
+    growing delay and runs without gossip (HTTP fallback) until the bundle
+    is rebuilt. `./run` rebuilds it when a file in `sidecar/src` is newer
+    than it, and the Docker image always builds it; for a node started
+    with `npm start` or `bun run start:*`, run `npm run sidecar:build`
+    after the upgrade. Block validity does not change.
+  - Every validator must run this release. Until every validator runs it,
+    an upgraded node scores down an older peer that relays a message the
+    upgraded node rejects, so upgrade all validators in one window.
+- From the release that adds the fork `zkCanonicalSignals` (at height 0 in
+  the mainnet set):
+  - A genesis on a mainnet chain id must declare it, like every fork the
+    build knows: add `"zkCanonicalSignals": { "activationHeight": 0 }` for a
+    chain that starts on this release, or `null` to keep the earlier
+    behaviour.
+  - A ZK attestation's public signals (nullifier, context, Merkle root)
+    count only in their canonical decimal form: digits only, no sign,
+    whitespace or leading zero, below the BN254 field order. The node
+    refuses any other form at admission (RPC, gossip and the mempool merge)
+    on every schedule, with `Invalid public signals: a ZK public signal
+    counts only in its canonical decimal form ...`; under the fork, block
+    apply refuses it too, before the proof check and without using one of
+    the block's proof checks. The SDK prover already emits this form, so no
+    client change. Stored nullifiers and Merkle roots read as before.
+  - During a rolling upgrade, and after it while a validator still pools
+    such an attestation admitted before it (until that transaction leaves
+    its pool), validators can differ on admitting such an attestation, which
+    can cost an extra attempt at a height (see `releasedTxSet` above), or
+    leave a validator on this release out of a height whose locked block
+    holds such an attestation. Every validator must run this release before
+    the activation height.
 
 ## Known limits
 

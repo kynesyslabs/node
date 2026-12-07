@@ -24,6 +24,7 @@ import { parseNodeUrl } from "src/config"
 import { reportTwin } from "../peer/identityLiveness"
 import { corroborateSyncData } from "../peer/syncClaims"
 import { signingStopState } from "../identity/signingRecord"
+import { peerIdentityKey } from "./peerHttpAuth"
 
 export interface HelloPeerRequest {
     url: string
@@ -129,7 +130,8 @@ export async function manageHelloPeer(
     const response: RPCResponse = _.cloneDeep(emptyResponse)
 
     const peerObject = new Peer()
-    peerObject.identity = content.publicKey
+    // One key is one peer, however the hello spells it.
+    peerObject.identity = peerIdentityKey(content.publicKey)
     peerObject.connection.string = content.url
 
     if (sender.toLowerCase() !== content.publicKey.toLowerCase()) {
@@ -248,8 +250,7 @@ export async function manageHelloPeer(
     // A copy that stopped signing leaves the entry with the copy that signs,
     // also while that copy is listed offline: taking its place there would
     // route the key's consensus calls to a node that refuses every vote.
-    const listed =
-        known ?? peerManager.getOfflinePeers()[peerObject.identity]
+    const listed = known ?? peerManager.getOfflinePeer(peerObject.identity)
     const standbyElsewhere = standbyKeepsKnownUrl(
         listed?.connection.string,
         content.url,
@@ -335,7 +336,7 @@ export async function manageHelloPeer(
             .filter(
                 peer =>
                     peer.identity !== getSharedState.publicKeyHex &&
-                    peer.identity !== content.publicKey,
+                    peer.identity !== peerObject.identity,
             )
             .sort(() => Math.random() - 0.5)
             .slice(0, HELLO_PEERLIST_SAMPLE_SIZE)

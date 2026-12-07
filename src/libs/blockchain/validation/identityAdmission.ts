@@ -1,4 +1,6 @@
 import type { Transaction } from "@kynesyslabs/demosdk/types"
+import { proofRecheckedAtApply } from "./identityProofKind"
+import { nonCanonicalSignalError } from "@/features/zk/proof/publicSignals"
 
 /**
  * How long one identity transaction may spend on provider calls before it is
@@ -10,35 +12,27 @@ export const IDENTITY_ADMISSION_TIMEOUT_MS = 5_000
 export type IdentityAdmission = { ok: true } | { ok: false; reason: string }
 
 /**
- * Where the transaction arrives from. "ingest" is gossip or RPC at an entry
- * node, and the consensus mempool merge before `blockCaps`; "merge" is the
+ * Where the transaction arrives from. "gossip" is gossip at this node, judged
+ * as "ingest" is, its TLSN check in a slot broadcasts share (broadcastChecks);
+ * "ingest" is the consensus mempool merge before `blockCaps`; "merge" is the
  * merge under `blockCaps`.
  */
-export type IdentityAdmissionMode = "ingest" | "merge"
+export type IdentityAdmissionMode = "ingest" | "gossip" | "merge"
 
 /**
- * Identity kinds whose proof block application checks again by itself,
- * without the network. Admitting one of these unverified cannot store an
- * unproven claim: a bad proof fails at apply on every node alike.
+ * Why a `zk_attestationadd` carries a public signal that is not in canonical
+ * decimal form, or null. Read from the signed payload alone, so every member
+ * decides it alike and the merge refuses it too.
  */
-function proofRecheckedAtApply(tx: Transaction): boolean {
+function nonCanonicalAttestation(tx: Transaction): string | null {
     const payload = tx.content?.data?.[1] as
-        | { method?: string; payload?: { context?: string } }
+        | { method?: string; payload?: unknown }
         | undefined
-    const method = payload?.method
-    if (typeof method !== "string") return false
-    if (method.endsWith("_identity_remove")) return true
-    if (
-        method === "tlsn_identity_assign" ||
-        method === "zk_attestationadd" ||
-        method === "zk_commitmentadd"
-    ) {
-        return true
+    if (payload?.method !== "zk_attestationadd" || !Array.isArray(payload.payload)) {
+        return null
     }
-    return (
-        method === "web2_identity_assign" &&
-        payload.payload?.context === "telegram"
-    )
+    const first = payload.payload[0] as { public_signals?: unknown } | undefined
+    return nonCanonicalSignalError(first?.public_signals)
 }
 
 /**
@@ -58,7 +52,9 @@ function proofRecheckedAtApply(tx: Transaction): boolean {
  * Fails closed: an unreachable provider, a thrown error or the deadline
  * refuses the transaction. The one exception is the merge, for kinds whose
  * proof apply checks again: there the check is not run and the transaction
- * is admitted. Whether a check finishes in time differs between members, so
+ * is admitted, unless it is a ZK attestation with a public signal not in
+ * canonical decimal form, which the payload alone decides. Whether a check
+ * finishes in time differs between members, so
  * admitting only on a timeout, or refusing only on a definite failure, would
  * have members keep different txs and forge different blocks; admitting
  * every one is the same decision on every member, and apply refuses a bad
@@ -92,10 +88,12 @@ export async function checkIdentityAdmission(
     }
 
     if (mode === "merge" && proofRecheckedAtApply(tx)) {
-        return { ok: true }
+        const malformed = nonCanonicalAttestation(tx)
+        return malformed ? { ok: false, reason: malformed } : { ok: true }
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined
+    const deadlineAt = performance.now() + timeoutMs
     const deadline = new Promise<IdentityAdmission>(resolve => {
         timer = setTimeout(
             () =>
@@ -114,7 +112,7 @@ export async function checkIdentityAdmission(
             const { default: handleIdentityRequest } = await import(
                 "@/libs/network/routines/transactions/handleIdentityRequest"
             )
-            const result = await handleIdentityRequest(tx, sender)
+            const result = await handleIdentityRequest(tx, sender, { broadcast: mode === "gossip", deadlineAt })
             return result.success
                 ? { ok: true }
                 : { ok: false, reason: result.message }
@@ -126,6 +124,8 @@ export async function checkIdentityAdmission(
         }
     }
 
+    // The caller is answered at the deadline, the one a broadcast check runs to. That check keeps its slot until its
+    // work ends; reached after the deadline it starts nothing, answered at it neither the verifier nor another read.
     try {
         return await Promise.race([verify(), deadline])
     } finally {

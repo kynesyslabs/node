@@ -173,7 +173,8 @@ export function transferSignatureRefusal(
     } catch (error) {
         return (error as Error).message
     }
-    return verifyEd25519(message, transfer.signature, transfer.from)
+    // Member admission only: refused keys and S on every height.
+    return verifyEd25519(message, transfer.signature, transfer.from, true)
         ? null
         : "settlement signature does not verify for the sender"
 }

@@ -212,7 +212,7 @@ export class BroadcastManager {
 
         // The committer may already be marked offline here (it can drop right
         // after its push), and its transactions are still fetched from it
-        const peer = peerman.getPeer(sender) ?? peerman.getOfflinePeers()[sender]
+        const peer = peerman.getPeer(sender) ?? peerman.getOfflinePeer(sender)
         const outcome = await adoptCommittedBlock(block, peer)
         const res = outcome === "adopted" || outcome === "already-held"
 

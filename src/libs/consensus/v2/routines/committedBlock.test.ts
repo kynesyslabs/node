@@ -5,7 +5,16 @@
  * or probed at a height we hold with a different hash is reported as a fork.
  */
 
-import { beforeEach, describe, expect, it, jest } from "bun:test"
+import {
+    afterEach,
+    beforeEach,
+    describe,
+    expect,
+    it,
+    jest,
+    setSystemTime,
+} from "bun:test"
+import { peerIdentityKey } from "src/libs/network/peerHttpAuth"
 
 const state = {
     lastBlockNumber: 5,
@@ -29,8 +38,13 @@ let attemptCostMs = 0
 let now = 1_000_000
 const conflicts = jest.fn()
 const credited: Array<[string, number]> = []
+// Catch-up marks left by probes: peer identity -> claimed height
+const marks = new Map<string, number>()
 let knownPeers: Record<string, any> = {}
 let offlinePeers: Record<string, any> = {}
+// Runs when the probe releases syncLock, e.g. a fast sync that started
+// while the probe held it
+let onLockRelease: () => void = () => undefined
 
 jest.mock("src/utilities/logger", () => ({
     __esModule: true,
@@ -51,7 +65,7 @@ jest.mock("src/libs/blockchain/validation/verifyBlock", () => ({
     verifyBlock: async (b: any) => verdicts[b.hash] ?? { valid: false, reason: "unknown" },
 }))
 jest.mock("src/libs/blockchain/routines/Sync", () => ({
-    syncLock: { acquire: async () => () => undefined },
+    syncLock: { acquire: async () => () => onLockRelease() },
     unreconciledGcrBlockNumber: () => latchedDrift,
     // Like the real one: verify, then insert
     syncBlockIfRunning: async (b: any, p: any) => {
@@ -77,6 +91,8 @@ jest.mock("src/features/metrics/consensusMetrics", () => ({
 }))
 jest.mock("src/libs/consensus/v2/routines/networkAheadVeto", () => ({
     creditVerifiedHeight: (peer: any, h: number) => credited.push([peer.identity, h]),
+    markCatchUp: (peer: any, claim: number) => marks.set(peer.identity, claim),
+    endCatchUp: (peer: any) => marks.delete(peer.identity),
 }))
 jest.mock("src/libs/peer/PeerManager", () => ({
     __esModule: true,
@@ -85,6 +101,7 @@ jest.mock("src/libs/peer/PeerManager", () => ({
             getPeer: (id: string) => knownPeers[id],
             getPeers: () => Object.values(knownPeers),
             getOfflinePeers: () => offlinePeers,
+            getOfflinePeer: (id: string) => offlinePeers[peerIdentityKey(id)],
         }),
     },
 }))
@@ -92,6 +109,8 @@ jest.mock("src/libs/peer/PeerManager", () => ({
 const {
     ADOPT_LOCK_BUDGET_MS,
     COMMITTED_HEIGHT_RESULT,
+    HEIGHT_PROBE_INTERVAL_MS,
+    PROBE_CATCHUP_MAX_BLOCKS,
     adoptBeforeRetry,
     adoptBlockFromPeers,
     adoptCommittedBlock,
@@ -150,8 +169,10 @@ beforeEach(() => {
     state.fastSyncCount = 1
     conflicts.mockClear()
     credited.length = 0
+    marks.clear()
     knownPeers = {}
     offlinePeers = {}
+    onLockRelease = () => undefined
     resetCommittedBlockState()
 })
 
@@ -440,6 +461,169 @@ describe("peers reporting heights", () => {
     })
 })
 
+/** Blocks 6..to on top of b5, each verifying. */
+const chainTo = (to: number): any[] => {
+    const out: any[] = []
+    for (let n = 6; n <= to; n++) {
+        out.push(block(n, `c${n}`, n === 6 ? "h5" : `c${n - 1}`))
+        verdicts[`c${n}`] = { valid: true }
+    }
+    return out
+}
+
+/** Waits, on the real timers, until `done` holds. */
+const until = async (done: () => boolean) => {
+    for (let i = 0; i < 400 && !done(); i++) {
+        await new Promise(r => setTimeout(r, 5))
+    }
+    expect(done()).toBe(true)
+}
+
+describe("catching up with a peer far ahead", () => {
+    const BOUND = PROBE_CATCHUP_MAX_BLOCKS
+
+    afterEach(() => {
+        setSystemTime()
+    })
+
+    it("keeps the peer marked ahead after a probe adopted its full bound below the claim", async () => {
+        const claim = 5 + BOUND + 10
+        const ahead = peer("a", [b5, ...chainTo(claim)])
+        expect(await probePeerHeight(ahead, claim)).toBe("catching-up")
+        expect(state.lastBlockNumber).toBe(5 + BOUND)
+        expect(marks.get("a")).toBe(claim)
+    })
+
+    it("probes again at once from the new head, the peer marked at every fetch, until its claim", async () => {
+        const claim = 5 + 3 * BOUND + 7
+        const ahead = peer("a", [b5, ...chainTo(claim)])
+        // Whether the peer counted as ahead when each block was fetched
+        const markedAtFetch: boolean[] = []
+        const call = ahead.call
+        ahead.call = function (req: any) {
+            markedAtFetch.push(marks.has("a"))
+            return call.call(this, req)
+        }
+        scheduleHeightProbe(ahead, claim)
+        await until(() => state.lastBlockNumber === claim && !marks.has("a"))
+        expect(synced.length).toBe(claim - 5)
+        expect(markedAtFetch.length).toBe(claim - 5)
+        // Only the first fetch, before any block verified, finds it unmarked
+        expect(markedAtFetch[0]).toBe(false)
+        expect(markedAtFetch.slice(1).every(Boolean)).toBe(true)
+    })
+
+    it("leaves no mark for a peer that served fewer blocks than the bound", async () => {
+        expect(await probePeerHeight(peer("a", [b5, ...chainTo(10)]), 10)).toBe("credited")
+        expect(state.lastBlockNumber).toBe(10)
+        expect(marks.size).toBe(0)
+    })
+
+    describe("ends the mark when the next probe", () => {
+        const claim = 5 + BOUND + 20
+        const next = 6 + BOUND
+        const afterFullBound = async (served: any[]) => {
+            const ahead = peer("a", [b5, ...chainTo(5 + BOUND), ...served])
+            expect(await probePeerHeight(ahead, claim)).toBe("catching-up")
+            expect(marks.has("a")).toBe(true)
+            return ahead
+        }
+
+        it("cannot fetch the next block", async () => {
+            const ahead = await afterFullBound([])
+            expect(await probePeerHeight(ahead, claim)).toBe("none")
+            expect(marks.has("a")).toBe(false)
+        })
+
+        it("is served a block that does not link to our head", async () => {
+            const ahead = await afterFullBound([block(next, "z", "elsewhere")])
+            verdicts.z = { valid: true }
+            expect(await probePeerHeight(ahead, claim)).toBe("none")
+            expect(marks.has("a")).toBe(false)
+        })
+
+        it("is served a block that does not verify", async () => {
+            const ahead = await afterFullBound([block(next, "bad", `c${next - 1}`)])
+            expect(await probePeerHeight(ahead, claim)).toBe("none")
+            expect(marks.has("a")).toBe(false)
+        })
+
+        it("cannot adopt the verified block", async () => {
+            const ahead = await afterFullBound(chainTo(claim).slice(BOUND))
+            syncOk = false
+            expect(await probePeerHeight(ahead, claim)).toBe("credited")
+            expect(marks.has("a")).toBe(false)
+        })
+
+        it("reaches the claim", async () => {
+            const ahead = await afterFullBound(chainTo(claim).slice(BOUND))
+            expect(await probePeerHeight(ahead, claim)).toBe("credited")
+            expect(state.lastBlockNumber).toBe(claim)
+            expect(marks.has("a")).toBe(false)
+        })
+    })
+
+    it("leaves the catch-up to a running sync, keeping the peer marked for it", async () => {
+        state.inSyncLoop = true
+        const ahead = peer("a", [b5, ...chainTo(9)])
+        expect(await probePeerHeight(ahead, 9)).toBe("credited")
+        expect(synced).toEqual([])
+        expect(marks.get("a")).toBe(9)
+        expect(ahead.calls).toBe(1)
+    })
+
+    it("ends the catch-up when another path inserted the block while the probe waited and no sync runs", async () => {
+        const blocks = chainTo(9)
+        chain[6] = blocks[0]
+        const ahead = peer("a", [b5, ...blocks])
+        expect(await probePeerHeight(ahead, 9)).toBe("credited")
+        expect(synced).toEqual([])
+        // Credited up to the block it verified, but no sync is left to renew
+        // or end a mark: the next probe goes on from our head
+        expect(credited).toEqual([["a", 6]])
+        expect(marks.has("a")).toBe(false)
+        expect(ahead.calls).toBe(1)
+    })
+
+    it("keeps the peer marked when a fast sync started while the probe held the lock", async () => {
+        const blocks = chainTo(9)
+        chain[6] = blocks[0]
+        onLockRelease = () => {
+            state.inSyncLoop = true
+        }
+        const ahead = peer("a", [b5, ...blocks])
+        expect(await probePeerHeight(ahead, 9)).toBe("credited")
+        expect(synced).toEqual([])
+        expect(marks.get("a")).toBe(9)
+        expect(ahead.calls).toBe(1)
+    })
+
+    it("runs one probe per peer at a time, its continuation included", async () => {
+        const claim = 5 + 2 * BOUND
+        const ahead = peer("a", [b5, ...chainTo(claim)], 1)
+        let inFlight = 0
+        let most = 0
+        const call = ahead.call
+        ahead.call = async function (req: any) {
+            most = Math.max(most, ++inFlight)
+            try {
+                return await call.call(this, req)
+            } finally {
+                inFlight--
+            }
+        }
+        scheduleHeightProbe(ahead, claim)
+        await until(() => state.lastBlockNumber > 5)
+        // Past the rate limit, which alone would let a second probe start
+        setSystemTime(new Date(Date.now() + HEIGHT_PROBE_INTERVAL_MS + 1))
+        scheduleHeightProbe(ahead, claim)
+        scheduleHeightProbe(ahead, claim + 5)
+        await until(() => state.lastBlockNumber === claim && !marks.has("a"))
+        expect(most).toBe(1)
+        expect(synced.length).toBe(claim - 5)
+    })
+})
+
 describe("a round short of its bound committee", () => {
     it("asks each member it could not count for the block, and adopts it once verified", async () => {
         const signer = peer("a", [b5, x6])
@@ -470,6 +654,14 @@ describe("a round short of its bound committee", () => {
         const signer = peer("0xAbC", [b5, x6])
         offlinePeers = { "0xAbC": signer }
         probeCommitteeForHeight(6, ["self", "0xabc"], [{ identity: "self" } as any])
+        await new Promise(r => setTimeout(r, 10))
+        expect(signer.calls).toBe(1)
+    })
+
+    it("finds a member marked offline under its lower-case key by another spelling", async () => {
+        const signer = peer("0xabc", [b5, x6])
+        offlinePeers = { "0xabc": signer }
+        probeCommitteeForHeight(6, ["self", "0xABC"], [{ identity: "self" } as any])
         await new Promise(r => setTimeout(r, 10))
         expect(signer.calls).toBe(1)
     })

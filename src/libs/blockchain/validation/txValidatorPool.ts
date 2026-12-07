@@ -47,6 +47,14 @@ interface PendingRequest {
     timeout: ReturnType<typeof setTimeout>
 }
 
+/**
+ * Which workers a sign or verify may use. Consensus signs and verifies on
+ * the least-loaded worker of the whole pool; everything else (gossip, RPC,
+ * peers) round-robins over the workers after slot 0, so a burst of their
+ * requests never queues in front of consensus work on slot 0.
+ */
+export type PoolLane = "consensus" | "general"
+
 interface WorkerHandle {
     worker: Worker
     pending: Map<string, PendingRequest>
@@ -388,13 +396,14 @@ export default class TxValidatorPool {
     async sign(
         algorithm: SigningAlgorithm,
         data: Uint8Array,
+        lane: PoolLane = "general",
     ): Promise<signedObject> {
         if (!this.started || this.workers.length === 0) {
             throw new Error(
                 "TxValidatorPool.sign() called but pool is not started",
             )
         }
-        const handle = this.pickWorker()
+        const handle = this.pickWorker(lane)
         if (!handle) {
             throw new Error("no workers available")
         }
@@ -410,13 +419,16 @@ export default class TxValidatorPool {
     /**
      * Drop-in replacement for `ucrypto.verify(signedObject)`
      */
-    async verify(signed: signedObject): Promise<boolean> {
+    async verify(
+        signed: signedObject,
+        lane: PoolLane = "general",
+    ): Promise<boolean> {
         if (!this.started || this.workers.length === 0) {
             throw new Error(
                 "TxValidatorPool.verify() called but pool is not started",
             )
         }
-        const handle = this.pickWorker()
+        const handle = this.pickWorker(lane)
         if (!handle) {
             throw new Error("no workers available")
         }
@@ -551,17 +563,30 @@ export default class TxValidatorPool {
     }
 
     private rrIndex = 0
-    private pickWorker(): WorkerHandle | null {
+    private pickWorker(lane: PoolLane = "general"): WorkerHandle | null {
         if (this.workers.length === 0) return null
+        if (lane === "consensus") return this.leastLoadedWorker()
+        // With one worker there is nothing to reserve.
+        const first = this.workers.length > 1 ? 1 : 0
+        const span = this.workers.length - first
         // Walk up to N slots in case some are temporarily empty (between
         // crash + respawn). Returns the first non-empty handle.
-        for (let attempt = 0; attempt < this.workers.length; attempt++) {
-            const slot = this.rrIndex % this.workers.length
-            this.rrIndex = (this.rrIndex + 1) % this.workers.length
+        for (let attempt = 0; attempt < span; attempt++) {
+            const slot = first + (this.rrIndex % span)
+            this.rrIndex = (this.rrIndex + 1) % span
             const handle = this.workers[slot]
             if (handle) return handle
         }
-        return null
+        return this.workers[0] ?? null
+    }
+
+    /** Fewest pending requests wins; ties go to the lower slot, so slot 0. */
+    private leastLoadedWorker(): WorkerHandle | null {
+        let best: WorkerHandle | null = null
+        for (const handle of this.workers) {
+            if (handle && (!best || handle.pending.size < best.pending.size)) best = handle
+        }
+        return best
     }
 
     async stop(timeoutMs: number = STOP_TIMEOUT_DEFAULT_MS): Promise<void> {

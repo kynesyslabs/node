@@ -9,6 +9,7 @@ import { ucrypto, hexToUint8Array } from "@kynesyslabs/demosdk/encryption"
 import { Ed25519SignedObject, signedObject } from "@kynesyslabs/demosdk/types"
 import log from "src/utilities/logger"
 import Hashing from "src/libs/crypto/hashing"
+import { isRefusedEd25519 } from "src/libs/crypto/ed25519Refusal"
 import TxValidatorPool from "../blockchain/validation/txValidatorPool"
 import { audienceKey, httpAuthMessage } from "./peerHttpAuth"
 import { SeenAuthMessages } from "./authReplayCache"
@@ -227,7 +228,11 @@ export async function verifySignature(
             publicKey: hexToUint8Array(publicKeyHex),
         } as Ed25519SignedObject
 
-        const isValid = await TxValidatorPool.getInstance().verify(signatureObj)
+        const isValid =
+            !(
+                algorithm === "ed25519" &&
+                isRefusedEd25519(signatureObj.publicKey, signatureObj.signature)
+            ) && (await TxValidatorPool.getInstance().verify(signatureObj))
 
         // Never served here, so it takes no place in the replay memory.
         if (isValid && forAnotherNode) {

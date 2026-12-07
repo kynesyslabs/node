@@ -279,6 +279,8 @@ export function explicitXffMode(
 export class RateLimiter {
     public ipRequests = new Map<string, RateLimitData>()
     public config: RateLimitConfig
+    /** Identity confirmTx requests per client address in the current block. */
+    private identityConfirms = new Map<string, { block: number; count: number }>()
     public cleanupInterval: Timer
     private static instance: RateLimiter
     /**
@@ -771,23 +773,53 @@ export class RateLimiter {
         if (!authCtx.verified || !authCtx.publicKey) {
             return false
         }
+        return this.isTrustedPeerKey(authCtx.publicKey)
+    }
 
+    /**
+     * Counts one identity confirmTx from `ip` in the current block; false
+     * once `txPerBlock` are already counted there. HTTP and OmniProtocol
+     * reach the same confirmTx handler and share this count, so neither
+     * port gets around the other's limit.
+     */
+    public admitIdentityConfirm(ip: string): boolean {
+        const key = ip.startsWith("::ffff:") ? ip.slice("::ffff:".length) : ip
+        const block = getSharedState.lastBlockNumber
+        const entry = this.identityConfirms.get(key)
+        if (entry && entry.block === block) {
+            entry.count++
+            return entry.count <= this.config.txPerBlock
+        }
+        this.identityConfirms.delete(key)
+        this.identityConfirms.set(key, { block, count: 1 })
+        const max = this.config.maxTrackedCounters ?? RATE_LIMIT_MAX_TRACKED_COUNTERS
+        if (this.identityConfirms.size > max) {
+            for (const [oldKey, old] of this.identityConfirms) {
+                if (this.identityConfirms.size <= max / 2) break
+                if (old.block !== block) this.identityConfirms.delete(oldKey)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Whether an authenticated `publicKey` is exempt from the client limits:
+     * this node's own key or a staked validator's.
+     */
+    public isTrustedPeerKey(publicKey: string): boolean {
         const localNodePublicKey = getSharedState.keypair?.publicKey
             ? uint8ArrayToHex(
                   getSharedState.keypair.publicKey as Uint8Array,
               )
             : null
 
-        if (
-            localNodePublicKey &&
-            authCtx.publicKey === localNodePublicKey
-        ) {
+        if (localNodePublicKey && publicKey === localNodePublicKey) {
             return true
         }
 
         // Any node that sends hello_peer lands in the peer table, so being
         // there earns no exemption; a staked validator's does.
-        if (this.isValidatorKey(authCtx.publicKey)) {
+        if (this.isValidatorKey(publicKey)) {
             return true
         }
         // A bare development network has no validator rows, and its nodes
@@ -797,7 +829,7 @@ export class RateLimiter {
             this.noValidatorRows &&
             process.env.DEMOS_REQUIRE_VALIDATORS !== "true"
         ) {
-            return !!PeerManager.getInstance().getPeer(authCtx.publicKey)
+            return !!PeerManager.getInstance().getPeer(publicKey)
         }
         return false
     }

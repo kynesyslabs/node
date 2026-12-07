@@ -110,6 +110,17 @@ export function audienceKey(publicKeyHex: string): string {
 }
 
 /**
+ * A node public key as the peer table keys it: "0x" and lowercase hex, the
+ * form a node announces its own key in. Every other spelling of a hex key is
+ * the same key; anything that is not hex is kept as written.
+ */
+export function peerIdentityKey(identity: string): string {
+    return typeof identity === "string" && /^(0x)?[0-9a-f]+$/i.test(identity)
+        ? "0x" + audienceKey(identity)
+        : identity
+}
+
+/**
  * The genesis hash names the network, so a request captured on one network
  * is refused on another.
  */

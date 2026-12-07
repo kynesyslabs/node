@@ -1,0 +1,116 @@
+/**
+ * An identity confirmTx over OmniProtocol counts against the same per-address,
+ * per-block limit as over HTTP, on both the EXECUTE and the CONFIRM opcode.
+ */
+
+import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
+
+const sharedState = { lastBlockNumber: 500 }
+const trusted = new Set<string>()
+const manageExecution = jest.fn(async (..._args: unknown[]) => ({
+    result: 200,
+    response: { valid: true },
+    require_reply: false,
+    extra: null,
+}))
+const handleValidateTransaction = jest.fn(async (..._args: unknown[]) => ({ valid: true }))
+
+mock.module("src/utilities/sharedState", () => ({ getSharedState: sharedState }))
+mock.module("@/utilities/sharedState", () => ({ getSharedState: sharedState }))
+mock.module("src/utilities/logger", () => ({
+    __esModule: true,
+    default: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), only: jest.fn() },
+}))
+// The count itself is RateLimiter.admitIdentityConfirm (rateLimiter.buckets
+// test); this stub keeps its contract: per address, per block, 4 admitted.
+const counts = new Map<string, { block: number; count: number }>()
+const limiter = {
+    isWhitelistedIP: (ip: string) => ip === "127.0.0.1",
+    refreshValidatorKeys: async () => {},
+    isTrustedPeerKey: (key: string) => trusted.has(key),
+    admitIdentityConfirm: (ip: string) => {
+        const key = ip.replace(/^::ffff:/, "")
+        const entry = counts.get(key)
+        if (entry && entry.block === sharedState.lastBlockNumber) return ++entry.count <= 4
+        counts.set(key, { block: sharedState.lastBlockNumber, count: 1 })
+        return true
+    },
+}
+mock.module("../../../network/middleware/rateLimiter", () => ({
+    RateLimiter: { getInstance: () => limiter },
+}))
+mock.module("../../../network/manageExecution", () => ({ manageExecution }))
+mock.module("../../../network/endpointHandlers", () => ({
+    __esModule: true,
+    default: { handleValidateTransaction },
+}))
+
+const { handleExecute, handleConfirm } = await import("./transaction")
+const { encodeJsonRequest } = await import("../../serialization/jsonEnvelope")
+const { decodeRpcResponse } = await import("../../serialization/jsonEnvelope")
+
+const identityTx = { content: { type: "identity", data: ["identity", { method: "tlsn_identity_assign" }] } }
+const nativeTx = { content: { type: "native", data: ["native", {}] } }
+
+function execute(tx: unknown, ip: string, peerIdentity = "", isAuthenticated = false) {
+    return handleExecute({
+        message: { payload: encodeJsonRequest({ content: { extra: "confirmTx", data: tx } }) } as never,
+        context: { peerIdentity, remoteAddress: ip, isAuthenticated },
+        fallbackToHttp: async () => Buffer.alloc(0),
+    })
+}
+
+function confirm(tx: unknown, ip: string) {
+    return handleConfirm({
+        message: { payload: encodeJsonRequest({ transaction: tx }) } as never,
+        context: { peerIdentity: "", remoteAddress: ip },
+        fallbackToHttp: async () => Buffer.alloc(0),
+    })
+}
+
+const status = (buf: Buffer) => decodeRpcResponse(buf).result
+
+beforeEach(() => {
+    sharedState.lastBlockNumber += 1
+    manageExecution.mockClear()
+    handleValidateTransaction.mockClear()
+    trusted.clear()
+})
+
+describe("identity confirmTx limit over OmniProtocol", () => {
+    it("refuses the fifth identity confirm from one address in a block on EXECUTE", async () => {
+        for (let i = 0; i < 4; i++) {
+            expect(status(await execute(identityTx, "198.51.100.1"))).toBe(200)
+        }
+        expect(status(await execute(identityTx, "::ffff:198.51.100.1"))).toBe(429)
+        expect(manageExecution).toHaveBeenCalledTimes(4)
+
+        // Another address keeps its own count, and the next block starts afresh.
+        expect(status(await execute(identityTx, "198.51.100.2"))).toBe(200)
+        sharedState.lastBlockNumber += 1
+        expect(status(await execute(identityTx, "198.51.100.1"))).toBe(200)
+    })
+
+    it("counts the CONFIRM opcode against the same limit", async () => {
+        for (let i = 0; i < 2; i++) {
+            expect(status(await execute(identityTx, "198.51.100.3"))).toBe(200)
+            expect(status(await confirm(identityTx, "198.51.100.3"))).toBe(200)
+        }
+        expect(status(await confirm(identityTx, "198.51.100.3"))).toBe(429)
+        expect(handleValidateTransaction).toHaveBeenCalledTimes(2)
+    })
+
+    it("leaves other transactions, loopback and validators alone", async () => {
+        for (let i = 0; i < 6; i++) {
+            expect(status(await execute(nativeTx, "198.51.100.4"))).toBe(200)
+            expect(status(await execute(identityTx, "127.0.0.1"))).toBe(200)
+        }
+        trusted.add("0xvalidator")
+        for (let i = 0; i < 6; i++) {
+            expect(status(await execute(identityTx, "198.51.100.5", "0xvalidator", true))).toBe(200)
+        }
+        // An unauthenticated claim of a validator key earns nothing.
+        for (let i = 0; i < 4; i++) await execute(identityTx, "198.51.100.6", "0xvalidator", false)
+        expect(status(await execute(identityTx, "198.51.100.6", "0xvalidator", false))).toBe(429)
+    })
+})
