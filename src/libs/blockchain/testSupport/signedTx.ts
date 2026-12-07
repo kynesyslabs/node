@@ -35,6 +35,8 @@ export interface TestTxOptions {
     hashHeight?: number
     /** Amounts and fees as plain DEM numbers, the pre-denomination wire shape. */
     legacyAmounts?: boolean
+    /** Changes the body before it is hashed and signed, e.g. to drop a key. */
+    reshape?: (content: any) => void
     /** Sign the chain-bound preimage for this chain id instead of the bare hash. */
     signatureChainId?: number
     /** Signed reference block; `height - 1` by default, null leaves it out. */
@@ -81,6 +83,7 @@ export function makeSignedTx(
             ? options.height - 1
             : options.referenceBlock
     if (referenceBlock !== null) content.reference_block = referenceBlock
+    options.reshape?.(content)
     const hash = createHash("sha256")
         .update(serializeTransactionContent(content, options.hashHeight ?? options.height))
         .digest("hex")

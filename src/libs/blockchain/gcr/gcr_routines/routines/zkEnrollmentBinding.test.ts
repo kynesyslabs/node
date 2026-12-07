@@ -371,7 +371,7 @@ describe("identity commitment enrolment at the identity request", () => {
             content: {
                 type: "identity",
                 from_ed25519_address: sender,
-                data: ["identity", { method: "zk_commitmentadd", payload: [commitment(sender, provider).data] }],
+                data: ["identity", { method: "zk_commitmentadd", context: "zk", payload: [commitment(sender, provider).data] }],
             },
         }) as any
     let identities: ReturnType<typeof spyOn>

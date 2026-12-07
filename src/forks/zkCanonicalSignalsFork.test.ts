@@ -84,7 +84,7 @@ const request = (publicSignals: string[]) =>
         content: {
             type: "identity",
             from_ed25519_address: SENDER,
-            data: ["identity", { method: "zk_attestationadd", payload: [edit(publicSignals).data] }],
+            data: ["identity", { method: "zk_attestationadd", context: "zk", payload: [edit(publicSignals).data] }],
         },
     }) as any
 

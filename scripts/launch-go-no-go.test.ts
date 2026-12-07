@@ -973,7 +973,7 @@ describe("checkLaunch", () => {
         expect(MAINNET_FORKS).not.toContain("tlsnDisabled")
         expect(LAUNCH_DORMANT_FORKS).toContain("tlsnDisabled")
         expect(MAINNET_FORKS).toContain("ed25519SmallOrderRefusal")
-        expect(MAINNET_FORKS).toHaveLength(44)
+        expect(MAINNET_FORKS).toHaveLength(45)
     })
 
     describe("validators seated by NFT at block 0", () => {
@@ -1184,6 +1184,10 @@ describe("checkLaunch", () => {
 
     it("launches charging a PQC-signed transaction's fee to the account it spends from", () => {
         expect(MAINNET_FORKS).toContain("feePayerBinding")
+    })
+
+    it("launches binding a transaction's signed shape and charging d402 payments the network fee", () => {
+        expect(MAINNET_FORKS).toContain("txShapeBinding")
     })
 
     it("is NO-GO on chain ids 0, 1, 1337 and 31337", () => {

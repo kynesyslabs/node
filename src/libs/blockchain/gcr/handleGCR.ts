@@ -75,6 +75,7 @@ import {
 } from "src/libs/blockchain/validation/editBinding"
 import { valueRulesRefusal } from "src/libs/blockchain/validation/nativeValueRules"
 import {
+    chargedFromShippedFee,
     debitCredits,
     isWorkReplay,
     legacyGasCredited,
@@ -583,7 +584,8 @@ type IndexedDeferredWrite = {
 /**
  * Epic #21 #204: derive the gasFeeSeparation fee-distribution edits for a tx
  * at APPLY time, from the SDK-shipped `transaction_fee`. Returns [] when the
- * fork is inactive, the tx is non-native, or no fee is owed. Pure +
+ * fork is inactive, the tx is not charged from its shipped fee
+ * ({@link chargedFromShippedFee}), or no fee is owed. Pure +
  * deterministic across nodes (same shipped fee + same fee-distribution config
  * => same edits), so applied state never diverges. rpc_address is null at this
  * stage (rpc share folds to treasury); BFT-committed rpc routing is a
@@ -591,7 +593,7 @@ type IndexedDeferredWrite = {
  * moved here so the gossiped tx stays byte-identical to the signed one.
  */
 function deriveFeeEditsForApply(tx: Transaction): GCREdit[] {
-    if (tx.content?.type !== "native") return []
+    if (!chargedFromShippedFee(tx)) return []
     if (!isForkActive("gasFeeSeparation", getSharedState.lastBlockNumber ?? 0)) {
         return []
     }

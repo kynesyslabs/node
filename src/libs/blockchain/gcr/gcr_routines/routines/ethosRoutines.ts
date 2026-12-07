@@ -1,4 +1,5 @@
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
+import { inheritedKeyRefusal } from "@/libs/identity/bucketKeys"
 import { GCRResult } from "../../handleGCR"
 import { Repository } from "typeorm"
 import ensureGCRForUser from "../ensureGCRForUser"
@@ -23,6 +24,8 @@ export async function applyEthosIdentityUpsert(
                 "Invalid Ethos identity payload: missing chain, subchain or address",
         }
     }
+    const reservedKey = inheritedKeyRefusal({ chain, subchain })
+    if (reservedKey) return { success: false, message: reservedKey }
 
     // Every node applies this edit, including nodes replaying old blocks, so
     // the stored record has to be a function of the signed payload alone. The
@@ -119,6 +122,8 @@ export async function applyEthosIdentityRemove(
     if (!identity?.chain || !identity?.subchain || !identity?.address) {
         return { success: false, message: "Invalid Ethos identity payload" }
     }
+    const reservedKey = inheritedKeyRefusal({ chain: identity.chain, subchain: identity.subchain })
+    if (reservedKey) return { success: false, message: reservedKey }
 
     const normalizedAddress = normalizeEthosAddress(
         identity.chain,

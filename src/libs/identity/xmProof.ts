@@ -63,6 +63,37 @@ export function xmBoundProofMessage(
 export type XmCheck = { ok: true } | { ok: false; message: string }
 
 /**
+ * Longest field of a wallet-link proof the node reads. Base58 decoding is
+ * quadratic in its input and runs on the main thread before any signature
+ * check, so these bounds come first. Every supported chain's address, key
+ * and signature fits well inside them.
+ */
+export const XM_FIELD_MAX = {
+    targetAddress: 256,
+    displayAddress: 256,
+    publicKey: 256,
+    signature: 1024,
+    signedData: 2048,
+    chain: 64,
+    subchain: 64,
+} as const
+
+/** Why a wallet-link proof field is longer than {@link XM_FIELD_MAX}, or null. */
+export function xmFieldLengthRefusal(target: unknown): string | null {
+    if (target === null || typeof target !== "object") return "target_identity is not an object"
+    const fields = target as Record<string, unknown>
+    for (const [field, max] of Object.entries(XM_FIELD_MAX)) {
+        const value = fields[field]
+        if (value === undefined || value === null) continue
+        const text = typeof value === "string" ? value : JSON.stringify(value)
+        if (typeof text === "string" && text.length > max) {
+            return `${field} is longer than ${max} characters`
+        }
+    }
+    return null
+}
+
+/**
  * Checks that `signedData` is the canonical message for this chain, address
  * and Demos sender, and that it was issued recently.
  */

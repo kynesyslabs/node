@@ -23,6 +23,23 @@ import { generateNetworkFeeCredits } from "@/libs/blockchain/gcr/gcr_routines/fe
 import { getSharedState } from "@/utilities/sharedState"
 
 /**
+ * Whether `tx` is charged from its shipped `transaction_fee`, read at the
+ * height the fee edits are derived at: every native transaction, and under
+ * `txShapeBinding` a d402 payment. A d402 payment moves balance like a send
+ * but is gasless, so before the fork it paid nothing: free transfers, and a
+ * pool held full at no running cost. The SDK stamps the network fee on it
+ * when it signs, as on a send.
+ */
+export function chargedFromShippedFee(tx: Pick<Transaction, "content">): boolean {
+    const type = tx.content?.type as string
+    if (type === "native") return true
+    return (
+        type === "d402_payment" &&
+        isForkActive("txShapeBinding", getSharedState.lastBlockNumber ?? 0)
+    )
+}
+
+/**
  * Whether a native transaction is charged its bound `transaction_fee` and
  * nothing else. Every SDK builder still ships the flat gas edit of the
  * lump-sum fee model, a sender debit that no edit credits. Under
@@ -43,8 +60,9 @@ export function legacyGasRetired(tx: Pick<Transaction, "content">): boolean {
 
 /**
  * Whether a non-native transaction's SDK gas edit is credited. The sender
- * still pays the gas as signed: only native transactions are charged from
- * `transaction_fee`, so for every other type the gas is its fee. Under the
+ * still pays the gas as signed: only native sends (and d402 payments under
+ * `txShapeBinding`) are charged from `transaction_fee`, so for every other
+ * type the gas is its fee. Under the
  * same forks as {@link legacyGasRetired} that debit gets matching credits,
  * routed like a network fee, so no transaction takes DEM out of the total
  * supply. Identity and d402 transactions ship no gas, nor do the seat

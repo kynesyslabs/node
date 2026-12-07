@@ -73,6 +73,9 @@
     "feePayerBinding": {
       "activationHeight": 0
     },
+    "txShapeBinding": {
+      "activationHeight": 0
+    },
     "web2ProofBinding": {
       "activationHeight": 0
     },

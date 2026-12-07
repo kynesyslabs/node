@@ -20,7 +20,7 @@ import { l2psTxSignaturePreimage } from "@/libs/crypto/txSignaturePreimage"
 import { validateTxSignature } from "@/libs/blockchain/validation/txValidator"
 import { plainSend, sealed, settledTransfer, signer, subnet } from "./__fixtures__/chainSignedTransfer"
 
-const { decryptInnerTx, innerTxSignatureDomain, INNER_TX_NOT_DOMAIN_SIGNED, SDK_SIGNATURE_REFUSAL } = await import(
+const { decryptInnerTx, innerTxSignatureDomain, INNER_TX_NOT_DOMAIN_SIGNED } = await import(
     "./innerTxDecrypt"
 )
 const { subnetDecryptor } = await import("./historyPayload")
@@ -118,41 +118,50 @@ describe("after signatureDomain activation", () => {
 describe("an inner transaction signed for its subnet only, after signatureDomain activation", () => {
     beforeEach(() => chain(0))
 
-    it("is what the SDK's decrypt alone refuses", async () => {
-        const wallet = await domainSigner()
-        const envelope = await sealed(l2ps, await subnetSigned(wallet, await settledTransfer(wallet, UID)))
-        await expect(l2ps.decryptTx(envelope, { chainId: CHAIN })).rejects.toThrow("signature does not verify")
+    // SDK 4.0.24 refuses the subnet form and 4.0.26 accepts it given a chain
+    // id; 4.0.26 also refuses the legacy form given one. The node's rule must
+    // not move with the pin, so each SDK behaviour is played here.
+    const sdkThat = (behaviour: "refuses" | "accepts", inner: Transaction) => ({
+        decryptTx: async (): Promise<Transaction> => {
+            if (behaviour === "refuses") throw new Error("Decryption failed: Decrypted transaction signature does not verify")
+            return structuredClone(inner)
+        },
+        decryptBytes: l2ps.decryptBytes.bind(l2ps),
     })
 
-    it("is refused by the installed SDK with the text the fallback keys on", async () => {
-        // SDK 4.0.24: build/l2ps/l2ps.js:363, wrapped at :312. An SDK update
-        // that rewords this refusal fails here before the subnet form stops opening.
-        const wallet = await domainSigner()
-        const envelope = await sealed(l2ps, await subnetSigned(wallet, await settledTransfer(wallet, UID)))
-        const refusal = await l2ps.decryptTx(envelope, { chainId: CHAIN }).then(
-            () => "the SDK opened a subnet-signed inner transaction",
-            (error: Error) => error.message,
-        )
-        expect(typeof SDK_SIGNATURE_REFUSAL).toBe("string")
-        expect(SDK_SIGNATURE_REFUSAL.length).toBeGreaterThan(0)
-        expect(refusal).toContain(SDK_SIGNATURE_REFUSAL)
-    })
+    it.each(["refuses", "accepts"] as const)(
+        "is opened and recorded as subnet-signed whether the SDK %s it",
+        async behaviour => {
+            const wallet = await domainSigner()
+            const inner = await subnetSigned(wallet, await settledTransfer(wallet, UID))
+            const envelope = await sealed(l2ps, inner)
+            for (const use of ["admit", "stored"] as const) {
+                const opened = await decryptInnerTx(sdkThat(behaviour, inner), envelope, use)
+                expect(opened.hash).toBe(inner.hash)
+                expect(innerTxSignatureDomain(opened)).toEqual({ active: true, chainId: CHAIN, l2psUid: UID })
+            }
+        },
+    )
 
-    it("is opened only when the SDK's refusal carries that text, and stays closed otherwise", async () => {
-        const wallet = await domainSigner()
-        const inner = await subnetSigned(wallet, await settledTransfer(wallet, UID))
+    it.each(["refuses", "accepts"] as const)("a legacy row is judged alike whether the SDK %s it", async behaviour => {
+        const inner = await settledTransfer(await legacySigner(), UID)
         const envelope = await sealed(l2ps, inner)
-        const refusing = (message: string) => ({
-            decryptTx: async (): Promise<Transaction> => {
-                throw new Error(message)
-            },
-            decryptBytes: l2ps.decryptBytes.bind(l2ps),
-        })
-        const sdkWording = `Decryption failed: Decrypted transaction ${SDK_SIGNATURE_REFUSAL}`
-        expect((await decryptInnerTx(refusing(sdkWording), envelope, "stored")).hash).toBe(inner.hash)
-        await expect(
-            decryptInnerTx(refusing("Decryption failed: inner signature invalid"), envelope, "stored"),
-        ).rejects.toThrow("inner signature invalid")
+        expect((await decryptInnerTx(sdkThat(behaviour, inner), envelope, "stored")).hash).toBe(inner.hash)
+        await expect(decryptInnerTx(sdkThat(behaviour, inner), envelope, "admit")).rejects.toThrow(
+            INNER_TX_NOT_DOMAIN_SIGNED,
+        )
+    })
+
+    it("stays closed when the SDK accepts a signature the node's rule does not", async () => {
+        const wallet = await domainSigner()
+        const inner = await subnetSigned(wallet, await settledTransfer(wallet, UID), "other_subnet")
+        const envelope = await sealed(l2ps, inner)
+        await expect(decryptInnerTx(sdkThat("accepts", inner), envelope, "stored")).rejects.toThrow(
+            INNER_TX_NOT_DOMAIN_SIGNED,
+        )
+        await expect(decryptInnerTx(sdkThat("refuses", inner), envelope, "stored")).rejects.toThrow(
+            "signature does not verify",
+        )
     })
 
     it.each(["admit", "stored"] as const)("%s opens it and reports the subnet domain", async use => {

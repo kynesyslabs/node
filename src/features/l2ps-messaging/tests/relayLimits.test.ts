@@ -4,13 +4,13 @@
  * registration rate, queued rows per recipient, frame size and reply size.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest } from "bun:test"
-import { sign } from "node:crypto"
 import {
     Client,
     encrypted,
     historyRows,
     identity,
     orderings,
+    historyProofFor,
     proofFor,
     register,
     relay,
@@ -389,7 +389,7 @@ describe("a history read needs a fresh proof and has a bounded reply", () => {
         const me = identity()
         const peer = identity()
         const m = await register(me)
-        const proof = sign(null, Buffer.from(`history:${peer.publicKey}:${timestamp}`), me.privateKey).toString("hex")
+        const proof = historyProofFor(me, peer.publicKey, timestamp)
         m.client.frame("history", { peerKey: peer.publicKey, proof }, timestamp)
         const reply = await m.client.next("history_response")
         m.client.close()
@@ -406,6 +406,26 @@ describe("a history read needs a fresh proof and has a bounded reply", () => {
 
     it("accepts a proof inside the window", async () => {
         expect((await ask(Date.now() - 60_000)).type).toBe("history_response")
+    })
+
+    it("reads one page per proof, and only on the subnet the proof names", async () => {
+        const me = identity()
+        const peer = identity()
+        const m = await register(me)
+        const ts = Date.now()
+        const proof = historyProofFor(me, peer.publicKey, ts)
+        m.client.frame("history", { peerKey: peer.publicKey, proof }, ts)
+        expect((await m.client.next("history_response")).type).toBe("history_response")
+        m.client.frame("history", { peerKey: peer.publicKey, proof }, ts)
+        expect((await m.client.next("history_response")).payload).toEqual({
+            code: "INVALID_PROOF",
+            message: "History proof already used",
+        })
+
+        const other = historyProofFor(me, peer.publicKey, ts + 1, "subnet_b")
+        m.client.frame("history", { peerKey: peer.publicKey, proof: other }, ts + 1)
+        expect((await m.client.next("history_response")).payload.code).toBe("INVALID_PROOF")
+        m.client.close()
     })
 
     it("stops adding rows at the byte budget and says there is more", async () => {

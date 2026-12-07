@@ -124,6 +124,18 @@ describe("IdentityManager.verifyPayload: xm proof quality", () => {
         })
     })
 
+    describe("field bounds", () => {
+        it("refuses an over-long proof field before any lookup or decoding", async () => {
+            const payload = await payloadFor(xrplFixture(), SENDER)
+            payload.target_identity.publicKey = "z".repeat(1_000_000)
+            const start = performance.now()
+            const r = await IdentityManager.verifyPayload(payload, SENDER)
+            expect(performance.now() - start).toBeLessThan(100)
+            expect(r).toEqual({ success: false, message: "publicKey is longer than 256 characters" })
+            expect(IdentityManager.filterConnections).not.toHaveBeenCalled()
+        })
+    })
+
     describe("key-bound chains", () => {
         it("refuses a proof signed by a key that does not own the target address", async () => {
             const victims = [

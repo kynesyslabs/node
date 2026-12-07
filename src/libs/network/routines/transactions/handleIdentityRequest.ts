@@ -30,6 +30,8 @@ import { zkEnrollmentBindingActive } from "@/forks/zkEnrollmentBindingGate"
 import { zkEnrollmentFor } from "@/libs/blockchain/gcr/gcr_routines/routines/zkRoutines"
 import { IdentityCommitment } from "@/model/entities/GCRv2/IdentityCommitment"
 
+import { identityContextRefusal } from "@/libs/blockchain/validation/txShapeRules"
+
 import type { IdentityResponse } from "./identityReply"
 
 /**
@@ -46,6 +48,12 @@ export default async function handleIdentityRequest(
     sender: string,
     options: { broadcast?: boolean; deadlineAt?: number } = {},
 ): Promise<IdentityResponse> {
+    // The proof below is verified by method and the record stored by
+    // context, so a mismatch would store an unverified claim. Refused on
+    // every fork schedule here; in a block under txShapeBinding.
+    const contextRefusal = identityContextRefusal(tx)
+    if (contextRefusal) return { success: false, message: contextRefusal }
+
     const payload = tx.content.data[1] as IdentityPayload & {
         payload: {
             referralCode?: string

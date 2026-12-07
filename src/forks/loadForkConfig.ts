@@ -23,6 +23,7 @@ import type {
     NativeSendBindingConfig,
     FeeBindingConfig,
     FeePayerBindingConfig,
+    TxShapeBindingConfig,
     BlockCapsConfig,
     CanonicalSignersConfig,
     TokenStakingGateConfig,
@@ -568,6 +569,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             return
         case "feePayerBinding":
             getSharedState.forkConfig.feePayerBinding = config as FeePayerBindingConfig
+            break
+        case "txShapeBinding":
+            getSharedState.forkConfig.txShapeBinding = config as TxShapeBindingConfig
             return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
@@ -774,6 +778,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as ZkCanonicalSignalsConfig
         case "feePayerBinding":
             return base as FeePayerBindingConfig
+        case "txShapeBinding":
+            return base as TxShapeBindingConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

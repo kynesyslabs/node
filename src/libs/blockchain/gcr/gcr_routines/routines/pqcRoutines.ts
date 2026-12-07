@@ -1,4 +1,5 @@
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
+import { inheritedKeyRefusal } from "@/libs/identity/bucketKeys"
 import { GCRResult } from "../../handleGCR"
 import { Repository } from "typeorm"
 import ensureGCRForUser from "../ensureGCRForUser"
@@ -30,6 +31,8 @@ export async function applyPqcIdentityAdd(
                     "Invalid identity data: missing algorithm, address or signature",
             }
         }
+        const reservedKey = inheritedKeyRefusal({ algorithm })
+        if (reservedKey) return { success: false, message: reservedKey }
 
         accountGCR.identities.pqc[algorithm] =
             accountGCR.identities.pqc[algorithm] || []
@@ -89,6 +92,8 @@ export async function applyPqcIdentityRemove(
                 message: "Invalid identity data: missing algorithm or address",
             }
         }
+        const reservedKey = inheritedKeyRefusal({ algorithm })
+        if (reservedKey) return { success: false, message: reservedKey }
 
         if (
             !accountGCR.identities.pqc[algorithm] ||

@@ -52,6 +52,7 @@ import {
     checkXmSignedData,
     isNearNamedAccount,
     nearKeyBytes,
+    xmFieldLengthRefusal,
 } from "@/libs/identity/xmProof"
 import { verifyNearNamedAccountKey } from "@/libs/identity/nearAccessKey"
 import { xmEd25519Refusal } from "@/libs/identity/xmEd25519"
@@ -221,6 +222,9 @@ export default class IdentityManager {
         payload: InferFromSignaturePayload,
         sender: string,
     ): Promise<{ success: boolean; message: string }> {
+        const lengthRefusal = xmFieldLengthRefusal(payload?.target_identity)
+        if (lengthRefusal) return { success: false, message: lengthRefusal }
+
         const { success, message, twitterAccountConnected } =
             await this.filterConnections(sender, payload)
 
