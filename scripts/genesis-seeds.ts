@@ -82,6 +82,26 @@ export function parseSeatUrl(input: string, taken: ReadonlySet<string>): string 
     return url
 }
 
+/**
+ * The error for the seats verifySeededNfts refused, or null when none was. A
+ * seat whose proof could not be read alike from two endpoints is reported
+ * apart from one that does not verify; either still fails the run.
+ */
+export function seedsRefusal(refused: readonly string[]): string | null {
+    const unread = (reason: string) => reason.includes("NFT proof unreachable:")
+    const failed = refused.filter(reason => !unread(reason))
+    const pending = refused.filter(unread)
+    const parts: string[] = []
+    if (failed.length > 0) parts.push(`the seats above do not verify on Solana: ${failed.join("; ")}`)
+    if (pending.length > 0) {
+        parts.push(
+            "the seats above could not be read alike from two hosts (an endpoint may be down, lagging or answering otherwise); " +
+                `re-run launch-go-no-go before sealing: ${pending.join("; ")}`,
+        )
+    }
+    return parts.length > 0 ? parts.join(". ") : null
+}
+
 function flag(name: string): string | undefined {
     const at = process.argv.indexOf(`--${name}`)
     return at === -1 ? undefined : process.argv[at + 1]
@@ -166,9 +186,8 @@ async function main(): Promise<void> {
     const refused = await verifySeededNfts(validators, "seeds")
     console.error("stdout holds the seed nodes' signing mnemonics")
     console.log(JSON.stringify({ validators, mnemonics }, null, 2))
-    if (refused.length > 0) {
-        throw new Error(`the seats above do not verify on Solana: ${refused.join("; ")}`)
-    }
+    const refusal = seedsRefusal(refused)
+    if (refusal !== null) throw new Error(refusal)
 }
 
 if (import.meta.main) {

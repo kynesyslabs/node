@@ -141,6 +141,11 @@ const RADIX_PREFIX: Record<string, number> = { x: 16, X: 16, o: 8, O: 8, b: 2, B
  * image; see postgresStorable.rowInsert.test.ts.
  */
 export function isInt8Text(text: string): boolean {
+    return int8Value(text) !== null
+}
+
+/** The int8 Postgres 16 reads `text` as (see isInt8Text), or null where it reads none. */
+export function int8Value(text: string): bigint | null {
     let i = 0
     while (i < text.length && PG_SPACE.has(text[i])) i++
     let negative = false
@@ -162,24 +167,24 @@ export function isInt8Text(text: string): boolean {
         if (isDigit(text[i])) {
             digits += text[i++]
         } else if (text[i] === "_") {
-            if (radix === 10 && i === first) return false
+            if (radix === 10 && i === first) return null
             i++
-            if (!isDigit(text[i])) return false
+            if (!isDigit(text[i])) return null
         } else {
             break
         }
     }
-    if (digits === "") return false
+    if (digits === "") return null
     while (i < text.length && PG_SPACE.has(text[i])) i++
-    if (i !== text.length) return false
+    if (i !== text.length) return null
     // Past 64 significant digits no base fits int8; BigInt is not asked to
     // parse a long one.
     const significant = digits.replace(/^0+/, "")
-    if (significant.length > 64) return false
+    if (significant.length > 64) return null
     const prefix = BIGINT_PREFIX[radix] ?? ""
     const magnitude = significant === "" ? 0n : BigInt(prefix + significant)
     const value = negative ? -magnitude : magnitude
-    return value >= INT8_MIN && value <= INT8_MAX
+    return value >= INT8_MIN && value <= INT8_MAX ? value : null
 }
 
 /**

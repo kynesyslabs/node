@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { peerIdentityKey } from "src/libs/network/peerHttpAuth"
 
 const state: any = {
     lastBlockNumber: 5,
@@ -31,6 +32,13 @@ const makePeer = (identity: string) => ({
     },
 })
 const peers = [makePeer("signer-a"), makePeer("signer-b"), makePeer("other")]
+// The offline table as the peer manager keeps it: one entry per key, under
+// "0x" and lower-case hex, found by any spelling of the key.
+const OFFLINE_KEY = "0x" + "a1".repeat(32)
+const offline: Record<string, any> = {
+    gone: makePeer("gone"),
+    [OFFLINE_KEY]: makePeer(OFFLINE_KEY),
+}
 
 jest.mock("src/utilities/logger", () => ({
     __esModule: true,
@@ -59,7 +67,8 @@ jest.mock("src/libs/peer", () => ({
         getInstance: () => ({
             getPeers: () => peers,
             getPeer: (id: string) => peers.find(p => p.identity === id),
-            getOfflinePeers: () => ({ gone: makePeer("gone") }),
+            getOfflinePeers: () => offline,
+            getOfflinePeer: (id: string) => offline[peerIdentityKey(id)],
             ourSyncDataString: "1:5:h5",
             addPeer: () => true,
         }),
@@ -128,6 +137,16 @@ describe("receiving a committed block", () => {
     it("still names a committer that was marked offline after its push", async () => {
         await BroadcastManager.handleNewBlock("gone", block(6, "x6", ["gone"]))
         expect(adopt.mock.calls[0][1].identity).toBe("gone")
+    })
+
+    it("still names an offline committer that signs its push in upper or mixed case", async () => {
+        const upper = "0x" + OFFLINE_KEY.slice(2).toUpperCase()
+        const mixed = "0x" + "A1".repeat(16) + "a1".repeat(16)
+        for (const sender of [upper, mixed]) {
+            adopt.mockClear()
+            await BroadcastManager.handleNewBlock(sender, block(6, "x6", [sender]))
+            expect(adopt.mock.calls[0][1]?.identity).toBe(OFFLINE_KEY)
+        }
     })
 
     it("reports a failed adoption", async () => {

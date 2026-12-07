@@ -176,7 +176,24 @@ timestamp and the dictated peerlist, within the bounds above. With pins,
 those choices belong to one fixed key at every height: the grinding
 surface is not spread over the validator set but held by whoever runs the
 first pin. An offline first pin is also a missing vote at every height and
-a dead secretary until members fail over.
+a dead secretary until members fail over. Under `secretaryPassOver` each
+attempt at a height has a target: the first member of the bound committee,
+in its order, that a quorum has not passed over there in the current lap.
+Each member whose attempt ends without the block signs that the target is
+passed over, whichever member it followed; once a quorum of the bound
+committee (the quorum a block needs) has signed, the next attempt's target
+is the next member of the committee. Members are thus passed over in
+committee order, one per attempt a quorum signs as ended, and a member
+leads the attempts in which it is the first live member not yet passed
+over: with k members ahead of it offline, a member whose attempts end
+without the block leads up to k + 1 of the attempts it is drawn to lead,
+the last as the target, before it is passed over; a member replaced
+inside an attempt is replaced as before the fork, whatever statements the
+node holds. The target depends on the committee and the
+signatures only, so members with different views of who is live sign the
+same one. The next attempt first waits, at most 3.5 s, for the last
+attempt's exchange of statements to finish and a quorum to sign. Without
+that quorum the target stays and the next attempt draws as before.
 
 The launch trust model is therefore: the operators of the pinned keys are
 trusted not to grind the timestamp window or to stall rounds; sync does

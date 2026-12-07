@@ -70,14 +70,35 @@ function notAccepted(type: unknown): string {
     return `transaction type ${JSON.stringify(type ?? null)} is not accepted`
 }
 
+export const SETTLEMENT_BOUND_NATIVE_REFUSAL =
+    "a native transaction carrying L2PS settlement fields is accepted only through settlement"
+
+/**
+ * Why `tx` is refused as the inner transaction of an L2PS transfer, or null:
+ * a native transaction whose payload (`data[1]`) carries `l2ps_uid` or
+ * `settlement`, the fields the SDK's `buildSettledL2PSTransfer` sets. Such a
+ * transfer moves value only through the l2psBatch that settles it, which is
+ * not a native transaction.
+ */
+export function settlementBoundNativeRefusal(tx: TxView): string | null {
+    if (typeOf(tx) !== "native") return null
+    const data = (tx as { content: { data?: unknown } }).content.data
+    const payload = (data as Record<number, unknown> | null | undefined)?.[1]
+    if (!payload || typeof payload !== "object") return null
+    return Object.hasOwn(payload, "l2ps_uid") || Object.hasOwn(payload, "settlement")
+        ? SETTLEMENT_BOUND_NATIVE_REFUSAL
+        : null
+}
+
 /**
  * Why a transaction submitted over RPC or received over gossip is refused for
- * its type, or null. A local policy of the node that first sees it, so it
- * needs no fork.
+ * its type, or null; a client type is also refused when it is an L2PS
+ * transfer's inner transaction (`settlementBoundNativeRefusal`). A local
+ * policy of the node that first sees it, so it needs no fork.
  */
 export function clientTxTypeRefusal(tx: TxView, nftGating = false): string | null {
     const type = typeOf(tx)
-    if (typeof type === "string" && CLIENT_TX_TYPES.has(type)) return null
+    if (typeof type === "string" && CLIENT_TX_TYPES.has(type)) return settlementBoundNativeRefusal(tx)
     if (nftGating && typeof type === "string" && NFT_GATED_TX_TYPES.has(type)) return null
     if (typeof type === "string" && NODE_TX_TYPES.has(type)) {
         return `${type} transactions are authored by nodes only`

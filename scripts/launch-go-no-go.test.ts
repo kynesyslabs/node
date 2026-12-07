@@ -966,12 +966,14 @@ describe("checkLaunch", () => {
 
     it("launches with L2PS settling, TLSNotary verified and both kill switches unscheduled", () => {
         expect(MAINNET_FORKS).toContain("l2psSettlement")
+        expect(MAINNET_FORKS).toContain("l2psSettlementBinding")
         expect(MAINNET_FORKS).not.toContain("l2psGate")
         expect(LAUNCH_DORMANT_FORKS).toContain("l2psGate")
         expect(MAINNET_FORKS).toContain("tlsnVerified")
         expect(MAINNET_FORKS).not.toContain("tlsnDisabled")
         expect(LAUNCH_DORMANT_FORKS).toContain("tlsnDisabled")
-        expect(MAINNET_FORKS).toHaveLength(38)
+        expect(MAINNET_FORKS).toContain("ed25519SmallOrderRefusal")
+        expect(MAINNET_FORKS).toHaveLength(44)
     })
 
     describe("validators seated by NFT at block 0", () => {

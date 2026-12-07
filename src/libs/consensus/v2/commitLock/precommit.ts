@@ -111,6 +111,7 @@ async function lockAndPrecommitLocked(
             const signed = await TxValidatorPool.getInstance().sign(
                 getSharedState.signingAlgorithm,
                 new TextEncoder().encode(message),
+                "consensus",
             )
             return uint8ArrayToHex(signed.signature)
         },
@@ -383,11 +384,10 @@ export interface PrecommitTally {
 /** The other committee members, including ones marked offline. */
 export function committeePeers(committee: string[]): Peer[] {
     const peerman = PeerManager.getInstance()
-    const offline = peerman.getOfflinePeers()
     const selfId = getSharedState.publicKeyHex
     return committee
         .filter(id => id !== selfId)
-        .map(id => peerman.getPeer(id) ?? offline[id])
+        .map(id => peerman.getPeer(id) ?? peerman.getOfflinePeer(id))
         .filter((p): p is Peer => !!p)
 }
 

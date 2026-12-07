@@ -27,15 +27,23 @@ import {
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 
 import { parseTopicLimits, topicValidatorsFor, withinTopicLimit } from "./limits.js"
+import { keepScoreOnReconnect, peerScoring, VERDICT_TIMEOUT_MS, Verdicts } from "./verdicts.js"
 
-// v2: the parent sends remember_block, which a v1 sidecar does not know.
-const PROTOCOL_VERSION = 2
+// v3: a message carries an id the parent answers with a verdict, which a v2
+// parent does not send.
+const PROTOCOL_VERSION = 3
 const HEIGHTS_TOPIC = "demos/heights/1"
 const TXS_TOPIC = "demos/txs/1"
 // Subscribed on command from the Bun side: only staked nodes ingest txs.
 const ALWAYS_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC]
 const ALL_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC]
-// Reserved for phase 2: validate, verdict, set_validators, request, respond
+// Reserved for phase 2: set_validators, request, respond
+
+// Messages per topic held for the parent's verdict, at most, and an eighth of
+// that per peer; at the parent's size bounds that is blocks 64 x (1 MiB +
+// 4 KiB) = 64.25 MiB, txs 128 x 256 KiB = 32 MiB, heights 256 x 1 KiB. One
+// height brings a block copy from each committee member that finalised it.
+const PENDING_VERDICTS = { [BLOCKS_TOPIC]: 64, [TXS_TOPIC]: 128, [HEIGHTS_TOPIC]: 256 }
 
 const PORT = parseInt(process.env.GOSSIP_PORT ?? "9095", 10)
 const KEY_FILE = process.env.GOSSIP_KEY_FILE ?? ".demos_gossip_key"
@@ -192,10 +200,21 @@ const node = await createLibp2p({
             doPX: PEER_EXCHANGE,
             allowPublishToZeroTopicPeers: ALLOW_PUBLISH_TO_ZERO_PEERS,
             msgIdFn: gossipMsgId,
+            // A received message is forwarded once verdicts.js reports accept.
+            asyncValidation: true,
+            ...peerScoring(ALL_TOPICS),
         }),
     },
 })
 const pubsub = node.services.pubsub
+if (!keepScoreOnReconnect(pubsub.score)) {
+    slog("cannot start: gossipsub's peer score has no addPeer or peerStats map")
+    process.exit(1)
+}
+const verdicts = new Verdicts(
+    (id, source, result) => pubsub.reportMessageValidationResult(id, source, result),
+    PENDING_VERDICTS, VERDICT_TIMEOUT_MS, slog,
+)
 const blockPolicy = new BlockPolicy()
 // Before any subscription, so no message is forwarded unchecked. A block is
 // held to its size bound before the known-block check parses it.
@@ -257,15 +276,18 @@ node.addEventListener("peer:disconnect", (evt) => {
         connections: node.getConnections().length,
     })
 })
-pubsub.addEventListener("message", (evt) => {
-    inboundSinceLastStats[evt.detail.topic] =
-        (inboundSinceLastStats[evt.detail.topic] ?? 0) + 1
+pubsub.addEventListener("gossipsub:message", (evt) => {
+    const { msg, msgId, propagationSource } = evt.detail
+    inboundSinceLastStats[msg.topic] = (inboundSinceLastStats[msg.topic] ?? 0) + 1
     lastInboundAt = Date.now()
+    const held = verdicts.hold(msg.topic, msgId, propagationSource.toString())
     send({
         type: "message",
-        topic: evt.detail.topic,
-        from: evt.detail.from?.toString?.() ?? "",
-        data: Buffer.from(evt.detail.data).toString("base64"),
+        topic: msg.topic,
+        from: msg.from?.toString?.() ?? "",
+        data: Buffer.from(msg.data).toString("base64"),
+        // Only a held message is answered; verdicts.js answered the rest.
+        ...(held && { id: msgId }),
     })
 })
 
@@ -275,11 +297,16 @@ async function handleCommand(cmd) {
             blockPolicy.remember(cmd.hash)
             break
         }
+        case "verdict": {
+            verdicts.settle(cmd.id, cmd.result)
+            break
+        }
         case "hello": {
             if (cmd.v !== PROTOCOL_VERSION) {
                 slog(`protocol version mismatch: client v${cmd.v}, ours v${PROTOCOL_VERSION}`)
                 process.exit(1)
             }
+            verdicts.connected = true
             send({ type: "hello" })
             send({
                 type: "ready",
@@ -391,6 +418,7 @@ const server = net.createServer((socket) => {
     socket.on("close", () => {
         slog("IPC client disconnected")
         client = null
+        verdicts.disconnect()
         clientGoneTimer = setTimeout(() => {
             slog(`no IPC client for ${CLIENT_GONE_EXIT_MS}ms; exiting`)
             process.exit(0)

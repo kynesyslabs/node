@@ -23,9 +23,17 @@ mock.module("src/libs/consensus/v2/commitLock/getLock", () => ({
 }))
 
 const created: (string | undefined)[] = []
+/** The block a reported lock's inputs form, by their timestamp (see reportedLock). */
+const formedAt = new Map<number, string>()
+/** Set to make forming a block fail as on a node missing the parent's result rows. */
+let formFails: Error | null = null
 const realCreateBlock = await import("src/libs/consensus/v2/routines/createBlock")
 mock.module("src/libs/consensus/v2/routines/createBlock", () => ({
     ...realCreateBlock,
+    formBlock: async (_hashes: string[], _previous: string, _number: number, _peerlist: string[], timestamp: number) => {
+        if (formFails) throw formFails
+        return { hash: formedAt.get(timestamp) ?? "fresh" }
+    },
     createBlock: async (
         _txs: unknown,
         _seed: string,
@@ -86,6 +94,7 @@ function recordPrecommit(height: number, hash: string, genesisHash = GENESIS) {
 }
 
 function reportedLock(hash: string, round: number, source: string) {
+    formedAt.set(round, hash)
     return {
         hash,
         round,
@@ -109,6 +118,8 @@ beforeEach(() => {
     fetched.locks = []
     fetched.asked = 0
     created.length = 0
+    formedAt.clear()
+    formFails = null
     __resetRoundState()
 })
 
@@ -155,6 +166,17 @@ describe("forging after the commit-lock file was lost", () => {
         ]
         await expect(
             forgeLockedCandidate(HEIGHT, true, RECORD_ROUND + 10, COMMITTEE),
+        ).rejects.toBeInstanceOf(AbortConsensusError)
+        expect(created).toEqual([])
+    })
+
+    it("ends the round, as forging does, when the reported block's commitments cannot be derived here", async () => {
+        const { FinalityCommitmentError } = await import("src/libs/blockchain/finality/commitments")
+        recordPrecommit(HEIGHT, "x")
+        fetched.locks = [reportedLock("x", RECORD_ROUND, "a")]
+        formFails = new FinalityCommitmentError("block 9 not found; cannot commit to its results")
+        await expect(
+            forgeLockedCandidate(HEIGHT, false, RECORD_ROUND + 10, COMMITTEE),
         ).rejects.toBeInstanceOf(AbortConsensusError)
         expect(created).toEqual([])
     })

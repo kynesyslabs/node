@@ -102,6 +102,17 @@ export const BLOCK_MAX_CONTENT_BYTES = 4 * 1024 * 1024
  */
 export const ZK_PROOF_CHECKS_PER_BLOCK = 8
 
+// --- TLSN presentation budget (`tlsnProofBudget` fork) ---
+/**
+ * Most TLSNotary presentations one block checks under the `tlsnProofBudget`
+ * fork, for its `tlsn_store` and `tlsn_identity_assign` transactions
+ * together. The checks go to the block's senders in turns, in an order drawn
+ * per block; a transaction granted none fails without a check and can be
+ * sent again. A consensus value: every node counts with the same number, so
+ * it changes only with a fork.
+ */
+export const TLSN_PRESENTATION_CHECKS_PER_BLOCK = 8
+
 /**
  * Validator identities guaranteed a committee slot whenever they are
  * eligible and online, placed at the front of the shard in this order so
@@ -153,6 +164,11 @@ export const IDENTITIES_ACQUIRE_TIMEOUT_MS = 2_000
 export const IDENTITIES_DEFAULT_LIMIT = 100
 /** Hard cap on the /identities page size so one request can't dump the table. */
 export const IDENTITIES_MAX_LIMIT = 1000
+
+/** Most TLSNotary presentation checks broadcasts run at once here; more are refused and can be resent. Not a consensus value. */
+export const TLSN_BROADCAST_CHECKS_AT_ONCE = 2
+/** Most hashes kept in each record of TLSNotary broadcasts refused (for good, until the tip moves); the oldest goes first. */
+export const TLSN_REFUSED_BROADCASTS_KEPT = 4096
 
 /** Localhost IPs that always bypass rate limiting */
 export const LOCALHOST_IPS = [

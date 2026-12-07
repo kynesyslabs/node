@@ -9,9 +9,12 @@ import log from "src/utilities/logger"
 import { Config, isLoopbackHost, parseNodeUrl } from "src/config"
 import { getSharedState } from "@/utilities/sharedState"
 import { Peer, PeerManager } from "src/libs/peer"
-import { reportTwin } from "src/libs/peer/identityLiveness"
+import { reportTwin, twinSeenWithin } from "src/libs/peer/identityLiveness"
 import { URL_BOUND_TO_OTHER } from "src/libs/peer/helloAuth"
-import { signingStopState } from "src/libs/identity/signingRecord"
+import {
+    signedAnyBlockThisProcess,
+    signingStopState,
+} from "src/libs/identity/signingRecord"
 
 import {
     buildHeightsRecord,
@@ -25,7 +28,15 @@ import {
     validateHeightsMessage,
     validateTxMessage,
 } from "./validators"
-import { BLOCKS_TOPIC, HEIGHTS_TOPIC, TOPIC_MAX_BYTES, TXS_TOPIC } from "./topics"
+import type { GossipVerdict } from "./validators"
+import {
+    BLOCKS_TOPIC,
+    HEIGHTS_TOPIC,
+    TOPIC_MAX_BYTES,
+    TOPIC_MAX_INFLIGHT,
+    TXS_TOPIC,
+} from "./topics"
+import { TopicInflight } from "./inflight"
 import {
     countHeightsRecord,
     countPublishSkipped,
@@ -38,6 +49,7 @@ import {
     setSidecarDegradedGauge,
     countInbound,
     countSilenceProbe,
+    recordVerdict,
 } from "./metrics"
 import {
     INBOUND_SILENCE_MS,
@@ -49,8 +61,15 @@ import {
 import { getStakedSet } from "src/libs/consensus/stakedSet"
 import { markSubsystem, subsystemError } from "src/utilities/subsystemRegistry"
 
+const TOPIC_LABELS: Readonly<Record<string, "heights" | "blocks" | "txs">> = {
+    [HEIGHTS_TOPIC]: "heights",
+    [BLOCKS_TOPIC]: "blocks",
+    [TXS_TOPIC]: "txs",
+}
+
 // v2: remember_block, which a v1 sidecar does not know.
-const PROTOCOL_VERSION = 2
+// v3: verdict, which a v2 sidecar does not know.
+const PROTOCOL_VERSION = 3
 const READY_TIMEOUT_MS = 10_000
 const IPC_RETRY_INTERVAL_MS = 100
 const STOP_KILL_ESCALATION_MS = 2000
@@ -61,6 +80,9 @@ const RESTART_WINDOW_MS = 5 * 60_000
 const SILENCE_PROBE_PEERS = 3
 /** Sidecar stderr lines kept for the fatal report. */
 const SIDECAR_TAIL_LINES = 30
+// How long after the last sight of another process using our key a copy
+// that has not signed yet keeps from announcing its URL.
+const TWIN_YIELD_MS = 60_000
 
 interface SidecarStats {
     connections: number
@@ -704,14 +726,37 @@ export class GossipManager {
                 )
                 continue
             }
-            this.onIpcMessage(msg).catch(e =>
-                log.error(
-                    `[GOSSIP] IPC message handler error: ${
-                        e instanceof Error ? e.message : String(e)
-                    }`,
-                ),
-            )
+            const topic = msg.type === "message" ? String(msg.topic) : null
+            if (topic !== null && !this.claimValidationSlot(topic)) continue
+            this.onIpcMessage(msg)
+                .catch(e =>
+                    log.error(
+                        `[GOSSIP] IPC message handler error: ${
+                            e instanceof Error ? e.message : String(e)
+                        }`,
+                    ),
+                )
+                .finally(() => {
+                    if (topic !== null) this.releaseValidationSlot(topic)
+                })
         }
+    }
+
+    private readonly inflight = new TopicInflight(TOPIC_MAX_INFLIGHT)
+
+    /** False, and the message is ignored, when its topic is at its cap. */
+    private claimValidationSlot(topic: string): boolean {
+        if (this.inflight.claim(topic)) return true
+        log.debug(
+            `[GOSSIP] ${topic} ignore: ${this.inflight.count(topic)} validations in flight`,
+        )
+        const label = TOPIC_LABELS[topic]
+        if (label) recordVerdict(label, "ignore")
+        return false
+    }
+
+    private releaseValidationSlot(topic: string): void {
+        this.inflight.release(topic)
     }
 
     private async onIpcMessage(msg: {
@@ -762,11 +807,19 @@ export class GossipManager {
                     this.aloneLogged = false
                     log.info("[GOSSIP] mesh traffic resumed")
                 }
-                await this.onGossipMessage(
-                    String(msg.topic),
-                    Buffer.from(String(msg.data), "base64"),
-                    String(msg.from ?? ""),
-                )
+                const id = typeof msg.id === "string" ? msg.id : undefined
+                try {
+                    await this.onGossipMessage(
+                        String(msg.topic),
+                        Buffer.from(String(msg.data), "base64"),
+                        String(msg.from ?? ""),
+                        id,
+                    )
+                } catch (e) {
+                    // The sidecar keeps the first verdict on a message and drops later ones.
+                    this.sendVerdict(id, "ignore")
+                    throw e
+                }
                 break
             }
             case "publish_result": {
@@ -1046,6 +1099,20 @@ export class GossipManager {
             this.logPublishSkipped(HEIGHTS_TOPIC, "block signing is stopped")
             return false
         }
+        // Two live copies of one key each announce their own URL, and peers
+        // follow whichever record came last. Until this copy has signed a
+        // block, one that already signs keeps the key's URL.
+        if (
+            twinSeenWithin(TWIN_YIELD_MS) &&
+            !signedAnyBlockThisProcess()
+        ) {
+            countPublishSkipped("twin_yield")
+            this.logPublishSkipped(
+                HEIGHTS_TOPIC,
+                "another process using this key was seen and this one has not signed yet",
+            )
+            return false
+        }
         const advertised = this.getListenAddr()
         const record = await buildHeightsRecord(
             this.getPeerId() ?? "",
@@ -1124,12 +1191,21 @@ export class GossipManager {
         return peer?.connection.string || fromPeerId
     }
 
-    // Phase-1 validation placement: the sidecar relays without app-level
-    // gating, so every delivered message is validated here before applying.
+    /**
+     * Answers a message the sidecar holds (it sent an `id`): the sidecar
+     * forwards it on "accept", and a "reject" lowers the sender's score.
+     */
+    private sendVerdict(id: string | undefined, result: GossipVerdict): void {
+        if (id !== undefined) this.send({ type: "verdict", id, result })
+    }
+
+    // Every delivered message is validated here; the verdict goes back to
+    // the sidecar before anything is applied.
     private async onGossipMessage(
         topic: string,
         data: Buffer,
         from: string,
+        id?: string,
     ): Promise<void> {
         if (topic !== HEIGHTS_TOPIC) {
             let seq: number | undefined
@@ -1145,13 +1221,16 @@ export class GossipManager {
         if (topic === HEIGHTS_TOPIC) {
             const { result, record } = await validateHeightsMessage(
                 new Uint8Array(data),
+                from,
             )
+            this.sendVerdict(id, result)
             if (result !== "accept" || !record) return
             await this.applyHeightsRecord(record)
         } else if (topic === BLOCKS_TOPIC) {
             const { result, block, knownHash } = await validateBlockMessage(
                 new Uint8Array(data),
             )
+            this.sendVerdict(id, result)
             if (knownHash) this.send({ type: "remember_block", hash: knownHash })
             if (result !== "accept" || !block) return
             if (applyingBlocks.has(block.hash)) return
@@ -1174,8 +1253,11 @@ export class GossipManager {
                 new Uint8Array(data),
                 from,
             )
+            this.sendVerdict(id, result)
             if (result !== "accept" || !validityData) return
             await this.applyTx(validityData)
+        } else {
+            this.sendVerdict(id, "ignore")
         }
     }
 
@@ -1210,6 +1292,8 @@ export class GossipManager {
         const { BroadcastManager: broadcaster } =
             await import("src/libs/communications/broadcastManager")
 
+        // From a known peer, a height above our head is not stored as sync
+        // data: it goes to the height probe, and counts once its blocks verify
         const status =
             record.height >= getSharedState.lastBlockNumber ? "1" : "0"
         const res = await broadcaster.handleUpdatePeerSyncData(

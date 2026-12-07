@@ -69,7 +69,7 @@ export type TlsnVerifyResult =
           /** The exact JSON bytes the wasm produced (UTF-8 decoded). */
           raw: string
       }
-    | { ok: false }
+    | { ok: false; /** The wasm trapped; never a consensus value. */ trap?: true }
 
 export interface TlsnVerifyOptions {
     /** Receives the refusal reason for logs. Never a consensus value. */
@@ -128,6 +128,7 @@ const REQUIRED_EXPORTS = [
 ]
 
 const REFUSED: { ok: false } = Object.freeze({ ok: false as const })
+const TRAPPED: { ok: false; trap: true } = Object.freeze({ ok: false as const, trap: true as const })
 
 /** The JSON the last tv_verify left. Throws on any failure. */
 function readOut(e: VerifierExports): string {
@@ -247,7 +248,7 @@ export class TlsnWasmVerifier {
 
     /**
      * Verifies serialized presentation bytes against the compiled-in root
-     * store. Every refusal, including a wasm trap, is `{ ok: false }`.
+     * store. Every refusal, including a wasm trap, is `ok: false` (a trap adds `trap: true`).
      * Throws only TlsnVerifierUnavailableError, when this node could not run
      * the verifier at all and so has no verdict.
      */
@@ -324,7 +325,8 @@ export class TlsnWasmVerifier {
             }
             // The instance is dropped here; the next call gets a new one.
             const text = refusalText(readOutForLog(e))
-            return refuse(text.startsWith("trap") ? text : `trap: ${text}`)
+            refuse(text.startsWith("trap") ? text : `trap: ${text}`)
+            return TRAPPED
         }
 
         if (verified === 0) return refuse(refusalText(readOutForLog(e)))

@@ -34,6 +34,7 @@ import { DemosTransactions } from "@kynesyslabs/demosdk/websdk"
 import type { Transaction } from "@kynesyslabs/demosdk/types"
 import { getSharedState } from "@/utilities/sharedState"
 import { OS, PEER, SENDER, chainIs, demos, onTheWire } from "src/libs/blockchain/validation/editBinding.fixtures"
+import { settledTransfer, signer } from "src/libs/l2ps/__fixtures__/chainSignedTransfer"
 
 const { confirmTransaction } = await import("./validateTransaction")
 
@@ -88,6 +89,22 @@ describe("confirmTransaction", () => {
         expect(data.valid).toBe(false)
         expect(data.message).toBe(
             "[Tx Validation] [STRUCTURE ERROR] native send pays another recipient than content.to\n",
+        )
+    })
+
+    it("refuses a native send carrying L2PS settlement fields, whatever the forks say", async () => {
+        // The inner transaction of a settled L2PS transfer, built and signed
+        // by the SDK for SENDER with its next L1 nonce.
+        const wallet = await signer({ domain: false, chainId: 4242 }, "0x" + "11".repeat(32))
+        wallet._getNetworkParametersCached = async () => ({ networkFee: 1, rpcFee: 0 })
+        const inner = onTheWire(await settledTransfer(wallet, "subnet_a", { nonce: 8, amount: 3n * OS }))
+        expect(inner.content.from).toBe(SENDER)
+
+        const data = await confirm(inner)
+
+        expect(data.valid).toBe(false)
+        expect(data.message).toBe(
+            "[Tx Validation] [TYPE ERROR] a native transaction carrying L2PS settlement fields is accepted only through settlement\n",
         )
     })
 

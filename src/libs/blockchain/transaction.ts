@@ -29,7 +29,7 @@ import { ucrypto, uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import { getSharedState } from "@/utilities/sharedState"
 import log from "src/utilities/logger"
 import prefetchIdentities from "./validation/prefetchIdentities"
-import { validateTxSignature } from "./validation/txValidator"
+import { validateTxSignature, type TxSignatureDomain } from "./validation/txValidator"
 import TxValidatorPool from "./validation/txValidatorPool"
 import {
     serializeTransactionContent,
@@ -154,6 +154,7 @@ export default class Transaction implements ITransaction {
         sender: string,
         // publicKey: forge.pki.ed25519.BinaryBuffer,
         // privateKey: forge.pki.ed25519.BinaryBuffer,
+        domain?: TxSignatureDomain,
     ) {
         const structured = this.structured(tx)
         if (!structured.valid) {
@@ -164,7 +165,7 @@ export default class Transaction implements ITransaction {
             }
         }
 
-        const { success, message } = await this.validateSignature(tx, sender)
+        const { success, message } = await this.validateSignature(tx, sender, domain)
 
         if (!success) {
             return {
@@ -205,9 +206,12 @@ export default class Transaction implements ITransaction {
     }
 
     // INFO Checks the integrity of a transaction
+    // `domain` defaults to the L1 rule for the next block; only the L2PS
+    // intake passes another (see decryptInnerTx).
     public static async validateSignature(
         tx: Transaction,
         sender: string = null,
+        domain?: TxSignatureDomain,
     ): Promise<{ success: boolean; message: string }> {
         // INFO: Ensure tx signer is the sender of the tx request
         // TIP: This function is also called without the sender to validate mempool txs
@@ -228,11 +232,10 @@ export default class Transaction implements ITransaction {
         // truth for the crypto rules. The DB lookup that the PQC-no-co-signature
         // branch needs is pre-resolved here as a single-tx prefetch.
         const hints = await prefetchIdentities([tx])
-        const result = await validateTxSignature(
-            tx,
-            hints[tx.hash] ?? null,
-            pendingTxSignatureContext(),
-        )
+        const result = await validateTxSignature(tx, hints[tx.hash] ?? null, {
+            ...(domain ?? pendingTxSignatureContext()),
+            ed25519SmallOrderRefusal: true,
+        })
 
         return {
             success: result.valid,

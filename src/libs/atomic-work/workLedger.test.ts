@@ -151,6 +151,33 @@ describe("resource slots", () => {
         expect(slots.get("k1")).toBeNull()
     })
 
+    it("treats a settled slot as final, whatever the edit expects", () => {
+        const slots = new Map<string, SlotRecord | null>()
+        expect(applySlotCas(slot(), slots, false).success).toBe(true)
+        const settled = slots.get("k1")
+        const resettle = applySlotCas(
+            slot({ workId: "w2", expected: { state: "settled", generation: 0 } as never }),
+            slots,
+            false,
+        )
+        expect(resettle.success).toBe(false)
+        expect(resettle.message).toContain("vacant or rolled-back")
+        expect(slots.get("k1")).toEqual(settled)
+    })
+
+    it("retries a rolled-back slot only for the conflict it was claimed with", () => {
+        const slots = new Map<string, SlotRecord | null>()
+        applySlotCas(slot({ transition: "rollback" }), slots, false)
+        const other = applySlotCas(
+            slot({ workId: "w2", conflictDigest: "c2", expected: { state: "rolled-back", generation: 0 } }),
+            slots,
+            false,
+        )
+        expect(other.success).toBe(false)
+        expect(other.message).toContain("conflictDigest")
+        expect(slots.get("k1")?.state).toBe("rolled-back")
+    })
+
     it("refuses to leave a slot in flight on chain", () => {
         const slots = new Map<string, SlotRecord | null>()
         const reserve = applySlotCas(slot({ transition: "reserve" as never }), slots, false)

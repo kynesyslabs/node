@@ -306,7 +306,7 @@ export const handleMempoolMerge: OmniHandler<Buffer> = async ({
 
     const { default: mempoolModule } =
         await import("src/libs/blockchain/mempool")
-    const result = await mempoolModule.receive(transactions as any)
+    const result = await mempoolModule.receive(transactions as any, true, { mergePeer: context.peerIdentity })
 
     const serializedResponse = (result.mempool ?? []).map(tx =>
         encodeTransaction(tx),

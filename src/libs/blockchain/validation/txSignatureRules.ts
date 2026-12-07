@@ -4,17 +4,21 @@ import { isForkActive } from "@/forks/forkGates"
 import { txSignatureContext } from "@/forks/signatureDomainGate"
 import TxValidatorPool from "./txValidatorPool"
 import { isSystemRelayTx } from "./systemRelayTx"
+import type { TxSignatureDomain } from "./txValidator"
 import type { TxValidationResult } from "./types"
 
 export interface SignatureRules {
-    signatureDomain: ReturnType<typeof txSignatureContext>
+    signatureDomain: TxSignatureDomain
     isPostFork: boolean
 }
 
 /** The signature and amount rules in force at `height`; throws if the chain id cannot be resolved. */
 export function signatureRulesAt(height: number): SignatureRules {
     return {
-        signatureDomain: txSignatureContext(height),
+        signatureDomain: {
+            ...txSignatureContext(height),
+            ed25519SmallOrderRefusal: isForkActive("ed25519SmallOrderRefusal", height),
+        },
         isPostFork: isForkActive("osDenomination", height),
     }
 }

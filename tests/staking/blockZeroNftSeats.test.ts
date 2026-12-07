@@ -14,7 +14,7 @@ jest.mock("@/features/staking/solanaProof", () => ({
     verifyNftProof: unreachable,
     verifyCurrentOwner: unreachable,
     verifyChallengeEvidence: unreachable,
-    verifyProofSupersedes: unreachable,
+    readRecordedProofSlot: unreachable,
 }))
 
 const state: { forkConfig: Record<string, unknown>; chainId: number | null } = {

@@ -50,15 +50,21 @@ interface Tx {
 const mempool = new Map<string, Tx>()
 const received: Tx[][] = []
 const receiveOptions: unknown[] = []
+// Hashes this node's identity check refuses: not pooled, and handed to the
+// caller's `held` when it gives one (see mempool.identityAdmission.test.ts).
+const ownCheckRefuses = new Set<string>()
 jest.mock("src/libs/blockchain/mempool", () => ({
     __esModule: true,
     default: {
         getTransactionsByHashes: async (hashes: string[]) =>
             hashes.filter(h => mempool.has(h)).map(h => structuredClone(mempool.get(h))),
-        receive: async (txs: Tx[], _returnDiff?: boolean, options?: unknown) => {
+        receive: async (txs: Tx[], _returnDiff?: boolean, options?: { held?: Map<string, Tx> }) => {
             received.push(txs)
             receiveOptions.push(options)
-            for (const tx of txs) mempool.set(tx.hash, structuredClone(tx))
+            for (const tx of txs) {
+                if (ownCheckRefuses.has(tx.hash)) options?.held?.set(tx.hash, tx)
+                else mempool.set(tx.hash, structuredClone(tx))
+            }
             return { success: true, mempool: [] }
         },
     },
@@ -78,6 +84,18 @@ jest.mock("./getLock", () => ({
     },
 }))
 jest.mock("./precommit", () => ({ committeePeers: () => [] }))
+
+/** The hash the block formed from these inputs has: it binds every field, tx hashes included. */
+const blockOf = (i: { previousHash: string; orderedTransactions: string[]; peerlist: string[]; timestamp: number }) =>
+    `block(${i.previousHash}|${i.orderedTransactions.join(",")}|${i.peerlist.join(",")}|${i.timestamp})`
+const formed: unknown[][] = []
+jest.mock("../routines/createBlock", () => ({
+    formBlock: async (...args: [string[], string, number, string[], number]) => {
+        formed.push(args)
+        const [orderedTransactions, previousHash, , peerlist, timestamp] = args
+        return { hash: blockOf({ previousHash, orderedTransactions, peerlist, timestamp }) }
+    },
+}))
 
 const { chooseCandidates, gatherRetryCandidates, rebuildTransactions } = await import("./candidate")
 const lockStore = await import("./lockStore")
@@ -130,12 +148,14 @@ beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "demos-candidate-"))
     sharedState.identityFile = path.join(dir, ".demos_identity")
     mempool.clear()
+    ownCheckRefuses.clear()
     received.length = 0
     receiveOptions.length = 0
     for (const k of Object.keys(nonces)) delete nonces[k]
     fetched.locks = []
     fetched.committed = []
     fetched.asked = 0
+    formed.length = 0
     roundState.__resetRoundState()
 })
 
@@ -321,7 +341,7 @@ describe("rebuilding a block's transactions", () => {
     it("returns the transactions in the block's order", async () => {
         mempool.set("t2", tx("t2", 2))
         mempool.set("t1", tx("t1", 1))
-        const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [])
+        const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [], blockOf(inputs(["t1", "t2"])))
         expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
         expect(rebuilt?.txs.every(t => t.blockNumber === 10)).toBe(true)
         expect(rebuilt?.failedTxs).toEqual([])
@@ -337,11 +357,12 @@ describe("rebuilding a block's transactions", () => {
                 return { result: 200, response: [tx("t2", 2), tx("unasked", 9)] }
             },
         }
-        const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [source as any])
+        const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [source as any], blockOf(inputs(["t1", "t2"])))
         expect(calls).toEqual([["t2"]])
         expect(received[0].map(t => t.hash)).toEqual(["t2"])
         // Restored as a block's txs: the per-sender cap may have pushed them out.
-        expect(receiveOptions[0]).toEqual({ rebuild: true })
+        // A locked candidate's: a settlement batch's proof is left to block apply.
+        expect(receiveOptions[0]).toEqual({ rebuild: true, lockedCandidate: true })
         expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
     })
 
@@ -358,7 +379,7 @@ describe("rebuilding a block's transactions", () => {
                 },
             }
             const block = ["t1", "t2", "t3", "t4", "t5"]
-            const rebuilt = await rebuildTransactions(10, inputs(block), [source as any])
+            const rebuilt = await rebuildTransactions(10, inputs(block), [source as any], blockOf(inputs(block)))
             expect(calls).toEqual([["t1", "t2"], ["t3", "t4"], ["t5"]])
             expect(rebuilt?.txs.map(t => t.hash)).toEqual(block)
         } finally {
@@ -369,19 +390,19 @@ describe("rebuilding a block's transactions", () => {
     it("gives up when a transaction cannot be found", async () => {
         mempool.set("t1", tx("t1", 1))
         const source = { identity: "a", call: async () => ({ result: 404, response: [] }) }
-        expect(await rebuildTransactions(10, inputs(["t1", "t2"]), [source as any])).toBeNull()
+        expect(await rebuildTransactions(10, inputs(["t1", "t2"]), [source as any], blockOf(inputs(["t1", "t2"])))).toBeNull()
     })
 
     it("gives up when the mempool filters would leave a transaction out", async () => {
         mempool.set("t1", tx("t1", 1))
         mempool.set("t3", tx("t3", 3))
-        expect(await rebuildTransactions(10, inputs(["t1", "t3"]), [])).toBeNull()
+        expect(await rebuildTransactions(10, inputs(["t1", "t3"]), [], blockOf(inputs(["t1", "t3"])))).toBeNull()
     })
 
     it("keeps a transaction the filters include as failed, as the fresh path does", async () => {
         mempool.set("t0", tx("t0", 0))
         mempool.set("t1", tx("t1", 1))
-        const rebuilt = await rebuildTransactions(10, inputs(["t0", "t1"]), [])
+        const rebuilt = await rebuildTransactions(10, inputs(["t0", "t1"]), [], blockOf(inputs(["t0", "t1"])))
         expect(rebuilt?.txs.map(t => [t.hash, t.status])).toEqual([
             ["t0", "failed"],
             ["t1", undefined],
@@ -406,7 +427,7 @@ describe("rebuilding a block's transactions", () => {
                 },
             }
             const block = Array.from({ length: 1_001 }, (_, i) => `t${i}`)
-            expect(await rebuildTransactions(10, inputs(block), [source as any])).toBeNull()
+            expect(await rebuildTransactions(10, inputs(block), [source as any], blockOf(inputs(block)))).toBeNull()
             expect(calls).toEqual([])
         })
 
@@ -418,20 +439,132 @@ describe("rebuilding a block's transactions", () => {
             }
             mempool.set("t1", big("t1", 1))
             mempool.set("t2", big("t2", 2))
-            expect(await rebuildTransactions(10, inputs(["t1", "t2"]), [])).toBeNull()
+            expect(await rebuildTransactions(10, inputs(["t1", "t2"]), [], blockOf(inputs(["t1", "t2"])))).toBeNull()
         })
 
         it("rebuilds a block within the caps as before", async () => {
             mempool.set("t1", tx("t1", 1))
             mempool.set("t2", tx("t2", 2))
-            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [])
+            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [], blockOf(inputs(["t1", "t2"])))
             expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
         })
     })
 
     it("refuses inputs that extend another parent", async () => {
         expect(
-            await rebuildTransactions(10, { ...inputs([]), previousHash: "other" }, []),
+            await rebuildTransactions(10, { ...inputs([]), previousHash: "other" }, [], blockOf({ ...inputs([]), previousHash: "other" })),
         ).toBeNull()
+    })
+
+    describe("with a served tx this node's identity check refuses", () => {
+        const serving = (identity: string, calls: string[][]) => ({
+            identity,
+            call: async (req: any) => {
+                const hashes: string[] = req.params[0].data.hashes
+                calls.push(hashes)
+                return { result: 200, response: hashes.map(h => tx(h, 2)) }
+            },
+        })
+
+        beforeEach(() => {
+            mempool.set("t1", tx("t1", 1))
+            ownCheckRefuses.add("t2")
+        })
+        afterEach(() => {
+            delete sharedState.forkConfig
+        })
+
+        it("cannot rebuild the block before identityQuorum, and asks every member that reported it", async () => {
+            const calls: string[][] = []
+            const sources = [serving("a", calls), serving("b", calls)]
+            expect(await rebuildTransactions(10, inputs(["t1", "t2"]), sources as any, blockOf(inputs(["t1", "t2"])))).toBeNull()
+            expect(calls).toEqual([["t2"], ["t2"]])
+            expect(receiveOptions).toEqual([{ rebuild: true, lockedCandidate: true }, { rebuild: true, lockedCandidate: true }])
+            expect(mempool.has("t2")).toBe(false)
+        })
+
+        it("takes the served copy under identityQuorum, in the block's order, without pooling it or asking again", async () => {
+            sharedState.forkConfig = { identityQuorum: { activationHeight: 0 } }
+            const calls: string[][] = []
+            const sources = [serving("a", calls), serving("b", calls)]
+            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), sources as any, blockOf(inputs(["t1", "t2"])))
+            expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
+            expect(rebuilt?.txs.every(t => t.blockNumber === 10)).toBe(true)
+            expect(rebuilt?.held.map(t => t.hash)).toEqual(["t2"])
+            expect(calls).toEqual([["t2"]])
+            expect(mempool.has("t2")).toBe(false)
+        })
+
+        it("keeps nothing aside when the block is rebuilt from the pool alone", async () => {
+            sharedState.forkConfig = { identityQuorum: { activationHeight: 0 } }
+            mempool.set("t2", tx("t2", 2))
+            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [], blockOf(inputs(["t1", "t2"])))
+            expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
+            expect(rebuilt?.held).toEqual([])
+        })
+
+        it("judges the block at its height: a fork that starts later keeps nothing aside", async () => {
+            sharedState.forkConfig = { identityQuorum: { activationHeight: 11 } }
+            const calls: string[][] = []
+            expect(
+                await rebuildTransactions(10, inputs(["t1", "t2"]), [serving("a", calls)] as any, blockOf(inputs(["t1", "t2"]))),
+            ).toBeNull()
+            expect(receiveOptions).toEqual([{ rebuild: true, lockedCandidate: true }])
+        })
+    })
+})
+
+describe("a variant of a locked block's inputs", () => {
+    // The inputs the locked block was formed from, and inputs reported for it that list other transactions.
+    const locked = inputs(["t1", "t2"])
+    const other = inputs(["x1", "x2", "x3"])
+    const LOCKED = blockOf(locked)
+
+    /** A member that serves every hash it is asked for: what it was asked. */
+    function serving() {
+        const asked: string[][] = []
+        const source = {
+            identity: "a",
+            call: async (req: any) => {
+                const hashes: string[] = req.params[0].data.hashes
+                asked.push(hashes)
+                return { result: 200, response: hashes.map(h => tx(h, 1, h)) }
+            },
+        }
+        return { asked, source: source as any }
+    }
+
+    /** forgeLockedCandidate's loop over an option's variants: the first that rebuilds. */
+    async function firstRebuilt(variants: (typeof locked)[], source: any) {
+        for (const variant of variants) {
+            const rebuilt = await rebuildTransactions(10, variant, [source], LOCKED)
+            if (rebuilt) return rebuilt
+        }
+        return null
+    }
+
+    it("fetches and pools nothing when its hash list forms another block", async () => {
+        const { asked, source } = serving()
+        expect(await rebuildTransactions(10, other, [source], LOCKED)).toBeNull()
+        expect(formed).toEqual([[other.orderedTransactions, "hash-9", 10, other.peerlist, other.timestamp]])
+        expect(asked).toEqual([])
+        expect(received).toEqual([])
+    })
+
+    it("rebuilds the variant that forms the locked block when another is tried first", async () => {
+        const { asked, source } = serving()
+        const rebuilt = await firstRebuilt([other, locked], source)
+        expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
+        expect(asked).toEqual([["t1", "t2"]])
+        expect(received.flat().map(t => t.hash)).toEqual(["t1", "t2"])
+    })
+
+    it("rebuilds the variant that forms the locked block when another is tried second, which pools nothing", async () => {
+        const { asked, source } = serving()
+        const rebuilt = await firstRebuilt([locked, other], source)
+        expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
+        expect(await rebuildTransactions(10, other, [source], LOCKED)).toBeNull()
+        expect(asked).toEqual([["t1", "t2"]])
+        expect(received.flat().map(t => t.hash)).toEqual(["t1", "t2"])
     })
 })

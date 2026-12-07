@@ -92,6 +92,7 @@ import type { L2PS } from "@kynesyslabs/demosdk/l2ps"
 import { cloneDefaultForkConfig } from "@/forks/forkConfig"
 import { getSharedState } from "@/utilities/sharedState"
 import { INNER_TX_NOT_DOMAIN_SIGNED } from "@/libs/l2ps/innerTxDecrypt"
+import { l2psTxSignaturePreimage } from "@/libs/crypto/txSignaturePreimage"
 import { OS, sealed, settledTransfer, signer, subnet } from "@/libs/l2ps/__fixtures__/chainSignedTransfer"
 
 const { default: handleL2PS } = await import("./handleL2PS")
@@ -163,6 +164,25 @@ describe("handleL2PS after signatureDomain activation", () => {
         expect(response.extra).toBeNull()
         expect(response.result).toBe(200)
         expect(addTransaction).toHaveBeenCalledTimes(1)
+    })
+
+    it("admits a transfer signed for its subnet only, confirmed under that domain", async () => {
+        const wallet = await domainSigner()
+        const inner = await settledTransfer(wallet, UID)
+        const message = new TextDecoder().decode(l2psTxSignaturePreimage(inner.hash, CHAIN, UID))
+        inner.signature = { type: "ed25519", data: (await wallet.signMessage(message, { algorithm: "ed25519" })).data }
+
+        const response = await handleL2PS(await sealed(l2ps, inner))
+
+        expect(response.extra).toBeNull()
+        expect(response.result).toBe(200)
+        expect(confirmTx.mock.calls[0][2]).toEqual({ active: true, chainId: CHAIN, l2psUid: UID })
+        expect(addTransaction).toHaveBeenCalledTimes(1)
+    })
+
+    it("confirms an L1-signed transfer under the L1 rule", async () => {
+        await handleL2PS(await sealed(l2ps, await settledTransfer(await domainSigner(), UID)))
+        expect(confirmTx.mock.calls[0][2]).toBeUndefined()
     })
 
     it("refuses a legacy bare-hash signature before the L1 check runs", async () => {

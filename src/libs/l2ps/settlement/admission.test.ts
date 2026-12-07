@@ -1,0 +1,93 @@
+/**
+ * A settlement batch enters the pool only with a proof the node's own
+ * verifier accepts against the committed verification key. The statement is
+ * rebuilt from the batch alone, so the verdict is the same at any tip and
+ * reads no account. The committed proof (__fixtures__/settlementProof.json)
+ * proves fixtureBatch(), whose signers are bare accounts with no known secret
+ * key, so every transfer signature is taken as valid here;
+ * src/forks/l2psSettlementAdmission.test.ts covers signed transfers.
+ */
+import { describe, expect, it, mock } from "bun:test"
+import { mockLogger } from "@/utilities/testSupport/coreMocks"
+import { fixtureBatch } from "./__fixtures__/batches"
+import fixture from "./__fixtures__/settlementProof.json"
+import { CHAIN_ID, batchTx, key, recordOf } from "./__fixtures__/settlementKit"
+import { planSettlement } from "./planner"
+import type { SettlementProof } from "./types"
+
+mockLogger()
+mock.module("@/libs/l2ps/settlement/ed25519", () => ({ verifyEd25519: () => true }))
+
+const { getSharedState } = await import("@/utilities/sharedState")
+const { __resetSettlementProofChecks, settlementAdmissionRefusal } = await import("./admission")
+const { MAX_SETTLEMENT_BATCHES_PER_BLOCK: MAX } = await import("./blockCap")
+
+const NODE = key(200).account
+const VALIDATORS: ReadonlySet<string> = new Set([NODE])
+const SIGNATURE = "0x" + "ab".repeat(64)
+const JUNK = { protocol: "plonk", curve: "bn128" }
+
+Object.assign(getSharedState, { chainId: CHAIN_ID, networkFee: 0, rpcFee: 0, additionalFee: 0 })
+;(getSharedState as any).feeDistribution = {
+    burnAddress: "0x" + "00".repeat(32),
+    treasuryAddress: "0x" + "f7".repeat(32),
+    networkFee: { burnPct: 50, treasuryPct: 50 },
+    additionalFee: { burnPct: 50, treasuryPct: 50 },
+    specialOps: { burnPct: 50, rpcPct: 25, treasuryPct: 25 },
+}
+
+/** fixtureBatch() carrying `proof`, as a staked validator submits it. */
+function fixtureBatchTx(proof: unknown, edit: (record: ReturnType<typeof recordOf>) => void = () => {}) {
+    const { transfers, balances, nonces } = fixtureBatch()
+    const plan = planSettlement(transfers, balances, nonces)
+    const record = recordOf(plan.transfers, plan.changes)
+    for (const t of record.transfers) t.signature = SIGNATURE
+    record.proof = structuredClone(proof) as SettlementProof
+    edit(record)
+    return batchTx(record, { from: NODE })
+}
+
+/** Admission at `tip`, the node's live tip (Chain.getLastBlockNumber reads it), for which a proof-check table is kept. */
+const admit = (tx: ReturnType<typeof fixtureBatchTx>, tip = 100, lockedCandidate = false) => {
+    getSharedState.lastBlockNumber = tip
+    return settlementAdmissionRefusal(tx, VALIDATORS, { tip, lockedCandidate })
+}
+
+describe("settlement admission with the node's verifier", () => {
+    it("admits the batch the committed proof was made for", async () => {
+        expect(await admit(fixtureBatchTx(fixture.proof))).toBeNull()
+    })
+
+    it("refuses a batch whose proof does not verify, with the same verdict at any tip", async () => {
+        for (const tip of [1, 100, 5_000]) {
+            expect(await admit(fixtureBatchTx(JUNK), tip)).toBe("settlement proof does not verify")
+        }
+    })
+
+    it("refuses the committed proof carried for a statement it was not made for", async () => {
+        const moved = fixtureBatchTx(fixture.proof, record => {
+            record.transfers[0].nonce = "2"
+        })
+        expect(await admit(moved)).toBe("settlement proof does not verify")
+    })
+
+    it("leaves the proof of a locked candidate's batch to block apply", async () => {
+        expect(await admit(fixtureBatchTx(JUNK), 100, true)).toBeNull()
+    })
+
+    it(`refuses unchecked past ${MAX} proof checks of a sender at a height, and checks a released list's batch apart`, async () => {
+        __resetSettlementProofChecks()
+        for (let i = 0; i < MAX; i++) {
+            const junk = fixtureBatchTx(JUNK, record => {
+                record.transfers[0].nonce = String(100 + i)
+            })
+            expect(await admit(junk)).toBe("settlement proof does not verify")
+        }
+        const tx = fixtureBatchTx(fixture.proof)
+        expect(await admit(tx)).toBe(
+            `settlement proof was not checked: this sender's batches started ${MAX} proof checks at this height`,
+        )
+        expect(await settlementAdmissionRefusal(tx, VALIDATORS, { tip: 100, listChecks: { started: 0 } })).toBeNull()
+        expect(await admit(tx, 101)).toBeNull()
+    })
+})

@@ -9,6 +9,7 @@ import {
     verifyAuthorizationCoverage,
     type AuthzIntent,
 } from "@/libs/atomic-work/dacs/authorization"
+import { assertPaymentBinding } from "@/libs/atomic-work/dacs/paymentBinding"
 
 /**
  * The DACS Atomic Work profile binding.
@@ -75,6 +76,7 @@ export const DACS_PURCHASE_PROFILE: AtomicWorkProfile = {
     domains: DACS_DOMAINS,
     verifyAuthorizations,
     assertSubmitter,
+    assertEffects: assertPaymentBinding,
     /**
      * The slot's `after` state carries the very commitment being computed, so
      * committing to it would be circular.

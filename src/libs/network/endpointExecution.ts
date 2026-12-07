@@ -16,6 +16,8 @@ import multichainDispatcher from "src/features/multichain/XMDispatcher"
 import { DemoScript } from "@kynesyslabs/demosdk/types"
 import HandleGCR, { withDerivedFeeEdits } from "../blockchain/gcr/handleGCR"
 import { tlsnAdmissionCopy } from "../blockchain/gcr/tlsnTransitions"
+import { inBroadcastSlot, refusedAfterCheck } from "@/libs/tlsnotary/broadcastChecks"
+import { isForkActive } from "@/forks/forkGates"
 import { handleWeb2ProxyRequest } from "./routines/transactions/handleWeb2ProxyRequest"
 import { attestedWeb2Response } from "./routines/transactions/web2AttestedResponse"
 import { parseWeb2ProxyRequest } from "../utils/web2RequestUtils"
@@ -175,18 +177,27 @@ async function refusedBySimulation(
         log.error(`[handleExecuteTransaction] TLSNotary tx refused: ${tlsn.reason}`)
         result.success = false
         result.response = false
-        result.extra = { error: tlsn.reason }
+        result.extra = { error: tlsn.reason, ...(tlsn.retryable === true ? { retryable: true } : {}) }
         return true
     }
-    const entities = await HandleGCR.prepareEntities([tlsn.tx])
-    const simulateResult = await HandleGCR.applyTransaction(
-        entities,
+    const link = queriedTx.content.type === "identity" && (queriedTx.content.data as any)?.[1]?.method === "tlsn_identity_assign" &&
+        isForkActive("tlsnVerified", getSharedState.lastBlockNumber ?? 0) // its RPC check takes a slot (handleIdentityRequest); this verifies it again
+    const simulate = async () => HandleGCR.applyTransaction(
+        await HandleGCR.prepareEntities([tlsn.tx]),
         tlsn.tx,
         false,
         true,
     )
+    const simulateResult = link ? await inBroadcastSlot(simulate) : await simulate()
+    if ("busy" in simulateResult) { // retryable, and not kept (refusedAfterCheck)
+        result.success = false
+        result.response = false
+        result.extra = { error: simulateResult.busy, retryable: true }
+        return true
+    }
 
     if (!simulateResult.success) {
+        refusedAfterCheck(queriedTx.hash, simulateResult.message)
         log.error("[handleExecuteTransaction] Failed to apply GCREdit")
         log.error(simulateResult.message)
         result.success = false
@@ -200,6 +211,7 @@ async function refusedBySimulation(
     // Only staked validators change network state. An unstaked node
     // rejects client txs outright; there is no relay path any more.
     if (getSharedState.PROD && !(await isSelfStaked())) {
+        refusedAfterCheck(queriedTx.hash)
         result.success = false
         result.response = {
             message:
@@ -366,6 +378,16 @@ export async function handleExecuteTransaction(
     const tx = _.cloneDeep(validatedData.data.transaction)
     const cloneTxEnd = Date.now()
     log.only(`[SERVER] Cloned tx in ${cloneTxEnd - cloneTxStart}ms`)
+    // An identity or native tx this node holds or applied is refused before it is checked again, with the reply the mempool's refusal gets below (Mempool.addTransaction).
+    const known = tx.content.type !== "identity" && tx.content.type !== "native" ? null
+        : (await Chain.checkTxExists(tx.hash)) ? "Transaction already executed"
+        : (await Mempool.checkTransactionByHash(tx.hash)) ? "Transaction already in mempool" : null
+    if (known) {
+        result.success = false
+        result.response = { message: "Failed to add transaction to mempool" }
+        result.extra = { confirmationBlock: null, lastBlockNumber: getSharedState.lastBlockNumber, error: known }
+        return result
+    }
     let payload: DemoScript | any
 
     // Newer than some SDK builds' type union, so matched ahead of the switch.
@@ -573,7 +595,7 @@ export async function handleExecuteTransaction(
 
         case "identity":
             try {
-                const identityResult = await handleIdentityRequest(tx, sender)
+                const identityResult = await handleIdentityRequest(tx, sender, { broadcast: true })
                 result.success = identityResult.success
                 result.extra = identityReplyExtra(identityResult)
             } catch (e) {

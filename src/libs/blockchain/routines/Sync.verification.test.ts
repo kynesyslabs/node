@@ -5,7 +5,17 @@
  * checked against the node's own view before and while applying it.
  */
 
-import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test"
+import {
+    afterEach,
+    beforeEach,
+    describe,
+    expect,
+    it,
+    jest,
+    mock,
+    setSystemTime,
+    spyOn,
+} from "bun:test"
 import { createHash } from "node:crypto"
 import {
     makeSignedTx,
@@ -74,6 +84,7 @@ const {
     fastSync,
     waitForInFlightBlockApply,
     assertNoUnreconciledGcrState,
+    syncLock,
 } = await import("./Sync")
 
 const HEIGHT = 12
@@ -356,7 +367,10 @@ describe("syncBlock verification", () => {
 
         const [, isPostFork, domain] = validate.mock.calls[0]
         expect(isPostFork).toBe(isForkActive("osDenomination", HEIGHT))
-        expect(domain).toEqual(txSignatureContext(HEIGHT))
+        expect(domain).toEqual({
+            ...txSignatureContext(HEIGHT),
+            ed25519SmallOrderRefusal: isForkActive("ed25519SmallOrderRefusal", HEIGHT),
+        })
     })
 })
 
@@ -739,6 +753,105 @@ describe("fast sync under finalityProofs", () => {
                 handleError.mockRestore()
             }
         })
+
+        describe("from a peer whose catch-up caps its height at the block", () => {
+            afterEach(() => {
+                clearDiscreditedHeights()
+            })
+
+            /**
+             * Syncs block HEIGHT as a one-block batch from a peer that
+             * advertises `advertised`, has a live catch-up to `claim`, and
+             * withholds block HEIGHT + 1. `beforeChild` runs as the peer is
+             * asked for that block.
+             */
+            async function syncTail(
+                advertised: number,
+                claim = advertised,
+                beforeChild?: () => void,
+            ) {
+                getSharedState.forkConfig.finalityProofs.activationHeight = HEIGHT + 1
+                getSharedState.batchSyncBlockSize = 1
+                const tx = makeTx(alice)
+                const block = makeBlock([tx])
+                // Asked for HEIGHT + 1, the peer answers with its highest block at or below it
+                const peer = peerWith([block], [tx])
+                peer.longCall = jest.fn(async (request: any) => {
+                    if (request.params[0].data.start === HEIGHT + 1) beforeChild?.()
+                    return { result: 200, response: [clone(block)] }
+                })
+                peer.sync = { block: HEIGHT - 1 }
+                peer.gossip = { height: advertised }
+                markCatchUp(peer, claim)
+                // The height fast sync works towards is the batch's tail
+                expect(credibleHeight(peer)).toBe(HEIGHT)
+                spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+                spyOn(Math, "random").mockReturnValue(0)
+                spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+                spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([])
+                applyResult({ successfulTxs: [tx.hash] })
+                insertBlock.mockImplementation((async (inserted: any) => {
+                    getSharedState.lastBlockNumber = inserted.number
+                    return {}
+                }) as any)
+                getSharedState.fastSyncCount = 1
+                getSharedState.syncStatus = true
+
+                await fastSync([], "test")
+            }
+
+            it("leaves the tail out when the peer advertises a height past it", async () => {
+                await syncTail(HEIGHT + 5)
+
+                expect(applyTransactions).not.toHaveBeenCalled()
+                expect(insertBlock).not.toHaveBeenCalled()
+                expect(getSharedState.lastBlockNumber).toBe(HEIGHT - 1)
+            })
+
+            it("stores the tail when the peer advertises the tail as its head", async () => {
+                await syncTail(HEIGHT)
+
+                expect(insertBlock).toHaveBeenCalledTimes(1)
+                expect((insertBlock.mock.calls[0][0] as any).number).toBe(HEIGHT)
+                expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
+            })
+
+            describe("with gossip off, where the catch-up carries the peer's claim", () => {
+                afterEach(() => {
+                    setSystemTime()
+                })
+
+                it("leaves the tail out while the catch-up claims a height past it", async () => {
+                    let askedForChild = false
+                    await syncTail(0, HEIGHT + 5, () => {
+                        askedForChild = true
+                    })
+
+                    expect(askedForChild).toBe(true)
+                    expect(applyTransactions).not.toHaveBeenCalled()
+                    expect(insertBlock).not.toHaveBeenCalled()
+                    expect(getSharedState.lastBlockNumber).toBe(HEIGHT - 1)
+                })
+
+                it("stores the tail once the catch-up has lapsed", async () => {
+                    const t0 = Date.now()
+                    setSystemTime(new Date(t0))
+                    let askedForChild = false
+                    await syncTail(0, HEIGHT + 5, () => {
+                        askedForChild = true
+                        // The mark lapses while the batch is in flight: the
+                        // tail is its only block and has not applied yet, so
+                        // nothing renewed the mark in time
+                        setSystemTime(new Date(t0 + CATCH_UP_IDLE_MS + 1_000))
+                    })
+
+                    expect(askedForChild).toBe(true)
+                    expect(insertBlock).toHaveBeenCalledTimes(1)
+                    expect((insertBlock.mock.calls[0][0] as any).number).toBe(HEIGHT)
+                    expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
+                })
+            })
+        })
     })
 })
 
@@ -986,7 +1099,7 @@ describe("a peer that serves data the block does not add up to", () => {
         const block = makeBlock([tx])
         let badServed = 0
         // Names no other test cools down: cooldowns outlive a test
-        const bad = peerServing("attrs-liar", withLyingAttrs(block), [tx], () => {
+        const bad = peerServing("attrs-mismatch", withLyingAttrs(block), [tx], () => {
             // Bounds the run should the same peer be asked again and again
             if (++badServed >= 3) getSharedState.fastSyncAborted = true
         })
@@ -1005,7 +1118,7 @@ describe("a peer that serves data the block does not add up to", () => {
         await fastSync([], "test")
 
         expect(badServed).toBe(1)
-        expect(coolingDown("attrs-liar")).toBe(true)
+        expect(coolingDown("attrs-mismatch")).toBe(true)
         expect(insertBlock).toHaveBeenCalledTimes(1)
         expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
     })
@@ -1061,16 +1174,16 @@ describe("the tip check on the first sync after a restart", () => {
     it("does not stop on one peer's uncertified word, and syncs from a peer that agrees", async () => {
         const tx = makeTx(alice)
         const block = makeBlock([tx])
-        const liar = peerAt("tip-liar", { number: HEIGHT - 1, hash: "invented" }, block, [tx])
+        const inventedTip = peerAt("tip-invented", { number: HEIGHT - 1, hash: "invented" }, block, [tx])
         const honest = peerAt("tip-honest", { number: HEIGHT - 1, hash: OUR_TIP }, block, [tx])
-        startFromTip([liar, honest])
+        startFromTip([inventedTip, honest])
         applyResult({ successfulTxs: [tx.hash] })
         ;(log.warning as any).mockClear()
 
         await fastSync([], "test")
 
         expect(verifyBlockCertificate).toHaveBeenCalledTimes(1)
-        expect((log.warning as any).mock.calls.some((c: unknown[]) => String(c[0]).includes("cooling down peer tip-liar"))).toBe(true)
+        expect((log.warning as any).mock.calls.some((c: unknown[]) => String(c[0]).includes("cooling down peer tip-invented"))).toBe(true)
         expect(insertBlock).toHaveBeenCalledTimes(1)
         expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
     })
@@ -1078,7 +1191,7 @@ describe("the tip check on the first sync after a restart", () => {
     it("does not stop when the only peer disagrees without a certificate", async () => {
         const tx = makeTx(alice)
         const block = makeBlock([tx])
-        startFromTip([peerAt("tip-liar", { number: HEIGHT - 1, hash: "invented" }, block, [tx])])
+        startFromTip([peerAt("tip-invented", { number: HEIGHT - 1, hash: "invented" }, block, [tx])])
         applyResult({ successfulTxs: [tx.hash] })
 
         await expect(fastSync([], "test")).resolves.toBeDefined()
@@ -1122,5 +1235,274 @@ describe("the tip check on the first sync after a restart", () => {
 
         await expect(fastSync([], "test")).rejects.toThrow("integrity check failed")
         expect(insertBlock).not.toHaveBeenCalled()
+    })
+})
+
+describe("the height fast sync works towards", () => {
+    it("leaves out a gossip height above our head that no verified block backs", async () => {
+        const claimant = {
+            identity: "height-claimant",
+            connection: { string: "http://height-claimant" },
+            status: { online: true },
+            sync: { block: HEIGHT - 1 },
+            gossip: { height: HEIGHT + 100_000 },
+            longCall: jest.fn(async () => {
+                // Bounds the run should the claim be followed
+                getSharedState.fastSyncAborted = true
+                return { result: 200, response: [] }
+            }),
+            call: jest.fn(async () => ({ result: 200, response: [] })),
+        } as any
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([claimant])
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        getSharedState.fastSyncCount = 1
+
+        const { ourLatestBlock } = await fastSync([], "test")
+
+        expect(claimant.longCall).not.toHaveBeenCalled()
+        expect(ourLatestBlock).toBe(HEIGHT - 1)
+    })
+})
+
+describe("a served batch", () => {
+    it("fetches no transactions when its first block does not verify", async () => {
+        const tx = makeTx(alice)
+        const peer = {
+            identity: "unverified-batch",
+            connection: { string: "http://unverified-batch" },
+            status: { online: true },
+            sync: { block: HEIGHT },
+            longCall: jest.fn(async () => {
+                // One round shows the outcome
+                getSharedState.fastSyncAborted = true
+                return { result: 200, response: [clone(makeBlock([tx]))] }
+            }),
+            call: jest.fn(async () => ({ result: 200, response: [clone(tx)] })),
+        } as any
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+        spyOn(Math, "random").mockReturnValue(0)
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        verifyBlock.mockResolvedValue({ valid: false, reason: "no quorum" } as any)
+        getSharedState.fastSyncCount = 1
+
+        await fastSync([], "test")
+
+        expect(peer.longCall).toHaveBeenCalledTimes(1)
+        expect(peer.call).not.toHaveBeenCalled()
+        expect(insertBlock).not.toHaveBeenCalled()
+    })
+})
+
+describe("a fast sync that timed out", () => {
+    it("keeps its abort while it holds the lock, when the next fast sync starts", async () => {
+        const level = {
+            identity: "level-peer",
+            connection: { string: "http://level-peer" },
+            status: { online: true },
+            sync: { block: HEIGHT - 1 },
+            longCall: jest.fn(),
+            call: jest.fn(),
+        } as any
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([level])
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        getSharedState.fastSyncCount = 1
+
+        // The timed-out run still holds the lock and has not seen its abort yet
+        const release = await syncLock.acquire()
+        let next: Promise<unknown> = Promise.resolve()
+        try {
+            getSharedState.fastSyncAborted = true
+            next = fastSync([], "test")
+            expect(getSharedState.fastSyncAborted).toBe(true)
+        } finally {
+            release()
+        }
+        await next
+        expect(getSharedState.fastSyncAborted).toBe(false)
+        expect(level.longCall).not.toHaveBeenCalled()
+    })
+
+    it("stops between batches once aborted, keeping the batch it applied", async () => {
+        const tx = makeTx(alice)
+        const block = makeBlock([tx])
+        const following = { ...makeBlock([]), number: HEIGHT + 1, hash: "following-hash" }
+        const peer = {
+            identity: "aborted-run-peer",
+            connection: { string: "http://aborted-run-peer" },
+            status: { online: true },
+            sync: { block: HEIGHT + 1 },
+            longCall: jest.fn(async (request: any) => {
+                // The race returns while the first batch is fetched
+                getSharedState.fastSyncAborted = true
+                const { start } = request.params[0].data
+                return { result: 200, response: [clone(start === HEIGHT ? block : following)] }
+            }),
+            call: jest.fn(async () => ({ result: 200, response: [clone(tx)] })),
+        } as any
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+        spyOn(Math, "random").mockReturnValue(0)
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        applyResult({ successfulTxs: [tx.hash] })
+        insertBlock.mockImplementation((async (inserted: any) => {
+            getSharedState.lastBlockNumber = inserted.number
+            return {}
+        }) as any)
+        getSharedState.fastSyncCount = 1
+        const batchSizeAtStart = getSharedState.batchSyncBlockSize
+        getSharedState.batchSyncBlockSize = 1
+        try {
+            await fastSync([], "test")
+        } finally {
+            getSharedState.batchSyncBlockSize = batchSizeAtStart
+        }
+
+        expect(peer.longCall).toHaveBeenCalledTimes(1)
+        expect(insertBlock).toHaveBeenCalledTimes(1)
+        expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
+    })
+})
+
+const { CATCH_UP_IDLE_MS, clearDiscreditedHeights, credibleHeight, markCatchUp } = await import(
+    "src/libs/consensus/v2/routines/networkAheadVeto"
+)
+
+describe("fast sync from a peer whose catch-up is live", () => {
+    const HEAD = 36
+
+    afterEach(() => {
+        clearDiscreditedHeights()
+    })
+
+    /** A peer at HEAD claiming `claim`, recording each getBlocks it is asked. */
+    const catchUpPeer = (claim: number, serve: (start: number) => any) => {
+        const peer = {
+            identity: "catch-up-peer",
+            connection: { string: "http://catch-up-peer" },
+            status: { online: true },
+            sync: { block: HEAD },
+            gossip: { height: claim },
+            asked: [] as { start: number; limit: number }[],
+            longCall: jest.fn(async (request: any) => {
+                const { start, limit } = request.params[0].data
+                peer.asked.push({ start, limit })
+                // One batch shows its size
+                getSharedState.fastSyncAborted = true
+                return serve(start)
+            }),
+            call: jest.fn(async () => ({ result: 200, response: [] })),
+        } as any
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        getSharedState.fastSyncCount = 1
+        getSharedState.lastBlockNumber = HEAD
+        markCatchUp(peer, claim)
+        return peer
+    }
+
+    it("asks a validator at 36 behind a claim of 1,000,036 for a full batch, not one block", async () => {
+        const peer = catchUpPeer(1_000_036, () => ({ result: 404, response: "error" }))
+        expect(credibleHeight(peer)).toBe(HEAD + getSharedState.batchSyncBlockSize)
+
+        await fastSync([], "test")
+
+        expect(getSharedState.batchSyncBlockSize).toBe(100)
+        expect(peer.asked[0]).toEqual({ start: HEAD + 100, limit: 100 })
+    })
+
+    it("asks for the gap to the claim when it is smaller than a batch", async () => {
+        const peer = catchUpPeer(HEAD + 5, () => ({ result: 404, response: "error" }))
+
+        await fastSync([], "test")
+
+        expect(peer.asked[0]).toEqual({ start: HEAD + 5, limit: 5 })
+    })
+
+    it("ends the catch-up when the peer has no block in the batch it claims", async () => {
+        const peer = catchUpPeer(1_000_036, () => ({ result: 404, response: "error" }))
+
+        await fastSync([], "test")
+
+        expect(peer.asked).toHaveLength(1)
+        expect(credibleHeight(peer)).toBe(HEAD)
+    })
+
+    it("ends the catch-up when the peer, holding less than it claims, serves blocks we hold", async () => {
+        // getBlocks walks down from the batch's top, so a peer below it
+        // answers with its own highest blocks
+        const held = { ...makeBlock([]), number: HEAD, hash: "held-hash" }
+        spyOn(Chain, "getBlockByNumber").mockImplementation((async (n: number) =>
+            n === HEAD ? clone(held) : null) as any)
+        const peer = catchUpPeer(1_000_036, () => ({ result: 200, response: [clone(held)] }))
+
+        await fastSync([], "test")
+
+        expect(peer.asked[0]).toEqual({ start: HEAD + 100, limit: 100 })
+        expect(insertBlock).not.toHaveBeenCalled()
+        expect(credibleHeight(peer)).toBe(HEAD)
+    })
+
+    it("keeps the catch-up live through a batch that takes longer than CATCH_UP_IDLE_MS, as each block applies", async () => {
+        const head = HEIGHT - 1
+        const claim = head + 10
+        const batch = [0, 1, 2].map(i => ({
+            ...makeBlock([]),
+            number: HEIGHT + i,
+            hash: `batch-hash-${i}`,
+        }))
+        const peer = {
+            identity: "slow-batch-peer",
+            connection: { string: "http://slow-batch-peer" },
+            status: { online: true },
+            sync: { block: head },
+            gossip: { height: claim },
+            asked: [] as { start: number; limit: number }[],
+            longCall: jest.fn(async (request: any) => {
+                const { start, limit } = request.params[0].data
+                peer.asked.push({ start, limit })
+                // One batch shows the outcome
+                getSharedState.fastSyncAborted = true
+                return { result: 200, response: clone(batch) }
+            }),
+            call: jest.fn(async () => ({ result: 200, response: [] })),
+        } as any
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+        spyOn(Math, "random").mockReturnValue(0)
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        applyResult({})
+        const t0 = Date.now()
+        let now = t0
+        // Each block applies 20 s after the one before it, 60 s in all
+        const liveAtApply: boolean[] = []
+        insertBlock.mockImplementation((async (inserted: any) => {
+            now += 20_000
+            setSystemTime(new Date(now))
+            liveAtApply.push(credibleHeight(peer) > getSharedState.lastBlockNumber)
+            getSharedState.lastBlockNumber = inserted.number
+            return {}
+        }) as any)
+        getSharedState.fastSyncCount = 1
+        const batchSizeAtStart = getSharedState.batchSyncBlockSize
+        getSharedState.batchSyncBlockSize = 3
+        try {
+            setSystemTime(new Date(t0))
+            markCatchUp(peer, claim, t0)
+            expect(credibleHeight(peer)).toBe(head + 3)
+
+            await fastSync([], "test")
+
+            expect(peer.asked).toEqual([{ start: head + 3, limit: 3 }])
+            expect(insertBlock).toHaveBeenCalledTimes(3)
+            expect(getSharedState.lastBlockNumber).toBe(head + 3)
+            expect(now - t0).toBeGreaterThan(CATCH_UP_IDLE_MS)
+            // Live as each block applied and after the batch: one more batch
+            // above our head, up to the claim
+            expect(liveAtApply).toEqual([true, true, true])
+            expect(credibleHeight(peer)).toBe(head + 6)
+            // It still lapses CATCH_UP_IDLE_MS after the last block applied
+            expect(credibleHeight(peer, now + CATCH_UP_IDLE_MS)).toBe(head + 3)
+        } finally {
+            getSharedState.batchSyncBlockSize = batchSizeAtStart
+            setSystemTime()
+        }
     })
 })
