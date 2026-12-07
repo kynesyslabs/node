@@ -8,6 +8,8 @@ import {
     checkXmDisplayAddress,
     checkXmSignedData,
     xmBoundProofMessage,
+    XM_FIELD_MAX,
+    xmFieldLengthRefusal,
 } from "./xmProof"
 import {
     aptosFixture,
@@ -326,5 +328,46 @@ describe("NEAR RPC endpoint", () => {
             if (saved === undefined) delete process.env.NEAR_RPC_MAINNET_URL
             else process.env.NEAR_RPC_MAINNET_URL = saved
         }
+    })
+})
+
+describe("xmFieldLengthRefusal", () => {
+    const proof = () => ({
+        chain: "solana",
+        subchain: "mainnet",
+        targetAddress: "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T",
+        publicKey: "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T",
+        signature: "5".repeat(88),
+        signedData: `demos-xm:v1:solana:x:${SENDER.toLowerCase()}:${NOW}`,
+    })
+
+    it("refuses each field one character past its bound", () => {
+        for (const [field, max] of Object.entries(XM_FIELD_MAX)) {
+            const target: Record<string, unknown> = proof()
+            target[field] = "1".repeat(max + 1)
+            expect(xmFieldLengthRefusal(target)).toBe(`${field} is longer than ${max} characters`)
+            target[field] = "1".repeat(max)
+            expect(xmFieldLengthRefusal(target)).toBeNull()
+        }
+    })
+
+    it("measures a non-string field as JSON", () => {
+        const target: Record<string, unknown> = proof()
+        target.signature = { data: Array(600).fill(255) }
+        expect(xmFieldLengthRefusal(target)).toBe(`signature is longer than ${XM_FIELD_MAX.signature} characters`)
+    })
+
+    it("takes a real proof and refuses a target that is not an object", () => {
+        expect(xmFieldLengthRefusal(proof())).toBeNull()
+        expect(xmFieldLengthRefusal(undefined)).toBe("target_identity is not an object")
+        expect(xmFieldLengthRefusal("x")).toBe("target_identity is not an object")
+    })
+
+    it("refuses a long base58 field in time", () => {
+        const target: Record<string, unknown> = proof()
+        target.publicKey = "z".repeat(1_000_000)
+        const start = performance.now()
+        expect(xmFieldLengthRefusal(target)).not.toBeNull()
+        expect(performance.now() - start).toBeLessThan(50)
     })
 })
