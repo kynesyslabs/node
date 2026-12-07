@@ -40,16 +40,6 @@ export type InnerTxUse = "admit" | "stored"
 export const INNER_TX_NOT_DOMAIN_SIGNED =
     "Decrypted transaction signature does not cover this chain's signature domain"
 
-/**
- * The text of the SDK's refusal of an inner transaction's signature, which
- * `openL2psDomainSigned` keys on. SDK 4.0.24 throws "Decrypted transaction
- * signature does not verify" (`build/l2ps/l2ps.js:363`), and `decryptTx`
- * wraps it as "Decryption failed: …" (`:312`). innerTxDecrypt.test.ts checks
- * the installed SDK's refusal still contains it: if an SDK update rewords it,
- * the subnet-signed form stops opening (fails closed) and that test fails.
- */
-export const SDK_SIGNATURE_REFUSAL = "signature does not verify"
-
 /** Inner transactions opened under the L2PS domain, with the domain they were verified under. */
 const l2psDomainSigned = new WeakMap<object, TxSignatureDomain>()
 
@@ -73,10 +63,12 @@ export function innerTxSignatureDomain(inner: object): TxSignatureDomain | undef
  * validators.
  *
  * Before activation the SDK is given no chain id, so only the legacy preimage
- * verifies, exactly as before. After activation the SDK accepts the domain
- * form and the legacy form; for `admit` the legacy form is refused here, as
- * L1 refuses it. After activation an inner transaction signed over
- * `demos-l2ps:v1:<chainId>:<l2ps_uid>:<hash>` is accepted too.
+ * verifies, exactly as before. After activation the node judges the signature
+ * itself, whichever preimages the installed SDK accepts (they changed between
+ * SDK releases): the domain form is accepted for every use, the legacy form
+ * only for `stored`, and a signature over
+ * `demos-l2ps:v1:<chainId>:<l2ps_uid>:<hash>` for the envelope's subnet is
+ * accepted and recorded ({@link innerTxSignatureDomain}).
  */
 export async function decryptInnerTx(
     l2ps: InnerTxDecryptor,
@@ -88,36 +80,60 @@ export async function decryptInnerTx(
     const { pendingTxSignatureContext } = await import("@/forks/signatureDomainGate")
     const { active, chainId } = pendingTxSignatureContext()
     if (!active) return await l2ps.decryptTx(encryptedTx)
+    const uid = envelopePayload(encryptedTx)?.l2ps_uid
     let inner: Transaction
     try {
         inner = await l2ps.decryptTx(encryptedTx, { chainId })
     } catch (error) {
-        const l2psSigned = await openL2psDomainSigned(l2ps, encryptedTx, chainId, error)
-        if (l2psSigned) return l2psSigned
-        throw error
+        // The SDK refuses a preimage it does not know; open the envelope here
+        // and let the node's rule decide.
+        const opened = await openSealed(l2ps, encryptedTx)
+        const form = opened && (await signedForm(opened, chainId, uid))
+        if (!opened || !form) throw error
+        return accepted(opened, form, use, chainId, uid)
     }
-    if (use === "admit" && !(await signedOver(inner, txSignaturePreimage(inner.hash, chainId, true)))) {
-        throw new Error(INNER_TX_NOT_DOMAIN_SIGNED)
+    const form = await signedForm(inner, chainId, uid)
+    if (!form) throw new Error(INNER_TX_NOT_DOMAIN_SIGNED)
+    return accepted(inner, form, use, chainId, uid)
+}
+
+type SignedForm = "domain" | "subnet" | "legacy"
+
+/** Which preimage `inner` is signed over, or null when none this node accepts. */
+async function signedForm(inner: Transaction, chainId: number, uid: unknown): Promise<SignedForm | null> {
+    if (typeof inner?.hash !== "string") return null
+    if (await signedOver(inner, txSignaturePreimage(inner.hash, chainId, true))) return "domain"
+    if (typeof uid === "string" && (await signedOver(inner, l2psTxSignaturePreimage(inner.hash, chainId, uid)))) {
+        return "subnet"
     }
+    if (await signedOver(inner, txSignaturePreimage(inner.hash, chainId, false))) return "legacy"
+    return null
+}
+
+function accepted(
+    inner: Transaction,
+    form: SignedForm,
+    use: InnerTxUse,
+    chainId: number,
+    uid: unknown,
+): Transaction {
+    if (form === "legacy" && use === "admit") throw new Error(INNER_TX_NOT_DOMAIN_SIGNED)
+    if (form === "subnet") l2psDomainSigned.set(inner, { active: true, chainId, l2psUid: uid as string })
     return inner
 }
 
+function envelopePayload(encryptedTx: L2PSTransaction): Record<string, unknown> | undefined {
+    const payload = (encryptedTx.content?.data as unknown[] | undefined)?.[1]
+    return payload !== null && typeof payload === "object" ? (payload as Record<string, unknown>) : undefined
+}
+
 /**
- * The inner transaction of `encryptedTx` when its sender signed it for its
- * subnet only, else null. The SDK's decryptTx knows only the L1 preimages, so
- * this runs only where it refused the signature, and opens only an envelope
- * sealed with a per-call nonce. The hash and content are checked here again.
+ * The inner transaction of an envelope sealed with a per-call nonce, when its
+ * hash is the envelope's `original_hash` and its content hashes to it, else
+ * null. The signature is not checked here.
  */
-async function openL2psDomainSigned(
-    l2ps: InnerTxDecryptor,
-    encryptedTx: L2PSTransaction,
-    chainId: number,
-    error: unknown,
-): Promise<Transaction | null> {
-    if (!String((error as Error)?.message).includes(SDK_SIGNATURE_REFUSAL)) return null
-    const payload = (encryptedTx.content?.data as unknown[] | undefined)?.[1] as
-        | Record<string, unknown>
-        | undefined
+async function openSealed(l2ps: InnerTxDecryptor, encryptedTx: L2PSTransaction): Promise<Transaction | null> {
+    const payload = envelopePayload(encryptedTx)
     const { l2ps_uid, encrypted_data, tag, nonce } = payload ?? {}
     if (
         !l2ps.decryptBytes ||
@@ -134,10 +150,7 @@ async function openL2psDomainSigned(
         if (typeof inner?.hash !== "string" || inner.hash !== payload?.original_hash) return null
         // The two forms decryptTx accepts: before and after osDenomination.
         const hashes = [false, true].some(postFork => Hashing.sha256(serializeTxContent(inner.content, postFork)) === inner.hash)
-        if (!hashes) return null
-        if (!(await signedOver(inner, l2psTxSignaturePreimage(inner.hash, chainId, l2ps_uid)))) return null
-        l2psDomainSigned.set(inner, { active: true, chainId, l2psUid: l2ps_uid })
-        return inner
+        return hashes ? inner : null
     } catch {
         // Authentication, parse or serialization failure: not such an envelope.
         return null
