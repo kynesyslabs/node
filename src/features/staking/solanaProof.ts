@@ -205,6 +205,51 @@ function hasSlot(tx: ParsedTransactionWithMeta): tx is ParsedTransactionWithMeta
     return typeof tx.slot === "number"
 }
 
+/** Whether `instruction` is a memo; one this node cannot read is not. */
+function isMemo(instruction: ParsedInstruction | PartiallyDecodedInstruction): boolean {
+    try {
+        return memoOf(instruction) !== null
+    } catch {
+        return false
+    }
+}
+
+/** `fields` without the ones that are undefined. */
+function present<T extends object>(fields: T): Partial<T> {
+    return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<T>
+}
+
+/**
+ * What the shared read keeps of an answer: what some check reads from it
+ * (slot, block time, outcome, both token balance lists, the signing keys and
+ * the memo instructions), not each endpoint's whole transaction with its
+ * logs and inner instructions. Every check shares this read of a signature.
+ */
+function keptOf(tx: ParsedTransactionWithMeta | null): ParsedTransactionWithMeta | null {
+    if (tx === null || typeof tx !== "object") return null
+    const { meta, transaction } = tx
+    const message = transaction?.message
+    return present({
+        slot: tx.slot,
+        blockTime: tx.blockTime,
+        meta: meta
+            ? present({
+                  err: meta.err,
+                  preTokenBalances: meta.preTokenBalances,
+                  postTokenBalances: meta.postTokenBalances,
+              })
+            : meta,
+        transaction: message
+            ? {
+                  message: {
+                      accountKeys: (message.accountKeys ?? []).filter(key => key?.signer === true),
+                      instructions: (message.instructions ?? []).filter(isMemo),
+                  },
+              }
+            : transaction,
+    }) as unknown as ParsedTransactionWithMeta
+}
+
 /** Whether an answer carries what a check reads from it. */
 type Carries<T extends ParsedTransactionWithMeta> = (tx: ParsedTransactionWithMeta) => tx is T
 
@@ -256,7 +301,7 @@ async function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
         if (asked.answers.length === 0) {
             throw new SolanaUnreachableError(`${what}: ${asked.failures.join("; ")}`)
         }
-        return asked
+        return { ...asked, answers: asked.answers.map(keptOf) }
     })
     const views = poll.answers.map(tx => (tx !== null && carries(tx) ? JSON.stringify(view(tx)) : null))
     const found = views.filter(v => v !== null).length
