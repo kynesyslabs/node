@@ -27,6 +27,7 @@ import {
     type FeeBreakdown,
 } from "@/libs/blockchain/routines/calculateCurrentGas"
 import { getSharedState } from "@/utilities/sharedState"
+import { chargedFromShippedFee } from "./legacyGas"
 
 type ShippedFee = NonNullable<Transaction["content"]["transaction_fee"]>
 
@@ -132,8 +133,9 @@ export function chargedFeeMismatch(
 }
 
 /**
- * Why a native transaction's shipped fee is not the network's, or null.
- * Only native transactions are charged from `transaction_fee`, and only while
+ * Why a charged transaction's shipped fee is not the network's, or null.
+ * Native sends, and d402 payments under `txShapeBinding`, are charged from
+ * `transaction_fee` ({@link chargedFromShippedFee}), and only while
  * `gasFeeSeparation` is active, read from the same height the fee edits are
  * derived at. The rpc share is routed by the network, so a sender may not name
  * the account that receives it. `postFork` is the osDenomination state, which
@@ -143,12 +145,12 @@ export async function feeBindingRefusal(
     tx: Transaction,
     postFork: boolean,
 ): Promise<string | null> {
-    if ((tx.content?.type as string) !== "native") return null
+    if (!chargedFromShippedFee(tx)) return null
     if (!isForkActive("gasFeeSeparation", getSharedState.lastBlockNumber ?? 0)) {
         return null
     }
     const fee = tx.content.transaction_fee
-    if (!fee) return "native transaction carries no transaction_fee"
+    if (!fee) return `${tx.content.type} transaction carries no transaction_fee`
     if (fee.rpc_address) {
         return "transaction_fee names an rpc_address; the sender does not route the rpc share"
     }

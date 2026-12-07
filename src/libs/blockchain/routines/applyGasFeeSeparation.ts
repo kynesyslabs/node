@@ -59,6 +59,7 @@ import {
     shippedFeeMismatch,
 } from "@/libs/blockchain/validation/feeBinding"
 import {
+    chargedFromShippedFee,
     legacyGasRetired,
     withoutLegacyGas,
 } from "@/libs/blockchain/validation/legacyGas"
@@ -179,7 +180,7 @@ async function balanceRefusal(
 /** A fee total in the units apply deducts it in: OS for a native fee after osDenomination. */
 function feeInLedgerUnits(tx: ApplyGasFeeSeparationTx, total: number): bigint {
     return BigInt(total) *
-        ((tx.content.type as string) === "native" &&
+        (chargedFromShippedFee(tx) &&
         isForkActive("osDenomination", getSharedState.lastBlockNumber ?? 0) ? 1_000_000_000n : 1n)
 }
 
@@ -312,7 +313,7 @@ export async function applyGasFeeSeparation(
     // as shipped, so it is compared on what apply deducts, as pool admission
     // and apply compare it under feeBinding.
     const mismatch =
-        (tx.content.type as string) === "native"
+        chargedFromShippedFee(tx)
             ? chargedFeeMismatch(
                   shippedFee,
                   breakdown,
@@ -322,7 +323,7 @@ export async function applyGasFeeSeparation(
     if (mismatch) return { ok: false, message: mismatch }
     // The rpc share of a native fee goes to the account the shipped fee names,
     // and the SDK names none; a sender naming one would route it to itself.
-    if ((tx.content.type as string) === "native" && shippedFee.rpc_address) {
+    if (chargedFromShippedFee(tx) && shippedFee.rpc_address) {
         return {
             ok: false,
             message:
