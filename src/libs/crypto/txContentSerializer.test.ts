@@ -30,6 +30,10 @@ describe("amountTextRefusal", () => {
             [c => (c.transaction_fee.rpc_fee = longText), "transaction_fee.rpc_fee is longer than the serializer reads"],
             [c => (c.transaction_fee.additional_fee = longText), "transaction_fee.additional_fee is longer than the serializer reads"],
             [c => (c.gcr_edits[0].amount = longText), "gcr_edits[0].amount is longer than the serializer reads"],
+            [
+                c => c.gcr_edits.push({ type: "escrow", operation: "deposit", account: "0xaa", data: { amount: longText } }),
+                "gcr_edits[1].data.amount is longer than the serializer reads",
+            ],
         ]
         for (const [change, reason] of cases) {
             const content = base()

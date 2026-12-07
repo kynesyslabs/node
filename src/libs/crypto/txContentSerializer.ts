@@ -49,7 +49,8 @@ export const AMOUNT_TEXT_MAX = 80
 
 /**
  * Why an amount the serializer converts (`amount`, the three fees, every
- * `gcr_edits[].amount`) is longer than {@link AMOUNT_TEXT_MAX}, or null.
+ * `gcr_edits[].amount`, an escrow edit's `data.amount`) is longer than
+ * {@link AMOUNT_TEXT_MAX}, or null.
  */
 export function amountTextRefusal(content: unknown): string | null {
     const c = content as {
@@ -67,8 +68,11 @@ export function amountTextRefusal(content: unknown): string | null {
     }
     if (Array.isArray(c.gcr_edits)) {
         for (const [i, edit] of c.gcr_edits.entries()) {
-            if (edit && typeof edit === "object" && tooLong((edit as { amount?: unknown }).amount)) {
-                return `gcr_edits[${i}].amount is longer than the serializer reads`
+            if (!edit || typeof edit !== "object") continue
+            const { amount, type, data } = edit as { amount?: unknown; type?: unknown; data?: unknown }
+            if (tooLong(amount)) return `gcr_edits[${i}].amount is longer than the serializer reads`
+            if (type === "escrow" && data && typeof data === "object" && tooLong((data as { amount?: unknown }).amount)) {
+                return `gcr_edits[${i}].data.amount is longer than the serializer reads`
             }
         }
     }
