@@ -94,7 +94,11 @@ class Sidecar {
             },
             stdio: ["pipe", "ignore", "pipe"],
         })
-        this.proc.stderr.on("data", () => undefined)
+        // Kept so a sidecar that never serves its IPC path says why.
+        this.stderr = ""
+        this.proc.stderr.on("data", chunk => {
+            this.stderr = (this.stderr + chunk).slice(-4096)
+        })
         await this.connect()
         await until(() => this.ready, `${this.name} ready`)
         const addr = this.ready.addrs.find(a => a.startsWith("/ip4/127.0.0.1/"))
@@ -112,7 +116,10 @@ class Sidecar {
                 })
                 break
             } catch (e) {
-                if (Date.now() > deadline) throw e
+                if (Date.now() > deadline) {
+                    const exit = this.proc.exitCode ?? this.proc.signalCode ?? "running"
+                    throw new Error(`${this.name}: no IPC connection (sidecar ${exit}): ${e.message}\n${this.stderr}`)
+                }
                 await sleep(100)
             }
         }
