@@ -1,4 +1,5 @@
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
+import { inheritedKeyRefusal } from "@/libs/identity/bucketKeys"
 import { GCRResult } from "../../handleGCR"
 import { Repository } from "typeorm"
 import ensureGCRForUser from "../ensureGCRForUser"
@@ -58,6 +59,8 @@ export async function applyXmIdentityAdd(
     ) {
         return { success: false, message: "Invalid edit operation data" }
     }
+    const reservedKey = inheritedKeyRefusal({ chain, subchain })
+    if (reservedKey) return { success: false, message: reservedKey }
 
     const addressToStore = displayAddress || targetAddress
     const normalizedAddress = isEVM
@@ -135,6 +138,8 @@ export async function applyXmIdentityRemove(
     if (!chain || !subchain || !targetAddress) {
         return { success: false, message: "Invalid edit operation data" }
     }
+    const reservedKey = inheritedKeyRefusal({ chain, subchain })
+    if (reservedKey) return { success: false, message: reservedKey }
 
     const normalizedAddress = isEVM
         ? targetAddress.toLowerCase()
@@ -219,6 +224,8 @@ export async function rollbackXmIdentityAdd(
     if (!chain || !subchain || !stored) {
         return { success: false, message: "Invalid edit operation data" }
     }
+    const reservedKey = inheritedKeyRefusal({ chain, subchain })
+    if (reservedKey) return { success: false, message: reservedKey }
     const address = isEVM ? stored.toLowerCase() : stored
 
     const linked: SavedXmIdentity[] | undefined =
@@ -258,6 +265,8 @@ export async function rollbackXmIdentityRemove(
     if (!chain || !subchain || !targetAddress) {
         return { success: false, message: "Invalid edit operation data" }
     }
+    const reservedKey = inheritedKeyRefusal({ chain, subchain })
+    if (reservedKey) return { success: false, message: reservedKey }
     const normalizedAddress = isEVM
         ? targetAddress.toLowerCase()
         : targetAddress
