@@ -981,6 +981,14 @@ export const PLACEHOLDER_TREASURY_ADDRESS =
     "0x" + "0".repeat(64)
 
 /**
+ * Forks this build no longer schedules because their rule always holds. A
+ * genesis may still list one at height 0, the height it always had.
+ */
+export const ALWAYS_ON_FORKS: Readonly<Record<string, true>> = Object.freeze({
+    canonicalAddresses: true,
+})
+
+/**
  * Chain ids of the testnet (data/genesis.json) and the devnets. Signatures
  * bind to the chain id once signatureDomain is on, so a mainnet that shares
  * one would accept transactions signed for that network.
