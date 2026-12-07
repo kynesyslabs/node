@@ -6,6 +6,7 @@
  */
 
 import type { Server, ServerWebSocket } from "bun"
+import { randomBytes } from "crypto"
 import { ucrypto } from "@kynesyslabs/demosdk/encryption"
 import { Config } from "src/config"
 import { getSharedState } from "@/utilities/sharedState"
@@ -21,6 +22,7 @@ import {
     type ProcessMessageResult,
 } from "./L2PSMessagingService"
 import { canonicalizeKey } from "./keys"
+import { historyProofMessage, PROOF_DOMAIN, registerProofMessage } from "./proofs"
 import { SendRateLimiter } from "./sendRateLimiter"
 import type {
     ConnectedPeer,
@@ -60,6 +62,12 @@ const MAX_PUBLIC_KEY_LENGTH = 256
  * lock every other subnet's registrations out.
  */
 export const MAX_USED_REGISTER_PROOFS_PER_SUBNET = 20_000
+/**
+ * History proofs one registered peer may have in the replay memory at once.
+ * Each read signs a fresh timestamp, so a client paging a conversation uses
+ * one per page; the bound only stops one socket from growing the memory.
+ */
+export const MAX_USED_HISTORY_PROOFS_PER_PEER = 1_000
 /** Register frames one socket may send per window, counted before the proof is looked at. */
 const REGISTER_FRAMES_PER_SOCKET = 5
 const REGISTER_SOCKET_WINDOW_MS = 10_000
@@ -76,10 +84,10 @@ export const MAX_TRACKED_ADDRESSES = 10_000
 /** Seconds a socket may stay silent; a registered peer that sends nothing is not worth a slot. */
 const IDLE_TIMEOUT_SECONDS = 120
 /**
- * How far a register frame's timestamp may sit from the node clock. The proof
- * signs only the key, that timestamp and (in the bound form) the subnet, so
- * without a window a proof seen once would register its key forever, taking
- * over the owner's queued messages. Same allowance as history reads.
+ * How far a register frame's timestamp may sit from the node clock. Inside
+ * the window the replay memory refuses a proof seen before; without a window a
+ * proof seen once would register its key forever, taking over the owner's
+ * queued messages. Same allowance as history reads.
  */
 export const REGISTER_PROOF_MAX_SKEW_MS = 5 * 60_000
 
@@ -269,6 +277,13 @@ export class L2PSMessagingServer {
     private peers = new Map<string, ConnectedPeer>()
     /** Register proofs already accepted, by subnet and then proof bytes, until their timestamp leaves the window. */
     private usedRegisterProofs = new Map<string, Map<string, number>>()
+    /** History proofs already accepted, by peer and subnet and then proof bytes, until their timestamp leaves the window. */
+    private usedHistoryProofs = new Map<string, Map<string, number>>()
+    /**
+     * Named in every proof and sent in `hello`. A restart clears the replay
+     * memory and picks a new session, so a proof from before it is refused.
+     */
+    readonly session = randomBytes(32).toString("hex")
     private lastProofPrune = 0
     /** Per sender key, so a throwaway key cannot flood a subnet's queue. */
     private sendLimiter: SendRateLimiter
@@ -314,7 +329,7 @@ export class L2PSMessagingServer {
                 // is sound because every connection passes through the
                 // upgrade() above which provides a fully-shaped WSData.
                 message: (ws, message) => this.handleMessage(ws as ServerWebSocket<WSData>, message as string),
-                open: () => log.debug("[L2PS-IM] New connection"),
+                open: ws => this.handleOpen(ws as ServerWebSocket<WSData>),
                 close: (ws) => this.handleClose(ws as ServerWebSocket<WSData>),
             },
         })
@@ -326,6 +341,16 @@ export class L2PSMessagingServer {
         this.server.stop()
         this.peers.clear()
         log.info("[L2PS-IM] Messaging server stopped")
+    }
+
+    /** The node identity key and session each proof on this connection must name. */
+    private handleOpen(ws: ServerWebSocket<WSData>): void {
+        log.debug("[L2PS-IM] New connection")
+        this.send(ws, {
+            type: "hello",
+            payload: { nodeKey: getSharedState.publicKeyHex, session: this.session, proofDomain: PROOF_DOMAIN },
+            timestamp: Date.now(),
+        })
     }
 
     // ─── Message Router ──────────────────────────────────────────
@@ -445,10 +470,9 @@ export class L2PSMessagingServer {
         const skewed = proofTimestampRefusal(msg.timestamp, now, "Register")
         if (skewed) return skewed
 
-        // Tracked per subnet: a legacy proof does not name one, a client may
-        // register one key on two subnets with the same timestamp, and one
-        // subnet filling its memory must not refuse the others.
-        this.pruneRegisterProofs(now)
+        // Tracked per subnet, so one subnet filling its memory does not
+        // refuse the others.
+        this.pruneProofs(now)
         const used = this.proofsOf(frame.l2psUid)
         // Checked before the signature, so a full memory also stops the CPU cost.
         if (used.size >= MAX_USED_REGISTER_PROOFS_PER_SUBNET) {
@@ -483,31 +507,25 @@ export class L2PSMessagingServer {
     }
 
     /**
-     * Verify proof of key ownership. The bound form names the subnet:
-     * sign("register:{l2psUid}:{publicKey}:{timestamp}"); the legacy
-     * sign("register:{publicKey}:{timestamp}") is still accepted. Returns the
-     * proof bytes that verified, or the reason they did not.
+     * Verify proof of key ownership over {@link registerProofMessage}, which
+     * names this node, its session and the subnet. Returns the proof bytes
+     * that verified, or the reason they did not.
      */
     private async verifyRegisterSignature(frame: RegisterFrame, timestamp: number): Promise<Uint8Array | Refusal> {
         const { publicKey, l2psUid, proof } = frame
-        const proofMessages = [
-            `register:${l2psUid}:${publicKey}:${timestamp}`,
-            `register:${publicKey}:${timestamp}`,
-        ]
+        const proofMessage = registerProofMessage(getSharedState.publicKeyHex, this.session, l2psUid, publicKey, timestamp)
         try {
             const proofBytes = this.hexToUint8Array(proof)
             const keyBytes = this.hexToUint8Array(publicKey)
-            const refused =
-                getSharedState.signingAlgorithm === "ed25519" && isRefusedEd25519(keyBytes, proofBytes)
-            for (const proofMessage of refused ? [] : proofMessages) {
-                const valid = await ucrypto.verify({
+            const valid =
+                !(getSharedState.signingAlgorithm === "ed25519" && isRefusedEd25519(keyBytes, proofBytes)) &&
+                (await ucrypto.verify({
                     algorithm: getSharedState.signingAlgorithm,
                     message: new TextEncoder().encode(proofMessage),
                     publicKey: keyBytes,
                     signature: proofBytes,
-                })
-                if (valid) return proofBytes
-            }
+                }))
+            if (valid) return proofBytes
             return refusal("INVALID_PROOF", "Signature verification failed")
         } catch (error) {
             // The library's text is for the log; the client only learns the proof was unusable.
@@ -711,6 +729,10 @@ export class L2PSMessagingServer {
             this.sendError(ws, "INVALID_MESSAGE", "peerKey and proof must be strings", msg.requestId)
             return
         }
+        if (!isHexKey(canonicalizeKey(peerKey))) {
+            this.sendError(ws, "INVALID_MESSAGE", "Invalid peerKey format (expected hex)", msg.requestId)
+            return
+        }
 
         // A proof with no freshness would let one captured frame read the
         // conversation for as long as the key lives.
@@ -720,8 +742,17 @@ export class L2PSMessagingServer {
             return
         }
 
-        // Verify proof: sign("history:{peerKey}:{timestamp}")
-        const proofMessage = `history:${peerKey}:${msg.timestamp}`
+        const l2psUid = ws.data.l2psUid!
+        const now = Date.now()
+        this.pruneProofs(now)
+        const used = this.historyProofsOf(peerId(l2psUid, myKey))
+        if (used.size >= MAX_USED_HISTORY_PROOFS_PER_PEER) {
+            this.refuse(ws, refusal("RATE_LIMITED", "Too many recent history reads, retry later", REGISTER_PROOF_MAX_SKEW_MS), msg.requestId)
+            return
+        }
+
+        const proofMessage = historyProofMessage(getSharedState.publicKeyHex, this.session, l2psUid, peerKey, msg.timestamp)
+        let proofKey: string
         try {
             const publicKey = this.hexToUint8Array(myKey)
             const signature = this.hexToUint8Array(proof)
@@ -737,6 +768,7 @@ export class L2PSMessagingServer {
                 this.sendError(ws, "INVALID_PROOF", "History proof failed", msg.requestId)
                 return
             }
+            proofKey = Buffer.from(signature).toString("hex")
         } catch (error) {
             // Log the underlying error before we collapse it into the
             // generic INVALID_PROOF response. Auth failures here are
@@ -748,6 +780,14 @@ export class L2PSMessagingServer {
             return
         }
 
+        // ed25519 signatures are deterministic, so a replayed read is the
+        // same bytes; one proof reads one page.
+        if (used.has(proofKey)) {
+            this.sendError(ws, "INVALID_PROOF", "History proof already used", msg.requestId)
+            return
+        }
+        used.set(proofKey, msg.timestamp + REGISTER_PROOF_MAX_SKEW_MS)
+
         const page = parseHistoryPage(before, limit)
         if ("error" in page) {
             this.sendError(ws, "INVALID_MESSAGE", page.error, msg.requestId)
@@ -756,7 +796,6 @@ export class L2PSMessagingServer {
 
         // getHistory canonicalises both keys for the lookup; peerKey stays raw
         // here because the proof above was signed over the client's own form.
-        const l2psUid = ws.data.l2psUid!
         const result = await this.service.getHistory(myKey, peerKey, l2psUid, page.before, page.limit)
 
         this.send(ws, {
@@ -899,15 +938,26 @@ export class L2PSMessagingServer {
 
     // ─── Helpers ─────────────────────────────────────────────────
 
-    private pruneRegisterProofs(now: number): void {
+    private pruneProofs(now: number): void {
         if (now - this.lastProofPrune < 1000) return
         this.lastProofPrune = now
-        for (const [l2psUid, used] of this.usedRegisterProofs) {
-            for (const [proof, expiresAt] of used) {
-                if (expiresAt < now) used.delete(proof)
+        for (const memory of [this.usedRegisterProofs, this.usedHistoryProofs]) {
+            for (const [owner, used] of memory) {
+                for (const [proof, expiresAt] of used) {
+                    if (expiresAt < now) used.delete(proof)
+                }
+                if (used.size === 0) memory.delete(owner)
             }
-            if (used.size === 0) this.usedRegisterProofs.delete(l2psUid)
         }
+    }
+
+    private historyProofsOf(peer: string): Map<string, number> {
+        let used = this.usedHistoryProofs.get(peer)
+        if (!used) {
+            used = new Map()
+            this.usedHistoryProofs.set(peer, used)
+        }
+        return used
     }
 
     /** False when the frame was dropped (Bun returns 0 for a closed socket). */

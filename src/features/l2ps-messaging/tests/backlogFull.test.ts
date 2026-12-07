@@ -33,7 +33,7 @@ mock.module("@/libs/l2ps/parallelNetworks", () => ({
 mock.module("@/libs/blockchain/transaction", () => ({ __esModule: true, default: class {} }))
 mock.module("@/libs/blockchain/l2ps_mempool", () => ({ __esModule: true, default: {} }))
 mock.module("@/libs/l2ps/L2PSTransactionExecutor", () => ({ __esModule: true, default: {} }))
-mock.module("@/utilities/sharedState", () => ({ getSharedState: { signingAlgorithm: "ed25519" } }))
+mock.module("@/utilities/sharedState", () => ({ getSharedState: { signingAlgorithm: "ed25519", publicKeyHex: "ee".repeat(32) } }))
 mock.module("@/libs/l2ps/executedBacklogGuard", () => ({
     __esModule: true,
     L2PS_BACKLOG_FULL: "L2PS_BACKLOG_FULL",
@@ -43,6 +43,7 @@ mock.module("@/libs/l2ps/executedBacklogGuard", () => ({
 const { L2PSMessagingService } = await import("../L2PSMessagingService")
 const { L2PSMessagingServer } = await import("../L2PSMessagingServer")
 const { SendRateLimiter } = await import("../sendRateLimiter")
+const { registerProofMessage } = await import("../proofs")
 
 const service = L2PSMessagingService.getInstance() as any
 const submitToL2PS = jest.spyOn(service, "submitToL2PS").mockImplementation(async (...args: unknown[]) => {
@@ -73,17 +74,18 @@ async function connect(id: Identity) {
         ws.addEventListener("open", resolve)
         ws.addEventListener("error", reject)
     })
-    // Presence frames can arrive in between; the tests wait for an answer.
+    // The hello and presence frames can arrive in between; the tests wait for an answer.
     const next = async (): Promise<any> => {
         for (let i = 0; i < 100; i++) {
-            const at = inbox.findIndex(f => !["peer_joined", "peer_left"].includes(f.type))
+            const at = inbox.findIndex(f => !["hello", "peer_joined", "peer_left"].includes(f.type))
             if (at >= 0) return inbox.splice(at, 1)[0]
             await Bun.sleep(20)
         }
         throw new Error("timeout")
     }
     const timestamp = Date.now()
-    const proof = sign(null, Buffer.from(`register:${id.publicKey}:${timestamp}`), id.privateKey).toString("hex")
+    const message = registerProofMessage("ee".repeat(32), server.session, "subnet_a", id.publicKey, timestamp)
+    const proof = sign(null, Buffer.from(message), id.privateKey).toString("hex")
     ws.send(JSON.stringify({ type: "register", payload: { publicKey: id.publicKey, l2psUid: "subnet_a", proof }, timestamp }))
     await next()
     return { ws, next }

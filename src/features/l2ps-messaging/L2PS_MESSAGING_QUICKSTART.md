@@ -61,7 +61,21 @@ Watch for:
 
 ## 3. WebSocket Protocol
 
-Connect to `ws://localhost:3006` (or your configured port).
+Connect to `ws://localhost:3006` (or your configured port). Use `wss://` for any remote node.
+
+### 3.0 Hello
+
+On connect the node sends what every proof on this connection must name:
+
+```json
+{
+  "type": "hello",
+  "payload": { "nodeKey": "<node_identity_key_hex>", "session": "<64_hex_random_per_process>", "proofDomain": "l2ps-im:v2" },
+  "timestamp": 1709312400000
+}
+```
+
+Wait for it before registering. Check `nodeKey` against the node you meant to reach.
 
 ### 3.1 Register
 
@@ -73,7 +87,7 @@ Before sending messages, register with your ed25519 key and target L2PS network:
   "payload": {
     "publicKey": "<your_ed25519_public_key_hex>",
     "l2psUid": "testnet_l2ps_001",
-    "proof": "<signature_of_'register:{l2psUid}:{publicKey}:{timestamp}'>"
+    "proof": "<signature_of_'l2ps-im:v2:register:{nodeKey}:{session}:{l2psUid}:{publicKey}:{timestamp}'>"
   },
   "timestamp": 1709312400000
 }
@@ -93,7 +107,7 @@ Before sending messages, register with your ed25519 key and target L2PS network:
 }
 ```
 
-The frame `timestamp` is the one signed in the proof. It must be within 5 minutes of the node clock, and each proof is accepted once per subnet, so sign a fresh one per connection. The proof should name the subnet as above, which makes it valid for that subnet only; the older form without it, `register:{publicKey}:{timestamp}`, is still accepted. A key can be registered on several subnets of the same node, one connection per subnet; registering again on the same subnet replaces the previous connection.
+The frame `timestamp` is the one signed in the proof. It must be within 5 minutes of the node clock, and each proof is accepted once, so sign a fresh one per connection. The proof is valid only on the node, the server session and the subnet it names; a restart starts a new session. The older forms `register:{publicKey}:{timestamp}` and `register:{l2psUid}:{publicKey}:{timestamp}` are refused. A key can be registered on several subnets of the same node, one connection per subnet; registering again on the same subnet replaces the previous connection.
 
 ### 3.2 Send Message
 
@@ -169,7 +183,7 @@ Messages arrive as:
     "peerKey": "<other_peer_public_key>",
     "before": 1709312400000,
     "limit": 50,
-    "proof": "<signature_of_'history:{peerKey}:{timestamp}'>"
+    "proof": "<signature_of_'l2ps-im:v2:history:{nodeKey}:{session}:{l2psUid}:{peerKey}:{timestamp}'>"
   },
   "timestamp": 1709312400000
 }
@@ -397,8 +411,9 @@ src/features/l2ps-messaging/
 - Check node logs for `[L2PS] Loaded network: <uid>`
 
 ### "Signature verification failed"
-- Proof must be: `sign("register:{publicKey}:{timestamp}")` for register
-- Proof must be: `sign("history:{peerKey}:{timestamp}")` for history
+- Proof must be: `sign("l2ps-im:v2:register:{nodeKey}:{session}:{l2psUid}:{publicKey}:{timestamp}")` for register
+- Proof must be: `sign("l2ps-im:v2:history:{nodeKey}:{session}:{l2psUid}:{peerKey}:{timestamp}")` for history, one proof per read
+- `nodeKey` and `session` come from this connection's `hello` frame
 - Ensure timestamp matches the frame's `timestamp` field
 
 ### "Offline message limit reached"
