@@ -56,6 +56,13 @@ export default class GCRIdentityRoutines {
 
         const identityEdit = structuredClone(editOperation)
 
+        // chain and subchain index plain objects, so a name every object
+        // inherits (__proto__, constructor) is refused before any routine.
+        const { chain, subchain } = (identityEdit.data ?? {}) as { chain?: unknown; subchain?: unknown }
+        if (String(chain) in Object.prototype || String(subchain) in Object.prototype) {
+            return { success: false, message: "Invalid identity chain or subchain" }
+        }
+
         // CONVERT operation.account to hex
         identityEdit.account =
             typeof identityEdit.account === "string"

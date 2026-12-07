@@ -100,7 +100,7 @@ function identityTx(context: string, operation: string, data: unknown): Transact
             amount: 0,
             nonce: 4,
             timestamp: 1,
-            data: ["identity", {}],
+            data: ["identity", { context, method: `${context}_identity_${operation === "add" ? "assign" : "remove"}` }],
             gcr_edits: [
                 { type: "nonce", operation: "add", account: SENDER, amount: 1, isRollback: false, txhash: hash },
                 {

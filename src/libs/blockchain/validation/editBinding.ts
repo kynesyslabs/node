@@ -294,6 +294,22 @@ export async function loadAdmissionReads(
 }
 
 /**
+ * Why an identity transaction names a context other than the one its method
+ * proves, or null. A method is `<context>_...`, so its proof vouches for
+ * that context only. A zk method is stored by its operation, whatever the
+ * context, so it is not judged.
+ */
+export function identityContextRefusal(tx: { content?: unknown }): string | null {
+    const content = tx.content as { type?: unknown; data?: unknown } | undefined
+    if (content?.type !== "identity" || !Array.isArray(content.data) || content.data[0] !== "identity") return null
+    const payload = content.data[1] as { method?: unknown; context?: unknown } | null | undefined
+    const method = typeof payload?.method === "string" ? payload.method : ""
+    return method.startsWith("zk_") || payload?.context === method.split("_")[0]
+        ? null
+        : "identity context is not the one its method proves"
+}
+
+/**
  * Why `tx` is refused because the feature it uses is off on this network
  * (`l2psGate`, `tlsnDisabled`), or an edit `nftValidatorGating` confines to
  * another transaction type, or under `l2psSettlementBinding` it is an L2PS
@@ -309,6 +325,7 @@ export function featureGateRefusal(
     },
 ): string | null {
     return (
+        identityContextRefusal(tx) ??
         l2psGateRefusal(tx, state.l2psOff) ??
         tlsnDisabledRefusal(tx, state.tlsnOff) ??
         nftGatingRefusal(tx, state.nftGating === true) ??

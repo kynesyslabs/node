@@ -141,7 +141,7 @@ function identityTx(hash: string, method: string, payload: unknown) {
             timestamp: 1_800_000_000_000,
             transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0 },
             gcr_edits: [],
-            data: ["identity", { method, payload }],
+            data: ["identity", { context: method.split("_")[0], method, payload }],
             reference_block: 100,
         },
     } as any

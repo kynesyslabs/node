@@ -1,3 +1,4 @@
+import { identityContextRefusal } from "@/libs/blockchain/validation/editBinding"
 import {
     IdentityPayload,
     IdentityAttestationPayload,
@@ -46,6 +47,10 @@ export default async function handleIdentityRequest(
     sender: string,
     options: { broadcast?: boolean; deadlineAt?: number } = {},
 ): Promise<IdentityResponse> {
+    // Before any proof is checked: the proof vouches for its method's context only.
+    const mismatch = identityContextRefusal(tx)
+    if (mismatch) return { success: false, message: mismatch }
+
     const payload = tx.content.data[1] as IdentityPayload & {
         payload: {
             referralCode?: string
