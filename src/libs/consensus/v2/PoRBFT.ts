@@ -22,6 +22,7 @@ import {
     NotInShardError,
 } from "src/exceptions"
 import HandleGCR from "src/libs/blockchain/gcr/handleGCR"
+import type { GCREdit } from "@kynesyslabs/demosdk/types"
 import { Waiter } from "@/utilities/waiter"
 import { DTRManager } from "@/libs/network/dtr/dtrmanager"
 import { BroadcastManager } from "@/libs/communications/broadcastManager"
@@ -127,15 +128,20 @@ export async function consensusRoutine(): Promise<void> {
             bridgeTxs,
         )
 
+        // A refused bridge transaction fails like any other; it never stops
+        // the validator.
         if (notOkBidgeTxs.length > 0) {
-            // INFO: (DEBUG) This should never happen. If it does, die for debugging!
-            log.error("[consensusRoutine] Failed native bridge operations")
-            log.error(JSON.stringify(notOkBidgeTxs, null, 2))
-            process.exit(1)
+            log.warning("[consensusRoutine] Failed native bridge operations")
+            log.warning(JSON.stringify(notOkBidgeTxs, null, 2))
         }
 
         successfulTxs = successfulTxs.concat(okBidgeTxs)
         failedTxs = failedTxs.concat(notOkBidgeTxs)
+        // A failed bridge transaction applies no edits and is not forged.
+        if (notOkBidgeTxs.length > 0) {
+            const refusedBridgeTxs = new Set(notOkBidgeTxs)
+            mempool = mempool.filter(tx => !refusedBridgeTxs.has(tx.hash))
+        }
 
         // SUB ACTION 2: Apply the GCR operations to the state before forging the block
         /**
@@ -164,6 +170,9 @@ export async function consensusRoutine(): Promise<void> {
                 log.debug("Failed tx: " + tx)
                 await Mempool.removeTransactionsByHashes([tx])
             }
+            // The block lists only transactions it can store.
+            const failed = new Set(failedTxs)
+            mempool = mempool.filter(tx => !failed.has(tx.hash))
         }
 
         // REVIEW Re-merge the mempools anyway to get the correct mempool from the whole shard
@@ -420,18 +429,26 @@ async function applyGCREditsFromMergedMempool(
             continue
         }
 
-        const txGCREdits = tx.content.gcr_edits
-        // 2. Apply the GCREdits to the state for each tx
-        for (const gcrEdit of txGCREdits) {
+        // 2. Apply the tx's GCREdits all or nothing: a tx that fails leaves
+        // the block, so it must leave no edits behind either.
+        const applied: GCREdit[] = []
+        let ok = true
+        for (const gcrEdit of tx.content.gcr_edits) {
             const applyResult = await HandleGCR.apply(gcrEdit, tx)
-            if (applyResult.success) {
-                // If the apply succeeds, add the tx to the successfulTxs array
-                successfulTxs.push(tx.hash)
-            } else {
-                // If the apply fails, add the tx to the failedTxs array
-                failedTxs.push(tx.hash)
+            if (!applyResult.success) {
+                ok = false
+                break
             }
+            applied.push(gcrEdit)
         }
+        if (ok) {
+            successfulTxs.push(tx.hash)
+            continue
+        }
+        if (applied.length > 0) {
+            await HandleGCR.rollback(tx, applied)
+        }
+        failedTxs.push(tx.hash)
     }
     // 4. Return the successful and failed GCREdits // NOTE They will be used to prune the mempool
     return [successfulTxs, failedTxs]

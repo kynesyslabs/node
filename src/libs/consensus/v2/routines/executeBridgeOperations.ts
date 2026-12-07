@@ -5,6 +5,8 @@ import { NativeBridgeOperationCompiled } from "@kynesyslabs/demosdk/bridge"
 import { EVMSmartContractManagement } from "@/features/bridges/native/EVMSmartContractManagement"
 import { getSharedState } from "@/utilities/sharedState"
 import { NativeBridgeTransaction } from "@kynesyslabs/demosdk/types"
+import { bridgeTxRefusal } from "@/features/bridges/native/bridgeTxGuard"
+import { firstPerDeposit } from "@/features/bridges/native/depositBinding"
 
 export default async function executeBridgeOperations(
     bridgeTxs: NativeBridgeTransaction[],
@@ -50,9 +52,25 @@ export default async function executeBridgeOperations(
     // for (const bridgeTx of bridgeTxs) {
     //     await processBridgeTx(bridgeTx)
     // }
+    // One deposit backs one payout: in pool order, the first transaction per
+    // deposit is processed and every later one fails.
+    const { first, refused } = firstPerDeposit(
+        bridgeTxs,
+        tx => tx.content?.data?.[1]?.txHash,
+    )
+    for (const tx of refused) {
+        log.warning(`${fname} ${tx.hash} reuses a deposit or carries none`)
+        failed.push(tx.hash)
+    }
+
     const results = await Promise.all(
-        bridgeTxs.map(async bridgeTx => {
-            return await processBridgeTx(bridgeTx)
+        first.map(async bridgeTx => {
+            try {
+                return await processBridgeTx(bridgeTx)
+            } catch (error) {
+                log.error(`${fname} ${bridgeTx.hash} failed: ${error}`)
+                return { txHash: bridgeTx.hash, success: false }
+            }
         }),
     )
 
@@ -111,6 +129,13 @@ async function processBridgeTx(bridgeTx: NativeBridgeTransaction): Promise<{
         success: false,
     }
 
+    // Every member judges the binding itself, never trusting the admission.
+    const refusal = await bridgeTxRefusal(bridgeTx, { checkPool: false })
+    if (refusal) {
+        log.warning(`${fname} ${bridgeTx.hash} refused: ${refusal}`)
+        return { ...result, error: refusal }
+    }
+
     // Step 1 - Verify deposit on source chain
     // let depositVerified = false
     if (operation.from.chain.startsWith("evm")) {
@@ -144,20 +169,22 @@ async function processBridgeTx(bridgeTx: NativeBridgeTransaction): Promise<{
             // INFO: This should never happen as it's protected by the
             // bridge methods before the consensus.
             log.error(`${fname} Unsupported destination chain: ${destination}`)
-            process.exit(1)
+            return { ...result, error: "Unsupported destination chain" }
         }
 
         const balance = await evmTankManager.getUSDCBalance(destination)
-        const requiredAmount = BigInt(operation.token.amount)
+        const requiredAmount = BigInt(
+            String(compiled.content.tankData.amountToDeposit),
+        )
 
-        // INFO: balance should be greater than requiredAmount
-        if (balance <= requiredAmount) {
+        // The same bound manageNativeBridge applies when it compiles the
+        // operation: a balance equal to the amount pays it out.
+        if (balance < requiredAmount) {
             // INFO: This should never happen as user should not be allowed
             // to deposit if the tank doesn't have enough liquidity.
             log.error(
                 `${fname} Insufficient liquidity on ${destination}: ${balance} < ${requiredAmount}`,
             )
-            process.exit(1)
             return {
                 ...result,
                 error: "Insufficient liquidity on destination chain",
