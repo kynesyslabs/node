@@ -188,7 +188,7 @@ async function proofAdmission(
     if (!current) return "settlement proof was not checked: the tip moved while the batch was judged; send it again"
     const statement = statementKey(settlement)
     const known = current.verdicts.get(statement)
-    if (known) return known
+    if (known !== undefined) return known
     if (!mergeUnchecked || mergePeer === undefined) {
         let counted = listChecks ?? current.senders.get(sender)
         if (!counted) current.senders.set(sender, (counted = { started: 0 }))
