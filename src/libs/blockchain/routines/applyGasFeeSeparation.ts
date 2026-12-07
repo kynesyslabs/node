@@ -172,9 +172,31 @@ async function balanceRefusal(
         return retiredGasBalanceRefusal(tx, senderAddress, sender.balance, breakdown)
     }
     const fee = feeInLedgerUnits(tx, breakdown.total)
+    if (chargedFromShippedFee(tx) && (tx.content?.type as string) === "d402_payment") {
+        // The block debits the payment and the fee together; the edit check
+        // binds the shipped edits to the ones the validators regenerate.
+        const amount = shippedSenderDebit(tx, senderAddress)
+        if (amount === null) return "cannot read the payment's sender debit"
+        return sender.balance < amount + fee
+            ? `sender balance ${sender.balance.toString()} < amount ${amount.toString()} + fee ${fee.toString()}`
+            : null
+    }
     return sender.balance < fee
         ? `sender balance ${sender.balance.toString()} < total fee ${fee.toString()}`
         : null
+}
+
+/** What the shipped balance edits remove from `account`, or null when an amount is not a whole number. */
+function shippedSenderDebit(tx: ApplyGasFeeSeparationTx, account: string): bigint | null {
+    let total = 0n
+    for (const edit of (tx.content?.gcr_edits ?? []) as unknown as Array<Record<string, unknown>>) {
+        if (edit?.type !== "balance" || edit.operation !== "remove") continue
+        if (typeof edit.account !== "string" || edit.account.toLowerCase() !== account.toLowerCase()) continue
+        const amount = edit.amount
+        if ((typeof amount !== "string" && typeof amount !== "number") || !/^\d+$/.test(String(amount))) return null
+        total += BigInt(amount)
+    }
+    return total
 }
 
 /** A fee total in the units apply deducts it in: OS for a native fee after osDenomination. */

@@ -187,6 +187,17 @@ describe("under txShapeBinding", () => {
         expect((await applyGasFeeSeparation(tx)).ok).toBe(false)
     })
 
+    it("confirm refuses a sender that holds the fee but not the amount with it", async () => {
+        forks(0)
+        const tx = await payment()
+        held.set(SENDER, AMOUNT + FEE)
+        expect(await applyGasFeeSeparation(tx)).toEqual({ ok: true })
+        held.set(SENDER, AMOUNT + FEE - 1n)
+        const refused = await applyGasFeeSeparation(tx)
+        expect(refused.ok).toBe(false)
+        expect((refused as { message: string }).message).toContain(`< amount ${AMOUNT} + fee ${FEE}`)
+    })
+
     it("pool admission and apply refuse a payment that ships no fee", async () => {
         forks(0)
         demos._getNetworkParametersCached = async () => ({ networkFee: 0, rpcFee: 0 })
