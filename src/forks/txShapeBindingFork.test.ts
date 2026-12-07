@@ -143,6 +143,20 @@ describe("the shape rules", () => {
         expect(txShapeRefusal(tx)).toBe("identity method \"points_assign\" is not accepted")
     })
 
+    it("leave a points award to its own rule", () => {
+        const award = {
+            content: {
+                type: "identity",
+                to: SENDER,
+                from: SENDER,
+                amount: 0,
+                nonce: 8,
+                data: ["awardPoints", [{ account: PEER, points: 1 }]],
+            },
+        }
+        expect(txShapeRefusal(award)).toBeNull()
+    })
+
     it("take a node-authored body in any shape", () => {
         expect(txShapeRefusal({ content: { type: "l2psBatch", to: { x: 1 } } })).toBeNull()
     })

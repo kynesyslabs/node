@@ -71,10 +71,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * Why an identity transaction's `context` is not the one its `method` names,
  * or null; null for every other type. The proof is verified by method and
  * the record stored by context, so the two must name one kind of identity.
+ * A points award is an identity transaction with no proof, verified by its
+ * own rule (`verifyAwardPoints`).
  */
 export function identityContextRefusal(tx: TxView): string | null {
     const content = contentOf(tx)
     if (content?.type !== "identity") return null
+    if (Array.isArray(content.data) && content.data[0] === "awardPoints") return null
     const payload = payloadOf(content)
     if (!isPlainObject(payload)) return "identity payload must be an object"
     const { method, context } = payload
