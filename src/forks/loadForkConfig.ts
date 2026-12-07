@@ -22,6 +22,7 @@ import type {
     GenesisTxBindingConfig,
     NativeSendBindingConfig,
     FeeBindingConfig,
+    FeePayerBindingConfig,
     BlockCapsConfig,
     CanonicalSignersConfig,
     TokenStakingGateConfig,
@@ -565,6 +566,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.zkCanonicalSignals =
                 config as ZkCanonicalSignalsConfig
             return
+        case "feePayerBinding":
+            getSharedState.forkConfig.feePayerBinding = config as FeePayerBindingConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -768,6 +772,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as TlsnProofBudgetConfig
         case "zkCanonicalSignals":
             return base as ZkCanonicalSignalsConfig
+        case "feePayerBinding":
+            return base as FeePayerBindingConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

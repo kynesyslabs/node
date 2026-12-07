@@ -44,7 +44,7 @@ import Hashing from "src/libs/crypto/hashing"
 import { isForkActive } from "@/forks/forkGates"
 import { getSharedState } from "@/utilities/sharedState"
 import { generateFeeDistributionEdits } from "@/libs/blockchain/gcr/gcr_routines/feeDistribution"
-import { forgeToHex } from "@/libs/crypto/forgeUtils"
+import { feePayer } from "./feePayer"
 import {
     legacyGasCredited,
     legacyGasRetired,
@@ -201,10 +201,16 @@ export async function verifyGcrEditsMatch(
                 regenEditsHash: "",
             }
         }
-        const senderAddress =
-            typeof tx.content.from === "string"
-                ? tx.content.from
-                : forgeToHex(tx.content.from as never)
+        // The account the derived fee edits debit (feePayer). FAIL CLOSED on
+        // one that cannot be resolved: apply derives no fee edits for it.
+        const senderAddress = feePayer(tx)
+        if (senderAddress === null) {
+            return {
+                match: false,
+                txEditsHash: "",
+                regenEditsHash: "",
+            }
+        }
         const networkFee = Number(fee.network_fee)
         const rpcFee = Number(fee.rpc_fee)
         const additionalFee = Number(fee.additional_fee)

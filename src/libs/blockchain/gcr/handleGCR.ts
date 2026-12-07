@@ -33,7 +33,7 @@ import {
 } from "node_modules/@kynesyslabs/demosdk/build/types/blockchain/GCREdit"
 import log from "src/utilities/logger"
 import { getErrorMessage } from "@/utilities/errorMessage"
-import { forgeToHex } from "@/libs/crypto/forgeUtils"
+import { feePayer } from "@/libs/blockchain/validation/feePayer"
 import { normalizePubkey } from "./normalizePubkey"
 
 // REVIEW Trying to use the new GCRv2
@@ -597,10 +597,11 @@ function deriveFeeEditsForApply(tx: Transaction): GCREdit[] {
     }
     const fee = tx.content.transaction_fee
     if (!fee) return []
-    const senderAddress =
-        typeof tx.content.from === "string"
-            ? tx.content.from
-            : forgeToHex(tx.content.from as never)
+    // Under feePayerBinding the account whose nonce the tx spends. One that
+    // cannot be resolved gets no fee edits, like a tx without a fee, and the
+    // edit check refuses the tx (verifyGcrEditsMatch).
+    const senderAddress = feePayer(tx)
+    if (senderAddress === null) return []
     // Derive the fee edits from the SDK-shipped transaction_fee — the SAME
     // source verifyGcrEditsMatch regenerates from at apply, so the injected
     // edits and the binding check agree. (Number() handles the OS-string wire

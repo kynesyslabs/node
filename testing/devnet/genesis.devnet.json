@@ -70,6 +70,9 @@
     "feeBinding": {
       "activationHeight": 0
     },
+    "feePayerBinding": {
+      "activationHeight": 0
+    },
     "web2ProofBinding": {
       "activationHeight": 0
     },
