@@ -81,7 +81,7 @@ describe("a body stored and served as it was signed", () => {
         expect(JSON.stringify(tx.content)).toBe(signed)
         expect(typeof raw.to).toBe("string")
         const restored = Transaction.fromRawTransaction(asLooseRow(tx))
-        expect(restored.content.to).toEqual(to)
+        expect(restored.content.to as unknown).toEqual(to)
         expect(Transaction.isCoherent(restored, HEIGHT)).toBe(true)
     })
 })
