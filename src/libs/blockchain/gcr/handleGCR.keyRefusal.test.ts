@@ -88,6 +88,9 @@ async function sendTo(recipient: unknown): Promise<Transaction> {
             if (edit.account === PEER) edit.account = recipient
         }
     }
+    // A native send must name a full lowercase address, so any other
+    // recipient is credited by another type, which keeps the edits.
+    if (recipient !== PEER) tx.content.type = "d402_payment" as never
     tx.content = JSON.parse(serializeTransactionContent(tx.content, 100))
     tx.hash = Hashing.sha256(serializeTransactionContent(tx.content, 100))
     const signed = await demos.crypto.sign("ed25519", txSignaturePreimage(tx.hash, 0, false))

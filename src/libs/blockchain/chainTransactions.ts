@@ -1,4 +1,5 @@
 import { In, LessThan, EntityManager, FindManyOptions } from "typeorm"
+import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import log from "src/utilities/logger"
 import Transaction, { toTransactionsEntity } from "./transaction"
 import { Transactions } from "src/model/entities/Transactions"
@@ -175,6 +176,7 @@ export async function getTransactionHistory(
     start = 0,
     limit = 100,
 ) {
+    address = foldAddress(address)
     const whereConditions: any[] = [{ from: address }, { to: address }]
 
     if (txtype !== "all") {

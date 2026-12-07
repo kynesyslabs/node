@@ -199,7 +199,6 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "instantMessagingBinding",
     "genesisTxBinding",
     "nativeSendBinding",
-    "canonicalAddresses",
     "feeBinding",
     "blockCaps",
     "unpinnedCommittee",

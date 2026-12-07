@@ -404,21 +404,6 @@ export type NftValidatorGatingConfig = BaseForkConfig
 export type NativeSendBindingConfig = BaseForkConfig
 
 /**
- * `canonicalAddresses` fork: account keys are lowercase hex. The ledger keys
- * an account by the exact string, so `0xAB…` and `0xab…` are two accounts,
- * and a transfer to an upper-case spelling lands in one no wallet reads.
- *
- * At admission and at apply, from the activation height, a transaction is
- * refused when its sender, the recipient of a native send, or the account of
- * any balance edit it carries is a hex address with an upper-case digit.
- *
- * Activation at H binds from the block applied on tip H, which is block
- * H + 1. Dormant by default; a mainnet genesis sets 0. No payload beyond
- * the base.
- */
-export type CanonicalAddressesConfig = BaseForkConfig
-
-/**
  * `feeBinding` fork: the fee a native transaction carries is the one the
  * network charges. Apply derives the fee edits from the shipped
  * `transaction_fee`, which only the RPC confirm step compared with the
@@ -979,7 +964,6 @@ export type ForkConfig =
     | InstantMessagingBindingConfig
     | GenesisTxBindingConfig
     | NativeSendBindingConfig
-    | CanonicalAddressesConfig
     | FeeBindingConfig
     | BlockCapsConfig
     | CanonicalSignersConfig
@@ -1026,7 +1010,6 @@ export type ForkName =
     | "instantMessagingBinding"
     | "genesisTxBinding"
     | "nativeSendBinding"
-    | "canonicalAddresses"
     | "feeBinding"
     | "blockCaps"
     | "canonicalSigners"
@@ -1081,7 +1064,6 @@ export interface ForkConfigByName {
     instantMessagingBinding: InstantMessagingBindingConfig
     genesisTxBinding: GenesisTxBindingConfig
     nativeSendBinding: NativeSendBindingConfig
-    canonicalAddresses: CanonicalAddressesConfig
     feeBinding: FeeBindingConfig
     blockCaps: BlockCapsConfig
     canonicalSigners: CanonicalSignersConfig
@@ -1127,6 +1109,14 @@ export interface ForkConfigByName {
  */
 export const PLACEHOLDER_TREASURY_ADDRESS =
     "0x" + "0".repeat(64)
+
+/**
+ * Forks this build no longer schedules because their rule always holds. A
+ * genesis may still list one at height 0, the height it always had.
+ */
+export const ALWAYS_ON_FORKS: Readonly<Record<string, true>> = Object.freeze({
+    canonicalAddresses: true,
+})
 
 /**
  * Chain ids of the testnet (data/genesis.json) and the devnets. Signatures
@@ -1351,13 +1341,6 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         description:
             "A native send pays the recipient and amount its signed body names: its args " +
             "must equal content.to and content.amount.",
-    },
-    canonicalAddresses: {
-        // Dormant by default, as above. A mainnet genesis sets 0.
-        activationHeight: null,
-        description:
-            "Accounts are keyed by lowercase hex: a sender, recipient or balance edit " +
-            "account spelled with upper-case digits is refused.",
     },
     feeBinding: {
         // Dormant by default, as above. A mainnet genesis sets 0.
@@ -1627,7 +1610,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         instantMessagingBinding: { ...DEFAULT_FORK_CONFIG.instantMessagingBinding },
         genesisTxBinding: { ...DEFAULT_FORK_CONFIG.genesisTxBinding },
         nativeSendBinding: { ...DEFAULT_FORK_CONFIG.nativeSendBinding },
-        canonicalAddresses: { ...DEFAULT_FORK_CONFIG.canonicalAddresses },
         feeBinding: { ...DEFAULT_FORK_CONFIG.feeBinding },
         blockCaps: { ...DEFAULT_FORK_CONFIG.blockCaps },
         canonicalSigners: { ...DEFAULT_FORK_CONFIG.canonicalSigners },

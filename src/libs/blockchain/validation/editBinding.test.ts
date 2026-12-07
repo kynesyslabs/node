@@ -706,7 +706,6 @@ describe("the editBinding fork gates admission as well as apply", () => {
             settling: false,
             settlementBound: false,
             sendBound: false,
-            canonical: false,
             feeBound: false,
             tip: 119,
         })
@@ -727,7 +726,6 @@ describe("the editBinding fork gates admission as well as apply", () => {
             settling: false,
             settlementBound: false,
             sendBound: false,
-            canonical: false,
             feeBound: false,
             tip: 120,
         })
