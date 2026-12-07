@@ -411,7 +411,15 @@ export default class Peer {
                     timeout: RPC_TIMEOUT_MS,
                     signal: abortController.signal,
                     ...peerReplyLimits(),
-                    maxContentLength: maxResponseBytes ?? -1,
+                    // A caller's own limit may only tighten the peer ceiling.
+                    ...(maxResponseBytes === undefined
+                        ? {}
+                        : {
+                              maxContentLength: Math.min(
+                                  maxResponseBytes,
+                                  peerReplyLimits().maxContentLength,
+                              ),
+                          }),
                 },
             )
 
