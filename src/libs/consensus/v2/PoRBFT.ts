@@ -22,6 +22,7 @@ import {
     NotInShardError,
 } from "src/exceptions"
 import HandleGCR from "src/libs/blockchain/gcr/handleGCR"
+import type { GCREdit } from "@kynesyslabs/demosdk/types"
 import { Waiter } from "@/utilities/waiter"
 import { DTRManager } from "@/libs/network/dtr/dtrmanager"
 import { BroadcastManager } from "@/libs/communications/broadcastManager"
@@ -428,18 +429,26 @@ async function applyGCREditsFromMergedMempool(
             continue
         }
 
-        const txGCREdits = tx.content.gcr_edits
-        // 2. Apply the GCREdits to the state for each tx
-        for (const gcrEdit of txGCREdits) {
+        // 2. Apply the tx's GCREdits all or nothing: a tx that fails leaves
+        // the block, so it must leave no edits behind either.
+        const applied: GCREdit[] = []
+        let ok = true
+        for (const gcrEdit of tx.content.gcr_edits) {
             const applyResult = await HandleGCR.apply(gcrEdit, tx)
-            if (applyResult.success) {
-                // If the apply succeeds, add the tx to the successfulTxs array
-                successfulTxs.push(tx.hash)
-            } else {
-                // If the apply fails, add the tx to the failedTxs array
-                failedTxs.push(tx.hash)
+            if (!applyResult.success) {
+                ok = false
+                break
             }
+            applied.push(gcrEdit)
         }
+        if (ok) {
+            successfulTxs.push(tx.hash)
+            continue
+        }
+        if (applied.length > 0) {
+            await HandleGCR.rollback(tx, applied)
+        }
+        failedTxs.push(tx.hash)
     }
     // 4. Return the successful and failed GCREdits // NOTE They will be used to prune the mempool
     return [successfulTxs, failedTxs]
