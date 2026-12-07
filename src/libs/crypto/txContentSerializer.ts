@@ -33,7 +33,52 @@ export function serializeTxContent(
     if (!osDenominationActive) {
         return JSON.stringify(content)
     }
+    const refusal = amountTextRefusal(content)
+    if (refusal) throw new Error(refusal)
     return serializeSdkTransactionContent(content, true)
+}
+
+/**
+ * Longest amount text the post-fork serializer reads. Parsing and printing a
+ * decimal is quadratic in its length under Bun, and every path that checks a
+ * hash runs the serializer before the signature, so an unbounded amount lets
+ * anyone hold the main thread. A transaction row holds 38 digits and no
+ * balance comes near that, so no valid transaction is longer.
+ */
+export const AMOUNT_TEXT_MAX = 80
+
+/**
+ * Why an amount the serializer converts (`amount`, the three fees, every
+ * `gcr_edits[].amount`) is longer than {@link AMOUNT_TEXT_MAX}, or null.
+ */
+export function amountTextRefusal(content: unknown): string | null {
+    const c = content as {
+        amount?: unknown
+        transaction_fee?: Record<string, unknown> | null
+        gcr_edits?: unknown
+    } | null
+    if (c === null || typeof c !== "object") return null
+    if (tooLong(c.amount)) return "amount is longer than the serializer reads"
+    const fee = c.transaction_fee
+    if (fee && typeof fee === "object") {
+        for (const key of ["network_fee", "rpc_fee", "additional_fee"]) {
+            if (tooLong(fee[key])) return `transaction_fee.${key} is longer than the serializer reads`
+        }
+    }
+    if (Array.isArray(c.gcr_edits)) {
+        for (const [i, edit] of c.gcr_edits.entries()) {
+            if (edit && typeof edit === "object" && tooLong((edit as { amount?: unknown }).amount)) {
+                return `gcr_edits[${i}].amount is longer than the serializer reads`
+            }
+        }
+    }
+    return null
+}
+
+function tooLong(value: unknown): boolean {
+    if (typeof value === "string") return value.length > AMOUNT_TEXT_MAX
+    if (typeof value === "bigint") return value.toString().length > AMOUNT_TEXT_MAX
+    return false
 }
 
 /**
@@ -45,6 +90,7 @@ export function serializeTxContent(
  * @throws When the amount cannot be read in that denomination.
  */
 export function wireAmount(amount: unknown, osDenominationActive: boolean): unknown {
+    if (tooLong(amount)) throw new Error("amount is longer than the serializer reads")
     const serialized = serializeSdkTransactionContent(
         { gcr_edits: [{ type: "balance", amount }] } as never,
         osDenominationActive,
