@@ -218,6 +218,31 @@ describe("storage program admission", () => {
     })
 })
 
+describe("amount strings longer than any amount", () => {
+    const long = "9".repeat(131)
+    const edit = (fields: object) => ({ gcr_edits: [null, { type: "balance", ...fields }] })
+    for (const [name, content] of [
+        ["the amount", { amount: long }],
+        ["an amount padded with zeros", { amount: "0".repeat(131) + "5" }],
+        ["the network fee", { transaction_fee: { network_fee: long } }],
+        ["the rpc fee", { transaction_fee: { rpc_fee: long } }],
+        ["the additional fee", { transaction_fee: { additional_fee: long } }],
+        ["an edit amount", edit({ amount: long })],
+        ["an escrow edit amount", edit({ data: { amount: long } })],
+    ] as const) {
+        it(`refuses ${name}`, () => {
+            expect(admissionRefusal({ content })).toContain("longer than 130")
+            expect(transactionRowRefusal({ content } as any)).toContain("longer than 130")
+        })
+    }
+
+    it("admits amounts of 130 characters and values that are not strings", () => {
+        const short = "9".repeat(130)
+        expect(admissionRefusal({ content: { amount: short, transaction_fee: "x", gcr_edits: "x" } })).toBeNull()
+        expect(admissionRefusal({ content: { amount: 5, transaction_fee: { network_fee: short }, ...edit({ amount: short }) } })).toBeNull()
+    })
+})
+
 /** Text no compression shrinks: a b-tree entry keeps about its length. */
 const random = (length: number) =>
     Array.from({ length }, (_, i) => String.fromCharCode(0x21 + ((i * 7919 + 13) % 89))).join("")

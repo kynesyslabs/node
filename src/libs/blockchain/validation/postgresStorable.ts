@@ -330,7 +330,24 @@ export function isJsonbStorable(value: unknown): boolean {
  * let in.
  */
 export function admissionRefusal(tx: unknown): string | null {
-    return isJsonbStorable(tx) ? null : `Transaction ${NOT_STORABLE}`
+    return amountLengthRefusal(tx as TxLike) ?? (isJsonbStorable(tx) ? null : `Transaction ${NOT_STORABLE}`)
+}
+
+const AMOUNT_MAX_LENGTH = 130
+
+/**
+ * Refuses an amount or fee string, on the transaction or on one of its
+ * edits, that is longer than any amount, before anything parses it.
+ */
+export function amountLengthRefusal(tx: TxLike): string | null {
+    const content = tx?.content as { amount?: unknown; transaction_fee?: unknown; gcr_edits?: unknown } | undefined
+    const fee = content?.transaction_fee as Record<string, unknown> | null | undefined
+    const edits: any[] = Array.isArray(content?.gcr_edits) ? content.gcr_edits : []
+    const amounts = [content?.amount, fee?.network_fee, fee?.rpc_fee, fee?.additional_fee]
+    for (const edit of edits) amounts.push(edit?.amount, edit?.data?.amount)
+    return amounts.some(amount => typeof amount === "string" && amount.length > AMOUNT_MAX_LENGTH)
+        ? `Transaction amount is longer than ${AMOUNT_MAX_LENGTH} characters`
+        : null
 }
 
 type TxLike = {
@@ -428,6 +445,8 @@ export function l2psHashRowColumns(tx: TxLike): Record<string, unknown> | null {
  */
 export function transactionRowValueRefusal(tx: TxLike): string | null {
     const content = tx?.content
+    const tooLong = amountLengthRefusal(tx)
+    if (tooLong !== null) return tooLong
     const nested = { ...rowColumns(tx, value => value), signature: tx?.signature }
     for (const [column, value] of Object.entries(nested)) {
         if (nestsDeeperThan(value, ROW_VALUE_MAX_DEPTH)) {

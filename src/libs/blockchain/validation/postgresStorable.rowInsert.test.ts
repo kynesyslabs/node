@@ -150,7 +150,6 @@ const ACCEPTED: Array<[string, (tx: any) => void]> = [
     ["an amount with whitespace", set("content.amount", " 12 ")],
     ["a hex amount", set("content.amount", "0x1f")],
     ["an empty amount", set("content.amount", "")],
-    ["an amount padded with zeros", set("content.amount", "0".repeat(100_000) + "5")],
     ["a boolean amount", set("content.amount", true)],
     ["an array amount", set("content.amount", ["5"])],
     ["a negative amount", set("content.amount", -5)],
