@@ -21,7 +21,6 @@ import type {
     InstantMessagingBindingConfig,
     GenesisTxBindingConfig,
     NativeSendBindingConfig,
-    CanonicalAddressesConfig,
     FeeBindingConfig,
     FeePayerBindingConfig,
     BlockCapsConfig,
@@ -55,7 +54,7 @@ import type {
     IdentityQuorumConfig,
     ZkCanonicalSignalsConfig,
 } from "./forkConfig"
-import { NON_MAINNET_CHAIN_IDS } from "./forkConfig"
+import { ALWAYS_ON_FORKS, NON_MAINNET_CHAIN_IDS } from "./forkConfig"
 import { tlsnVerifiedParamsOf, tlsnVerifiedProblems } from "./tlsnVerifiedPayload"
 
 // REVIEW: P2 + DEM-665 — genesis loader for fork heights + per-fork payloads.
@@ -279,6 +278,13 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
             // would split from its peers at the activation height.
             const height = (rawConfig as { activationHeight?: unknown } | null)
                 ?.activationHeight
+            // A fork whose rule this build always enforces matches a genesis
+            // that has it from block 0; any later height would apply history
+            // differently from the nodes that wrote it.
+            if (Object.hasOwn(ALWAYS_ON_FORKS, name) && height === 0) {
+                log.info(`[FORKS] Fork "${name}" is always on in this build`)
+                continue
+            }
             if (height !== null && height !== undefined) {
                 throw new ForkConfigValidationError(
                     `[FORKS] Genesis schedules fork "${name}" at ${JSON.stringify(height)}, ` +
@@ -462,10 +468,6 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "nativeSendBinding":
             getSharedState.forkConfig.nativeSendBinding =
                 config as NativeSendBindingConfig
-            return
-        case "canonicalAddresses":
-            getSharedState.forkConfig.canonicalAddresses =
-                config as CanonicalAddressesConfig
             return
         case "feeBinding":
             getSharedState.forkConfig.feeBinding = config as FeeBindingConfig
@@ -716,8 +718,6 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as GenesisTxBindingConfig
         case "nativeSendBinding":
             return base as NativeSendBindingConfig
-        case "canonicalAddresses":
-            return base as CanonicalAddressesConfig
         case "feeBinding":
             return base as FeeBindingConfig
         case "blockCaps":

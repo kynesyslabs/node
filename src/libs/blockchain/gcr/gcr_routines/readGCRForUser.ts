@@ -2,6 +2,7 @@ import HandleGCR from "../handleGCR"
 import Datasource from "src/model/datasource"
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
 import { validateEd25519Address } from "@kynesyslabs/demosdk/utils"
+import { foldAddress } from "../normalizePubkey"
 
 /** An account as a read answers it; an unstored one has no referral code yet. */
 export type ReadAccount = Omit<GCRMain, "referralInfo"> & {
@@ -19,6 +20,7 @@ export type ReadAccount = Omit<GCRMain, "referralInfo"> & {
 export default async function readGCRForUser(
     pubkey: string,
 ): Promise<ReadAccount> {
+    pubkey = foldAddress(pubkey)
     if (!pubkey.startsWith("0x")) {
         pubkey = `0x${pubkey}`
     }

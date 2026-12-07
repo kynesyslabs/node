@@ -98,7 +98,7 @@ const signers = {
 function forks(feePayerAt: number | null, at = 100, feeBinding = true) {
     chainIs(true, 0)
     const config = getSharedState.forkConfig as any
-    for (const name of ["nonceIntegrity", "nativeSendBinding", "canonicalAddresses"]) {
+    for (const name of ["nonceIntegrity", "nativeSendBinding"]) {
         config[name] = { ...config[name], activationHeight: 0 }
     }
     config.gasFeeSeparation.activationHeight = 0
