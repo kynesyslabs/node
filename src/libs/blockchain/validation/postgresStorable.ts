@@ -446,6 +446,8 @@ export function transactionRowValueRefusal(tx: TxLike): string | null {
     const fee = content?.transaction_fee
     if (fee === null || fee === undefined) return "Transaction transaction_fee is missing"
     if (content?.type === null || content?.type === undefined) return "Transaction type is missing"
+    // A body signed without an amount is refused, not read as 0.
+    if (content?.amount === null || content?.amount === undefined) return "Transaction amount is missing"
     if (tx?.hash === null || tx?.hash === undefined) return "Transaction hash is missing"
     // JSON.stringify(undefined) is undefined, which leaves the NOT NULL
     // column to its absent default; null is stored as "null".

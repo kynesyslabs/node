@@ -79,7 +79,7 @@ const set = (path: string, value: unknown) => (tx: any) => {
 }
 
 /** Refused, with the column the refusal names and where the insert fails. */
-const REFUSED: Array<[string, (tx: any) => void, string, "throws" | "postgres"]> = [
+const REFUSED: Array<[string, (tx: any) => void, string, "throws" | "postgres" | "admission"]> = [
     ["no recipient", set("content.to", undefined), "to", "throws"],
     ["a null recipient", set("content.to", null), "to", "throws"],
     ["a null sender", set("content.from", null), "from", "throws"],
@@ -108,6 +108,8 @@ const REFUSED: Array<[string, (tx: any) => void, string, "throws" | "postgres"]>
     ["an exponent nonce", set("content.nonce", "1e3"), "nonce", "postgres"],
     ["a boolean nonce", set("content.nonce", false), "nonce", "postgres"],
     ["an empty array nonce", set("content.nonce", []), "nonce", "postgres"],
+    ["no amount", set("content.amount", undefined), "amount", "admission"],
+    ["a null amount", set("content.amount", null), "amount", "admission"],
     ["a fractional amount", set("content.amount", 1.5), "amount", "throws"],
     ["a text amount", set("content.amount", "abc"), "amount", "throws"],
     ["an amount with a decimal point", set("content.amount", "1.0"), "amount", "throws"],
@@ -154,7 +156,6 @@ const ACCEPTED: Array<[string, (tx: any) => void]> = [
     ["a boolean amount", set("content.amount", true)],
     ["an array amount", set("content.amount", ["5"])],
     ["a negative amount", set("content.amount", -5)],
-    ["no amount", set("content.amount", undefined)],
     ["an amount of 38 nines", set("content.amount", "9".repeat(38))],
     ["an amount of 1e38", set("content.amount", 1e38)],
     ["fees as null, as on rows before the fee fork", set("content.transaction_fee", { network_fee: null, rpc_fee: null, additional_fee: null })],
