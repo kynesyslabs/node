@@ -19,12 +19,22 @@ const withSolana = jest.fn(async (_what: string, read: (c: unknown) => Promise<u
 })
 class SolanaUnreachableError extends Error {}
 class SolanaAbsentError extends Error {}
-// verifyCurrentOwner asks every endpoint; by default the one `connection`.
+// verifyCurrentOwner and challenge evidence ask every endpoint; by default the one `connection`.
 let ownerEndpoints: () => unknown[] = () => [connection]
-const askEverySolana = jest.fn(async (_what: string, read: (c: unknown) => Promise<unknown>) => {
-    const settled = await Promise.allSettled(ownerEndpoints().map(c => read(c)))
+// The stake proof and the seat proof count only when two hosts agree, so a
+// transaction read asks `connection` and a twin on another host that answers
+// as `connection` is set to answer, without counting as a call to it.
+const twin = {
+    getParsedTransaction: (sig: string) =>
+        (connection.getParsedTransaction.getMockImplementation() ?? (async () => null))(sig),
+}
+const askEverySolana = jest.fn(async (what: string, read: (c: unknown) => Promise<unknown>) => {
+    const asked = what.startsWith("getParsedTransaction") ? [connection, twin] : ownerEndpoints()
+    const settled = await Promise.allSettled(asked.map(c => read(c)))
     return {
         answers: settled.flatMap(r => (r.status === "fulfilled" ? [r.value] : [])),
+        hostKeys: settled.flatMap((r, i) => (r.status === "fulfilled" ? [`endpoint-${i}.example`] : [])),
+        hostKeys: settled.flatMap((r, i) => (r.status === "fulfilled" ? [`host${i}.example`] : [])),
         failures: settled.flatMap(r => (r.status === "rejected" ? [String(r.reason)] : [])),
         endpoints: settled.length,
     }
@@ -41,13 +51,20 @@ jest.mock("@/features/staking/solanaRpc", () => ({
 
 import {
     CACHE_CAP,
+    keepOutage,
+    proofSupersedes,
+    readRecordedProofSlot,
     resetSolanaProofCacheForTesting,
     UNREACHABLE_CACHE_MS,
     verifyChallengeEvidence,
-    verifyProofSupersedes,
     verifyCurrentOwner,
     verifyNftProof,
+    type SolanaReadOptions,
 } from "@/features/staking/solanaProof"
+
+// The order check of a stake that evicts a seat, as checkEntranceNft runs it.
+const verifyProofSupersedes = async (newSlot: number, recordedProofTx: string, options?: SolanaReadOptions) =>
+    proofSupersedes(newSlot, await readRecordedProofSlot(recordedProofTx, options))
 
 const MINT = "7M7TxyCHoX3jmUNh68QxWWnUSbxJwEUTJoN5dHxTctGH"
 const OWNER = "2edqWDWbFkTjkcTb4zzj3PwQBHJeXbFuiAynm4bj46yP"
@@ -243,6 +260,12 @@ describe("verifyCurrentOwner", () => {
 describe("verifyChallengeEvidence", () => {
     const recorded = { mint: MINT, owner: OWNER, proofTx: SIG }
 
+    // Two endpoints on two host names that answer alike: evidence counts only
+    // when endpoints with two host names agree on its slot, outcome and balances.
+    beforeEach(() => {
+        ownerEndpoints = () => [connection, connection]
+    })
+
     function chain(proof: unknown, evidence: unknown) {
         connection.getParsedTransaction.mockImplementation(async (sig: string) =>
             sig === SIG ? proof : sig === SIG2 ? evidence : null,
@@ -309,10 +332,12 @@ describe("a fresh read (merge and block building)", () => {
     })
 
     it("reads the challenge evidence and the superseded proof again too", async () => {
+        // Each reads at every endpoint (connection and its twin): the challenge
+        // the proof and the evidence, the supersede check the recorded proof.
         connection.getParsedTransaction.mockRejectedValue(new Error("timeout"))
         expect((await verifyChallengeEvidence(SIG2, recorded)).status).toBe("unreachable")
         expect((await verifyProofSupersedes(101, SIG)).status).toBe("unreachable")
-        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(2)
+        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(3)
 
         connection.getParsedTransaction.mockImplementation(async (sig: string) =>
             sig === SIG
@@ -321,7 +346,7 @@ describe("a fresh read (merge and block building)", () => {
         )
         expect(await verifyChallengeEvidence(SIG2, recorded, fresh)).toEqual({ status: "valid", slot: 200 })
         expect(await verifyProofSupersedes(101, SIG, fresh)).toEqual({ status: "valid", slot: 101 })
-        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(5)
+        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(6)
     })
 
     it("still records an outage it meets, so admission does not read again", async () => {
@@ -338,6 +363,61 @@ describe("a fresh read (merge and block building)", () => {
         expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("valid")
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("valid")
         expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(3)
+    })
+})
+
+describe("an unmarked read (one run alongside the stake's proof)", () => {
+    const unmarked = { unmarked: true }
+    const holds = { context: { slot: 7 }, value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }] }
+
+    it("leaves no outage mark, so the next admission reads again", async () => {
+        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        expect((await verifyCurrentOwner(MINT, OWNER, unmarked)).status).toBe("unreachable")
+        connection.getParsedTransaction.mockRejectedValueOnce(new Error("timeout"))
+        expect((await readRecordedProofSlot(SIG, unmarked)).status).toBe("unreachable")
+
+        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        connection.getParsedTransaction.mockResolvedValue(parsedTx({ slot: 100 }))
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("valid")
+        expect(await readRecordedProofSlot(SIG)).toEqual({ status: "valid", slot: 100 })
+        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(2)
+    })
+
+    it("marks the outage once keepOutage says its answer was needed", async () => {
+        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        const owner = await verifyCurrentOwner(MINT, OWNER, unmarked)
+        connection.getParsedTransaction.mockRejectedValueOnce(new Error("timeout"))
+        const recorded = await readRecordedProofSlot(SIG, unmarked)
+        keepOutage(owner)
+        keepOutage(recorded)
+
+        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        connection.getParsedTransaction.mockResolvedValue(parsedTx({ slot: 100 }))
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
+        expect((await readRecordedProofSlot(SIG)).status).toBe("unreachable")
+        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(1)
+        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(1)
+    })
+
+    it("still answers from a mark a needed read left", async () => {
+        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
+        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        expect((await verifyCurrentOwner(MINT, OWNER, unmarked)).status).toBe("unreachable")
+        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(1)
+    })
+
+    it("keeps a mark once: a read answered from it does not extend it", async () => {
+        const now = jest.spyOn(Date, "now").mockReturnValue(1_700_000_000_000)
+        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        keepOutage(await verifyCurrentOwner(MINT, OWNER, unmarked))
+        now.mockReturnValue(1_700_000_000_000 + UNREACHABLE_CACHE_MS - 1)
+        keepOutage(await verifyCurrentOwner(MINT, OWNER, unmarked))
+        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        now.mockReturnValue(1_700_000_000_000 + UNREACHABLE_CACHE_MS)
+        expect((await verifyCurrentOwner(MINT, OWNER, unmarked)).status).toBe("valid")
+        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(2)
+        now.mockRestore()
     })
 })
 
@@ -406,14 +486,21 @@ describe("evidence and superseding proofs from a partial answer", () => {
     const recorded = { mint: MINT, owner: OWNER, proofTx: SIG }
 
     it("reads evidence answered without its balances as unreachable, not refused", async () => {
+        ownerEndpoints = () => [connection, connection]
         connection.getParsedTransaction.mockImplementation(async (sig: string) =>
             sig === SIG ? parsedTx({ slot: 100 }) : { ...parsedTx({ slot: 200 }), meta: { err: null } },
         )
         expect((await verifyChallengeEvidence(SIG2, recorded)).status).toBe("unreachable")
     })
 
-    it("reads a recorded proof answered without metadata as unreachable, not refused", async () => {
+    it("reads a recorded proof answered without metadata at its slot, all the order check reads", async () => {
         connection.getParsedTransaction.mockResolvedValue({ ...parsedTx({ slot: 100 }), meta: null })
+        expect(await verifyProofSupersedes(101, SIG)).toEqual({ status: "valid", slot: 101 })
+        expect((await verifyProofSupersedes(100, SIG)).status).toBe("invalid")
+    })
+
+    it("reads a recorded proof answered without a slot as unreachable, not refused", async () => {
+        connection.getParsedTransaction.mockResolvedValue({ ...parsedTx({ slot: 100 }), slot: undefined })
         expect((await verifyProofSupersedes(101, SIG)).status).toBe("unreachable")
     })
 })

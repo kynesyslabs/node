@@ -98,6 +98,34 @@ describe("block gossip admission", () => {
         expect(verify).toHaveBeenCalledTimes(1)
     })
 
+    it("rejects an oversized, non-JSON or misshapen payload, and at the hash check a hash that is not its content's, before verifying it", async () => {
+        const raw = (s: string) => new TextEncoder().encode(s)
+        expect(await validateBlockMessage(raw("{not json"))).toEqual({ result: "reject" })
+        expect(await validateBlockMessage(encode({ number: 101, hash: "x" }))).toEqual({ result: "reject" })
+        expect(await validateBlockMessage(encode({ ...block(), hash: "ab".repeat(32) }))).toEqual({ result: "reject" })
+        expect(await validateBlockMessage(new Uint8Array(1024 * 1024 + 4097))).toEqual({ result: "reject" })
+        expect(verify).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        "previous block 100 not found",
+        "last block hash mismatch: last block hash aa, block 101's previous hash bb",
+        "insufficient verified pool signatures: 1 of a pool of 4 (need 3)",
+        "could not resolve eligible signer pool: connection refused",
+        "block timestamp 1800000100 is 90s in the verifier's future (tolerance 10s)",
+    ])("ignores a block whose check reads this node's own view: %s", async reason => {
+        verify.mockResolvedValue({ valid: false, reason })
+        expect(await validateBlockMessage(encode(block()))).toEqual({ result: "ignore" })
+        expect(verify).toHaveBeenCalledTimes(1)
+    })
+
+    it("ignores a block outside this node's height window or ahead of its head", async () => {
+        expect(await validateBlockMessage(encode(block(103)))).toEqual({ result: "ignore" })
+        expect(await validateBlockMessage(encode(block(102)))).toEqual({ result: "ignore" })
+        expect(await validateBlockMessage(encode(block(97)))).toEqual({ result: "ignore" })
+        expect(verify).not.toHaveBeenCalled()
+    })
+
     it("bounds concurrent checks even across distinct hashes", async () => {
         let release!: (v: null) => void
         const pending = new Promise<null>(resolve => { release = resolve })

@@ -33,6 +33,7 @@ import {
 } from "../routines/peerlistMerge"
 import { BLOCK_MAX_TXS } from "@/utilities/constants"
 import { noteUntakenTxs } from "../routines/roundTxs"
+import { quorumThreshold } from "../quorum"
 
 /** The phase whose greenlight carries the secretary's merged peerlist. */
 export const PEERLIST_PHASE = 3
@@ -97,6 +98,10 @@ function isCommitteeView(value: unknown): value is CommitteeView {
 export default class SecretaryManager {
     private _greenlight_timeout = 60_000 // 60 seconds
     private _set_validator_phase_timeout = 30_000 // 30 seconds
+    // How long a gated phase still waits for the rest of the committee once
+    // a quorum has reported it. A member that answers ping but never reports
+    // would otherwise cost a full phase timeout at every gated phase.
+    private _phase_grace_ms = 5_000
 
     // A map of block numbers to SecretaryManager instances
     private static instances: Map<number, SecretaryManager> = new Map()
@@ -114,10 +119,11 @@ export default class SecretaryManager {
     // tally and the pre-commit check cannot see a later redraw. Null pre-fork.
     public boundCommittee: string[] | null = null
     public get secretary() {
+        const key = this.shard.secretaryKey
+        // None when only the target is left (initializeShard ends the attempt)
         return (
-            this.shard.members.find(
-                m => m.identity === this.shard.secretaryKey,
-            ) ?? this.shard.members[0]
+            this.shard.members.find(m => m.identity === key) ??
+            (key === this.drawnSecretary ? undefined : this.shard.members[0])
         )
     }
 
@@ -130,6 +136,14 @@ export default class SecretaryManager {
     // wait reads it; the vote still goes to them, in case their report was
     // only in flight.
     public behindMembers = new Set<string>()
+    /**
+     * Members that missed a gated phase this round: no later phase of the
+     * round waits for them. Their own report is still answered at once.
+     */
+    public missedPhaseMembers = new Set<string>()
+    /** The quorum grace timer and the phase it was armed for. */
+    private phaseGraceTimer: ReturnType<typeof setTimeout> | null = null
+    private phaseGracePhase = 0
     /** The timeout release in flight, so a second timeout does not start another. */
     private timeoutRelease: Promise<void> | null = null
     /** A timeout that fired while a release was in flight; rerun when it finishes. */
@@ -163,6 +177,13 @@ export default class SecretaryManager {
      * serve the round, without asking them for a ping.
      */
     public passedOverSecretaries = new Set<string>()
+    /** Under secretaryPassOver: this attempt's pass-over target and lap. */
+    private drawnSecretary: string | null = null
+    private drawnLap = 0
+    /** The members this attempt drew, before any replacement. */
+    private drawnMembers: Peer[] = []
+    /** Under secretaryPassOver with a bound committee: its statements. */
+    private passOver: typeof import("../routines/passOver") | null = null
 
     constructor() {}
 
@@ -343,11 +364,16 @@ export default class SecretaryManager {
         this.unresponsiveMembers = new Set<string>()
         this.behindMembers = new Set<string>()
         this.passedOverSecretaries = new Set<string>()
+        this.drawnSecretary = null
+        this.drawnLap = 0
+        this.passOver = null
         this.blockTimestamp = null
         this.mergedPeerlist = null
         this.ownTxSet = null
         this.releasedTxSet = null
         this.untakenTxs = []
+        this.clearPhaseGrace()
+        this.missedPhaseMembers = new Set<string>()
         this.releasedPhase = 0
         this.supersededBy = null
         this.registerUnderShardBlockRef()
@@ -418,13 +444,43 @@ export default class SecretaryManager {
         // drawn again, so the chain would stand until it caught up. The head
         // gets a short wait first, so a report still in flight does not make
         // nodes pick different secretaries.
-        const head = this.shard.members[0]
+        // Under secretaryPassOver with a bound committee, the attempt's target
+        // is its first member a quorum has not passed over at this height in
+        // the lap (after awaitPassOver; all are: next lap). The secretary is
+        // drawn as above from the live members not passed over, else no phase
+        // runs; an attempt without the block signs the target.
+        this.drawnMembers = [...this.shard.members]
+        if (
+            this.boundCommittee &&
+            isForkActive("secretaryPassOver", this.shard.blockRef - 1)
+        ) {
+            this.passOver = await import("../routines/passOver")
+            this.passOver.openPassOver(
+                this.shard.blockRef,
+                cVSA,
+                this.boundCommittee,
+            )
+            await this.passOver.awaitPassOver(this.shard.blockRef)
+        }
+        const bound = this.passOver && this.boundCommittee
+        while (bound?.every(id => this.passedOver(id))) this.drawnLap++
+        this.drawnSecretary = bound?.find(id => !this.passedOver(id)) ?? null
+        const leaders = this.shard.members.filter(
+            m => !this.passedOver(m.identity),
+        )
+        const head = leaders[0]
+        if (!head) {
+            this.shard.secretaryKey = this.drawnSecretary
+            throw new AbortConsensusError(
+                `No live member left to lead block ${this.shard.blockRef} in lap ${this.drawnLap}: ending the attempt, ${this.drawnSecretary} is its target`,
+            )
+        }
         const deadline = Date.now() + HEAD_ALIGN_WAIT_MS
         while (!this.canLead(head) && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 100))
         }
         this.shard.secretaryKey = (
-            this.shard.members.find(m => this.canLead(m)) ?? head
+            leaders.find(m => this.canLead(m)) ?? head
         ).identity
         // A member behind our tip cannot reach any phase of this round; the
         // secretary would otherwise wait out a timeout for it on every block.
@@ -493,6 +549,45 @@ export default class SecretaryManager {
             member.identity === this.ourKey ||
             (Boolean(member.connection.string) && this.holdsOurTip(member))
         )
+    }
+
+    /** Under secretaryPassOver: a quorum passed `id` over in this lap. */
+    private passedOver(id: string): boolean {
+        const { blockRef } = this.shard
+        return !!this.passOver?.passedOverAt(blockRef, this.drawnLap).has(id)
+    }
+
+    /**
+     * Under secretaryPassOver: an attempt that ends with the chain still
+     * below its height ended without that block. Whatever it received and
+     * whoever it followed, the member signs that the attempt's target is
+     * passed over there and exchanges its statements with the members it
+     * drew; the next target is drawn once a quorum of the committee signed.
+     */
+    private passOverIfNoBlock(): void {
+        const height = this.shard?.blockRef
+        if (
+            !this.passOver ||
+            !this.drawnSecretary ||
+            getSharedState.lastBlockNumber >= height
+        ) {
+            return
+        }
+        log.warning(
+            `[SECRETARY] The attempt at block ${height} with target ${this.drawnSecretary} ended without the block: signing its pass-over`,
+        )
+        void this.passOver
+            .passOverAndExchange(
+                height,
+                this.drawnLap,
+                this.drawnSecretary,
+                this.drawnMembers,
+            )
+            .catch(e => {
+                log.error(
+                    `[SECRETARY] Pass-over at block ${height} failed: ${getErrorMessage(e)}`,
+                )
+            })
     }
 
     // SECTION Methods called by the Secretary only
@@ -648,6 +743,9 @@ export default class SecretaryManager {
             await this.handleNodesGoneOffline(waitingMembers)
 
         const ourPhase = this.ourValidatorPhase.currentPhase
+        // Answering ping is not taking part: a member that let the phase time
+        // out is not waited for again this round.
+        this.markMissedPhase(ourPhase)
         this.releasedPhase = Math.max(this.releasedPhase, ourPhase)
         const notAhead = (pubKey: string) =>
             (this.shard.validationPhases[pubKey]?.currentPhase ?? 0) <=
@@ -1008,12 +1106,80 @@ export default class SecretaryManager {
                 this.timeoutReleaseQueued = false
             }
 
+            this.clearPhaseGrace()
             this.releaseWaitingMembers([], null, "releaseWaitingRoutine")
             log.debug("[SECRETARY ROUTINE] Released the waiting members")
             return true
         }
 
+        this.armPhaseGrace()
         return false
+    }
+
+    /**
+     * Once a quorum has reported our phase, gives the rest a short grace and
+     * then releases the phase without them. A block needs only the quorum's
+     * signatures; a member that reports later is answered on its report.
+     */
+    private armPhaseGrace() {
+        const ourPhase = this.ourValidatorPhase.currentPhase
+        if (!this.runSecretaryRoutine || this.releasedPhase >= ourPhase) return
+        if (this.phaseGraceTimer !== null && this.phaseGracePhase === ourPhase) {
+            return
+        }
+        const phases = Object.values(this.shard.validationPhases)
+        const reported = phases.filter(
+            phase =>
+                phase.currentPhase > ourPhase ||
+                (phase.currentPhase === ourPhase && phase.waitStatus),
+        ).length
+        if (reported < quorumThreshold(phases.length)) return
+
+        this.clearPhaseGrace()
+        this.phaseGracePhase = ourPhase
+        this.phaseGraceTimer = setTimeout(() => {
+            this.phaseGraceTimer = null
+            void this.releaseAfterGrace(ourPhase).catch(error => {
+                log.error(
+                    `[SECRETARY ROUTINE] Grace release failed: ${getErrorMessage(error)}`,
+                )
+            })
+        }, this._phase_grace_ms)
+    }
+
+    private clearPhaseGrace() {
+        if (this.phaseGraceTimer !== null) clearTimeout(this.phaseGraceTimer)
+        this.phaseGraceTimer = null
+        this.phaseGracePhase = 0
+    }
+
+    private async releaseAfterGrace(phase: number) {
+        if (
+            !this.runSecretaryRoutine ||
+            this.ourValidatorPhase.currentPhase !== phase ||
+            this.releasedPhase >= phase
+        ) {
+            return
+        }
+        this.markMissedPhase(phase)
+        await this.releaseWaitingRoutine(true)
+    }
+
+    /** Records every member that has not reported `phase` as having missed it. */
+    private markMissedPhase(phase: number) {
+        for (const [pubKey, state] of Object.entries(
+            this.shard.validationPhases,
+        )) {
+            if (pubKey === this.ourKey) continue
+            const reported =
+                state.currentPhase > phase ||
+                (state.currentPhase === phase && state.waitStatus)
+            if (reported || this.missedPhaseMembers.has(pubKey)) continue
+            this.missedPhaseMembers.add(pubKey)
+            log.warning(
+                `[SECRETARY ROUTINE] ${pubKey} did not report phase ${phase} of block ${this.shard.blockRef}: not waited for again this round`,
+            )
+        }
     }
 
     /**
@@ -1038,7 +1204,11 @@ export default class SecretaryManager {
         for (const [pubKey, phase] of Object.entries(
             this.shard.validationPhases,
         )) {
-            if (this.unresponsiveMembers.has(pubKey) || this.behindMembers.has(pubKey)) {
+            if (
+                this.unresponsiveMembers.has(pubKey) ||
+                this.behindMembers.has(pubKey) ||
+                this.missedPhaseMembers.has(pubKey)
+            ) {
                 continue
             }
             if (phase.currentPhase !== ourPhase || !phase.waitStatus) {
@@ -1688,6 +1858,7 @@ export default class SecretaryManager {
     public async endConsensusRoutine() {
         log.debug("Ending the consensus routine")
         this.ended = true
+        this.passOverIfNoBlock()
         let manager: SecretaryManager = null
 
         if (this.shard) {

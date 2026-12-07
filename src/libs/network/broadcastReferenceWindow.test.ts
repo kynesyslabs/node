@@ -25,8 +25,14 @@ const quietLog = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), warning: 
 
 jest.mock("src/utilities/logger", () => ({ __esModule: true, default: quietLog }))
 jest.mock("src/utilities/sharedState", () => ({ getSharedState: sharedState }))
-jest.mock("src/libs/blockchain/chain", () => ({ __esModule: true, default: { getLastBlockNumber: async () => HEAD } }))
-jest.mock("src/libs/blockchain/mempool", () => ({ __esModule: true, default: { nextBlockRef: () => queued.block } }))
+jest.mock("src/libs/blockchain/chain", () => ({
+    __esModule: true,
+    default: { getLastBlockNumber: async () => HEAD, checkTxExists: async () => false },
+}))
+jest.mock("src/libs/blockchain/mempool", () => ({
+    __esModule: true,
+    default: { nextBlockRef: () => queued.block, checkTransactionByHash: async () => null },
+}))
 jest.mock("@kynesyslabs/demosdk/encryption", () => ({
     ucrypto: { getIdentity: async () => ({ publicKey: new Uint8Array(32).fill(0xaa) }) },
     uint8ArrayToHex: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),

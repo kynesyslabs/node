@@ -23,11 +23,49 @@ export interface PaymentSlotConflictFields {
     jobId: string
     phaseIndex: number
     agreementHash: string
-    commitmentLogicalAddress: string
+    commitmentLogicalAddress: string | null
     payer: string
     payee: string
     asset: string
     amount: string
+}
+
+/**
+ * The four fields a payment slot is keyed by: one slot per job phase on one
+ * rail of one network.
+ */
+export interface PaymentSlotKeyFields {
+    networkId: string
+    railId: string
+    jobId: string
+    phaseIndex: number
+}
+
+/**
+ * Domain tag of the on-chain slot key. The DACS reference names the CAS key
+ * fields but no encoding for them, so this tag is the node's own.
+ */
+export const PAYMENT_SLOT_KEY_DOMAIN = "dacs-atomic-payment-slot-key:v1:"
+
+/**
+ * resourceKey = SHA-256("dacs-atomic-payment-slot-key:v1:" ‖ JCS({networkId, railId, jobId, phaseIndex})).
+ * Type-strict, so "2" and 2 never name the same slot.
+ */
+export function derivePaymentSlotKey(f: PaymentSlotKeyFields): string {
+    for (const field of ["networkId", "railId", "jobId"] as const) {
+        if (typeof f[field] !== "string" || f[field].length === 0) {
+            throw new Error(`payment slot ${field} must be a non-empty string`)
+        }
+    }
+    if (!Number.isSafeInteger(f.phaseIndex) || f.phaseIndex < 0) {
+        throw new Error("payment slot phaseIndex must be a non-negative integer")
+    }
+    return domainDigest(PAYMENT_SLOT_KEY_DOMAIN, {
+        networkId: f.networkId,
+        railId: f.railId,
+        jobId: f.jobId,
+        phaseIndex: f.phaseIndex,
+    })
 }
 
 /**

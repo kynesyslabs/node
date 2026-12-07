@@ -12,7 +12,11 @@ import PeerManager from "src/libs/peer/PeerManager"
 import { countConflictingBlock } from "src/features/metrics/consensusMetrics"
 import { getSharedState } from "src/utilities/sharedState"
 import log from "src/utilities/logger"
-import { creditVerifiedHeight } from "./networkAheadVeto"
+import {
+    creditVerifiedHeight,
+    endCatchUp,
+    markCatchUp,
+} from "./networkAheadVeto"
 
 /**
  * A member that already committed the height it is asked to vote on answers
@@ -406,9 +410,12 @@ export async function adoptBeforeRetry(height: number): Promise<boolean> {
 }
 
 const lastProbeAt = new Map<string, number>()
+// Peers with a probe running, its catch-up continuation included
+const probing = new Set<string>()
 
 export function resetCommittedBlockState(): void {
     lastProbeAt.clear()
+    probing.clear()
     reportedConflicts.clear()
     lastFailedRound = null
 }
@@ -416,8 +423,8 @@ export function resetCommittedBlockState(): void {
 /**
  * Corroborate a height a peer reports instead of dropping it: a lagging node
  * otherwise never learns that blocks above its head exist. Rate-limited per
- * peer and run in the background, since it is triggered from request
- * handlers.
+ * peer, one at a time per peer, and run in the background, since it is
+ * triggered from request handlers.
  */
 export function scheduleHeightProbe(
     peer: Peer | undefined,
@@ -426,15 +433,34 @@ export function scheduleHeightProbe(
 ): void {
     if (!peer || !Number.isInteger(claimedHeight)) return
     if (peer.identity === getSharedState.publicKeyHex) return
+    if (probing.has(peer.identity)) return
     const now = Date.now()
     if ((lastProbeAt.get(peer.identity) ?? 0) > now - HEIGHT_PROBE_INTERVAL_MS)
         return
     lastProbeAt.set(peer.identity, now)
-    void probePeerHeight(peer, claimedHeight, claimedHash).catch(e =>
-        log.error(
-            `[committedBlock] Height probe of ${peer.identity} failed: ${e instanceof Error ? e.message : String(e)}`,
-        ),
-    )
+    probing.add(peer.identity)
+    void probeUntilCaughtUp(peer, claimedHeight, claimedHash)
+        .catch(e =>
+            log.error(
+                `[committedBlock] Height probe of ${peer.identity} failed: ${e instanceof Error ? e.message : String(e)}`,
+            ),
+        )
+        .finally(() => probing.delete(peer.identity))
+}
+
+/**
+ * A probe that adopted its full bound of verified blocks below the claim
+ * is followed at once by the next one from the new head, while the peer
+ * stays marked ahead.
+ */
+async function probeUntilCaughtUp(
+    peer: Peer,
+    claimedHeight: number,
+    claimedHash?: string,
+): Promise<void> {
+    let result: Awaited<ReturnType<typeof probePeerHeight>>
+    do result = await probePeerHeight(peer, claimedHeight, claimedHash)
+    while (result === "catching-up")
 }
 
 /**
@@ -459,13 +485,13 @@ export function probeCommitteeForHeight(
 }
 
 /**
- * A peer we know by identity, online or marked offline. Committee ids are
- * lowercased while the peer manager keys peers by the identity they
- * announced, so an exact miss falls back to a case-insensitive match.
+ * A peer we know by identity, online or marked offline. The peer manager
+ * finds a hex key by any spelling of it; an identity it keeps as written
+ * falls back to a case-insensitive match.
  */
 function knownPeer(peerman: PeerManager, identity: string): Peer | undefined {
     const offline = peerman.getOfflinePeers()
-    const exact = peerman.getPeer(identity) ?? offline[identity]
+    const exact = peerman.getPeer(identity) ?? peerman.getOfflinePeer(identity)
     if (exact) return exact
     const wanted = identity.toLowerCase()
     return [...peerman.getPeers(), ...Object.values(offline)].find(
@@ -476,13 +502,16 @@ function knownPeer(peerman: PeerManager, identity: string): Peer | undefined {
 /**
  * Above our head: adopt the peer's blocks one by one while each is a
  * quorum-verified child of our head, crediting only the heights verified.
+ * While it claims more the peer stays ahead (markCatchUp) until the
+ * catch-up ends; "catching-up" means this call adopted its full bound
+ * below the claim, so the next call goes on from the new head.
  * At or below it: look for a second certified block at a height we hold.
  */
 export async function probePeerHeight(
     peer: Peer,
     claimedHeight: number,
     claimedHash?: string,
-): Promise<"credited" | "conflict" | "none"> {
+): Promise<"credited" | "catching-up" | "conflict" | "none"> {
     const head = getSharedState.lastBlockNumber
 
     if (claimedHeight <= head) {
@@ -497,57 +526,104 @@ export async function probePeerHeight(
     }
 
     let verifiedUpTo = head
-    for (let i = 0; i < PROBE_CATCHUP_MAX_BLOCKS; i++) {
-        const tip = getSharedState.lastBlockNumber
-        if (tip >= claimedHeight) break
-        const tipHash = getSharedState.lastBlockHash
-        const next = await fetchBlockAt(peer, tip + 1)
-        if (!next) break
+    let adopted = 0
+    // The catch-up goes on after this call, in the next one or a running sync
+    let goesOn = false
+    // The fetch got nothing while a sync runs
+    let fetchedNothingInSync = false
+    try {
+        for (; adopted < PROBE_CATCHUP_MAX_BLOCKS; adopted++) {
+            const tip = getSharedState.lastBlockNumber
+            if (tip >= claimedHeight) break
+            const tipHash = getSharedState.lastBlockHash
+            const next = await fetchBlockAt(peer, tip + 1)
+            if (!next) {
+                // With a sync running, the peer's mark is left as it is:
+                // the sync renews it with each block it applies from the
+                // peer or ends it, or it lapses after CATCH_UP_IDLE_MS
+                fetchedNothingInSync = getSharedState.inSyncLoop
+                break
+            }
 
-        if (next.content?.previousHash !== tipHash) {
-            if (verifiedUpTo > head) break
-            const [ours, theirs] = await Promise.all([
-                Chain.getBlockByNumber(tip),
-                fetchBlockAt(peer, tip),
-            ])
-            if (!ours || !theirs) return "none"
-            return (await checkConflictingBlock(ours, theirs, peer.identity))
-                ? "conflict"
-                : "none"
-        }
+            if (next.content?.previousHash !== tipHash) {
+                if (verifiedUpTo > head) break
+                const [ours, theirs] = await Promise.all([
+                    Chain.getBlockByNumber(tip),
+                    fetchBlockAt(peer, tip),
+                ])
+                if (!ours || !theirs) return "none"
+                return (await checkConflictingBlock(
+                    ours,
+                    theirs,
+                    peer.identity,
+                ))
+                    ? "conflict"
+                    : "none"
+            }
 
-        const verdict = await verifyBlock(next as never)
-        if (!verdict.valid) {
-            log.warning(
-                `[committedBlock] Peer ${peer.identity} claims height ${claimedHeight} but its block ${tip + 1} does not verify: ${verdict.reason}`,
+            let verdict = await verifyBlock(next as never)
+            // Held to fast sync's bar (verifySyncedBlock) when it disagrees
+            // only with the results we stored for its parent: the adopt below
+            // repairs those from the peer under syncLock, or refuses the block
+            if (!verdict.valid && verdict.parentResultsMismatch) {
+                verdict = await verifyBlock(next as never, undefined, {
+                    skipParentResults: true,
+                })
+            }
+            if (!verdict.valid) {
+                log.warning(
+                    `[committedBlock] Peer ${peer.identity} claims height ${claimedHeight} but its block ${tip + 1} does not verify: ${verdict.reason}`,
+                )
+                break
+            }
+
+            // Only blocks verified with quorum count toward the peer's height
+            verifiedUpTo = tip + 1
+            creditVerifiedHeight(peer, verifiedUpTo)
+            // The peer stays ahead while we adopt this block and fetch its next
+            if (verifiedUpTo < claimedHeight) markCatchUp(peer, claimedHeight)
+            log.info(
+                `[committedBlock] Peer ${peer.identity} is ahead: block ${verifiedUpTo} verified with quorum (claims ${claimedHeight})`,
             )
-            break
-        }
 
-        // Only what was verified counts: a claimed height alone would let any
-        // staked peer veto our forging through the network-ahead check
-        verifiedUpTo = tip + 1
-        creditVerifiedHeight(peer, verifiedUpTo)
-        log.info(
-            `[committedBlock] Peer ${peer.identity} is ahead: block ${verifiedUpTo} verified with quorum (claims ${claimedHeight})`,
-        )
-
-        // Taken now rather than on the next sync pass: if our own round for
-        // this height is live, a later pass may come after it has built a
-        // second block
-        const release = await syncLock.acquire()
-        let outcome: AdoptOutcome | "left-to-sync"
-        try {
-            outcome = getSharedState.inSyncLoop
-                ? "left-to-sync"
-                : await adoptCommittedBlock(next, peer)
-        } finally {
-            release()
+            // Taken now rather than on the next sync pass: if our own round for
+            // this height is live, a later pass may come after it has built a
+            // second block
+            const release = await syncLock.acquire()
+            // Marked again once the lock is held: the idle time counts from here
+            if (verifiedUpTo < claimedHeight) markCatchUp(peer, claimedHeight)
+            let outcome: AdoptOutcome | "left-to-sync"
+            try {
+                outcome = getSharedState.inSyncLoop
+                    ? "left-to-sync"
+                    : await adoptCommittedBlock(next, peer)
+            } finally {
+                release()
+            }
+            log.info(
+                `[committedBlock] Block ${verifiedUpTo} ${next.hash} from ${peer.identity}: ${outcome}`,
+            )
+            // The block is left to a running sync, or another insert path
+            // took it while we waited for the lock. The peer stays marked
+            // only while a sync is running, which renews the mark with each
+            // block it applies from the peer or ends it; with none, the next
+            // probe goes on from our head
+            if (outcome === "left-to-sync" || outcome === "already-held") {
+                goesOn =
+                    verifiedUpTo < claimedHeight && getSharedState.inSyncLoop
+                break
+            }
+            if (outcome !== "adopted") break
         }
-        log.info(
-            `[committedBlock] Block ${verifiedUpTo} ${next.hash} from ${peer.identity}: ${outcome}`,
-        )
-        if (outcome !== "adopted") break
+        if (
+            adopted === PROBE_CATCHUP_MAX_BLOCKS &&
+            getSharedState.lastBlockNumber < claimedHeight
+        ) {
+            goesOn = true
+            return "catching-up"
+        }
+        return verifiedUpTo > head ? "credited" : "none"
+    } finally {
+        if (!goesOn && !fetchedNothingInSync) endCatchUp(peer)
     }
-    return verifiedUpTo > head ? "credited" : "none"
 }

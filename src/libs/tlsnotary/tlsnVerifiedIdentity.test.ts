@@ -616,6 +616,24 @@ describe("replay and uniqueness", () => {
         expect(groups.map(g => g.map(t => t.hash))).toContainEqual(["h1", "h2", "h3"])
         expect(groups.map(g => g.map(t => t.hash))).toContainEqual(["h4"])
     })
+
+    it("applies edits the routines run as TLSN links in the links' group, whatever splits context and operation", () => {
+        const tx = (sender: string, context: string, operation: string, hash: string): any => ({
+            hash,
+            content: {
+                from_ed25519_address: sender,
+                gcr_edits: [{ type: "identity", context, operation, account: sender }],
+            },
+        })
+        const groups = HandleGCR.partitionIndependentTxs([
+            tx("0x" + "a1".repeat(32), "tls", "nadd", "h1"),
+            tx("0x" + "b2".repeat(32), "tls", "nadd", "h2"),
+            tx("0x" + "c3".repeat(32), "tlsn", "add", "h3"),
+            tx("0x" + "d4".repeat(32), "xm", "add", "h4"),
+        ])
+        expect(groups.map(g => g.map(t => t.hash))).toContainEqual(["h1", "h2", "h3"])
+        expect(groups.map(g => g.map(t => t.hash))).toContainEqual(["h4"])
+    })
 })
 
 describe("one request backs one attestation", () => {

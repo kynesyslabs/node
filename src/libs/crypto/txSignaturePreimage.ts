@@ -46,3 +46,21 @@ export function txSignaturePreimage(
         `${TX_SIGNATURE_DOMAIN}${chainId}:${hash}`,
     )
 }
+
+/** Marks the bytes as the inner transaction of an L2PS transfer, versioned. */
+export const L2PS_TX_SIGNATURE_DOMAIN = "demos-l2ps:v1:"
+
+/**
+ * The bytes an L2PS inner transaction signed for its subnet only covers:
+ * `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`. No L1 preimage equals them, so
+ * such a signature never verifies as an L1 transaction's.
+ */
+export function l2psTxSignaturePreimage(
+    hash: string,
+    chainId: number,
+    l2psUid: string,
+): Uint8Array {
+    return new TextEncoder().encode(
+        `${L2PS_TX_SIGNATURE_DOMAIN}${chainId}:${l2psUid}:${hash}`,
+    )
+}

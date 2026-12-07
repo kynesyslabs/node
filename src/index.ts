@@ -1380,6 +1380,8 @@ async function main() {
         bootTracker.start("fast_sync")
         try {
             await Mempool.cleanMempool()
+            // Checks pooled settlement batches' proofs; while l2psSettlement is dormant, or on a StateReadError, the first round it is active in does.
+            await Mempool.dropUnprovenBatchesAtStartup()
             await fastSync([], "index.ts")
             bootTracker.ready("fast_sync")
         } catch (e) {

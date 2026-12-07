@@ -14,6 +14,7 @@ import forge from "node-forge"
 import { getSharedState } from "src/utilities/sharedState"
 import log from "src/utilities/logger"
 
+import { isRefusedEd25519 } from "./ed25519Refusal"
 import { forgeToHex } from "./forgeUtils"
 
 /**
@@ -139,6 +140,10 @@ export default class Cryptography {
 
         if (publicKey.length === ED25519_SIGNATURE_SIZE) {
             publicKey = Buffer.from(publicKey as Uint8Array)
+        }
+
+        if (isRefusedEd25519(publicKey as Uint8Array, signature as Uint8Array)) {
+            return false
         }
 
         log.debug(`[Cryptography] Verifying signature for: (${typeof signed}) ${signed}`)

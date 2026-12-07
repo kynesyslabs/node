@@ -49,8 +49,12 @@ import {
 import { tokenStakingRefusal } from "@/forks/tokenStakingGate"
 import { isL2psTx } from "@/forks/l2psGate"
 import { carriesTlsn } from "@/forks/tlsnDisabledGate"
+import { tlsnProofBudgetActiveAt } from "@/forks/tlsnProofBudgetGate"
+import type { PresentationGrant } from "@/libs/tlsnotary/presentationGate"
 import {
+    appliesAsTlsnLink,
     type GCREditTlsnVerifiedStore,
+    grantPresentationChecks,
     isNodeDerivedTlsnEdit,
     prepareTlsnTransitions,
     shippedTlsnEditRefusal,
@@ -64,6 +68,7 @@ import {
     derivedGasEdit,
     editBindingState,
     featureGateRefusal,
+    settlementBoundForBlock,
     stakeSenderRefusal,
     verifyEditsAtApply,
     verifyNonceEditBinding,
@@ -138,6 +143,7 @@ import {
     settledEdits,
     splitSettlement,
 } from "@/libs/atomic-work/feeAndNonce"
+import { assertTransfersApplied } from "@/libs/atomic-work/transferBinding"
 import {
     canonicallyOrderable,
     orderDeterministically,
@@ -278,6 +284,13 @@ export interface GCREntityCaches {
      * keeps the check it used.
      */
     zkProofChecks?: { used: number }
+    /**
+     * The TLSNotary presentation checks this block granted each transaction
+     * (`tlsnProofBudget`), by tx hash. Set by the block's apply only. Not a
+     * staged cache: a transaction whose check fails or throws keeps the
+     * check it used.
+     */
+    tlsnPresentationGrant?: PresentationGrant
     /** What this set's identity unlinks removed, for their undo. */
     removedIdentities?: RemovedIdentities
     /**
@@ -1469,7 +1482,10 @@ export default class HandleGCR {
         // TLSNotary token and the L2PS proof apply. Ahead of the edit-free
         // skip, since an l2psBatch ships none.
         if (!isRollback && (isL2psTx(tx) || carriesTlsn(tx))) {
-            const refusal = featureGateRefusal(tx, await editBindingState())
+            const refusal = featureGateRefusal(
+                tx,
+                settlementBoundForBlock(await editBindingState(), clock?.height),
+            )
             if (refusal) {
                 log.error(`[applyTransaction] Refusing tx ${tx.hash}: ${refusal}`)
                 return {
@@ -1666,17 +1682,47 @@ export default class HandleGCR {
                 if ((tx.content.type as string) !== "atomicWork") {
                     return refusal("Work edits travel only in an atomicWork transaction")
                 }
+                const declaredTransfers = payload?.transfers ?? []
+                // A block judges by its own height; admission (a simulation,
+                // with no block) on every height.
+                const refuseSmallOrder = clock
+                    ? isForkActive("ed25519SmallOrderRefusal", clock.height)
+                    : simulate
                 const envelope = assertWorkEnvelope(
                     payload,
                     gcrEdits as never,
-                    payload?.transfers?.length ?? 0,
+                    declaredTransfers,
                     DEFAULT_ATOMIC_WORK_LIMITS,
-                    ed25519SignerVerifier,
+                    ed25519SignerVerifier(refuseSmallOrder),
                     normalizePubkey(
                         tx.content.from_ed25519_address || tx.content.from,
                     ),
                 )
                 if (!envelope.success) return refusal(envelope.message)
+                // The envelope bound the payload's transfers; this binds the
+                // balance edits that will actually move funds to them, on
+                // every forward apply, whatever edit regeneration covers.
+                try {
+                    assertTransfersApplied(
+                        gcrEdits as never,
+                        declaredTransfers,
+                        normalizePubkey(
+                            tx.content.from_ed25519_address || tx.content.from,
+                        ),
+                    )
+                } catch (error) {
+                    return refusal(
+                        error instanceof Error ? error.message : String(error),
+                    )
+                }
+                const workBalanceEdits = parts.work.filter(
+                    e => (e.type as string) === "balance",
+                ).length
+                if (workBalanceEdits !== 2 * declaredTransfers.length) {
+                    return refusal(
+                        "a Work moves no balance beyond its declared transfers",
+                    )
+                }
                 const shape = assertWorkEditSet(
                     gcrEdits,
                     normalizePubkey(
@@ -2135,7 +2181,13 @@ export default class HandleGCR {
                     // block already holds the same web2 account, so links
                     // and unlinks must apply in block order, not in
                     // concurrent groups whose interleaving varies by node.
-                    if (edit.type === "identity" && WEB2_LINK_CONTEXTS.has(String((edit as { context?: unknown }).context))) {
+                    // So do the edits the routines apply as TLSN links
+                    // (context + operation "tlsnadd").
+                    if (
+                        (edit.type === "identity" &&
+                            WEB2_LINK_CONTEXTS.has(String((edit as { context?: unknown }).context))) ||
+                        appliesAsTlsnLink(edit)
+                    ) {
                         keys.push("web2-links")
                     }
                     // A proposal reads the proposer's validator row as
@@ -2322,8 +2374,9 @@ export default class HandleGCR {
         // One read of the tip decides whether edits are bound, the shape
         // expected of an amount, the governance rule, the stake rule and the
         // value rules, once for the block: none of them depends on the
-        // transaction.
-        const state = await editBindingState()
+        // transaction. `l2psSettlementBinding` is judged on the tip the block
+        // is applied on when its height is known.
+        const state = settlementBoundForBlock(await editBindingState(), blockNumber)
         // Outside the per-transaction refusals: a fee read on stale
         // parameters would refuse the block's correctly priced transactions
         // on this node alone.
@@ -2531,6 +2584,10 @@ export default class HandleGCR {
             feeError = error instanceof Error ? error.message : String(error)
         }
         const chainId = settlementChainId()
+        // By the block's own height; without one, as before the fork.
+        const refuseSmallOrder =
+            blockNumber !== undefined &&
+            isForkActive("ed25519SmallOrderRefusal", blockNumber)
         for (const tx of batches) {
             if (refused.has(tx.hash)) continue
             if (overCap.has(tx.hash)) {
@@ -2549,7 +2606,7 @@ export default class HandleGCR {
             const reason =
                 settlementFeeRefusal(parsed.value, minimumFee) ??
                 settlementFeeCreditRefusal(parsed.value) ??
-                settlementSignatureRefusal(parsed.value, chainId)
+                settlementSignatureRefusal(parsed.value, chainId, refuseSmallOrder)
             if (reason) {
                 refuse(tx, reason)
                 continue
@@ -2595,11 +2652,22 @@ export default class HandleGCR {
             isRollback,
             clock?.height,
         )
+        // Under tlsnProofBudget the block's presentation checks go to its
+        // senders in turns, in an order drawn per block; each transaction
+        // uses only its own, its store here and its links in apply. A
+        // rollback checks none. Judged at the tip the block is applied on.
+        const tlsnTxs = txs.filter(tx => !refused.has(tx.hash))
+        const blockHeight = clock?.height ?? (getSharedState.lastBlockNumber ?? 0) + 1
+        const tlsnGrant =
+            !isRollback && tlsnProofBudgetActiveAt(blockHeight - 1)
+                ? grantPresentationChecks(tlsnTxs, blockHeight)
+                : undefined
         const tlsnEdits = prepareTlsnTransitions(
-            txs.filter(tx => !refused.has(tx.hash)),
+            tlsnTxs,
             {
-                height: clock?.height ?? (getSharedState.lastBlockNumber ?? 0) + 1,
+                height: blockHeight,
                 isRollback,
+                grant: tlsnGrant,
                 refuse: (tx, reason) => {
                     log.error(
                         `[applyTransactions] Refusing TLSNotary tx ${tx.hash}` +
@@ -2763,6 +2831,7 @@ export default class HandleGCR {
         }
 
         const entities = await this.prepareEntities(finalTxs)
+        if (tlsnGrant) entities.tlsnPresentationGrant = tlsnGrant
         const groups = this.partitionIndependentTxs(finalTxs)
 
         log.debug(

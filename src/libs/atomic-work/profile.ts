@@ -20,6 +20,16 @@ export interface ExpectedOperation {
     requiredRoles: string[]
 }
 
+/** What a Work transaction actually does, as the node will apply it. */
+export interface WorkEffects {
+    /** The payload's transfers, each debited from the submitter. */
+    transfers: ReadonlyArray<{ to?: unknown; amount?: unknown }>
+    /** The transaction's resource-slot edits. */
+    slots: ReadonlyArray<Record<string, unknown>>
+    /** The account the transaction is submitted (and debited) from. */
+    submitter: string
+}
+
 export interface AtomicWorkProfile {
     /** The name an intent carries, matched verbatim. */
     name: string
@@ -58,6 +68,15 @@ export interface AtomicWorkProfile {
      * submitter, or the wrong party would pay without a word.
      */
     assertSubmitter?(intent: Record<string, unknown>, submitter: string): void
+    /**
+     * Check that the transfers and slot edits a Work carries are the ones
+     * its signed operations describe: same recipient, same amount, same
+     * slot key and conflict digest. Throws on the first mismatch. Counting
+     * effects is not enough, because the node applies whatever the effects
+     * say while the receipt reports the signed operation as committed. A
+     * profile whose Works move funds or claim slots must have this hook.
+     */
+    assertEffects?(intent: Record<string, unknown>, effects: WorkEffects): void
 }
 
 const profiles = new Map<string, AtomicWorkProfile>()

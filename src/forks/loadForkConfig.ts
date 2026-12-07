@@ -42,12 +42,18 @@ import type {
     ExecutedTxsOnlyConfig,
     ZkEnrollmentBindingConfig,
     ReleasedTxSetConfig,
+    L2psSettlementBindingConfig,
+    SecretaryPassOverConfig,
+    Ed25519SmallOrderRefusalConfig,
     SignatureDomainConfig,
+    TlsnProofBudgetConfig,
     TlsnProofEnforcementConfig,
     UnpinnedCommitteeConfig,
     Web2ProofBindingConfig,
     XmProofBindingConfig,
     ZkProofBudgetConfig,
+    IdentityQuorumConfig,
+    ZkCanonicalSignalsConfig,
 } from "./forkConfig"
 import { NON_MAINNET_CHAIN_IDS } from "./forkConfig"
 import { tlsnVerifiedParamsOf, tlsnVerifiedProblems } from "./tlsnVerifiedPayload"
@@ -311,8 +317,30 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
     }
 
     assertCommitLockHasCommittee()
+    assertAtomicWorkAfterNonceEnforcement()
+    assertSettlementHasReleasedList()
 
     primeFeeDistributionFromForkConfig()
+}
+
+/**
+ * A Work's applied edits are bound to its signed payload by edit
+ * regeneration, which runs at apply only while nonceEnforcement is active.
+ * Scheduled earlier, a block producer could apply Work edits other than the
+ * ones its payload implies, so such a genesis is refused at boot.
+ */
+function assertAtomicWorkAfterNonceEnforcement(): void {
+    const work = getSharedState.forkConfig.atomicWork?.activationHeight ?? null
+    if (work === null) return
+    const nonce =
+        getSharedState.forkConfig.nonceEnforcement?.activationHeight ?? null
+    if (nonce === null || nonce > work) {
+        throw new ForkConfigValidationError(
+            `[FORKS] atomicWork is scheduled at ${work} but nonceEnforcement is ` +
+                (nonce === null ? "not scheduled" : `scheduled only at ${nonce}`) +
+                "; Work edits need edit regeneration at every height they apply",
+        )
+    }
 }
 
 /**
@@ -333,6 +361,18 @@ function assertCommitLockHasCommittee(): void {
                 (binding === null ? "not scheduled" : `scheduled only at ${binding}`) +
                 "; commitLock needs the bound committee at every height it applies to",
         )
+    }
+}
+
+/** l2psSettlement needs releasedTxSet, blockCaps and nonceIntegrity scheduled at its height or earlier. */
+function assertSettlementHasReleasedList(): void {
+    const settlement = getSharedState.forkConfig.l2psSettlement?.activationHeight ?? null
+    for (const name of ["releasedTxSet", "blockCaps", "nonceIntegrity"] as const) {
+        const height = getSharedState.forkConfig[name]?.activationHeight ?? null
+        if (settlement !== null && (height === null || height > settlement)) {
+            const late = height === null ? "not scheduled" : `scheduled only at ${height}`
+            throw new ForkConfigValidationError(`[FORKS] l2psSettlement is scheduled at ${settlement} but ${name} is ${late}`)
+        }
     }
 }
 
@@ -501,6 +541,28 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             return
         case "releasedTxSet":
             getSharedState.forkConfig.releasedTxSet = config as ReleasedTxSetConfig
+            return
+        case "identityQuorum":
+            getSharedState.forkConfig.identityQuorum =
+                config as IdentityQuorumConfig
+            return
+        case "l2psSettlementBinding":
+            getSharedState.forkConfig.l2psSettlementBinding = config as L2psSettlementBindingConfig
+            return
+        case "secretaryPassOver":
+            getSharedState.forkConfig.secretaryPassOver =
+                config as SecretaryPassOverConfig
+            return
+        case "ed25519SmallOrderRefusal":
+            getSharedState.forkConfig.ed25519SmallOrderRefusal =
+                config as Ed25519SmallOrderRefusalConfig
+            return
+        case "tlsnProofBudget":
+            getSharedState.forkConfig.tlsnProofBudget = config as TlsnProofBudgetConfig
+            return
+        case "zkCanonicalSignals":
+            getSharedState.forkConfig.zkCanonicalSignals =
+                config as ZkCanonicalSignalsConfig
             return
         case "feePayerBinding":
             getSharedState.forkConfig.feePayerBinding = config as FeePayerBindingConfig
@@ -698,6 +760,18 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as ZkEnrollmentBindingConfig
         case "releasedTxSet":
             return base as ReleasedTxSetConfig
+        case "identityQuorum":
+            return base as IdentityQuorumConfig
+        case "l2psSettlementBinding":
+            return base as L2psSettlementBindingConfig
+        case "secretaryPassOver":
+            return base as SecretaryPassOverConfig
+        case "ed25519SmallOrderRefusal":
+            return base as Ed25519SmallOrderRefusalConfig
+        case "tlsnProofBudget":
+            return base as TlsnProofBudgetConfig
+        case "zkCanonicalSignals":
+            return base as ZkCanonicalSignalsConfig
         case "feePayerBinding":
             return base as FeePayerBindingConfig
         default: {

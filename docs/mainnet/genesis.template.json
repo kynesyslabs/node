@@ -70,6 +70,12 @@
     "releasedTxSet": {
       "activationHeight": 0
     },
+    "ed25519SmallOrderRefusal": {
+      "activationHeight": 0
+    },
+    "secretaryPassOver": {
+      "activationHeight": 0
+    },
     "unpinnedCommittee": {
       "activationHeight": 0
     },
@@ -89,6 +95,9 @@
       "activationHeight": 0
     },
     "l2psSettlement": {
+      "activationHeight": 0
+    },
+    "l2psSettlementBinding": {
       "activationHeight": 0
     },
     "gasFeeSeparation": {
@@ -144,10 +153,19 @@
     "zkProofBudget": {
       "activationHeight": 0
     },
+    "tlsnProofBudget": {
+      "activationHeight": 0
+    },
     "executedTxsOnly": {
       "activationHeight": 0
     },
     "zkEnrollmentBinding": {
+      "activationHeight": 0
+    },
+    "identityQuorum": {
+      "activationHeight": 0
+    },
+    "zkCanonicalSignals": {
       "activationHeight": 0
     },
     "atomicWork": {

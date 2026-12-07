@@ -4,8 +4,9 @@
  *
  * Every transaction is built and signed with the SDK builder. The scenario
  * covers a DACS purchase end to end, the node-built receipt, refusals
- * (forged role signature, contended slot, undeclared effect, expired
- * deadline, payer other than the submitter), a replay, reading Works back
+ * (forged role signature, a job phase already paid, a sender-chosen or
+ * re-settled slot, undeclared effect, a payment other than the signed one,
+ * expired deadline, payer other than the submitter), a replay, reading Works back
  * from a node that did not produce the block, and a validator killed and
  * recovered mid-run. It exits non-zero if any check fails.
  */
@@ -61,11 +62,34 @@ function keypair() {
     const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519")
     return { hex: "0x" + publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex"), privateKey }
 }
-function purchase(jobId: string, signWith?: Record<string, ReturnType<typeof keypair>>, expiresAt?: number, payerAccount = SENDER) {
+const opPayload = (intent: any, id: string) => intent.operations.find((o: any) => o.operationId === id).payload
+interface PurchaseOptions {
+    signWith?: Record<string, ReturnType<typeof keypair>>
+    expiresAt?: number
+    payerAccount?: string
+    amount?: string
+    slotExpected?: { state: string; generation: number }
+}
+// The signed payment pays PAYEE `amount` from the payer, and the slot it
+// claims is the intent's job phase, under a digest over exactly that payment.
+function purchase(jobId: string, opts: PurchaseOptions = {}) {
+    const { signWith, expiresAt, payerAccount = SENDER, amount = "1000", slotExpected } = opts
     const keys = Object.fromEntries(["buyer", "seller", "orchestrator", "payer"].map(r => [r, keypair()]))
     const intent = structuredClone(vectors.cases[0].intent)
     intent.jobId = jobId
     if (expiresAt !== undefined) intent.expiresAt = expiresAt
+    const payment = Object.assign(opPayload(intent, "payment"), { from: payerAccount, to: PAYEE, amount })
+    const slot = opPayload(intent, "payment-slot")
+    slot.slotKey = { networkId: intent.networkId, railId: intent.railId, jobId, phaseIndex: intent.phaseIndex }
+    if (slotExpected) slot.expected = slotExpected
+    const commitment = opPayload(intent, "commitment")
+    slot.conflictDigest = sha("dacs-atomic-payment-slot:v1:" + jcsCanonicalize({
+        ...slot.slotKey,
+        agreementHash: commitment.artifact.agreementHash,
+        commitmentLogicalAddress: commitment.logicalAddress,
+        payer: payment.from, payee: payment.to, asset: payment.asset, amount: payment.amount,
+    }))
+    const resourceKey = sha("dacs-atomic-payment-slot-key:v1:" + jcsCanonicalize(slot.slotKey))
     // The payer's native account is the one the payment debits: the submitter.
     intent.roleRoster = intent.roleRoster.map((r: any) => ({
         ...r,
@@ -86,7 +110,10 @@ function purchase(jobId: string, signWith?: Record<string, ReturnType<typeof key
             return auth
         }),
     )
-    return { intent, workId, authorizations, bytesHash: sha(jcsCanonicalize(intent)) }
+    return {
+        intent, workId, authorizations, bytesHash: sha(jcsCanonicalize(intent)),
+        amount, resourceKey, conflictDigest: slot.conflictDigest as string, expected: slot.expected,
+    }
 }
 function put(name: string, discriminator: string, value: Record<string, unknown>) {
     const target = "stor-" + sha("demos-atomic-storage-address:v1:" + jcsCanonicalize({ writer: SENDER, name, discriminator })).slice(0, 40)
@@ -95,7 +122,10 @@ function put(name: string, discriminator: string, value: Record<string, unknown>
 function artifactOf(p: ReturnType<typeof purchase>, operationId: string) {
     return p.intent.operations.find((o: any) => o.operationId === operationId).payload.artifact
 }
-function purchaseEdits(p: ReturnType<typeof purchase>, slotKey: string, tag: string) {
+function slotEdit(p: ReturnType<typeof purchase>, transition: "settle" | "rollback", resourceKey = p.resourceKey) {
+    return { type: "resource-slot-cas", resourceKey, expected: p.expected, transition, workId: p.workId, conflictDigest: p.conflictDigest }
+}
+function purchaseEdits(p: ReturnType<typeof purchase>, tag: string, resourceKey = p.resourceKey) {
     return [
         { type: "work-attempt", workId: p.workId, attemptId: `${tag}-a1`, canonicalBytesHash: p.bytesHash, attemptClass: "normal", replacementFor: null },
         // Each write stores the artifact its operation declares: the node
@@ -103,9 +133,10 @@ function purchaseEdits(p: ReturnType<typeof purchase>, slotKey: string, tag: str
         put("buyer-vet", tag, artifactOf(p, "buyer-vet")),
         put("seller-vet", tag, artifactOf(p, "seller-vet")),
         put("commitment", tag, artifactOf(p, "commitment")),
-        { type: "resource-slot-cas", resourceKey: slotKey, expected: { state: "vacant", generation: 0 }, transition: "settle", workId: p.workId, conflictDigest: hex() },
+        slotEdit(p, "settle", resourceKey),
     ]
 }
+const pays = (p: ReturnType<typeof purchase>) => [{ to: PAYEE, amount: p.amount }]
 async function send(payload: unknown) {
     try {
         const tx = await DemosTransactions.atomicWork(payload, demos)
@@ -117,12 +148,12 @@ async function send(payload: unknown) {
 }
 const workRows = (id: string) => everyNode(`select count(*) from gcr_atomic_works where "workId"='${id}'`)
 
-const slotKey = hex()
-const w1 = purchase("JOB-" + hex().slice(0, 20))
+const w1 = purchase("JOB-" + hex().slice(0, 20), { amount: "500000000000" })
+const slotKey = w1.resourceKey
 const payeeBefore = everyNode(`select balance from gcr_main where pubkey='${PAYEE}'`)
 
 step("1. a DACS purchase: 3 writes, a slot claim and a payment, all role-signed")
-const r1 = await send({ intent: w1.intent, authorizations: w1.authorizations, edits: purchaseEdits(w1, slotKey, "w1"), transfers: [{ to: PAYEE, amount: "500000000000" }] })
+const r1 = await send({ intent: w1.intent, authorizations: w1.authorizations, edits: purchaseEdits(w1, "w1"), transfers: pays(w1) })
 console.log("broadcast:", JSON.stringify(r1.res.response ?? r1.res).slice(0, 160))
 check(await until(() => workRows(w1.workId).every(c => c === "1")), "purchase recorded on all 4 nodes")
 check(everyNode(`select state from gcr_resource_slots where "resourceKey"='${slotKey}'`).every(s => s === "settled"), "payment slot settled on every node")
@@ -150,37 +181,59 @@ check(payeeAfter.every((b, i) => BigInt(b) - BigInt(payeeBefore[i]) === 50000000
 
 step("2. a purchase with a forged role signature is refused")
 const impostor = Object.fromEntries(["buyer", "seller", "orchestrator", "payer"].map(r => [r, keypair()]))
-const w2 = purchase("JOB-" + hex().slice(0, 20), impostor)
-const r2 = await send({ intent: w2.intent, authorizations: w2.authorizations, edits: purchaseEdits(w2, hex(), "w2"), transfers: [{ to: PAYEE, amount: "700000000000" }] })
+const w2 = purchase("JOB-" + hex().slice(0, 20), { signWith: impostor })
+const r2 = await send({ intent: w2.intent, authorizations: w2.authorizations, edits: purchaseEdits(w2, "w2"), transfers: pays(w2) })
 console.log("broadcast:", JSON.stringify(r2.res.extra ?? r2.res).slice(0, 200))
 check(!r2.ok, "submission refused")
 
-step("3. a second purchase on the same payment slot is refused")
-const w3 = purchase("JOB-" + hex().slice(0, 20))
-const r3 = await send({ intent: w3.intent, authorizations: w3.authorizations, edits: purchaseEdits(w3, slotKey, "w3"), transfers: [{ to: PAYEE, amount: "700000000000" }] })
+step("3. a second Work for the job phase already paid is refused")
+const w3 = purchase(w1.intent.jobId, { expiresAt: w1.intent.expiresAt - 1 })
+check(w3.workId !== w1.workId && w3.resourceKey === slotKey, "a different Work for the same job phase claims the same slot")
+const r3 = await send({ intent: w3.intent, authorizations: w3.authorizations, edits: purchaseEdits(w3, "w3"), transfers: pays(w3) })
 console.log("broadcast:", JSON.stringify(r3.res.extra ?? r3.res).slice(0, 200))
 check(!r3.ok, "submission refused")
 
+step("3b. a slot key chosen by the sender instead of derived from the job phase is refused")
+const w3b = purchase(w1.intent.jobId, { expiresAt: w1.intent.expiresAt - 2 })
+const r3b = await send({ intent: w3b.intent, authorizations: w3b.authorizations, edits: purchaseEdits(w3b, "w3b", hex()), transfers: pays(w3b) })
+console.log("broadcast:", JSON.stringify(r3b.res.extra ?? r3b.res).slice(0, 200))
+check(!r3b.ok, "submission refused")
+
+step("3c. a Work that expects the paid slot to be settled is refused")
+const w3c = purchase(w1.intent.jobId, { expiresAt: w1.intent.expiresAt - 3, slotExpected: { state: "settled", generation: 0 } })
+const r3c = await send({ intent: w3c.intent, authorizations: w3c.authorizations, edits: purchaseEdits(w3c, "w3c"), transfers: pays(w3c) })
+console.log("broadcast:", JSON.stringify(r3c.res.extra ?? r3c.res).slice(0, 200))
+check(!r3c.ok, "submission refused")
+
 step("4. a purchase whose effects differ from its intent is refused")
 const w4 = purchase("JOB-" + hex().slice(0, 20))
-const r4 = await send({ intent: w4.intent, authorizations: w4.authorizations, edits: purchaseEdits(w4, hex(), "w4"), transfers: [{ to: PAYEE, amount: "1" }, { to: PAYEE, amount: "1" }] })
+const r4 = await send({ intent: w4.intent, authorizations: w4.authorizations, edits: purchaseEdits(w4, "w4"), transfers: [...pays(w4), ...pays(w4)] })
 console.log("broadcast:", JSON.stringify(r4.res.extra ?? r4.res).slice(0, 200))
 check(!r4.ok, "submission refused")
 
+step("4a. a payment to another recipient, or of another amount, than the signed one is refused")
+const w4a = purchase("JOB-" + hex().slice(0, 20))
+const r4aTo = await send({ intent: w4a.intent, authorizations: w4a.authorizations, edits: purchaseEdits(w4a, "w4a"), transfers: [{ to: SENDER, amount: w4a.amount }] })
+console.log("broadcast:", JSON.stringify(r4aTo.res.extra ?? r4aTo.res).slice(0, 200))
+check(!r4aTo.ok, "another recipient: submission refused")
+const r4aAmount = await send({ intent: w4a.intent, authorizations: w4a.authorizations, edits: purchaseEdits(w4a, "w4a2"), transfers: [{ to: PAYEE, amount: "1" }] })
+console.log("broadcast:", JSON.stringify(r4aAmount.res.extra ?? r4aAmount.res).slice(0, 200))
+check(!r4aAmount.ok, "another amount: submission refused")
+
 step("4b. a purchase whose deadline has passed is refused")
-const expired = purchase("JOB-" + hex().slice(0, 20), undefined, blockTs - 1)
-const r4b = await send({ intent: expired.intent, authorizations: expired.authorizations, edits: purchaseEdits(expired, hex(), "w4b"), transfers: [{ to: PAYEE, amount: "1" }] })
+const expired = purchase("JOB-" + hex().slice(0, 20), { expiresAt: blockTs - 1 })
+const r4b = await send({ intent: expired.intent, authorizations: expired.authorizations, edits: purchaseEdits(expired, "w4b"), transfers: pays(expired) })
 console.log("broadcast:", JSON.stringify(r4b.res.extra ?? r4b.res).slice(0, 200))
 check(!r4b.ok, "submission refused")
 
 step("4c. a purchase whose payer is not the submitter is refused")
-const relayed = purchase("JOB-" + hex().slice(0, 20), undefined, undefined, PAYEE)
-const r4c = await send({ intent: relayed.intent, authorizations: relayed.authorizations, edits: purchaseEdits(relayed, hex(), "w4c"), transfers: [{ to: PAYEE, amount: "1" }] })
+const relayed = purchase("JOB-" + hex().slice(0, 20), { payerAccount: PAYEE })
+const r4c = await send({ intent: relayed.intent, authorizations: relayed.authorizations, edits: purchaseEdits(relayed, "w4c"), transfers: pays(relayed) })
 console.log("broadcast:", JSON.stringify(r4c.res.extra ?? r4c.res).slice(0, 220))
 check(!r4c.ok, "submission refused")
 
 await new Promise(r => setTimeout(r, 25000))
-check([w2, w3, w4, expired, relayed].every(w => workRows(w.workId).every(c => c === "0")), "none of the refused purchases reached any node")
+check([w2, w3, w3b, w3c, w4, w4a, expired, relayed].every(w => workRows(w.workId).every(c => c === "0")), "none of the refused purchases reached any node")
 check(everyNode(`select balance from gcr_main where pubkey='${PAYEE}'`).every((b, i) => b === payeeAfter[i]), "payee received nothing more")
 
 step("5. a replay of the purchase is accepted and writes nothing")
@@ -196,13 +249,13 @@ check(afterReplay.every((a, i) => {
 
 step("5b. a Work that rolls its slot back is recorded as rolled back, with no effects")
 const w5b = purchase("JOB-" + hex().slice(0, 20))
-const slot5b = hex()
+const slot5b = w5b.resourceKey
 const r5b = await send({
     intent: w5b.intent,
     authorizations: w5b.authorizations,
     edits: [
         { type: "work-attempt", workId: w5b.workId, attemptId: "w5b-a1", canonicalBytesHash: w5b.bytesHash, attemptClass: "normal", replacementFor: null },
-        { type: "resource-slot-cas", resourceKey: slot5b, expected: { state: "vacant", generation: 0 }, transition: "rollback", workId: w5b.workId, conflictDigest: hex() },
+        slotEdit(w5b, "rollback"),
     ],
 })
 check(r5b.ok && (await until(() => workRows(w5b.workId).every(c => c === "1"))), "rolled-back Work recorded on all 4 nodes")
@@ -257,8 +310,7 @@ check(snaps.every(s => s === snaps[0]), "Work state, every balance and the block
 step("8. a node killed mid-run recovers and agrees")
 execFileSync(DOCKER, ["kill", "-s", "KILL", "demos-devnet-node-3"])
 const w8 = purchase("JOB-" + hex().slice(0, 20))
-const slot8 = hex()
-const r8 = await send({ intent: w8.intent, authorizations: w8.authorizations, edits: purchaseEdits(w8, slot8, "w8"), transfers: [{ to: PAYEE, amount: "1000" }] })
+const r8 = await send({ intent: w8.intent, authorizations: w8.authorizations, edits: purchaseEdits(w8, "w8"), transfers: pays(w8) })
 check(r8.ok, "a purchase commits while a node is down")
 const upNodes = ["node1_db", "node2_db", "node4_db"]
 check(await until(() => upNodes.every(db => sql(db, `select count(*) from gcr_atomic_works where "workId"='${w8.workId}'`) === "1")), "the running nodes record it")

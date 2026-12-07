@@ -437,6 +437,20 @@ describe("a history read is bounded and does not depend on the caller's types", 
         m.client.close()
     })
 
+    it("a small-order key's zero-S proof is refused, as any failed proof", async () => {
+        // On the socket's state directly: registration refuses such a key first.
+        const sent: any[] = []
+        const ws = {
+            data: { publicKey: "01" + "00".repeat(31), l2psUid: "subnet_a" },
+            send: (f: string) => sent.push(JSON.parse(f)),
+        }
+        const payload = { peerKey: identity().publicKey, proof: "01" + "00".repeat(63) }
+        await relay.server.handleHistory(ws, { type: "history", payload, timestamp: Date.now(), requestId: "r" })
+
+        expect(sent.map(f => f.payload)).toEqual([{ code: "INVALID_PROOF", message: "History proof failed" }])
+        expect(queryTake).toEqual([])
+    })
+
     it("an unregistered socket reads nothing", async () => {
         const me = identity()
         const client = await Client.open()

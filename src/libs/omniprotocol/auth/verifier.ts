@@ -9,6 +9,7 @@ import {
 import type { OmniMessageHeader } from "../types/message"
 import { ReplayCache } from "./replayCache"
 import { timestampedSignedData } from "./signedData"
+import { isRefusedEd25519 } from "src/libs/crypto/ed25519Refusal"
 import log from "src/utilities/logger"
 import { getSharedState } from "src/utilities/sharedState"
 
@@ -287,6 +288,8 @@ export class SignatureVerifier {
                 )
                 return false
             }
+
+            if (isRefusedEd25519(publicKey, signature)) return false
 
             // Verify using node-forge ed25519 (same as SDK)
             const valid = forge.pki.ed25519.verify({

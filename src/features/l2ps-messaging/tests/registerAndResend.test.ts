@@ -110,6 +110,14 @@ describe("register proof", () => {
         expect(reply.payload.code).toBe("INVALID_PROOF")
         client.close()
     })
+
+    it("refuses a small-order key with a zero-S proof, as any failed proof", async () => {
+        const smallOrder = { ...identity(), publicKey: "01" + "00".repeat(31) }
+        const { client, reply } = await register(smallOrder, "subnet_a", Date.now(), "01" + "00".repeat(63))
+        expect(reply.type).toBe("error")
+        expect(reply.payload).toEqual({ code: "INVALID_PROOF", message: "Signature verification failed" })
+        client.close()
+    })
 })
 
 // ─── Multi-subnet ────────────────────────────────────────────────

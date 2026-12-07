@@ -265,6 +265,25 @@ describe("RateLimiter per-bucket counters", () => {
     })
 })
 
+describe("RateLimiter identity confirm count", () => {
+    it("shares one per-block count per address across ports, IPv4-mapped or not", async () => {
+        const limiter = makeLimiter()
+        await hit(limiter, "/", "POST")
+        const confirm = {
+            method: "execute",
+            params: [{ extra: "confirmTx", data: { content: { data: ["identity", {}] } } }],
+        }
+        const req = new Request("http://node/", { method: "POST" })
+        expect(limiter.admitIdentityConfirm(`::ffff:${IP}`)).toBe(true)
+        expect(limiter.admitIdentityConfirm(IP)).toBe(true)
+        expect(handleIdentityTxRateLimit(req, IP, confirm as never, limiter)).toBeNull()
+        expect(handleIdentityTxRateLimit(req, IP, confirm as never, limiter)).toBeNull()
+        expect(handleIdentityTxRateLimit(req, IP, confirm as never, limiter)?.status).toBe(429)
+        expect(limiter.admitIdentityConfirm(`::ffff:${IP}`)).toBe(false)
+        expect(limiter.admitIdentityConfirm("198.51.100.20")).toBe(true)
+    })
+})
+
 describe("RateLimiter long-window cap through a block", () => {
     let limiter: InstanceType<typeof RateLimiter>
 

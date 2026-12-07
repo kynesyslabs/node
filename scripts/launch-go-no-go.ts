@@ -222,6 +222,12 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "zkProofBudget",
     "zkEnrollmentBinding",
     "releasedTxSet",
+    "identityQuorum",
+    "l2psSettlementBinding",
+    "secretaryPassOver",
+    "ed25519SmallOrderRefusal",
+    "tlsnProofBudget",
+    "zkCanonicalSignals",
     "feePayerBinding",
 ]
 

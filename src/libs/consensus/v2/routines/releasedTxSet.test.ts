@@ -216,7 +216,7 @@ describe("the released list as a member forges it", () => {
         expect(options.timeoutMs).toBeLessThanOrEqual(2000)
         expect(received).toEqual([[b1]])
         // Judged on the list as a whole, not by the cap of the receiving pool
-        expect(receiveOptions).toEqual([{ rebuild: true }])
+        expect(receiveOptions).toEqual([{ rebuild: true, listChecks: { started: 0 } }])
         expect(other.call).not.toHaveBeenCalled()
     })
 
@@ -270,6 +270,39 @@ describe("the released list as a member forges it", () => {
 
         expect(received).toEqual([[b1]])
         expect(set).toEqual({ txs: null, untaken: [b1.hash] })
+    })
+
+    it("has a listed settlement batch's proof checked, and names one the pool refuses, which the next list leaves out", async () => {
+        hold(a1)
+        admits = false
+        const settlement = { ...b1, content: { ...b1.content, type: "l2psBatch" } }
+
+        const set = await rebuildReleasedSet(HEIGHT, [a1.hash, settlement.hash], [member("secretary", [settlement])])
+
+        // Not a locked candidate's txs: admission checks the batch's proof,
+        // counted for the list.
+        expect(receiveOptions).toStrictEqual([{ rebuild: true, listChecks: { started: 0 } }])
+        expect(set).toEqual({ txs: null, untaken: [settlement.hash] })
+        noteUntakenTxs(HEIGHT, set.untaken)
+        expect(withoutUntaken(HEIGHT, [a1, settlement]).map(t => t.hash)).toEqual([a1.hash])
+    })
+
+    it("counts the proof checks of one list's fetches together, and another list's apart", async () => {
+        sharedState.batchSyncTxSize = 1
+        try {
+            const secretary = member("secretary", [a1, b1])
+            await rebuildReleasedSet(HEIGHT, [a1.hash, b1.hash], [secretary])
+            expect(received).toEqual([[a1], [b1]])
+            pool.clear()
+            resetRoundTxs()
+            await rebuildReleasedSet(HEIGHT, [a1.hash], [secretary])
+        } finally {
+            sharedState.batchSyncTxSize = 1000
+        }
+        const counts = receiveOptions.map(options => (options as { listChecks: object }).listChecks)
+        expect(counts).toHaveLength(3)
+        expect(counts[1]).toBe(counts[0])
+        expect(counts[2]).not.toBe(counts[0])
     })
 
     it("takes only what was asked for from a member's answer", async () => {

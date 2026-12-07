@@ -4,6 +4,7 @@ import {
 } from "@kynesyslabs/demosdk/encryption"
 
 import TxValidatorPool from "src/libs/blockchain/validation/txValidatorPool"
+import { signatureBytesOf } from "src/libs/blockchain/validation/signatureBytes"
 import { getSharedState } from "src/utilities/sharedState"
 
 export interface HeightsRecord {
@@ -53,17 +54,33 @@ export async function buildHeightsRecord(
     return { ...unsigned, sig: uint8ArrayToHex(signed.signature) }
 }
 
+/**
+ * Whether the record's signature verifies. False too when the verifier
+ * cannot run here; that case also calls `onUnavailable`.
+ */
 export async function verifyHeightsRecord(
     record: HeightsRecord,
+    onUnavailable?: () => void,
 ): Promise<boolean> {
+    let decoded = false
     try {
+        const message = heightsSigningBytes(record)
+        // Not hex or the wrong length for the algorithm: it cannot verify
+        const signature = signatureBytesOf(
+            getSharedState.signingAlgorithm,
+            record.sig,
+        )
+        if (signature === null) return false
+        const publicKey = hexToUint8Array(record.pubkey)
+        decoded = true
         return await TxValidatorPool.getInstance().verify({
             algorithm: getSharedState.signingAlgorithm,
-            message: heightsSigningBytes(record),
-            signature: hexToUint8Array(record.sig),
-            publicKey: hexToUint8Array(record.pubkey),
+            message,
+            signature,
+            publicKey,
         })
     } catch {
+        if (decoded) onUnavailable?.()
         return false
     }
 }

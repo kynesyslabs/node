@@ -31,6 +31,7 @@ import { getSharedState } from "@/utilities/sharedState"
 import type { GCREntityCaches } from "../../handleGCR"
 import { GCRTLSNotary } from "@/model/entities/GCRv2/GCR_TLSNotary"
 import { findTlsnLinkedToken } from "@/libs/tlsnotary/tlsnChainReads"
+import { grantedChecks } from "@/libs/tlsnotary/presentationGate"
 
 /** A web2 link as a TLSN link stores it. */
 type TLSNLink = Web2GCRData["data"] & { proofType?: string; attestationId?: string }
@@ -229,6 +230,9 @@ export async function applyTLSNIdentityAdd(
             sender: editOperation.account,
             accounts: [accountGCR, ...(entities?.accounts.values() ?? [])],
             tokens: entities?.tlsNotaries,
+            // The checks the block's apply granted this transaction under
+            // tlsnProofBudget; the edit carries its tx hash on a block apply.
+            checks: grantedChecks(entities?.tlsnPresentationGrant, editOperation.txhash),
         },
     )
 

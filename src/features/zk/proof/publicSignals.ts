@@ -12,13 +12,6 @@
  *
  * Circom emits outputs first, then public inputs in the order of the `public`
  * list, so the signals are `[nullifier, context, merkle_root]`.
- *
- * Reading position 1 as the Merkle root — as this code did — checks the
- * *context* against the current tree state and leaves the real root
- * unchecked. A prover picks the context freely: set it to the published tree
- * root and the check passes, while the membership proof itself can be against
- * a tree the prover built with their own commitment in it. The attestation
- * then proves nothing about belonging to the global tree.
  */
 export interface IdentityPublicSignals {
     nullifier: string
@@ -42,21 +35,29 @@ export const ATTESTATION_CONTEXT_SIGNAL = BigInt(
     "0x" + Buffer.from(ATTESTATION_CONTEXT, "utf8").toString("hex"),
 ).toString(10)
 
-/**
- * Read the signals by position, or explain why they cannot be trusted.
- *
- * Fails closed on any other length: a proof carrying fewer signals comes from
- * a circuit without the membership statement, and one carrying more is not
- * the circuit this verification key belongs to.
- */
 export interface ParsedIdentityPublicSignals {
     /** Null when the signals cannot be read; `reason` then says why. */
     signals: IdentityPublicSignals | null
     reason: string | null
 }
 
+/**
+ * Read the signals by position, or explain why they cannot be trusted.
+ *
+ * Fails closed on any other length: a proof carrying fewer signals comes from
+ * a circuit without the membership statement, and one carrying more is not
+ * the circuit this verification key belongs to.
+ *
+ * With `canonicalOnly` (the default) every signal must already be written in
+ * its canonical decimal form (see isCanonicalSignal), and the signals read are
+ * the text as sent: the context rule, the nullifier record and the proof check
+ * then all see one value. Without it, signals are read through
+ * canonicalFieldElement, the reading blocks applied before `zkCanonicalSignals`
+ * keep.
+ */
 export function parseIdentityPublicSignals(
     publicSignals: string[] | undefined | null,
+    canonicalOnly = true,
 ): ParsedIdentityPublicSignals {
     if (!Array.isArray(publicSignals)) {
         return {
@@ -78,6 +79,15 @@ export function parseIdentityPublicSignals(
             signals: null,
             reason:
                 "Invalid public signals: empty nullifier, context or merkle root",
+        }
+    }
+
+    if (canonicalOnly) {
+        const malformed = nonCanonicalSignalError(publicSignals)
+        if (malformed) return { signals: null, reason: malformed }
+        return {
+            signals: { nullifier: rawNullifier, context: rawContext, merkleRoot: rawMerkleRoot },
+            reason: null,
         }
     }
 
@@ -119,6 +129,10 @@ export const BN254_FIELD_ORDER = BigInt(
  *
  * Returns null when the text is not a number at all, so callers fail closed
  * rather than storing something that compares equal to nothing.
+ *
+ * Reads stored values (the Merkle root, a nullifier looked up by hash) and,
+ * for blocks applied before `zkCanonicalSignals`, an attestation's signals.
+ * A signal is otherwise accepted only as written by isCanonicalSignal.
  */
 export function canonicalFieldElement(value: string): string | null {
     const text = value.trim()
@@ -133,16 +147,43 @@ export function canonicalFieldElement(value: string): string | null {
     }
 }
 
+/** At most the 77 digits of BN254_FIELD_ORDER, no sign, no leading zero. */
+const CANONICAL_DECIMAL = /^(0|[1-9][0-9]{0,76})$/
+
+export const NON_CANONICAL_SIGNAL =
+    "Invalid public signals: a ZK public signal counts only in its canonical decimal form " +
+    "(digits only, no sign, whitespace or leading zero, below the BN254 field order)"
+
+/**
+ * Whether a public signal is written as its field element's canonical
+ * decimal: the form snarkjs, and so the SDK prover, emits.
+ */
+export function isCanonicalSignal(value: unknown): value is string {
+    return typeof value === "string" && CANONICAL_DECIMAL.test(value) && BigInt(value) < BN254_FIELD_ORDER
+}
+
+/**
+ * Why a list of public signals holds one that is not canonical (see
+ * isCanonicalSignal), or null. Anything but an array passes here: the parser
+ * refuses it with its own reason. A pure function of the signed payload.
+ */
+export function nonCanonicalSignalError(publicSignals: unknown): string | null {
+    if (!Array.isArray(publicSignals)) return null
+    return publicSignals.every(isCanonicalSignal) ? null : NON_CANONICAL_SIGNAL
+}
+
 /**
  * Why an attestation does not prove under the launch context, or null.
  * Unreadable signals pass here: the proof check refuses them with its own
  * reason. A pure function of the signed payload, so admission and every
- * node's apply reach the same verdict.
+ * node's apply reach the same verdict. `canonicalOnly` as in
+ * parseIdentityPublicSignals.
  */
 export function attestationContextError(
     publicSignals: string[] | undefined | null,
+    canonicalOnly = true,
 ): string | null {
-    const signals = parseIdentityPublicSignals(publicSignals).signals
+    const signals = parseIdentityPublicSignals(publicSignals, canonicalOnly).signals
     if (signals && signals.context !== ATTESTATION_CONTEXT_SIGNAL) {
         return `ZK attestation must prove under the context "${ATTESTATION_CONTEXT}"`
     }

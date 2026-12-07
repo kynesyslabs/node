@@ -78,7 +78,7 @@ jest.mock("src/libs/utils/calibrateTime", () => ({
     getNetworkTimestamp: () => Math.floor(Date.now() / 1000) - clockStepBack,
 }))
 
-const { createBlock } = await import("./createBlock")
+const { createBlock, formBlock } = await import("./createBlock")
 const { signingRecordPath, DoubleSignError, haltSigning, __resetSigningHalt } =
     await import("src/libs/identity/signingRecord")
 const { CommitLockError } = await import("../commitLock/lockStore")
@@ -134,6 +134,18 @@ describe("createBlock under commitLock", () => {
         expect(roundState.latestPrevote()).toBeNull()
         await forge({ round: 7000, expectedHash: "hash-1" })
         expect(sign).toHaveBeenCalledTimes(1)
+    })
+
+    it("forms, without signing or keeping it, the block it signs from the same inputs", async () => {
+        const formed = await formBlock(["t1"], "prev", 5, ["p"], 1000)
+        expect(sign).not.toHaveBeenCalled()
+        expect(sharedState.candidateBlock).toBeNull()
+        expect(roundState.latestPrevote()).toBeNull()
+        const block = await forge({ round: 7000, expectedHash: formed.hash! })
+        expect(sign).toHaveBeenCalledTimes(1)
+        expect(block.hash).toBe(formed.hash)
+        expect(block.content).toEqual(formed.content)
+        expect(formed.content).toMatchObject({ ordered_transactions: ["t1"], previousHash: "prev", peerlist: ["p"], timestamp: 1000 })
     })
 
     it("refuses a round far ahead of the clock before signing", async () => {

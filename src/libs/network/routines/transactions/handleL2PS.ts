@@ -8,7 +8,7 @@ import ParallelNetworks from "@/libs/l2ps/parallelNetworks"
 import L2PSMempool from "@/libs/blockchain/l2ps_mempool"
 import L2PSTransactionExecutor from "@/libs/l2ps/L2PSTransactionExecutor"
 import { checkInnerTxBalance } from "@/libs/l2ps/balanceCheck"
-import { decryptInnerTx } from "@/libs/l2ps/innerTxDecrypt"
+import { decryptInnerTx, innerTxSignatureDomain } from "@/libs/l2ps/innerTxDecrypt"
 import log from "@/utilities/logger"
 import { isValidL2PSTxHash } from "@/libs/l2ps/txHash"
 import { backlogFullMessage, getExecutedBacklogGuard } from "@/libs/l2ps/executedBacklogGuard"
@@ -79,7 +79,12 @@ async function decryptAndValidate(
         return { decryptedTx: null, error: "Invalid decrypted transaction structure" }
     }
 
-    const verificationResult = await Transaction.confirmTx(decryptedTx, decryptedTx.content.from)
+    // The domain the signature was opened under: L1's, or the subnet's own.
+    const verificationResult = await Transaction.confirmTx(
+        decryptedTx,
+        decryptedTx.content.from,
+        innerTxSignatureDomain(decryptedTx),
+    )
     if (!verificationResult || !verificationResult.success) {
         const errorMsg = verificationResult?.message || "Transaction signature verification failed"
         return { decryptedTx: null, error: errorMsg }

@@ -109,9 +109,11 @@ describe("golden vectors", () => {
                 expect(r.out.attestationId).toMatch(/^[0-9a-f]{32}$/)
             } else {
                 expect(v.output).toBeNull()
-                // No reason, no error text: only the verdict is a consensus value.
-                expect(r).toEqual({ ok: false })
-                expect(Object.keys(r)).toEqual(["ok"])
+                // No reason, no error text: only the verdict is a consensus
+                // value. A trap is flagged, for admission policy only.
+                const trap = v.meta.refusal!.class === "trap"
+                expect(r).toEqual(trap ? { ok: false, trap: true } : { ok: false })
+                expect(Object.keys(r)).toEqual(trap ? ["ok", "trap"] : ["ok"])
                 // Refused for the reason the vector is named for, not any.
                 expect(reasons).toHaveLength(1)
                 expect(reasons[0].split(":")[0]).toBe(v.meta.refusal!.class)
@@ -158,7 +160,7 @@ describe("refusals never escape as throws", () => {
         const bomb = byName("alloc-bomb-recv-total")
         const reasons: string[] = []
         const r = run(bomb, verifier, { onRefusal: reason => reasons.push(reason) })
-        expect(r).toEqual({ ok: false })
+        expect(r).toEqual({ ok: false, trap: true })
         expect(reasons).toHaveLength(1)
         expect(reasons[0]).toStartWith("trap: ")
         expect(reasons[0]).not.toStartWith("trap: trap")
@@ -234,7 +236,7 @@ describe("refusals never escape as throws", () => {
             expect(() => run(valid)).toThrow(TlsnVerifierUnavailableError)
             // The trap verdict does not depend on reading its log text.
             const reasons: string[] = []
-            expect(run(bomb, verifier, { onRefusal: r => reasons.push(r) })).toEqual({ ok: false })
+            expect(run(bomb, verifier, { onRefusal: r => reasons.push(r) })).toEqual({ ok: false, trap: true })
             expect(reasons).toEqual(["trap: unreadable"])
             // Nor does a plain refusal.
             expect(run(byName("truncated"))).toEqual({ ok: false })

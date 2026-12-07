@@ -1,6 +1,11 @@
 import {
+    ATTESTATION_CONTEXT_SIGNAL,
     BN254_FIELD_ORDER,
+    NON_CANONICAL_SIGNAL,
+    attestationContextError,
     canonicalFieldElement,
+    isCanonicalSignal,
+    nonCanonicalSignalError,
     parseIdentityPublicSignals,
 } from "./publicSignals"
 
@@ -99,18 +104,82 @@ describe("canonicalFieldElement", () => {
 })
 
 describe("a spent nullifier cannot be re-spelled", () => {
-    it("normalises every accepted spelling to one value", () => {
+    it("normalises every accepted spelling to one value in the reading earlier blocks keep", () => {
         // All three verify as the same proof statement, so the used-nullifier
         // table has to see one value, or the identity attests again.
         const spellings = ["42", "042", "0x2a"]
 
         const parsed = spellings.map(
             spelling =>
-                parseIdentityPublicSignals([spelling, "7", "9"]).signals
+                parseIdentityPublicSignals([spelling, "7", "9"], false).signals
                     ?.nullifier,
         )
 
         expect(new Set(parsed).size).toBe(1)
         expect(parsed[0]).toBe("42")
+    })
+
+    it("reads only the canonical spelling by default", () => {
+        expect(parseIdentityPublicSignals(["42", "7", "9"]).signals?.nullifier).toBe("42")
+        for (const spelling of ["042", "0x2a"]) {
+            const { signals, reason } = parseIdentityPublicSignals([spelling, "7", "9"])
+            expect(signals).toBeNull()
+            expect(reason).toBe(NON_CANONICAL_SIGNAL)
+        }
+    })
+})
+
+describe("a ZK public signal counts only in its canonical decimal form", () => {
+    const value = "2706676227265878361859323363879990891147005580244302981132320645150257"
+    const refused: Record<string, string> = {
+        "a leading space": ` ${value}`,
+        "a trailing space": `${value} `,
+        "a trailing tab": `${value}\t`,
+        "a trailing newline": `${value}\n`,
+        "a leading newline": `\n${value}`,
+        "a leading zero": `0${value}`,
+        "a plus sign": `+${value}`,
+        "a minus sign": `-${value}`,
+        "the field order": BN254_FIELD_ORDER.toString(),
+        "a value above the field order": (BN254_FIELD_ORDER + 1n).toString(),
+        "hex": "0x" + BigInt(value).toString(16),
+        "an empty string": "",
+        "a number instead of a string": 7 as unknown as string,
+    }
+
+    it("accepts canonical decimals, 0 and the largest field element among them", () => {
+        for (const ok of ["0", "7", value, (BN254_FIELD_ORDER - 1n).toString()]) {
+            expect(isCanonicalSignal(ok)).toBe(true)
+        }
+        expect(parseIdentityPublicSignals(["0", value, "9"]).signals).toEqual({
+            nullifier: "0",
+            context: value,
+            merkleRoot: "9",
+        })
+    })
+
+    for (const [name, spelling] of Object.entries(refused)) {
+        it(`refuses ${name} in the nullifier, the context and the Merkle root`, () => {
+            expect(isCanonicalSignal(spelling)).toBe(false)
+            for (const position of [0, 1, 2]) {
+                const signals = ["111", value, "333"]
+                signals[position] = spelling
+                expect(parseIdentityPublicSignals(signals).signals).toBeNull()
+                expect(nonCanonicalSignalError(signals)).toBe(NON_CANONICAL_SIGNAL)
+            }
+        })
+    }
+
+    it("judges the context rule on the same reading", () => {
+        expect(attestationContextError(["111", ATTESTATION_CONTEXT_SIGNAL, "333"])).toBeNull()
+        // Unreadable here, so the proof check refuses it with the reason above.
+        const nonCanonical = ["111", `${ATTESTATION_CONTEXT_SIGNAL} `, "333"]
+        expect(parseIdentityPublicSignals(nonCanonical).signals).toBeNull()
+        expect(nonCanonicalSignalError(nonCanonical)).toBe(NON_CANONICAL_SIGNAL)
+    })
+
+    it("leaves lists that are not arrays to the parser's own reason", () => {
+        expect(nonCanonicalSignalError(undefined)).toBeNull()
+        expect(nonCanonicalSignalError("111")).toBeNull()
     })
 })

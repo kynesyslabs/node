@@ -481,6 +481,8 @@ describe("the fee of a Work that fails in a block", () => {
         roles: [],
         domains: DOMAINS,
         verifyAuthorizations: () => {},
+        // Effect binding is the DACS profile's, tested with its envelope.
+        assertEffects: () => {},
     })
     declareNativeOperationKinds()
 
