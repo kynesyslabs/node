@@ -325,7 +325,7 @@ describe("assertWorkEnvelope with the ed25519 key and S rules", () => {
         assertWorkEnvelope(
             env as never,
             workEdits as never,
-            1,
+            payment,
             DEFAULT_ATOMIC_WORK_LIMITS,
             ed25519SignerVerifier(refuseSmallOrder),
             SUBMITTER,

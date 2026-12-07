@@ -279,10 +279,33 @@ describe("the read every challenge of one transaction shares", () => {
         return sharedSolanaRead<unknown>(`agreed:${signature}`, () => Promise.reject(new Error("no shared read cached")))
     }
 
-    /** What the shared read keeps of an answer: its slot, outcome and the two token balance lists. */
-    function kept(answer: { slot: number; meta: { err: unknown; preTokenBalances: unknown; postTokenBalances: unknown } }) {
+    /**
+     * What the shared read keeps of an answer: its slot, block time, outcome, the two token
+     * balance lists, the signing keys and the memo instructions (the fixtures have none).
+     */
+    function kept(answer: {
+        slot: number
+        blockTime?: number
+        meta: { err: unknown; preTokenBalances?: unknown; postTokenBalances?: unknown }
+        transaction?: { message: { accountKeys: { signer: boolean }[] } }
+    }) {
         const { err, preTokenBalances, postTokenBalances } = answer.meta
-        return { slot: answer.slot, meta: { err, preTokenBalances, postTokenBalances } }
+        return {
+            slot: answer.slot,
+            ...(answer.blockTime === undefined ? {} : { blockTime: answer.blockTime }),
+            meta: {
+                err,
+                ...(preTokenBalances === undefined ? {} : { preTokenBalances }),
+                ...(postTokenBalances === undefined ? {} : { postTokenBalances }),
+            },
+            ...(answer.transaction === undefined
+                ? {}
+                : {
+                      transaction: {
+                          message: { accountKeys: answer.transaction.message.accountKeys.filter(k => k.signer), instructions: [] },
+                      },
+                  }),
+        }
     }
 
     it("agrees when one endpoint's answer carries a large transaction and the other's does not, and keeps only the slot, outcome and balances", async () => {
@@ -302,7 +325,8 @@ describe("the read every challenge of one transaction shares", () => {
         evidenceAt({ [A]: large, [B]: bare })
         expect(await verifyChallengeEvidence(EVIDENCE_SIG, recorded)).toEqual({ status: "valid", slot: 200 })
         expect(await sharedRead(EVIDENCE_SIG)).toStrictEqual({
-            answers: [kept(TRANSFER), kept(TRANSFER)],
+            // The large answer keeps what the bare one has plus its block time and signers.
+            answers: [kept(TRANSFER), kept(bare)],
             hostKeys: ["a.example", "b.example"],
             failures: [],
             endpoints: 2,
@@ -318,9 +342,9 @@ describe("the read every challenge of one transaction shares", () => {
         serve("https://d.example", { [PROOF_SIG]: PROOF, [EVIDENCE_SIG]: new Error("429 Too Many Requests") })
         const r = await verifyChallengeEvidence(EVIDENCE_SIG, recorded)
         expect(r.status).toBe("unreachable")
-        expect((r as { reason: string }).reason).toContain("endpoints disagree (1 of 3 that answered return it)")
+        expect((r as { reason: string }).reason).toContain("the endpoints that answered disagree (1 of 3 return it, not all alike)")
         expect(await sharedRead(EVIDENCE_SIG)).toStrictEqual({
-            answers: [kept(TRANSFER), null, null],
+            answers: [kept(TRANSFER), kept({ ...TRANSFER, meta: { err: null } }), null],
             hostKeys: ["a.example", "b.example", "c.example"],
             failures: [expect.stringContaining("429 Too Many Requests")],
             endpoints: 4,
@@ -345,7 +369,7 @@ describe("the read every challenge of one transaction shares", () => {
         ])
         expect(first).toEqual({ status: "valid", slot: 200 })
         expect(second.status).toBe("unreachable")
-        expect((second as { reason: string }).reason).toContain("endpoints disagree")
+        expect((second as { reason: string }).reason).toContain("the endpoints that answered disagree")
         // One read per endpoint served both seats.
         const evidenceReads = jest
             .mocked(Connection.prototype.getParsedTransaction)

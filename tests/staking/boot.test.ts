@@ -95,9 +95,9 @@ describe("ensureNftGatingReady", () => {
     it("starts and warns that it admits no challenge with one endpoint", async () => {
         endpoints("https://rpc.example")
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(warned()).toContain("admits no validatorChallenge")
-        // The warning names what endpoints must agree on, as fetchAgreed compares it.
-        expect(warned()).toContain("same slot, outcome and balances of the recorded mint and owner")
+        expect(warned()).toContain("admits no stake that takes a seat and no validatorChallenge")
+        // Each check compares its own view of the transaction (fetchAgreedBy), not the whole of it.
+        expect(warned()).toContain("return them alike")
         expect(warned()).not.toContain("same transaction")
     })
 
@@ -105,13 +105,13 @@ describe("ensureNftGatingReady", () => {
         endpoints("https://rpc.example:443", "https://rpc.example:8443")
         expect(probes.map(probe => probe.url)).toEqual(["rpc.example", "rpc.example:8443"])
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(warned()).toContain("admits no validatorChallenge")
+        expect(warned()).toContain("admits no stake that takes a seat and no validatorChallenge")
     })
 
     it("starts and warns that it admits no challenge with one host name in two spellings", async () => {
         endpoints("https://RPC.example/a", "https://rpc.example./b")
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(warned()).toContain("admits no validatorChallenge")
+        expect(warned()).toContain("admits no stake that takes a seat and no validatorChallenge")
     })
 
     it("starts without the challenge warning with two host names on ports of their own", async () => {
@@ -125,7 +125,7 @@ describe("ensureNftGatingReady", () => {
         configured = ["https://a.example", "https://b.example:99999"]
         probes.push({ url: "invalid-url", ok: false })
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(warned()).toContain("admits no validatorChallenge")
+        expect(warned()).toContain("admits no stake that takes a seat and no validatorChallenge")
     })
 
     const NAMED = "not known to keep full history (first available block above 0, or no answer): "
@@ -134,7 +134,7 @@ describe("ensureNftGatingReady", () => {
         endpoints("https://rpc-one.example", "https://rpc-two.example/?api-key=secret")
         firstBlock["https://rpc-two.example/?api-key=secret"] = () => Promise.resolve(380_000_000)
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(warned()).toContain("[BOOT] challenges against older seats may not be admitted")
+        expect(warned()).toContain("[BOOT] stakes that rebind an older seat's NFT and challenges against older seats may not be admitted")
         expect(warned()).toContain("Set VALIDATOR_SOLANA_RPCS to such endpoints only")
         expect(warned()).toContain(NAMED + "rpc-two.example")
         expect(warned()).not.toContain("rpc-one.example")
@@ -147,7 +147,7 @@ describe("ensureNftGatingReady", () => {
         endpoints("https://rpc-one.example", "https://rpc-two.example", "https://rpc-three.example")
         firstBlock["https://rpc-three.example"] = () => Promise.resolve(380_000_000)
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(warned()).toContain("[BOOT] challenges against older seats may not be admitted")
+        expect(warned()).toContain("[BOOT] stakes that rebind an older seat's NFT and challenges against older seats may not be admitted")
         expect(warned()).toContain(NAMED + "rpc-three.example")
         expect(warning).toHaveBeenCalledTimes(1)
     })
@@ -162,7 +162,7 @@ describe("ensureNftGatingReady", () => {
     it("counts two full-history endpoints on one host name once", async () => {
         endpoints("https://rpc-one.example:443", "https://rpc-one.example:8443")
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(warned()).toContain("[BOOT] challenges against older seats may not be admitted")
+        expect(warned()).toContain("[BOOT] stakes that rebind an older seat's NFT and challenges against older seats may not be admitted")
         expect(warned()).toContain("the endpoints that keep it are on fewer than two hosts")
     })
 

@@ -445,11 +445,13 @@ describe("the presentation gate under a transaction's granted checks", () => {
         expect(checks.used).toBe(1)
 
         // A second call of a transaction granted one check.
-        expect(judgePresentation(HEX, clock, checks)).toEqual({ ok: false, reason: TLSN_PRESENTATION_BUDGET_SPENT })
+        // Not the presentation's fault: a later block grants checks again.
+        expect(judgePresentation(HEX, clock, checks)).toEqual({ ok: false, reason: TLSN_PRESENTATION_BUDGET_SPENT, afterVerify: true })
         expect(checks.used).toBe(1)
         expect(judgePresentation(HEX, clock, { used: 0, limit: 0 })).toEqual({
             ok: false,
             reason: TLSN_PRESENTATION_BUDGET_SPENT,
+            afterVerify: true,
         })
         expect(verifies).toBe(1)
     })

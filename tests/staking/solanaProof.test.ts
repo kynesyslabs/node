@@ -332,12 +332,12 @@ describe("a fresh read (merge and block building)", () => {
     })
 
     it("reads the challenge evidence and the superseded proof again too", async () => {
-        // Challenge evidence reads the proof and the evidence at two endpoints each.
-        ownerEndpoints = () => [connection, connection]
+        // Each reads at every endpoint (connection and its twin): the challenge
+        // the proof and the evidence, the supersede check the recorded proof.
         connection.getParsedTransaction.mockRejectedValue(new Error("timeout"))
         expect((await verifyChallengeEvidence(SIG2, recorded)).status).toBe("unreachable")
         expect((await verifyProofSupersedes(101, SIG)).status).toBe("unreachable")
-        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(5)
+        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(3)
 
         connection.getParsedTransaction.mockImplementation(async (sig: string) =>
             sig === SIG
@@ -346,7 +346,7 @@ describe("a fresh read (merge and block building)", () => {
         )
         expect(await verifyChallengeEvidence(SIG2, recorded, fresh)).toEqual({ status: "valid", slot: 200 })
         expect(await verifyProofSupersedes(101, SIG, fresh)).toEqual({ status: "valid", slot: 101 })
-        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(10)
+        expect(connection.getParsedTransaction).toHaveBeenCalledTimes(6)
     })
 
     it("still records an outage it meets, so admission does not read again", async () => {

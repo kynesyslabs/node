@@ -875,12 +875,14 @@ describe("transfer signatures under ed25519SmallOrderRefusal", () => {
     it("refuses the small-order batch at admission (producer insert and merge) on every height, and admits an honest one", async () => {
         const { settlementAdmissionRefusal } = await import("@/libs/l2ps/settlement/admission")
         const validators = new Set([NODE.account])
+        // A locked candidate's batch: its proof is left to apply, so only the signatures are judged here.
+        const context = { tip: H, lockedCandidate: true }
         for (const activation of [null, 0, H]) {
             getSharedState.forkConfig.ed25519SmallOrderRefusal.activationHeight = activation
-            expect(await settlementAdmissionRefusal(smallOrderBatch(), validators)).toBe(
+            expect(await settlementAdmissionRefusal(smallOrderBatch(), validators, context)).toBe(
                 `transfer 0 signature does not verify for ${SMALL.account}`,
             )
-            expect(await settlementAdmissionRefusal(honestBatch(), validators)).toBeNull()
+            expect(await settlementAdmissionRefusal(honestBatch(), validators, context)).toBeNull()
         }
     })
 })

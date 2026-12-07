@@ -544,6 +544,8 @@ describe("HandleGCR.applyTransaction judges Work authorizations by the ed25519 k
                     }
                 }
             },
+            // Effect binding is the DACS profile's, tested with its envelope.
+            assertEffects: () => {},
         })
     })
 

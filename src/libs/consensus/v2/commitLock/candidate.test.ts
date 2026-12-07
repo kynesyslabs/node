@@ -477,9 +477,9 @@ describe("rebuilding a block's transactions", () => {
         it("cannot rebuild the block before identityQuorum, and asks every member that reported it", async () => {
             const calls: string[][] = []
             const sources = [serving("a", calls), serving("b", calls)]
-            expect(await rebuildTransactions(10, inputs(["t1", "t2"]), sources as any)).toBeNull()
+            expect(await rebuildTransactions(10, inputs(["t1", "t2"]), sources as any, blockOf(inputs(["t1", "t2"])))).toBeNull()
             expect(calls).toEqual([["t2"], ["t2"]])
-            expect(receiveOptions).toEqual([{ rebuild: true }, { rebuild: true }])
+            expect(receiveOptions).toEqual([{ rebuild: true, lockedCandidate: true }, { rebuild: true, lockedCandidate: true }])
             expect(mempool.has("t2")).toBe(false)
         })
 
@@ -487,7 +487,7 @@ describe("rebuilding a block's transactions", () => {
             sharedState.forkConfig = { identityQuorum: { activationHeight: 0 } }
             const calls: string[][] = []
             const sources = [serving("a", calls), serving("b", calls)]
-            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), sources as any)
+            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), sources as any, blockOf(inputs(["t1", "t2"])))
             expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
             expect(rebuilt?.txs.every(t => t.blockNumber === 10)).toBe(true)
             expect(rebuilt?.held.map(t => t.hash)).toEqual(["t2"])
@@ -498,7 +498,7 @@ describe("rebuilding a block's transactions", () => {
         it("keeps nothing aside when the block is rebuilt from the pool alone", async () => {
             sharedState.forkConfig = { identityQuorum: { activationHeight: 0 } }
             mempool.set("t2", tx("t2", 2))
-            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [])
+            const rebuilt = await rebuildTransactions(10, inputs(["t1", "t2"]), [], blockOf(inputs(["t1", "t2"])))
             expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
             expect(rebuilt?.held).toEqual([])
         })
@@ -507,9 +507,9 @@ describe("rebuilding a block's transactions", () => {
             sharedState.forkConfig = { identityQuorum: { activationHeight: 11 } }
             const calls: string[][] = []
             expect(
-                await rebuildTransactions(10, inputs(["t1", "t2"]), [serving("a", calls)] as any),
+                await rebuildTransactions(10, inputs(["t1", "t2"]), [serving("a", calls)] as any, blockOf(inputs(["t1", "t2"]))),
             ).toBeNull()
-            expect(receiveOptions).toEqual([{ rebuild: true }])
+            expect(receiveOptions).toEqual([{ rebuild: true, lockedCandidate: true }])
         })
     })
 })

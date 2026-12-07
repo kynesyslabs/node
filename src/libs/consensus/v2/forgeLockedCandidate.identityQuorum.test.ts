@@ -34,6 +34,12 @@ const { CommitLockError: commitLockError } = await import(
 )
 mock.module("src/libs/consensus/v2/routines/createBlock", () => ({
     ...realCreateBlock,
+    // What rebuildTransactions checks the inputs against: the hash createBlock below gives.
+    formBlock: async (hashes: string[], _previous: string, number: number, _peerlist: string[], timestamp: number) => ({
+        number,
+        hash: blockHash(hashes),
+        content: { timestamp, ordered_transactions: hashes },
+    }),
     createBlock: async (
         txs: { hash: string }[],
         _seed: string,
@@ -260,7 +266,7 @@ describe("rebuilding a locked block with an identity tx this node's own check re
 
         expect(candidate).toBeNull()
         expect(prevoted).toEqual([])
-        expect(receives.map(r => r.options.vouched ?? false)).toEqual([false])
+        expect(receives.map(r => r.options.vouched ?? false)).toEqual([]) // inputs that do not form the locked block are not fetched (GHSA-6pxg)
         expect([...pool.keys()]).toEqual(["t1"])
     })
 
@@ -317,7 +323,7 @@ describe("rebuilding a locked block with an identity tx this node's own check re
 
         expect(candidate).toBeNull()
         expect(prevoted).toEqual([])
-        expect(receives.map(r => r.options)).toEqual([{ rebuild: true }])
+        expect(receives.map(r => r.options)).toEqual([{ rebuild: true, lockedCandidate: true }])
         expect([...pool.keys()]).toEqual(["t1"])
     })
 })

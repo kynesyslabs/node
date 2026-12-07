@@ -69,9 +69,9 @@ const untext = new TextDecoder()
 const sameKey = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b))
 
 /**
- * Stand-in signatures: the signer's key and the message, so any change to either fails.
- * With `realSize` they are the SHA-512 of that text instead: 64 bytes, an ed25519
- * signature's size, for the tests that check an answer's size against the reply limit.
+ * Stand-in signatures: the SHA-512 of the signer's key and the message, so any change
+ * to either fails. 64 bytes, an ed25519 signature's size: countedSignatures refuses a
+ * signature of another length. Without `realSize` they are that text itself.
  */
 let realSize = false
 const sigOf = (signer: string, message: string): Uint8Array =>
@@ -324,7 +324,7 @@ beforeEach(() => {
     exchanged = []
     exchangeOptions = []
     replies = []
-    realSize = false
+    realSize = true
     hang = new Set()
     behind = {}
     exchanges.length = 0

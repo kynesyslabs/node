@@ -39,7 +39,10 @@ let seq = 1_800_000_000_000
 const heights = (pubkey = PUBLISHER, sig = "bb".repeat(64)) =>
     encode({ v: 1, pubkey, peerId: "peer", addrs: [], url: "", height: 100, headHash: "cd".repeat(32), seq: ++seq, sig })
 let txNonce = 0
-const tx = (publisher = PUBLISHER, signatureType = "ed25519", keyType = "ed25519", signature = "bb".repeat(64)) =>
+// A fresh signature per envelope: an accepted envelope's later copies are ignored (GHSA-x653).
+let envelopes = 0
+const freshSignature = () => (++envelopes).toString(16).padStart(128, "b")
+const tx = (publisher = PUBLISHER, signatureType = "ed25519", keyType = "ed25519", signature = freshSignature()) =>
     encode({
         data: { reference_block: 100, transaction: { hash: (++txNonce).toString(16).padStart(64, "0") } },
         signature: { type: signatureType, data: signature },

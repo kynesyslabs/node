@@ -45,12 +45,17 @@ import { seededNftReasons, verifySeededNfts } from "@/features/staking/seedNft"
 let firstBlock: Record<string, number> = {}
 const firstAvailable = jest.spyOn(Connection.prototype, "getFirstAvailableBlock")
 const printed = jest.spyOn(console, "error").mockImplementation(() => {})
+/** The real warning, so tests that stub only getFirstAvailableBlock read its text. */
+const realHistoryWarning = () =>
+    jest.requireActual<typeof import("@/features/staking/solanaRpc")>("@/features/staking/solanaRpc").solanaFullHistoryWarning()
 const warnedOnStderr = () => printed.mock.calls.map(call => String(call[0])).join("\n")
 
 beforeEach(() => {
     firstBlock = {}
     firstAvailable.mockClear()
     printed.mockClear()
+    solanaFullHistoryWarning.mockReset()
+    solanaFullHistoryWarning.mockImplementation(realHistoryWarning)
     firstAvailable.mockImplementation(function (this: Connection) {
         return Promise.resolve(firstBlock[this.rpcEndpoint] ?? 0)
     })
@@ -154,6 +159,7 @@ describe("a seeded validator set checked against Solana", () => {
         expect(reasons[0]).toContain("allowlist")
         expect(verifyNftProof).not.toHaveBeenCalled()
         expect(firstAvailable).not.toHaveBeenCalled()
+        expect(solanaFullHistoryWarning).not.toHaveBeenCalled()
     })
 
     const NAMED = "not known to keep full history (first available block above 0, or no answer): "
@@ -161,7 +167,9 @@ describe("a seeded validator set checked against Solana", () => {
     it("warns on stderr, never as a reason, when an endpoint is not known to keep full transaction history", async () => {
         firstBlock["https://rpc-two.example"] = 380_000_000
         await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
-        expect(warnedOnStderr()).toContain("warning: challenges against older seats may not be admitted")
+        expect(warnedOnStderr()).toContain(
+            "warning: stakes that rebind an older seat's NFT and challenges against older seats may not be admitted",
+        )
         expect(warnedOnStderr()).toContain("Set VALIDATOR_SOLANA_RPCS to such endpoints only")
         expect(warnedOnStderr()).toContain(NAMED + "rpc-two.example")
         expect(warnedOnStderr()).not.toContain("rpc-one.example")
@@ -185,7 +193,6 @@ describe("a seeded validator set checked against Solana", () => {
         await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
         expect(firstAvailable).toHaveBeenCalledTimes(2)
         expect(printed).not.toHaveBeenCalled()
-        expect(solanaFullHistoryWarning).not.toHaveBeenCalled()
     })
 
     it("warns on stderr, never as a reason, when an endpoint is not known to keep full history", async () => {
