@@ -136,6 +136,11 @@ export async function consensusRoutine(): Promise<void> {
 
         successfulTxs = successfulTxs.concat(okBidgeTxs)
         failedTxs = failedTxs.concat(notOkBidgeTxs)
+        // A failed bridge transaction applies no edits and is not forged.
+        if (notOkBidgeTxs.length > 0) {
+            const refusedBridgeTxs = new Set(notOkBidgeTxs)
+            mempool = mempool.filter(tx => !refusedBridgeTxs.has(tx.hash))
+        }
 
         // SUB ACTION 2: Apply the GCR operations to the state before forging the block
         /**
@@ -164,6 +169,9 @@ export async function consensusRoutine(): Promise<void> {
                 log.debug("Failed tx: " + tx)
                 await Mempool.removeTransactionsByHashes([tx])
             }
+            // The block lists only transactions it can store.
+            const failed = new Set(failedTxs)
+            mempool = mempool.filter(tx => !failed.has(tx.hash))
         }
 
         // REVIEW Re-merge the mempools anyway to get the correct mempool from the whole shard

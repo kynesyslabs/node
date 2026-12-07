@@ -140,8 +140,6 @@ export class EVMSmartContractManagement {
         }
 
         if (!bridgePrivateKey) {
-            log.error(`Bridge private key not found for ${chainKey}`)
-            process.exit(1)
             throw new Error(`Bridge private key not found for ${chainKey}`)
         }
 
@@ -335,8 +333,7 @@ export class EVMSmartContractManagement {
         const nonce = BigInt(await Chain.getLastBlockNumber())
         const tankConfig = this.tanks.get(chainKey)
         if (!tankConfig) {
-            log.error(`Tank not found for chain: ${chainKey}`)
-            process.exit(1)
+            throw new Error(`Tank not found for chain: ${chainKey}`)
         }
 
         // Generate unique proposal ID
@@ -504,8 +501,6 @@ export class EVMSmartContractManagement {
 
         const tankConfig = this.tanks.get(chainKey)
         if (!tankConfig) {
-            log.error(`Tank not found for chain: ${chainKey}`)
-            process.exit(1)
             throw new Error(`Tank not found for chain: ${chainKey}`)
         }
 
@@ -767,11 +762,10 @@ export class EVMSmartContractManagement {
         )
 
         const tankConfig = this.tanks.get(chainKey)
-        const { contract, evmInstance } = tankConfig
         if (!tankConfig) {
-            log.error(`Tank not found for chain: ${chainKey}`)
-            process.exit(1)
+            throw new Error(`Tank not found for chain: ${chainKey}`)
         }
+        const { contract, evmInstance } = tankConfig
 
         try {
             // REVIEW: Updated to use multisig pattern instead of non-existent executeMetaTransaction
@@ -803,9 +797,8 @@ export class EVMSmartContractManagement {
             log.debug("Multisig response: " + JSON.stringify(response, null, 2))
 
             if (response.result === "error") {
-                log.error(`${fname} Failed to execute gasless withdrawal`)
                 log.error("RESPONSE: " + JSON.stringify(response, null, 2))
-                process.exit(1)
+                throw new Error("the multisig transfer was refused")
             }
 
             log.debug("RESPONSE: " + JSON.stringify(response, null, 2))
@@ -821,9 +814,6 @@ export class EVMSmartContractManagement {
 
             return response.hash
         } catch (error) {
-            console.error(error)
-            process.exit(1)
-
             log.error(`${fname} Failed to execute gasless withdrawal: ${error}`)
             throw new Error(
                 `Failed to execute gasless withdrawal: ${error.toString()}`,

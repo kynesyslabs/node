@@ -177,8 +177,9 @@ async function processBridgeTx(bridgeTx: NativeBridgeTransaction): Promise<{
             String(compiled.content.tankData.amountToDeposit),
         )
 
-        // INFO: balance should be greater than requiredAmount
-        if (balance <= requiredAmount) {
+        // The same bound manageNativeBridge applies when it compiles the
+        // operation: a balance equal to the amount pays it out.
+        if (balance < requiredAmount) {
             // INFO: This should never happen as user should not be allowed
             // to deposit if the tank doesn't have enough liquidity.
             log.error(

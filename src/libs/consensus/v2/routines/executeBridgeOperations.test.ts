@@ -14,6 +14,7 @@ const OTHER_DEPOSIT = "0x" + "34".repeat(32)
 let refusals = new Map<string, string>()
 let withdrawals: string[] = []
 let withdrawalError: Error | null = null
+let tankBalance = 10n ** 18n
 
 mock.module("@/utilities/logger", () => ({
     default: { info() {}, debug() {}, warning() {}, error() {} },
@@ -34,7 +35,7 @@ mock.module("@/features/bridges/native/EVMSmartContractManagement", () => ({
         getInstance: () => ({
             verifyDeposit: async () => ({ valid: true }),
             getTankConfig: () => ({ address: "0xtank" }),
-            getUSDCBalance: async () => 10n ** 18n,
+            getUSDCBalance: async () => tankBalance,
             executeWithdrawal: async (bridgeId: string) => {
                 if (withdrawalError) throw withdrawalError
                 withdrawals.push(bridgeId)
@@ -76,6 +77,7 @@ beforeEach(() => {
     refusals = new Map()
     withdrawals = []
     withdrawalError = null
+    tankBalance = 10n ** 18n
 })
 
 describe("a shard member executing the bridge transactions of a round", () => {
@@ -102,5 +104,21 @@ describe("a shard member executing the bridge transactions of a round", () => {
         const [ok, failed] = await executeBridgeOperations([bridgeTx("0xaa", DEPOSIT, "bridge_1")])
         expect(ok).toEqual([])
         expect(failed).toEqual(["0xaa"])
+    })
+
+    it("pays out when the tank holds exactly the amount, as compilation allows", async () => {
+        tankBalance = 100000000n
+        const [ok, failed] = await executeBridgeOperations([bridgeTx("0xaa", DEPOSIT, "bridge_1")])
+        expect(ok).toEqual(["0xwithdrawal_bridge_1"])
+        expect(failed).toEqual([])
+        expect(withdrawals).toEqual(["bridge_1"])
+    })
+
+    it("fails a transaction the tank cannot cover", async () => {
+        tankBalance = 99999999n
+        const [ok, failed] = await executeBridgeOperations([bridgeTx("0xaa", DEPOSIT, "bridge_1")])
+        expect(ok).toEqual([])
+        expect(failed).toEqual(["0xaa"])
+        expect(withdrawals).toEqual([])
     })
 })
