@@ -275,7 +275,8 @@ describe.skipIf(!PG_URL)("the real insert", () => {
         })
     }
 
-    for (const [name, edit, column] of REFUSED) {
+    // An "admission" refusal is a row the insert would store.
+    for (const [name, edit, column] of REFUSED.filter(([, , , where]) => where !== "admission")) {
         it(`fails on ${name}, which is refused`, async () => {
             const tx = honest(edit)
             expect(transactionRowRefusal(tx)).toContain(column)
