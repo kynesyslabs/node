@@ -61,6 +61,9 @@
     "feePayerBinding": {
       "activationHeight": 0
     },
+    "txShapeBinding": {
+      "activationHeight": 0
+    },
     "blockCaps": {
       "activationHeight": 0
     },

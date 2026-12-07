@@ -1476,6 +1476,26 @@ this restart is a fallback there.
     carries a PQC-signed transaction from the activation height. Every
     validator must run this release before that height. Before it nothing
     changes, and nodes on either release agree. Clients need no change.
+- From the release that adds the fork `txShapeBinding` (at height 0 in the
+  mainnet set):
+  - A block and the pool refuse a client transaction whose `to` or `from`
+    is not a string, that has no `amount` key, or whose `nonce` is not a
+    non-negative safe integer; an identity transaction whose `context` is
+    not the one its `method` names; and a d402 payment whose payload is not
+    `{ to, amount, memo? }` with a canonical `to`, a positive whole amount
+    and a memo of at most 1024 characters.
+  - A d402 payment is charged the network fee it ships in
+    `transaction_fee`, as a native send is. The SDK stamps that fee when it
+    signs, so clients need no change.
+  - Without the fork, independent of it: the node stores and serves a
+    transaction's body as it was signed, and RPC confirm refuses an
+    identity transaction whose context does not match its method.
+  - Dormant by default. A genesis on a mainnet chain id must declare it:
+    `"txShapeBinding": { "activationHeight": 0 }` for a chain that starts on
+    this release, or `null` to keep the earlier behaviour. On a running
+    chain it is switched on by a schedule change above the tip + 50. It
+    changes which transactions a block applies and what a d402 payment
+    pays, so every validator must run this release before that height.
 
 ## Known limits
 

@@ -454,6 +454,30 @@ export type FeeBindingConfig = BaseForkConfig
 export type FeePayerBindingConfig = BaseForkConfig
 
 /**
+ * `txShapeBinding` fork: a transaction's signed body has the shape the rules
+ * that read it assume, judged before any edit is applied.
+ *
+ * - A client transaction names `to` and `from` as strings, carries an
+ *   `amount` key and a non-negative safe-integer `nonce`. A body without
+ *   `amount`, or with an object `to`, hashed one way when signed and was
+ *   stored another, so no peer could sync the block that held it.
+ * - An identity transaction's `context` is the one its `method` names
+ *   (`xm_identity_assign` -> `xm`, `zk_commitmentadd` -> `zk`). The proof is
+ *   verified by method and the record stored by context, so a cheap proof
+ *   under one method was stored as an unverified claim of another kind.
+ * - A d402 payment's payload is `{ to, amount, memo? }`: `to` a canonical
+ *   address, `amount` a positive whole number of DEM or a positive OS digit
+ *   string, `memo` a string of at most 1024 characters.
+ * - A d402 payment is charged its shipped `transaction_fee`, as a native
+ *   send is (`chargedFromShippedFee`).
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. Dormant by default (`activationHeight: null`); a mainnet genesis
+ * sets 0. No payload beyond the base.
+ */
+export type TxShapeBindingConfig = BaseForkConfig
+
+/**
  * `telegramSenderBinding` fork: a Telegram identity attestation must have
  * been made for the account that submits it. The user's challenge
  * signature inside the attestation (`payload.public_key`) has to be the
@@ -1062,6 +1086,7 @@ export type ForkName =
     | "tlsnProofBudget"
     | "zkCanonicalSignals"
     | "feePayerBinding"
+    | "txShapeBinding"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1117,6 +1142,7 @@ export interface ForkConfigByName {
     tlsnProofBudget: TlsnProofBudgetConfig
     zkCanonicalSignals: ZkCanonicalSignalsConfig
     feePayerBinding: FeePayerBindingConfig
+    txShapeBinding: TxShapeBindingConfig
 }
 
 /**
@@ -1614,6 +1640,15 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A transaction's fee is charged to the account whose nonce it spends " +
             "(from_ed25519_address), not to a PQC signing key named as from.",
     },
+    txShapeBinding: {
+        // Dormant by default: it changes which transactions a block applies
+        // and what a d402 payment is charged, and a missing genesis entry
+        // hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A transaction's signed body has the shape its rules read: string to/from, an amount key, " +
+            "an identity context bound to its method, a bounded d402 payload; a d402 payment pays the network fee.",
+    },
 }
 
 /**
@@ -1673,5 +1708,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         tlsnProofBudget: { ...DEFAULT_FORK_CONFIG.tlsnProofBudget },
         zkCanonicalSignals: { ...DEFAULT_FORK_CONFIG.zkCanonicalSignals },
         feePayerBinding: { ...DEFAULT_FORK_CONFIG.feePayerBinding },
+        txShapeBinding: { ...DEFAULT_FORK_CONFIG.txShapeBinding },
     }
 }

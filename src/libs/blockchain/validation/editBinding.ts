@@ -70,6 +70,7 @@ import {
     settlementBoundNativeRefusal,
     validatorKeysAt,
 } from "./txTypes"
+import { txShapeRefusal } from "./txShapeRules"
 import {
     canonical,
     verifyGcrEditsMatch,
@@ -176,6 +177,8 @@ export interface EditBindingState extends ValueRules {
     settling: boolean
     /** l2psSettlementBinding: an L2PS transfer's inner transaction moves value only through settlement. */
     settlementBound: boolean
+    /** txShapeBinding: the signed body has the shape its rules read (`txShapeRefusal`). */
+    shapeBound: boolean
     tip: number
 }
 
@@ -196,6 +199,7 @@ export async function editBindingState(): Promise<EditBindingState> {
         nftGating: nftGatingActive(tip),
         settling: isForkActive("l2psSettlement", tip),
         settlementBound: isForkActive("l2psSettlementBinding", tip),
+        shapeBound: isForkActive("txShapeBinding", tip),
         sendBound: isForkActive("nativeSendBinding", tip),
         feeBound: isForkActive("feeBinding", tip),
         tip,
@@ -204,16 +208,21 @@ export async function editBindingState(): Promise<EditBindingState> {
 
 /**
  * `state` for block `blockNumber` when its height is known (block apply and
- * sync): `l2psSettlementBinding` judged on the tip that block is applied on,
- * `blockNumber - 1`, not on the live tip. Without one (pool admission, the
- * consensus merge) the live tip stands, the tip the next block is built on.
+ * sync): `l2psSettlementBinding` and `txShapeBinding` judged on the tip that
+ * block is applied on, `blockNumber - 1`, not on the live tip. Without one
+ * (pool admission, the consensus merge) the live tip stands, the tip the
+ * next block is built on.
  */
 export function settlementBoundForBlock(
     state: EditBindingState,
     blockNumber: number | undefined,
 ): EditBindingState {
     if (blockNumber === undefined) return state
-    return { ...state, settlementBound: isForkActive("l2psSettlementBinding", blockNumber - 1) }
+    return {
+        ...state,
+        settlementBound: isForkActive("l2psSettlementBinding", blockNumber - 1),
+        shapeBound: isForkActive("txShapeBinding", blockNumber - 1),
+    }
 }
 
 /**
@@ -297,22 +306,25 @@ export async function loadAdmissionReads(
  * Why `tx` is refused because the feature it uses is off on this network
  * (`l2psGate`, `tlsnDisabled`), or an edit `nftValidatorGating` confines to
  * another transaction type, or under `l2psSettlementBinding` it is an L2PS
- * transfer's inner transaction, accepted only through settlement, or null.
- * Judged before any edit is looked at, so a refused transaction pays no fee
- * and spends no nonce.
+ * transfer's inner transaction, accepted only through settlement, or under
+ * `txShapeBinding` its signed body is not in the shape its rules read, or
+ * null. Judged before any edit is looked at, so a refused transaction pays
+ * no fee and spends no nonce.
  */
 export function featureGateRefusal(
     tx: { content?: unknown },
     state: Pick<EditBindingState, "l2psOff" | "tlsnOff"> & {
         nftGating?: boolean
         settlementBound?: boolean
+        shapeBound?: boolean
     },
 ): string | null {
     return (
         l2psGateRefusal(tx, state.l2psOff) ??
         tlsnDisabledRefusal(tx, state.tlsnOff) ??
         nftGatingRefusal(tx, state.nftGating === true) ??
-        (state.settlementBound === true ? settlementBoundNativeRefusal(tx) : null)
+        (state.settlementBound === true ? settlementBoundNativeRefusal(tx) : null) ??
+        (state.shapeBound === true ? txShapeRefusal(tx) : null)
     )
 }
 

@@ -1,0 +1,144 @@
+/* LICENSE
+
+© 2026 by KyneSys Labs, licensed under CC BY-NC-ND 4.0
+
+Full license text: https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode
+Human readable license: https://creativecommons.org/licenses/by-nc-nd/4.0/
+
+KyneSys Labs: https://www.kynesys.xyz/
+
+*/
+
+/**
+ * The shape of a transaction's signed body that the rules reading it assume
+ * (`txShapeBinding`). Each rule is a pure function of the body, so admission
+ * and every validator applying a block judge it alike.
+ */
+
+import { CLIENT_TX_TYPES } from "./txTypes"
+
+type TxView = { content?: unknown }
+
+/** The `context` each identity `method` stores its record under. */
+export const IDENTITY_METHOD_CONTEXT: ReadonlyMap<string, string> = new Map([
+    ["xm_identity_assign", "xm"],
+    ["xm_identity_remove", "xm"],
+    ["web2_identity_assign", "web2"],
+    ["web2_identity_remove", "web2"],
+    ["pqc_identity_assign", "pqc"],
+    ["pqc_identity_remove", "pqc"],
+    ["ud_identity_assign", "ud"],
+    ["ud_identity_remove", "ud"],
+    ["nomis_identity_assign", "nomis"],
+    ["nomis_identity_remove", "nomis"],
+    ["humanpassport_identity_assign", "humanpassport"],
+    ["humanpassport_identity_remove", "humanpassport"],
+    ["ethos_identity_assign", "ethos"],
+    ["ethos_identity_remove", "ethos"],
+    ["tlsn_identity_assign", "tlsn"],
+    ["tlsn_identity_remove", "tlsn"],
+    ["zk_commitmentadd", "zk"],
+    ["zk_attestationadd", "zk"],
+])
+
+/** Longest d402 memo: the SDK's is `resourceId:<id> - <description>`. */
+export const D402_MEMO_MAX = 1024
+
+const D402_KEYS: ReadonlySet<string> = new Set(["to", "amount", "memo"])
+const ACCOUNT = /^0x[0-9a-f]{64}$/
+/** A positive OS amount a transaction row holds: at most 38 digits. */
+const OS_DIGITS = /^[1-9]\d{0,37}$/
+
+function contentOf(tx: TxView): Record<string, unknown> | null {
+    const content = tx.content
+    return content !== null && typeof content === "object"
+        ? (content as Record<string, unknown>)
+        : null
+}
+
+function payloadOf(content: Record<string, unknown>): unknown {
+    const data = content.data
+    return Array.isArray(data) ? data[1] : undefined
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false
+    const proto = Object.getPrototypeOf(value)
+    return proto === Object.prototype || proto === null
+}
+
+/**
+ * Why an identity transaction's `context` is not the one its `method` names,
+ * or null; null for every other type. The proof is verified by method and
+ * the record stored by context, so the two must name one kind of identity.
+ */
+export function identityContextRefusal(tx: TxView): string | null {
+    const content = contentOf(tx)
+    if (content?.type !== "identity") return null
+    const payload = payloadOf(content)
+    if (!isPlainObject(payload)) return "identity payload must be an object"
+    const { method, context } = payload
+    const expected = typeof method === "string" ? IDENTITY_METHOD_CONTEXT.get(method) : undefined
+    if (expected === undefined) {
+        return `identity method ${JSON.stringify(method ?? null)} is not accepted`
+    }
+    if (context !== expected) {
+        return `identity method ${method} stores under context "${expected}", not ${JSON.stringify(context ?? null)}`
+    }
+    return null
+}
+
+/**
+ * Why a d402 payment's payload is not `{ to, amount, memo? }` as the edits
+ * read it, or null; null for every other type. `amount` is a positive whole
+ * number (DEM) or a positive OS digit string: a fractional or exponent-form
+ * number converts differently across SDK releases, and validators convert it
+ * when they regenerate the edits.
+ */
+export function d402PayloadRefusal(tx: TxView): string | null {
+    const content = contentOf(tx)
+    if (content?.type !== "d402_payment") return null
+    const payload = payloadOf(content)
+    if (!isPlainObject(payload)) return "d402 payload must be an object"
+    for (const key of Object.keys(payload)) {
+        if (!D402_KEYS.has(key)) return `d402 payload carries an unknown field ${JSON.stringify(key)}`
+    }
+    const { to, amount, memo } = payload
+    if (typeof to !== "string" || !ACCOUNT.test(to)) {
+        return "d402 payload to must be a lower-case 0x address of 64 hex digits"
+    }
+    const wholeDem = typeof amount === "number" && Number.isSafeInteger(amount) && amount > 0
+    const osDigits = typeof amount === "string" && OS_DIGITS.test(amount)
+    if (!wholeDem && !osDigits) {
+        return "d402 payload amount must be a positive whole number or a positive digit string of at most 38 digits"
+    }
+    if (memo !== undefined && (typeof memo !== "string" || memo.length > D402_MEMO_MAX)) {
+        return `d402 payload memo must be a string of at most ${D402_MEMO_MAX} characters`
+    }
+    return null
+}
+
+/**
+ * Why a client transaction's body lacks a field in the form it is stored and
+ * served in, or null. A body without `amount`, or with an object `to`, hashed
+ * one way when signed and was stored another; a nonce that is not a number
+ * has no place in the block order.
+ */
+export function bodyFieldsRefusal(tx: TxView): string | null {
+    const content = contentOf(tx)
+    if (content === null) return "transaction content must be an object"
+    if (typeof content.type !== "string" || !CLIENT_TX_TYPES.has(content.type)) return null
+    if (typeof content.to !== "string") return "content.to must be a string"
+    if (typeof content.from !== "string") return "content.from must be a string"
+    if (!Object.hasOwn(content, "amount")) return "content.amount must be present"
+    const nonce = content.nonce
+    if (typeof nonce !== "number" || !Number.isSafeInteger(nonce) || nonce < 0) {
+        return "content.nonce must be a non-negative safe integer"
+    }
+    return null
+}
+
+/** Why `tx` is refused under `txShapeBinding`, or null. */
+export function txShapeRefusal(tx: TxView): string | null {
+    return bodyFieldsRefusal(tx) ?? identityContextRefusal(tx) ?? d402PayloadRefusal(tx)
+}

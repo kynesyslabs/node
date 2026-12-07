@@ -141,7 +141,8 @@ function identityTx(hash: string, method: string, payload: unknown) {
             timestamp: 1_800_000_000_000,
             transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0 },
             gcr_edits: [],
-            data: ["identity", { method, payload }],
+            // The context the SDK sets: the kind of identity the method names.
+            data: ["identity", { method, context: method.startsWith("zk_") ? "zk" : method.split("_identity_")[0], payload }],
             reference_block: 100,
         },
     } as any

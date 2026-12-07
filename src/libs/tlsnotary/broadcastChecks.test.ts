@@ -219,6 +219,7 @@ function link(hex: string, claim = CLAIM): any {
                 "identity",
                 {
                     method: "tlsn_identity_assign",
+                    context: "tlsn",
                     payload: {
                         context: "github",
                         proof: { version: "0.1.0-alpha.12", data: hex, meta: {} },
@@ -2307,9 +2308,9 @@ describe("the RPC simulation of a TLSN identity link", () => {
             return { success: true, message: "" }
         }
         const xmRemove = link(GITHUB.hex)
-        xmRemove.content.data[1] = { method: "xm_identity_remove", payload: {} }
+        xmRemove.content.data[1] = { method: "xm_identity_remove", context: "xm", payload: {} }
         const unlink = link(GITHUB.hex)
-        unlink.content.data[1] = { method: "tlsn_identity_remove", payload: { context: "github", username: CLAIM.username } }
+        unlink.content.data[1] = { method: "tlsn_identity_remove", context: "tlsn", payload: { context: "github", username: CLAIM.username } }
         // Before tlsnVerified (and tlsnProofEnforcement) the check reads the structure of a claim its recv bytes carry.
         const recv = Buffer.from(GITHUB.output.recv, "hex")
         const early = link(GITHUB.hex, {
