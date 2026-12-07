@@ -46,3 +46,42 @@ describe("Transaction.fromRawTransaction", () => {
         })
     })
 })
+
+/** A stored row for a body the columns cannot hold as signed. */
+function asLooseRow(tx: any) {
+    const raw: any = Transaction.toRawTransaction(structuredClone(tx))
+    return { ...raw, amount: raw.amount === undefined ? null : BigInt(raw.amount) }
+}
+
+describe("a body stored and served as it was signed", () => {
+    it("does not add an amount key the signer left out", () => {
+        const tx = makeSignedTx(newAccount(), newAccount(), {
+            height: HEIGHT,
+            reshape: content => delete content.amount,
+        })
+        expect(Transaction.isCoherent(tx, HEIGHT)).toBe(true)
+
+        const restored = Transaction.fromRawTransaction(asLooseRow(tx))
+
+        expect(Object.hasOwn(restored.content, "amount")).toBe(false)
+        expect(JSON.stringify(restored.content)).toBe(JSON.stringify(tx.content))
+        expect(Transaction.isCoherent(restored, HEIGHT)).toBe(true)
+    })
+
+    it("keeps an object `to` in the body and leaves the signed transaction unchanged", () => {
+        const to = { data: [1, 2, 3] }
+        const tx = makeSignedTx(newAccount(), newAccount(), {
+            height: HEIGHT,
+            reshape: content => (content.to = to),
+        })
+        const signed = JSON.stringify(tx.content)
+
+        const raw: any = Transaction.toRawTransaction(tx)
+
+        expect(JSON.stringify(tx.content)).toBe(signed)
+        expect(typeof raw.to).toBe("string")
+        const restored = Transaction.fromRawTransaction(asLooseRow(tx))
+        expect(restored.content.to).toEqual(to)
+        expect(Transaction.isCoherent(restored, HEIGHT)).toBe(true)
+    })
+})

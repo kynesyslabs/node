@@ -63,4 +63,27 @@ describe("deterministicOrder (P-ORDER)", () => {
         )
         expect(compareTxDeterministic(x, x)).toBe(0)
     })
+
+    test("a nonce that is not a finite number sorts after every finite one", () => {
+        // A node message may carry no nonce, or one that reads as NaN. NaN
+        // made the comparator inconsistent and the order engine-defined.
+        const odd = (nonce: unknown, hash: string) =>
+            ({ content: { from_ed25519_address: "0xaa", nonce }, hash }) as unknown as Transaction
+        const input = [
+            odd("x", "h5"),
+            odd(undefined, "h4"),
+            odd(Infinity, "h3"),
+            odd(NaN, "h2"),
+            tx("0xaa", 2, "h1"),
+            tx("0xaa", 1, "h0"),
+        ]
+        const expected = ["h0", "h1", "h2", "h3", "h4", "h5"]
+        for (const perm of [input, [...input].reverse(), [input[3], input[0], input[5], input[1], input[4], input[2]]]) {
+            expect(orderDeterministically(perm).map(t => t.hash)).toEqual(expected)
+        }
+        expect(compareTxDeterministic(input[3], input[3])).toBe(0)
+        expect(Math.sign(compareTxDeterministic(input[3], input[0]))).toBe(
+            -Math.sign(compareTxDeterministic(input[0], input[3])),
+        )
+    })
 })

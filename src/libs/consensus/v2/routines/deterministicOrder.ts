@@ -31,6 +31,11 @@ export function canonicallyOrderable(tx: {
     )
 }
 
+function finiteNonce(nonce: unknown): number {
+    const n = Number(nonce)
+    return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY
+}
+
 /**
  * Compare two txs by (sender ASC, nonce ASC, hash ASC). Plain string/number
  * comparison only — NO localeCompare (locale-sensitive, would diverge across
@@ -46,10 +51,13 @@ export function compareTxDeterministic(
     if (sa < sb) return -1
     if (sa > sb) return 1
 
-    const na = Number(txa.content.nonce)
-    const nb = Number(txb.content.nonce)
+    // A nonce that is not a finite number (a node message may carry none)
+    // sorts after every finite one, and two such fall through to the hash:
+    // NaN would make the comparator inconsistent and the order engine-defined.
+    const na = finiteNonce(txa.content.nonce)
+    const nb = finiteNonce(txb.content.nonce)
 
-    if (na !== nb) return na - nb
+    if (na !== nb) return na < nb ? -1 : 1
 
     const ha = txa.hash
     const hb = txb.hash
