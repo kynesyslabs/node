@@ -154,6 +154,9 @@ export class PeerConnection extends EventEmitter {
     private bufferedCounted = 0
     // Closes the connection when a started frame does not finish in time.
     private partialFrameTimer: NodeJS.Timeout | null = null
+    private partialFrameStartedAt = 0
+    /** The frame size the running deadline was set for. */
+    private partialFrameBytes = 0
     // Whether the chain lists the identity an inbound auth block proved as a
     // validator; set while that first request is still being answered.
     private validatorVerdict: Promise<boolean> | null = null
@@ -956,27 +959,33 @@ export class PeerConnection extends EventEmitter {
         }
 
         if (completed || held === 0) this.clearPartialFrameTimer()
-        if (held > 0 && !this.partialFrameTimer) {
-            const deadline = PeerConnection.partialFrameDeadline(
-                this.framer.announcedFrameBytes(),
+        if (held === 0) return
+        // The deadline is the frame's, counted from its first byte: a header
+        // split across chunks announces its size only once it is whole.
+        const frameBytes = this.framer.announcedFrameBytes()
+        if (this.partialFrameTimer && frameBytes <= this.partialFrameBytes) return
+        if (!this.partialFrameTimer) this.partialFrameStartedAt = Date.now()
+        this.clearPartialFrameTimer(false)
+        this.partialFrameBytes = frameBytes
+        const deadline = PeerConnection.partialFrameDeadline(frameBytes)
+        const left = Math.max(0, this.partialFrameStartedAt + deadline - Date.now())
+        this.partialFrameTimer = setTimeout(() => {
+            this.partialFrameTimer = null
+            if (this.framer.getBufferSize() === 0) return
+            log.warning(
+                `[PeerConnection] ${this._peerIdentity} closed: a frame did not finish within ${deadline} ms`,
             )
-            this.partialFrameTimer = setTimeout(() => {
-                this.partialFrameTimer = null
-                if (this.framer.getBufferSize() === 0) return
-                log.warning(
-                    `[PeerConnection] ${this._peerIdentity} closed: a frame did not finish within ${deadline} ms`,
-                )
-                this.close().catch(() => {})
-            }, deadline)
-            this.partialFrameTimer.unref?.()
-        }
+            this.close().catch(() => {})
+        }, left)
+        this.partialFrameTimer.unref?.()
     }
 
-    private clearPartialFrameTimer(): void {
+    private clearPartialFrameTimer(frameDone = true): void {
         if (this.partialFrameTimer) {
             clearTimeout(this.partialFrameTimer)
             this.partialFrameTimer = null
         }
+        if (frameDone) this.partialFrameBytes = 0
     }
 
     /** Stop counting this connection's partial frames against the budget. */

@@ -108,6 +108,20 @@ describe("partial frame deadline", () => {
         expect(conn.getState()).toBeLessThanOrEqual(ConnectionState.CLOSING)
     })
 
+    it("gives a frame whose header came split the deadline of its announced size, from its first byte", async () => {
+        PeerConnection.partialFrameDeadline = bytes => (bytes < 1024 ? 30 : 150)
+        const { socket } = inbound()
+        const head = header(1024 * 1024)
+        socket.emit("data", head.subarray(0, 6))
+        await sleep(10)
+        socket.emit("data", Buffer.concat([head.subarray(6), Buffer.alloc(4096)]))
+
+        await sleep(60)
+        expect(socket.ended).toBe(false)
+        await sleep(150)
+        expect(socket.ended).toBe(true)
+    })
+
     it("leaves a connection alone once the frame completes", async () => {
         PeerConnection.partialFrameDeadline = () => 30
         const { conn, socket } = inbound()
