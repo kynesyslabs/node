@@ -125,6 +125,10 @@ async function malformed(): Promise<Array<[Transaction, string]>> {
             await d402({ to: PEER, amount: 5, memo: "m".repeat(D402_MEMO_MAX + 1) }),
             `d402 payload memo must be a string of at most ${D402_MEMO_MAX} characters`,
         ],
+        [
+            await handMade("identity", { context: "zk", method: "zk_attestationadd", payload: [{ proof: "p" }] }).then(onTheWire),
+            "zk attestation proof is not an object",
+        ],
         [await storage({ metadata: { m: nested(64) } }), "storage metadata nests deeper than 64 levels"],
         [await storage({ encoding: "binary", data: { a: 1 } }), "binary storage data must be a base64 string"],
         [await storage({ encoding: "binary", data: nested(65) }), "binary storage data must be a base64 string"],

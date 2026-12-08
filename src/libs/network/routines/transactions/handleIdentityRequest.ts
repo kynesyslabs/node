@@ -31,6 +31,7 @@ import { zkEnrollmentFor } from "@/libs/blockchain/gcr/gcr_routines/routines/zkR
 import { IdentityCommitment } from "@/model/entities/GCRv2/IdentityCommitment"
 
 import { identityContextRefusal } from "@/libs/blockchain/validation/txShapeRules"
+import { groth16ProofProblem } from "@/features/zk/proof/groth16Shape"
 
 import type { IdentityResponse } from "./identityReply"
 
@@ -211,6 +212,9 @@ export default async function handleIdentityRequest(
             // client from being told an attestation passed that never lands.
             const contextError = attestationContextError(attestation.public_signals)
             if (contextError) return { success: false, message: contextError }
+            // Before any parse of the proof; node-local, so on every schedule
+            const proofProblem = groth16ProofProblem(attestation.proof)
+            if (proofProblem) return { success: false, message: `Invalid ZK attestation: ${proofProblem}` }
 
             // Checked only: the nullifier is marked when the block that
             // carries the transaction commits

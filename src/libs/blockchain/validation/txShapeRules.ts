@@ -17,6 +17,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 
 import { CLIENT_TX_TYPES } from "./txTypes"
 import { nestsDeeperThan } from "./postgresStorable"
+import { groth16ProofProblem } from "@/features/zk/proof/groth16Shape"
 import {
     calculateDataSize,
     STORAGE_PROGRAM_MAX_JSON_DEPTH,
@@ -184,12 +185,33 @@ export function storagePayloadRefusal(tx: TxView): string | null {
     return null
 }
 
+/**
+ * Why a ZK attestation's proof is not a canonical Groth16 proof, or null;
+ * null for every other transaction. Apply hands the proof to a library that
+ * reads every digit string into a BigInt first, so its shape is judged here,
+ * before any block applies it.
+ */
+export function zkAttestationProofRefusal(tx: TxView): string | null {
+    const content = contentOf(tx)
+    if (content?.type !== "identity") return null
+    const payload = payloadOf(content)
+    if (!isPlainObject(payload) || payload.method !== "zk_attestationadd") return null
+    const attestations = payload.payload
+    if (!Array.isArray(attestations)) return "zk attestation payload must be an array"
+    for (const attestation of attestations) {
+        const problem = groth16ProofProblem(isPlainObject(attestation) ? attestation.proof : undefined)
+        if (problem) return `zk attestation ${problem}`
+    }
+    return null
+}
+
 /** Why `tx` is refused under `txShapeBinding`, or null. */
 export function txShapeRefusal(tx: TxView): string | null {
     return (
         bodyFieldsRefusal(tx) ??
         identityContextRefusal(tx) ??
         d402PayloadRefusal(tx) ??
-        storagePayloadRefusal(tx)
+        storagePayloadRefusal(tx) ??
+        zkAttestationProofRefusal(tx)
     )
 }

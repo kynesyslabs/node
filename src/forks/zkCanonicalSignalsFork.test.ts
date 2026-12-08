@@ -33,6 +33,7 @@ const { loadForkConfigFromGenesis } = await import("@/forks/loadForkConfig")
 const { getSharedState } = await import("@/utilities/sharedState")
 // The verifier class, untyped: the tests replace its private Groth16 check.
 const verifierClass: any = (await import("@/features/zk/proof/ProofVerifier")).ProofVerifier
+const { default: proofFixture } = await import("../tests/fixtures/valid_proof_fixture.json")
 const { ATTESTATION_CONTEXT_SIGNAL, BN254_FIELD_ORDER, NON_CANONICAL_SIGNAL, attestationContextError, parseIdentityPublicSignals } =
     await import("@/features/zk/proof/publicSignals")
 const { applyZkAttestationAdd } = await import("@/libs/blockchain/gcr/gcr_routines/routines/zkRoutines")
@@ -74,7 +75,8 @@ const edit = (publicSignals: string[]) => ({
     data: {
         nullifier_hash: NULLIFIER,
         merkle_root: ROOT,
-        proof: { pi_a: [], pi_b: [], pi_c: [], protocol: "groth16" },
+        // Canonical in shape (admission checks it before any parse); the verifier is stubbed
+        proof: structuredClone(proofFixture.proof),
         public_signals: publicSignals,
     },
 })

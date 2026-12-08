@@ -26,6 +26,12 @@ import GCR, { AccountParams } from "../blockchain/gcr/gcr"
 import { ProofVerifier } from "@/features/zk/proof/ProofVerifier"
 import Datasource from "@/model/datasource"
 import type { IdentityAttestationProof } from "@/features/zk/proof/ProofVerifier"
+import { groth16ProofProblem } from "@/features/zk/proof/groth16Shape"
+import {
+    IDENTITY_PUBLIC_SIGNAL_COUNT,
+    nonCanonicalSignalError,
+} from "@/features/zk/proof/publicSignals"
+import { verifyProofGate } from "@/features/zk/proof/verifyProofGate"
 
 const PROTECTED_ENDPOINTS = SUDO_METHODS
 
@@ -237,55 +243,71 @@ export async function processPayload(
 
         case "verifyProof": {
             try {
-                const attestation = payload.params[0] as IdentityAttestationProof
-
-                if (
-                    !attestation.proof ||
-                    !attestation.publicSignals ||
-                    !Array.isArray(attestation.publicSignals) ||
-                    attestation.publicSignals.length < 2
-                ) {
+                const attestation = payload.params?.[0] as IdentityAttestationProof | undefined
+                const signals = attestation?.publicSignals
+                // Checked before any parse: the proof library reads every
+                // digit string into a BigInt, at a cost that grows fast with
+                // its length.
+                const problem =
+                    (!Array.isArray(signals) || signals.length !== IDENTITY_PUBLIC_SIGNAL_COUNT
+                        ? `Invalid proof format: expected ${IDENTITY_PUBLIC_SIGNAL_COUNT} public signals`
+                        : nonCanonicalSignalError(signals)) ??
+                    groth16ProofProblem(attestation?.proof)
+                if (problem) {
                     return {
                         result: 400,
-                        response: "Invalid proof format: missing proof or insufficient public signals",
+                        response: problem,
                         require_reply: false,
                         extra: null,
                     }
                 }
 
+                const checked = attestation as IdentityAttestationProof
                 const db = await Datasource.getInstance()
                 const dataSource = db.getDataSource()
                 const verifier = new ProofVerifier(dataSource)
 
-                const isUsed = await verifier.isNullifierUsed(attestation.publicSignals[0])
+                const isUsed = await verifier.isNullifierUsed(checked.publicSignals[0])
                 if (isUsed) {
                     return {
                         result: 200,
                         response: {
                             valid: false,
                             reason: "Nullifier already used",
-                            nullifier: attestation.publicSignals[0],
+                            nullifier: checked.publicSignals[0],
                             // [nullifier, context, merkle_root] — see
                             // features/zk/proof/publicSignals.ts.
-                            merkleRoot: attestation.publicSignals[2],
+                            merkleRoot: checked.publicSignals[2],
                         },
                         require_reply: false,
                         extra: null,
                     }
                 }
 
-                const isValid = await ProofVerifier.verifyProofOnly(
-                    attestation.proof,
-                    attestation.publicSignals,
+                const admitted = await verifyProofGate().run(
+                    `ip:${rateLimitSubject(clientIP || "unknown")}`,
+                    () => ProofVerifier.verifyProofOnly(checked.proof, checked.publicSignals),
                 )
+                if ("status" in admitted) {
+                    return {
+                        result: admitted.status,
+                        response:
+                            admitted.status === 429
+                                ? "Too many proof verifications; retry later"
+                                : "Proof verifier busy; retry later",
+                        require_reply: false,
+                        extra: admitted.retryAfterMs ? { retryAfterMs: admitted.retryAfterMs } : null,
+                    }
+                }
+                const isValid = (admitted as { value: boolean }).value
 
                 return {
                     result: isValid ? 200 : 400,
                     response: {
                         valid: isValid,
                         reason: isValid ? "Valid proof" : "Invalid cryptographic proof",
-                        nullifier: attestation.publicSignals[0],
-                        merkleRoot: attestation.publicSignals[2],
+                        nullifier: checked.publicSignals[0],
+                        merkleRoot: checked.publicSignals[2],
                     },
                     require_reply: false,
                     extra: null,
