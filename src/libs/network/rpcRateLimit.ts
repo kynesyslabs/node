@@ -7,11 +7,15 @@ export function normaliseClientIP(ip: string): string {
     return ip.startsWith("::ffff:") ? ip.slice("::ffff:".length) : ip
 }
 
-/** Whether an execute request's content is an identity confirmTx. */
+/**
+ * Whether an execute request's content is an identity confirmTx. Judged by
+ * `content.type`, as everything after it is: the payload tag `data[0]` is the
+ * sender's to choose and decides nothing else.
+ */
 export function isIdentityConfirm(content: any): boolean {
     return (
         content?.extra === "confirmTx" &&
-        content?.data?.content?.data?.[0] === "identity"
+        content?.data?.content?.type === "identity"
     )
 }
 

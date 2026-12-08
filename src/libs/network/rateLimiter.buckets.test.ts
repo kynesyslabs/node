@@ -271,7 +271,7 @@ describe("RateLimiter identity confirm count", () => {
         await hit(limiter, "/", "POST")
         const confirm = {
             method: "execute",
-            params: [{ extra: "confirmTx", data: { content: { data: ["identity", {}] } } }],
+            params: [{ extra: "confirmTx", data: { content: { type: "identity", data: ["x", {}] } } }],
         }
         const req = new Request("http://node/", { method: "POST" })
         expect(limiter.admitIdentityConfirm(`::ffff:${IP}`)).toBe(true)
@@ -281,6 +281,15 @@ describe("RateLimiter identity confirm count", () => {
         expect(handleIdentityTxRateLimit(req, IP, confirm as never, limiter)?.status).toBe(429)
         expect(limiter.admitIdentityConfirm(`::ffff:${IP}`)).toBe(false)
         expect(limiter.admitIdentityConfirm("198.51.100.20")).toBe(true)
+    })
+
+    it("counts every address of one IPv6 /64 as one client", async () => {
+        const limiter = makeLimiter()
+        for (let i = 1; i <= 4; i++) {
+            expect(limiter.admitIdentityConfirm(`2001:db8:1:2::${i}`)).toBe(true)
+        }
+        expect(limiter.admitIdentityConfirm("2001:db8:1:2::ffff")).toBe(false)
+        expect(limiter.admitIdentityConfirm("2001:db8:1:3::1")).toBe(true)
     })
 })
 

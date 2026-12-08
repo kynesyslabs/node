@@ -783,7 +783,7 @@ export class RateLimiter {
      * port gets around the other's limit.
      */
     public admitIdentityConfirm(ip: string): boolean {
-        const key = ip.startsWith("::ffff:") ? ip.slice("::ffff:".length) : ip
+        const key = rateLimitSubject(ip)
         const block = getSharedState.lastBlockNumber
         const entry = this.identityConfirms.get(key)
         if (entry && entry.block === block) {
