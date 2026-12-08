@@ -64,7 +64,11 @@ only some members left the committee following two secretaries.
 
 Rule: the secretary is the attempt's target, the first bound-committee member
 a quorum has not passed over at this height in the lap. That is chain data
-plus quorum-signed pass-over statements. There is no local substitute:
+plus quorum-signed pass-over statements. Members can still hold different
+statements while the pass-over exchange is in flight, so two members may
+briefly draw different targets; both attempts then end and sign, and the
+statements converge in the next exchange. That costs an attempt, never a
+second block. There is no local substitute:
 
 - if the target is not a reachable member of our shard, the attempt ends at
   once and we sign its pass-over;
@@ -76,6 +80,9 @@ exchange (`PASS_OVER_WAIT_MS`), where a live member used to take over after
 2 s. It is measured in the devnet drill before launch.
 
 ## Activation
+
+The node refuses a genesis that schedules `committeeEvidence` before
+`committeeBinding`, `peerlistFloor` or `secretaryPassOver`.
 
 Every member of a round must run the same rule. Mixed versions would read the
 `peerlist` field in two shapes and pick different secretaries. So the fork

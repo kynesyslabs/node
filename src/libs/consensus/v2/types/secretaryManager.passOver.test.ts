@@ -1749,4 +1749,20 @@ describe("committeeEvidence: the target leads, with no substitute from a member'
         await end(manager)
         expect(Object.keys(passOver.heldPassOver(HEIGHT))).toEqual([`0:${S}`])
     })
+
+    test("a secretary that fails our report ends our wait at once, not at the greenlight timeout", async () => {
+        const head = sharedState.lastBlockNumber
+        const manager = managers.getInstance(head + 1, true)
+        await manager.initializeShard(SEED, head)
+        ;(manager as any)._greenlight_timeout = 10_000
+        await manager.setOurValidatorPhase(1, true)
+        const secretary = manager.shard.members.find(m => m.identity === S) as any
+        secretary.longCall = async () => ({ result: 500, response: "Max retries reached", require_reply: false, extra: null })
+
+        const started = Date.now()
+        expect(await manager.sendOurValidatorPhaseToSecretary(1)).toBe("abortConsensus" as any)
+        expect(Date.now() - started).toBeLessThan(2_000)
+        await end(manager)
+        expect(Object.keys(passOver.heldPassOver(HEIGHT))).toEqual([`0:${S}`])
+    })
 })

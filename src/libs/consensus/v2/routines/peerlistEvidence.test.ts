@@ -24,6 +24,7 @@ const digest = (signer: string, message: string) =>
 const fakeSig = (signer: string, message: string) => uint8ArrayToHex(digest(signer, message))
 
 let peers: { identity: string; sync: { block: number; block_hash: string } }[] = []
+let stakedReadFails = false
 
 mock.module("src/utilities/logger", () => ({
     __esModule: true,
@@ -56,7 +57,10 @@ mock.module("src/libs/blockchain/gcr/gcr", () => ({
     __esModule: true,
     default: {
         getGCRValidatorsAtBlock: async () => STAKED.map(address => ({ address })),
-        getGCRValidatorsAtBlockOrThrow: async () => STAKED.map(address => ({ address })),
+        getGCRValidatorsAtBlockOrThrow: async () => {
+            if (stakedReadFails) throw new Error("database unavailable")
+            return STAKED.map(address => ({ address }))
+        },
     },
 }))
 mock.module("src/libs/identity/signingRecord", () => ({ assertSigningAllowed: () => {} }))
@@ -75,8 +79,14 @@ mock.module("@/libs/blockchain/validation/verifyBlock", () => ({
         new Set(Object.keys(signatures).filter(k => eligible.has(k) && signatures[k] === fakeSig(k, message))),
 }))
 
-const { __resetPeerlistMerge, contributePeerlist, evidenceRelease, ourPeerlistReport, freezeLocalSyncObservations } =
-    await import("./peerlistMerge")
+const {
+    __resetPeerlistMerge,
+    contributePeerlist,
+    evidenceRelease,
+    ourPeerlistReport,
+    freezeLocalSyncObservations,
+    localPeerlistContribution,
+} = await import("./peerlistMerge")
 const { peerlistReportMessage, validateRelease, tallyReports } = await import("./peerlistEvidence")
 
 type Report = { member: string; blockRef: number; parentHash: string; peers: string[]; signature: string }
@@ -89,6 +99,7 @@ function report(member: string, seen: string[], over: Partial<Report> = {}): Rep
 const at = (identity: string) => ({ identity, sync: { block: 100, block_hash: PARENT } })
 
 beforeEach(() => {
+    stakedReadFails = false
     __resetPeerlistMerge()
     peers = [at(B), at(C), at(Z)]
     freezeLocalSyncObservations(101)
@@ -175,5 +186,27 @@ describe("signed reports in the merge exchange", () => {
         expect(release.reports.map(r => r.member)).toEqual([A, B, C])
         expect(await validateRelease(101, release, COMMITTEE)).toEqual(release.peers)
         expect(release.peers).toEqual([A, B, C, Z].sort())
+    })
+})
+
+describe("when the chain cannot be read or the height is not ours", () => {
+    it("refuses a release instead of judging it unfiltered", async () => {
+        const reports = [report(A, [A, B, C]), report(B, [A, B, C]), report(C, [A, B, C])]
+        stakedReadFails = true
+        expect(await validateRelease(101, { peers: [A, B, C].sort(), reports }, COMMITTEE)).toBeNull()
+    })
+
+    it("signs no report, and the secretary releases none", async () => {
+        stakedReadFails = true
+        expect(await ourPeerlistReport(101)).toBeNull()
+        expect(await evidenceRelease(101, COMMITTEE)).toEqual({ peers: [], reports: [] })
+    })
+
+    it("signs only for the round we are in, and keeps that report", async () => {
+        const own = await localPeerlistContribution(101)
+        expect(own).toMatchObject({ member: A, blockRef: 101 })
+        expect(await localPeerlistContribution(57)).toBeNull()
+        expect(await localPeerlistContribution(5_000)).toBeNull()
+        expect(await localPeerlistContribution(101)).toBe(own)
     })
 })

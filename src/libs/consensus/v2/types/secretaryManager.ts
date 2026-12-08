@@ -48,6 +48,14 @@ export const PEERLIST_PHASE = 3
 function isPeerlistPayload(value: unknown): boolean {
     return Array.isArray(value) || (value !== null && typeof value === "object")
 }
+/** A release in a log line: its size, not its content (the secretary chooses that). */
+function describeRelease(value: unknown): string {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return `not a release (${typeof value})`
+    const { peers, reports } = value as Record<string, unknown>
+    const count = (v: unknown) => (Array.isArray(v) ? String(v.length) : "?")
+    return `release of ${count(peers)} peers from ${count(reports)} reports`
+}
+
 // How long a member waits for the secretary's greenlight call after the
 // answer to its report said the phase is released, before reporting again,
 // and how many times it reports again.
@@ -260,8 +268,9 @@ export default class SecretaryManager {
                   this.peerlistVoters(),
               )
         if (!valid) {
+            const shown = evidence ? describeRelease(peerlist) : JSON.stringify(peerlist)
             log.error(
-                `[SECRETARY ROUTINE] Rejected the merged peerlist from ${this.secretary?.identity} for block ${this.shard.blockRef}: ${JSON.stringify(peerlist)}`,
+                `[SECRETARY ROUTINE] Rejected the merged peerlist from ${this.secretary?.identity} for block ${this.shard.blockRef}: ${shown}`,
             )
             return
         }
@@ -1730,7 +1739,21 @@ export default class SecretaryManager {
         }
 
         let reReports = 0
+        // The handler runs detached from our wait: an attempt it ends must
+        // end the wait too, not leave it to the greenlight timeout.
         const handleSendStatusRes = async (res: RPCResponse) => {
+            try {
+                return await handleSendStatusResOnce(res)
+            } catch (error) {
+                if (!(error instanceof AbortConsensusError)) throw error
+                log.warning(`[SEND OUR VALIDATOR PHASE] ${error.message}`)
+                if (!this.ended && Waiter.isWaiting(waiterKey)) {
+                    Waiter.resolve<number>(waiterKey, "abortConsensus" as any)
+                }
+                return null
+            }
+        }
+        const handleSendStatusResOnce = async (res: RPCResponse) => {
             log.debug(
                 `Our validator phase (${this.ourValidatorPhase.currentPhase}) sent to the secretary!`,
             )
@@ -1876,7 +1899,7 @@ export default class SecretaryManager {
                 )
                 log.debug(`Response.extra: ${JSON.stringify(res.extra)}`)
 
-                if (isPeerlistPayload(res.extra.peerlist)) {
+                if (this.mergedPeerlist === null && isPeerlistPayload(res.extra.peerlist)) {
                     await this.receiveMergedPeerlist(res.extra.peerlist)
                     if (this.ended) {
                         return null

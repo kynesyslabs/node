@@ -106,6 +106,11 @@ export async function getLocalSyncObservations(
  */
 export async function localPeerlistContribution(blockRef: number): Promise<unknown> {
     if (!committeeEvidenceActive(blockRef)) return await getLocalSyncObservations(blockRef)
+    // We sign for the round we are in only: a peer naming another height
+    // would otherwise replace the report we hold for it, or have us read and
+    // sign for any old height.
+    if (!Number.isInteger(blockRef)) return null
+    if (blockRef !== snapshotBlockRef && blockRef !== getSharedState.lastBlockNumber + 1) return null
     return await ourPeerlistReport(blockRef)
 }
 
@@ -154,11 +159,19 @@ export async function evidenceRelease(
     committee: readonly string[],
 ): Promise<PeerlistRelease> {
     const members = new Set(committee.map(m => m.toLowerCase()))
-    const [own, parentHash, staked] = await Promise.all([
-        ourPeerlistReport(blockRef),
-        parentHashOf(blockRef),
-        stakedAtParent(blockRef),
-    ])
+    let own: PeerlistReport | null, parentHash: string | null, staked: Set<string> | null
+    try {
+        ;[own, parentHash, staked] = await Promise.all([
+            ourPeerlistReport(blockRef),
+            parentHashOf(blockRef),
+            stakedAtParent(blockRef),
+        ])
+    } catch (error) {
+        // No reports: the secretary ends the attempt rather than release a
+        // list it could not filter.
+        log.error(`[peerlistMerge] Could not read the chain for the peerlist of block ${blockRef}: ${error}`)
+        return { peers: [], reports: [] }
+    }
     const used = new Map<string, PeerlistReport>()
     if (own && members.has(own.member)) used.set(own.member, own)
     if (contributionsBlockRef === blockRef) {

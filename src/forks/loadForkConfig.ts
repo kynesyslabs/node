@@ -327,6 +327,7 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
     assertCommitLockHasCommittee()
     assertAtomicWorkAfterNonceEnforcement()
     assertSettlementHasReleasedList()
+    assertCommitteeEvidenceHasItsRules()
 
     primeFeeDistributionFromForkConfig()
 }
@@ -380,6 +381,24 @@ function assertSettlementHasReleasedList(): void {
         if (settlement !== null && (height === null || height > settlement)) {
             const late = height === null ? "not scheduled" : `scheduled only at ${height}`
             throw new ForkConfigValidationError(`[FORKS] l2psSettlement is scheduled at ${settlement} but ${name} is ${late}`)
+        }
+    }
+}
+
+/**
+ * committeeEvidence checks releases against the bound committee and the
+ * peerlistFloor bar, and its secretary is the secretaryPassOver target. With
+ * any of them scheduled later, a round would mix the new release shape with
+ * the old secretary choice or bar, so such a genesis is refused at boot.
+ */
+function assertCommitteeEvidenceHasItsRules(): void {
+    const evidence = getSharedState.forkConfig.committeeEvidence?.activationHeight ?? null
+    if (evidence === null) return
+    for (const name of ["committeeBinding", "peerlistFloor", "secretaryPassOver"] as const) {
+        const height = getSharedState.forkConfig[name]?.activationHeight ?? null
+        if (height === null || height > evidence) {
+            const late = height === null ? "not scheduled" : `scheduled only at ${height}`
+            throw new ForkConfigValidationError(`[FORKS] committeeEvidence is scheduled at ${evidence} but ${name} is ${late}`)
         }
     }
 }

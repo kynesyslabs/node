@@ -115,9 +115,12 @@ export async function signReport(
     }
 }
 
-/** The staked set at the round's parent height; null on a network without one. */
+/**
+ * The staked set at the round's parent height; null on a network without
+ * one. Throws when the read fails: a failed read is not "no staked set".
+ */
 export async function stakedAtParent(blockRef: number): Promise<Set<string> | null> {
-    const validators = (await GCR.getGCRValidatorsAtBlock(blockRef - 1)) as Validators[]
+    const validators: Validators[] = await GCR.getGCRValidatorsAtBlockOrThrow(blockRef - 1)
     if (validators.length === 0) return null
     return new Set(validators.map(v => v.address).filter((a): a is string => a !== null))
 }
@@ -170,7 +173,12 @@ export async function validateRelease(
     if (!Array.isArray(peers) || !Array.isArray(reports)) return refuse("malformed")
     if (reports.length > members.size) return refuse("more reports than members")
 
-    const [parentHash, staked] = await Promise.all([parentHashOf(blockRef), stakedAtParent(blockRef)])
+    let parentHash: string | null, staked: Set<string> | null
+    try {
+        ;[parentHash, staked] = await Promise.all([parentHashOf(blockRef), stakedAtParent(blockRef)])
+    } catch (error) {
+        return refuse(`the chain could not be read here: ${error}`)
+    }
     if (parentHash === null) return refuse("parent block unknown here")
     const maxPeers = Math.max(1000, staked?.size ?? 0)
     const quorum = quorumThreshold(getSharedState.shardSize)
