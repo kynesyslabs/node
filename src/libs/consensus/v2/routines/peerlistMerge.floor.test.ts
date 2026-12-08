@@ -23,6 +23,11 @@ const obs = (identity: string): SyncObservation => ({
     block_hash: "tiphash",
 })
 
+// committeeEvidence's signing and signature checks: the worker pool behind
+// them cannot load under jest, and these suites run without that fork.
+jest.mock("@/libs/blockchain/validation/txValidatorPool", () => ({ __esModule: true, default: { getInstance: () => ({}) } }))
+jest.mock("@/libs/blockchain/validation/verifyBlock", () => ({ verifiedSignersOf: async () => new Set() }))
+jest.mock("src/libs/identity/signingRecord", () => ({ assertSigningAllowed: () => {} }))
 jest.mock("src/utilities/logger", () => ({
     __esModule: true,
     default: {
