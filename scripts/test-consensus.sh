@@ -80,10 +80,12 @@ SUITE_FILES=(
     src/libs/blockchain/mempool.caps.test.ts
     src/libs/blockchain/mempool.nonceIntegrity.test.ts
     src/libs/blockchain/mempool.editBinding.test.ts
+    src/libs/blockchain/mempool.identityAdmission.test.ts
     src/libs/blockchain/mempool.nextBlockRef.test.ts
     src/libs/blockchain/mempool.receive.test.ts
     src/libs/blockchain/mempool.rowLimits.test.ts
     src/libs/blockchain/mempool.txTypes.test.ts
+    src/libs/blockchain/nodeTxNonce.test.ts
     src/libs/blockchain/referenceBlockWindow.test.ts
     src/libs/blockchain/routines/Sync.mergePeerlist.test.ts
     src/libs/blockchain/routines/Sync.orphanRollback.test.ts
@@ -97,8 +99,11 @@ SUITE_FILES=(
     src/libs/blockchain/routines/validateTransaction.fees.test.ts
     src/libs/blockchain/routines/validateTransaction.nonceWindow.test.ts
     src/libs/blockchain/routines/validateTransaction.valueRules.test.ts
+    src/libs/blockchain/routines/validatorsManagement.proofAgreement.test.ts
     src/libs/blockchain/routines/validatorsManagement.typecheck.test.ts
+    tests/staking/challengeEvidenceAgreement.test.ts
     src/libs/blockchain/sdkTypes.typecheck.test.ts
+    src/libs/communications/broadcastManager.commit.test.ts
     src/libs/communications/broadcastManager.syncData.test.ts
     src/libs/consensus/v2/types/secretaryManager.timeout.test.ts
     src/libs/consensus/v2/types/secretaryManager.silentSecretary.test.ts
@@ -106,7 +111,11 @@ SUITE_FILES=(
     src/libs/debug/nonceTrace.test.ts
     src/libs/gossip/GossipManager.lifecycle.test.ts
     src/libs/gossip/blockValidator.test.ts
+    src/libs/gossip/validatorVerdicts.test.ts
     sidecar/src/blockPolicy.test.js
+    src/libs/gossip/inflight.test.ts
+    src/libs/gossip/heightsValidator.test.ts
+    sidecar/src/verdicts.test.js
     src/libs/gossip/sidecarHealth.test.ts
     src/libs/gossip/sidecarLimits.test.ts
     src/libs/gossip/txPublishPeers.test.ts
@@ -118,6 +127,7 @@ SUITE_FILES=(
     src/libs/identity/web2Unlink.test.ts
     src/libs/network/broadcastDisposition.test.ts
     src/libs/network/broadcastReferenceWindow.test.ts
+    src/libs/network/consensusSenderCase.test.ts
     src/libs/network/demosWorkScript.execute.test.ts
     src/libs/network/endpointValidation.admissionReason.test.ts
     src/libs/network/handlers/getAddressInfo.test.ts
@@ -128,6 +138,8 @@ SUITE_FILES=(
     src/libs/network/helloGenesisGate.test.ts
     src/libs/network/manageConsensusRoutines.commitLock.test.ts
     src/libs/network/manageConsensusRoutines.committed.test.ts
+    src/libs/network/manageConsensusRoutines.txSet.test.ts
+    src/libs/network/mempoolRpcAdmission.test.ts
     src/libs/network/outboundEntryGate.test.ts
     src/features/multichain/XMDispatcher.test.ts
     src/features/multichain/XMDispatcher.logs.test.ts
@@ -137,6 +149,7 @@ SUITE_FILES=(
     src/libs/network/rpcGossipSize.test.ts
     src/libs/network/routines/nodecalls/finalityProofCalls.test.ts
     src/libs/network/routines/nodecalls/getFinalizedHead.test.ts
+    src/libs/network/routines/nodecalls/getTxsByHashes.test.ts
     src/libs/network/routines/nodecalls/readApi.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.head.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.status.test.ts
@@ -144,17 +157,21 @@ SUITE_FILES=(
     src/libs/network/rpcEditBinding.test.ts
     src/libs/network/web2BroadcastReplay.test.ts
     src/libs/omniprotocol/integration/BaseAdapter.test.ts
+    src/libs/omniprotocol/integration/omniEndpoint.test.ts
     src/libs/omniprotocol/peerAuthBinding.test.ts
     src/libs/omniprotocol/peerLiveness.test.ts
+    src/libs/peer/peerReplyLimit.test.ts
     src/libs/peer/routines/anchorPairing.test.ts
     src/libs/omniprotocol/server/preauthLimits.test.ts
     src/libs/omniprotocol/transport/ConnectionPool.connectTimeout.test.ts
     src/libs/omniprotocol/transport/ConnectionPool.perPeerCap.test.ts
     src/libs/omniprotocol/transport/preauthBuffering.test.ts
+    src/libs/peer/helloIdentityCase.test.ts
     src/libs/peer/helloReplyPeerlist.test.ts
     src/libs/peer/routines/checkOfflinePeers.test.ts
     src/libs/peer/routines/peerBootstrap.test.ts
     src/libs/peer/syncClaims.test.ts
+    src/libs/tlsnotary/broadcastChecks.test.ts
     src/libs/tlsnotary/httpTranscript.test.ts
     src/libs/tlsnotary/storedPresentation.test.ts
     src/libs/tlsnotary/tlsnOnchainPg.test.ts
@@ -188,6 +205,7 @@ SUITE_FILES=(
     testing/genesis/restoreSnapshot.hashAtRestore.test.ts
     testing/genesis/restoreSnapshot.manifestPin.test.ts
     testing/state-snapshot/verify-snapshot.test.ts
+    tests/staking/stakeProofAgreement.test.ts
     tests/web2/proxy.test.ts
     tests/web2/dahrSessionCap.test.ts
     src/libs/abstraction/web2/githubToken.test.ts
@@ -199,6 +217,7 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/gcr_routines/noAccountRowsOutsideApply.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/scoreIdentityRoutines.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/zkAttestationContext.test.ts
+    src/features/zk/proof/publicSignals.test.ts
     src/libs/blockchain/genesis/genesisSeedingTime.test.ts
     src/libs/identity/humanPassportClaimGate.test.ts
     src/libs/identity/providers/scoreRefresh.test.ts
@@ -207,12 +226,16 @@ SUITE_FILES=(
     src/libs/network/manageGCRRoutines.humanPassportClaim.test.ts
     src/libs/network/manageGCRRoutines.readOnly.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts
+    src/libs/l2ps/innerTxDecrypt.test.ts
+    src/libs/network/routines/transactions/handleL2PSChainId.test.ts
     src/libs/l2ps/l2psAggregatorSettlement.test.ts
     src/libs/l2ps/l2psAggregatorTeardown.test.ts
     src/libs/l2ps/l2psApplyTime.test.ts
     src/libs/l2ps/l2psSettlementOldPath.test.ts
+    src/libs/l2ps/settlement/admission.test.ts
     src/libs/l2ps/settlement/aggregator.test.ts
     src/libs/l2ps/settlement/bootCheck.test.ts
+    src/libs/l2ps/settlement/ed25519.test.ts
     src/libs/l2ps/settlement/encoding.test.ts
     src/libs/l2ps/settlement/planner.test.ts
     src/libs/l2ps/settlement/transfer.test.ts

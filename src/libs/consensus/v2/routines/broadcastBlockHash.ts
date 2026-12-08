@@ -62,7 +62,7 @@ async function verifyIncomingSignatures(
                     message: new TextEncoder().encode(signedMessage),
                     signature: hexToUint8Array(signature),
                     publicKey: hexToUint8Array(identity),
-                })
+                }, "consensus")
                 // `loggedFailure` marks whether the inner catch path
                 // already emitted an error for this entry — so the
                 // outer aggregator can skip its own "Invalid

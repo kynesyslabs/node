@@ -13,12 +13,53 @@ jest.mock("@/features/staking/solanaProof", () => ({
     verifyCurrentOwner,
 }))
 
+// Two endpoints on different hosts, so the proofs are read (verifyNftProof above).
+const solanaFullHistoryWarning = jest.fn<() => Promise<string | null>>(async () => null)
+jest.mock("@/features/staking/solanaRpc", () => ({
+    __esModule: true,
+    resolveSolanaEndpoints: () => ["https://a.example", "https://b.example"],
+    endpointHostKey: (url: string) => new URL(url).hostname,
+    solanaFullHistoryWarning,
+}))
+
 jest.mock("@/utilities/sharedState", () => ({
     __esModule: true,
     getSharedState: { networkParameters: { minValidatorStake: "1000" } },
 }))
 
+jest.mock("@/utilities/logger", () => ({
+    __esModule: true,
+    default: { info: jest.fn(), debug: jest.fn(), warning: jest.fn(), error: jest.fn() },
+}))
+/** The endpoints the real solanaFullHistoryWarning asks, with only getFirstAvailableBlock stubbed. */
+const identity = { validatorSolanaRpcs: "https://rpc-one.example,https://rpc-two.example" }
+jest.mock("src/config", () => ({
+    __esModule: true,
+    Config: { getInstance: () => ({ identity }) },
+}))
+
+import { Connection } from "@solana/web3.js"
 import { seededNftReasons, verifySeededNfts } from "@/features/staking/seedNft"
+
+/** getFirstAvailableBlock by endpoint URL; an endpoint not named here answers 0 (full history). */
+let firstBlock: Record<string, number> = {}
+const firstAvailable = jest.spyOn(Connection.prototype, "getFirstAvailableBlock")
+const printed = jest.spyOn(console, "error").mockImplementation(() => {})
+/** The real warning, so tests that stub only getFirstAvailableBlock read its text. */
+const realHistoryWarning = () =>
+    jest.requireActual<typeof import("@/features/staking/solanaRpc")>("@/features/staking/solanaRpc").solanaFullHistoryWarning()
+const warnedOnStderr = () => printed.mock.calls.map(call => String(call[0])).join("\n")
+
+beforeEach(() => {
+    firstBlock = {}
+    firstAvailable.mockClear()
+    printed.mockClear()
+    solanaFullHistoryWarning.mockReset()
+    solanaFullHistoryWarning.mockImplementation(realHistoryWarning)
+    firstAvailable.mockImplementation(function (this: Connection) {
+        return Promise.resolve(firstBlock[this.rpcEndpoint] ?? 0)
+    })
+})
 
 const MINT = "7M7TxyCHoX3jmUNh68QxWWnUSbxJwEUTJoN5dHxTctGH"
 const MINT2 = "2edqWDWbFkTjkcTb4zzj3PwQBHJeXbFuiAynm4bj46yP"
@@ -103,7 +144,8 @@ describe("a seeded validator set checked against Solana", () => {
     it("refuses when Solana cannot be reached, and never asks for an exempt or exited row", async () => {
         verifyNftProof.mockResolvedValue({ status: "unreachable", reason: "all endpoints timed out" })
         const down = await verifySeededNfts([row()], "g")
-        expect(down[0]).toContain("unreachable")
+        // genesis-seeds (seedsRefusal) tells these seats apart by this text.
+        expect(down[0]).toContain("NFT proof unreachable: all endpoints timed out")
         verifyNftProof.mockClear()
         const exempt = { address: "0x" + "c".repeat(64), status: "2", staked_amount: "1000", nft_exempt: true }
         const exited = row({ status: "0", nft_mint: null, nft_owner: null, nft_proof_tx: null })
@@ -112,9 +154,60 @@ describe("a seeded validator set checked against Solana", () => {
     })
 
     it("stops at the shape rules before touching Solana", async () => {
+        solanaFullHistoryWarning.mockClear()
         const reasons = await verifySeededNfts([row({ nft_mint: "3BadMintxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" })], "g")
         expect(reasons[0]).toContain("allowlist")
         expect(verifyNftProof).not.toHaveBeenCalled()
+        expect(firstAvailable).not.toHaveBeenCalled()
+        expect(solanaFullHistoryWarning).not.toHaveBeenCalled()
+    })
+
+    const NAMED = "not known to keep full history (first available block above 0, or no answer): "
+
+    it("warns on stderr, never as a reason, when an endpoint is not known to keep full transaction history", async () => {
+        firstBlock["https://rpc-two.example"] = 380_000_000
+        await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+        expect(warnedOnStderr()).toContain(
+            "warning: stakes that rebind an older seat's NFT and challenges against older seats may not be admitted",
+        )
+        expect(warnedOnStderr()).toContain("Set VALIDATOR_SOLANA_RPCS to such endpoints only")
+        expect(warnedOnStderr()).toContain(NAMED + "rpc-two.example")
+        expect(warnedOnStderr()).not.toContain("rpc-one.example")
+    })
+
+    it("warns on stderr when one pruned endpoint sits beside two full-history hosts", async () => {
+        const configured = identity.validatorSolanaRpcs
+        identity.validatorSolanaRpcs = `${configured},https://rpc-three.example`
+        try {
+            firstBlock["https://rpc-three.example"] = 380_000_000
+            await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+            expect(firstAvailable).toHaveBeenCalledTimes(3)
+            expect(warnedOnStderr()).toContain(NAMED + "rpc-three.example")
+            expect(warnedOnStderr()).not.toContain("rpc-one.example")
+        } finally {
+            identity.validatorSolanaRpcs = configured
+        }
+    })
+
+    it("does not warn when every endpoint keeps full transaction history, on two hosts", async () => {
+        await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+        expect(firstAvailable).toHaveBeenCalledTimes(2)
+        expect(printed).not.toHaveBeenCalled()
+    })
+
+    it("warns on stderr, never as a reason, when an endpoint is not known to keep full history", async () => {
+        const stderr = jest.spyOn(console, "error").mockImplementation(() => {})
+        try {
+            solanaFullHistoryWarning.mockResolvedValueOnce("a stake that rebinds an older seat's NFT may not be admitted: c.example")
+            await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+            expect(stderr).toHaveBeenCalledWith("warning: a stake that rebinds an older seat's NFT may not be admitted: c.example")
+
+            stderr.mockClear()
+            await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
+            expect(stderr).not.toHaveBeenCalled()
+        } finally {
+            stderr.mockRestore()
+        }
     })
 })
 

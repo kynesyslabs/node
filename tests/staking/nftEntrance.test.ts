@@ -45,14 +45,23 @@ const solana = {
     proof: jest.fn<() => Promise<unknown>>(),
     owner: jest.fn<() => Promise<unknown>>(),
     evidence: jest.fn<() => Promise<unknown>>(),
-    order: jest.fn<() => Promise<unknown>>(),
+    // The slot of the proof the seat a stake evicts was taken with.
+    recorded: jest.fn<() => Promise<unknown>>(),
 }
 jest.mock("@/features/staking/solanaProof", () => ({
     __esModule: true,
     verifyNftProof: (...args: unknown[]) => solana.proof(...(args as [])),
     verifyCurrentOwner: (...args: unknown[]) => solana.owner(...(args as [])),
     verifyChallengeEvidence: (...args: unknown[]) => solana.evidence(...(args as [])),
-    verifyProofSupersedes: (...args: unknown[]) => solana.order(...(args as [])),
+    readRecordedProofSlot: (...args: unknown[]) => solana.recorded(...(args as [])),
+    // The comparison itself reads no chain; its own rules are covered in solanaProof.test.ts.
+    proofSupersedes: (newSlot: number, recorded: { status: string; slot?: number }) =>
+        recorded.status !== "valid"
+            ? recorded
+            : newSlot > (recorded.slot as number)
+              ? { status: "valid", slot: newSlot }
+              : { status: "invalid", reason: `proof at slot ${newSlot} is not later than the seat's proof at slot ${recorded.slot}` },
+    keepOutage: jest.fn(),
 }))
 
 import GCR from "@/libs/blockchain/gcr/gcr"
@@ -133,7 +142,7 @@ beforeEach(() => {
     solana.proof.mockResolvedValue({ status: "valid", slot: 10 })
     solana.owner.mockResolvedValue({ status: "valid", slot: 11 })
     solana.evidence.mockResolvedValue({ status: "valid", slot: 12 })
-    solana.order.mockResolvedValue({ status: "valid", slot: 10 })
+    solana.recorded.mockResolvedValue({ status: "valid", slot: 5 })
 })
 
 describe("taking a seat", () => {
@@ -141,7 +150,7 @@ describe("taking a seat", () => {
         const r = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ nft }))
         expect(r).toMatchObject({ valid: true })
         expect(solana.proof).toHaveBeenCalledWith(nft, `0x${SENDER}`, 1_700_000_600_000, undefined, {})
-        expect(solana.owner).toHaveBeenCalledWith(MINT, OWNER, {})
+        expect(solana.owner).toHaveBeenCalledWith(MINT, OWNER, { unmarked: true })
     })
 
     it("rejects a first stake without a proof", async () => {
@@ -162,18 +171,18 @@ describe("taking a seat", () => {
         const r = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ nft }))
         expect(r.valid).toBe(true)
         expect(r.message).toContain(`evicts ${OTHER}`)
-        expect(solana.order).toHaveBeenCalledWith(10, SIG, {})
+        expect(solana.recorded).toHaveBeenCalledWith(SIG, { unmarked: true })
     })
 
     it("rejects a proof not later than the held seat's, and reports its proof unreachable", async () => {
         asMock(GCR.getGCRValidatorByMint).mockResolvedValue(seat({ address: OTHER }) as never)
-        solana.order.mockResolvedValue({ status: "invalid", reason: "not later than the seat's proof" })
+        solana.recorded.mockResolvedValue({ status: "valid", slot: 10 })
         const stale = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ nft }))
         expect(stale.valid).toBe(false)
         expect(stale.message).toContain("not later than the seat's proof")
 
         resetSeatAdmissionForTesting()
-        solana.order.mockResolvedValue({ status: "unreachable", reason: "all endpoints down" })
+        solana.recorded.mockResolvedValue({ status: "unreachable", reason: "all endpoints down" })
         const down = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ nft }))
         expect(down.valid).toBe(false)
         expect(down.unreachable).toBe(true)
@@ -183,7 +192,7 @@ describe("taking a seat", () => {
         asMock(GCR.getGCRValidatorByMint).mockResolvedValue(seat({ address: OTHER, nft_proof_tx: null }) as never)
         const r = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ nft }))
         expect(r.valid).toBe(true)
-        expect(solana.order).not.toHaveBeenCalled()
+        expect(solana.recorded).not.toHaveBeenCalled()
     })
 
     it("rejects when the proof fails on chain, and marks an unanswered proof unreachable", async () => {
@@ -363,8 +372,9 @@ describe("the merge re-judge reads fresh", () => {
         asMock(GCR.getGCRValidatorByMint).mockResolvedValue(seat({ address: OTHER }) as never)
         expect((await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ nft }), fresh)).valid).toBe(true)
         expect(solana.proof).toHaveBeenCalledWith(nft, `0x${SENDER}`, 1_700_000_600_000, undefined, fresh)
-        expect(solana.owner).toHaveBeenCalledWith(MINT, OWNER, fresh)
-        expect(solana.order).toHaveBeenCalledWith(10, SIG, fresh)
+        // The holding and the seat's proof are read alongside the stake's proof, unmarked.
+        expect(solana.owner).toHaveBeenCalledWith(MINT, OWNER, { ...fresh, unmarked: true })
+        expect(solana.recorded).toHaveBeenCalledWith(SIG, { ...fresh, unmarked: true })
     })
 
     it("passes { fresh: true } to the challenge evidence read", async () => {
@@ -375,7 +385,8 @@ describe("the merge re-judge reads fresh", () => {
 
     it("admission reads with the cached default", async () => {
         await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ nft }))
-        expect(solana.owner).toHaveBeenCalledWith(MINT, OWNER, {})
+        expect(solana.proof).toHaveBeenCalledWith(nft, `0x${SENDER}`, 1_700_000_600_000, undefined, {})
+        expect(solana.owner).toHaveBeenCalledWith(MINT, OWNER, { unmarked: true })
     })
 
     it("is not short-circuited by a refusal held at admission", async () => {

@@ -217,6 +217,11 @@ export function signedByThisProcess(hash: string): boolean {
     return signedHere.has(hash)
 }
 
+/** Whether this process has recorded a block signature since it started. */
+export function signedAnyBlockThisProcess(): boolean {
+    return signedHere.size > 0
+}
+
 export function signingRecordPath(identityFile: string): string {
     return `${identityFile}.signed.json`
 }

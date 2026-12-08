@@ -405,7 +405,6 @@ export default class SharedState {
     connectionString: string = "http://localhost:" + this.serverPort
     exposedUrl: string = Config.getInstance().core.exposedUrl
     PROD: boolean = Config.getInstance().core.prod
-    SUDO_PUBKEY = Config.getInstance().core.sudoPubkey
     // ABSTRACTION
     twitterCookieFile = TWITTER_COOKIE_FILE
     // !SECTION Configuration
@@ -574,7 +573,7 @@ export default class SharedState {
             consensusInfo.blockRef = secman.shard.blockRef
             consensusInfo.cvsa = cvsa.commonValidatorSeed
             consensusInfo.cvsaBlockRef = cvsa.lastBlockNumber
-            consensusInfo.secretary = secman.secretary.identity
+            consensusInfo.secretary = secman.secretary?.identity
             consensusInfo.shard = secman.shard.members.map(m => ({
                 identity: m.identity,
                 url: m.connection.string + "/info",

@@ -50,7 +50,6 @@ export interface CoreConfig {
     identityFile: string
     peerListFile: string
     exposedUrl: string
-    sudoPubkey: string | null
     maxMessageSize: number
     consensusCheckInterval: number
     consensusTime: number

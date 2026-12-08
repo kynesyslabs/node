@@ -476,7 +476,6 @@ describe("the award transaction", () => {
 
     beforeEach(() => {
         pinAwardSigner(SUDO)
-        ;(getSharedState as any).SUDO_PUBKEY = null
     })
 
     it("is accepted from the SUDO key with exactly the credits its data implies", async () => {
@@ -489,6 +488,45 @@ describe("the award transaction", () => {
         expect((await verifyEditsAtApply(tx)).ok).toBe(true)
     })
 
+    describe("naming a points bucket", () => {
+        const bucketed = (bucket: unknown, editBucket: unknown = bucket) =>
+            award(
+                { data: ["awardPoints", structuredClone(accounts), bucket] },
+                [credit(VICTIM, 10, { bucket: editBucket }), credit(PEER, 7, { bucket: editBucket })],
+            )
+        const both = async (tx: Transaction) => [(await verifyAdmissionEdits(tx)).ok, (await verifyEditsAtApply(tx)).ok]
+
+        it("is accepted for validatorRewards when every edit names it", async () => {
+            expect(await both(bucketed("validatorRewards"))).toEqual([true, true])
+        })
+
+        it("is still accepted with no bucket at all", async () => {
+            expect(await both(award())).toEqual([true, true])
+        })
+
+        it("is refused for any other bucket", async () => {
+            for (const bucket of ["weeklyChallenge", "referrals", "", null, 7]) {
+                expect(await both(bucketed(bucket))).toEqual([false, false])
+            }
+        })
+
+        it("is refused when an edit names another bucket, or none, or one the data does not", async () => {
+            expect(await both(bucketed("validatorRewards", "weeklyChallenge"))).toEqual([false, false])
+            const unnamed = award({ data: ["awardPoints", structuredClone(accounts), "validatorRewards"] })
+            expect(await both(unnamed)).toEqual([false, false])
+            const smuggled = award({}, [credit(VICTIM, 10, { bucket: "validatorRewards" }), credit(PEER, 7)])
+            expect(await both(smuggled)).toEqual([false, false])
+        })
+
+        it("is refused when the data carries more than the bucket", async () => {
+            const tx = award(
+                { data: ["awardPoints", structuredClone(accounts), "validatorRewards", "extra"] },
+                [credit(VICTIM, 10, { bucket: "validatorRewards" }), credit(PEER, 7, { bucket: "validatorRewards" })],
+            )
+            expect(await both(tx)).toEqual([false, false])
+        })
+    })
+
     it("is refused when signed by any other key", async () => {
         const tx = award({ from: SENDER, from_ed25519_address: SENDER })
         expect((await verifyAdmissionEdits(tx)).ok).toBe(false)
@@ -499,25 +537,6 @@ describe("the award transaction", () => {
         pinAwardSigner(null)
         expect((await verifyAdmissionEdits(award())).ok).toBe(false)
         expect((await verifyEditsAtApply(award())).ok).toBe(false)
-    })
-
-    it("is decided by genesis alone, whatever the node's own SUDO_PUBKEY says", async () => {
-        // A node configured with the signer's key still refuses when genesis names no signer.
-        pinAwardSigner(null)
-        ;(getSharedState as any).SUDO_PUBKEY = SUDO
-        expect((await verifyEditsAtApply(award())).ok).toBe(false)
-
-        // A node configured with another key still accepts what genesis allows.
-        pinAwardSigner(SUDO)
-        for (const configured of [null, "", SENDER, VICTIM]) {
-            ;(getSharedState as any).SUDO_PUBKEY = configured
-            expect((await verifyEditsAtApply(award())).ok).toBe(true)
-            expect((await verifyAdmissionEdits(award())).ok).toBe(true)
-        }
-
-        // And a transaction signed by the configured key, but not by genesis's, is refused.
-        ;(getSharedState as any).SUDO_PUBKEY = SENDER
-        expect((await verifyEditsAtApply(award({ from: SENDER, from_ed25519_address: SENDER }))).ok).toBe(false)
     })
 
     it("is refused with a credit its data does not imply", async () => {
@@ -685,8 +704,8 @@ describe("the editBinding fork gates admission as well as apply", () => {
             tlsnOff: false,
             nftGating: false,
             settling: false,
+            settlementBound: false,
             sendBound: false,
-            canonical: false,
             feeBound: false,
             tip: 119,
         })
@@ -705,8 +724,8 @@ describe("the editBinding fork gates admission as well as apply", () => {
             tlsnOff: false,
             nftGating: false,
             settling: false,
+            settlementBound: false,
             sendBound: false,
-            canonical: false,
             feeBound: false,
             tip: 120,
         })
@@ -723,10 +742,11 @@ describe("who may create an award", () => {
         else delete (getSharedState as any).publicKeyHex
     })
 
-    it("is unconstrained while the fork is dormant", async () => {
+    it("needs the genesis award signer while the fork is dormant too", async () => {
         chainIs(true, null)
-        pinAwardSigner(null)
-        expect(await awardSignerProblem()).toBeNull()
+        setNodeKey(SENDER)
+        pinAwardSigner(SUDO)
+        expect(await awardSignerProblem()).toContain("does not sign with")
     })
 
     it("needs the node to sign with the genesis award signer once active", async () => {

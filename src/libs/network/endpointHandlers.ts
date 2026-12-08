@@ -163,7 +163,13 @@ export default class ServerHandlers {
         }
 
         try {
-            response = await Mempool.receive(txs)
+            // The request vouches for the identity txs it carries, in the
+            // round the sender names (see identityQuorum).
+            response = await Mempool.receive(txs, true, {
+                from: sender,
+                round: envelope?.blockRef,
+                mergePeer: sender,
+            })
         } catch (error) {
             log.error("[handleMempool] Error receiving mempool: " + error)
         }

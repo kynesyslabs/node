@@ -20,6 +20,12 @@ import {
 import {
     BLOCKS_MAX_BYTES,
     HEIGHTS_MAX_BYTES,
+    HEIGHTS_ORIGIN_BURST,
+    HEIGHTS_ORIGIN_RATE_PER_SEC,
+    HEIGHTS_PUBKEY_BURST,
+    HEIGHTS_PUBKEY_RATE_PER_SEC,
+    HEIGHTS_UNVERIFIED_BURST,
+    HEIGHTS_UNVERIFIED_RATE_PER_SEC,
     TXS_GLOBAL_BURST,
     TXS_GLOBAL_RATE_PER_SEC,
     TXS_MAX_BYTES,
@@ -39,6 +45,12 @@ import { TxRateLimiter } from "./rateLimit"
 import type { ValidityData } from "@kynesyslabs/demosdk/types"
 import { verifyValidityDataSignature } from "src/libs/blockchain/validation/validityData"
 
+/**
+ * The sidecar forwards a message only on "accept", and a "reject" costs the
+ * peer that sent it gossipsub score, so "reject" is kept for faults in the
+ * message itself that every node sees alike. Results that depend on this
+ * node's own state are "ignore".
+ */
 export type GossipVerdict = "accept" | "reject" | "ignore"
 
 const BLOCK_HEIGHT_WINDOW = 2
@@ -63,13 +75,56 @@ function rememberSeq(pubkey: string, seq: number): void {
     }
 }
 
+/** Message budgets only: the byte buckets never bind at HEIGHTS_MAX_BYTES. */
+function heightsLimiter(ratePerSec: number, burst: number, globalRate: number, globalBurst: number) {
+    return new TxRateLimiter({
+        publisherMessages: { ratePerSec, burst },
+        publisherBytes: { ratePerSec: ratePerSec * HEIGHTS_MAX_BYTES, burst: burst * HEIGHTS_MAX_BYTES },
+        globalMessages: { ratePerSec: globalRate, burst: globalBurst },
+    })
+}
+
+const heightsKeyLimiter = heightsLimiter(
+    HEIGHTS_PUBKEY_RATE_PER_SEC,
+    HEIGHTS_PUBKEY_BURST,
+    // Verified records are bounded per key; the global bucket only caps the sum.
+    HEIGHTS_UNVERIFIED_RATE_PER_SEC,
+    HEIGHTS_UNVERIFIED_BURST,
+)
+const heightsOriginLimiter = heightsLimiter(
+    HEIGHTS_ORIGIN_RATE_PER_SEC,
+    HEIGHTS_ORIGIN_BURST,
+    HEIGHTS_UNVERIFIED_RATE_PER_SEC,
+    HEIGHTS_UNVERIFIED_BURST,
+)
+
+// Records whose signature already failed: a replay of one is dropped
+// without another check, whatever its sequence number.
+const FORGED_HEIGHTS_MAX = 2048
+const forgedHeights = new Set<string>()
+
+function rememberForged(payload: string): void {
+    forgedHeights.add(payload)
+    if (forgedHeights.size > FORGED_HEIGHTS_MAX) {
+        forgedHeights.delete(forgedHeights.values().next().value)
+    }
+}
+
 export interface HeightsValidation {
     result: GossipVerdict
     record?: HeightsRecord
 }
 
+/**
+ * Gate for gossiped heights records: size, shape, a staked key, a fresh
+ * sequence, then the key's and the transport origin's budgets before the
+ * signature check, as on the tx topic. `origin` is the libp2p peer that
+ * signed the gossipsub message; it pays for the check, so a forged record
+ * costs the key it claims nothing. Over-budget records are `ignore`.
+ */
 export async function validateHeightsMessage(
     data: Uint8Array,
+    origin = "",
 ): Promise<HeightsValidation> {
     if (data.length > HEIGHTS_MAX_BYTES) {
         log.debug(`[GOSSIP] heights reject: oversized (${data.length} bytes)`)
@@ -77,9 +132,16 @@ export async function validateHeightsMessage(
         return { result: "reject" }
     }
 
+    const payload = new TextDecoder().decode(data)
+    if (forgedHeights.has(payload)) {
+        log.debug("[GOSSIP] heights ignore: replay of a forged record")
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
+    }
+
     let record: unknown
     try {
-        record = JSON.parse(new TextDecoder().decode(data))
+        record = JSON.parse(payload)
     } catch {
         log.debug("[GOSSIP] heights reject: payload is not JSON")
         recordVerdict("heights", "reject")
@@ -91,12 +153,13 @@ export async function validateHeightsMessage(
         return { result: "reject" }
     }
 
+    // The staked set is this node's own state.
     if (!(await isStaked(record.pubkey))) {
         log.debug(
-            `[GOSSIP] heights reject: ${record.pubkey} not in staked set (${(await getStakedSet()).size} entries at height ${getStakedSetHeight()})`,
+            `[GOSSIP] heights ignore: ${record.pubkey} not in staked set (${(await getStakedSet()).size} entries at height ${getStakedSetHeight()})`,
         )
-        recordVerdict("heights", "reject")
-        return { result: "reject" }
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
     }
 
     if (!seqIsFresh(record.pubkey, record.seq)) {
@@ -107,12 +170,45 @@ export async function validateHeightsMessage(
         return { result: "ignore" }
     }
 
-    if (!(await verifyHeightsRecord(record))) {
+    const keyBudget = heightsKeyLimiter.peek(record.pubkey, data.length)
+    if (keyBudget !== "ok") {
+        log.debug(`[GOSSIP] heights ignore: ${keyBudget} for ${record.pubkey}`)
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
+    }
+    const originBudget = heightsOriginLimiter.admit(origin || "unknown", data.length)
+    if (originBudget !== "ok") {
+        log.debug(
+            `[GOSSIP] heights ignore: origin_${originBudget} for origin ${origin || "unknown"} claiming ${record.pubkey}`,
+        )
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
+    }
+
+    let unavailable = false
+    const verified = await verifyHeightsRecord(record, () => {
+        unavailable = true
+    })
+    if (unavailable) {
+        log.debug(
+            `[GOSSIP] heights ignore: signature check unavailable for ${record.pubkey}`,
+        )
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
+    }
+    if (!verified) {
         log.debug(
             `[GOSSIP] heights reject: bad signature from ${record.pubkey}`,
         )
+        rememberForged(payload)
         recordVerdict("heights", "reject")
         return { result: "reject" }
+    }
+    const charged = heightsKeyLimiter.admit(record.pubkey, data.length)
+    if (charged !== "ok") {
+        log.debug(`[GOSSIP] heights ignore: ${charged} for ${record.pubkey}`)
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
     }
     rememberSeq(record.pubkey, record.seq)
 
@@ -250,20 +346,21 @@ export async function validateBlockMessage(
             return { result: "ignore", knownHash: block.hash }
         }
 
+        // Past the hash, a verifyBlock refusal can depend on this node's own
+        // state, such as the pool or committee it counts signers in: "ignore".
         const verdict = await verifyBlock(block)
         if (!verdict.valid) {
             if (verdict.reason?.includes("not found")) {
                 log.debug(
                     `[GOSSIP] block ignore: ${verdict.reason} (local lag)`,
                 )
-                recordVerdict("blocks", "ignore")
-                return { result: "ignore" }
+            } else {
+                log.warning(
+                    `[GOSSIP] ignoring block ${block.number}: ${verdict.reason}`,
+                )
             }
-            log.warning(
-                `[GOSSIP] rejecting block ${block.number}: ${verdict.reason}`,
-            )
-            recordVerdict("blocks", "reject")
-            return { result: "reject" }
+            recordVerdict("blocks", "ignore")
+            return { result: "ignore" }
         }
     } catch (e) {
         log.warning(
@@ -341,6 +438,19 @@ export function isValidityDataShape(x: unknown): x is ValidityData {
     )
 }
 
+// Signatures of envelopes this node accepted recently. The signature covers
+// only the envelope's data, so copies that differ in whitespace or carry an
+// extra field are new messages to the sidecar but the same envelope here.
+const ACCEPTED_TX_ENVELOPES_MAX = 8192
+const acceptedTxEnvelopes = new Set<string>()
+
+function rememberTxEnvelope(signature: string): void {
+    acceptedTxEnvelopes.add(signature)
+    if (acceptedTxEnvelopes.size > ACCEPTED_TX_ENVELOPES_MAX) {
+        acceptedTxEnvelopes.delete(acceptedTxEnvelopes.values().next().value)
+    }
+}
+
 export interface TxValidation {
     result: GossipVerdict
     validityData?: ValidityData
@@ -385,19 +495,31 @@ export async function validateTxMessage(
     const validityData = parsed
     const publisher = validityData.rpc_public_key.data
 
-    if (validityData.rpc_public_key.type !== getSharedState.signingAlgorithm) {
+    // Ignore, not reject: an honest relay forwards whichever copy reached it
+    // first, so a second copy is no proof against the peer that sent it.
+    if (acceptedTxEnvelopes.has(validityData.signature.data)) {
+        log.debug(`[GOSSIP] tx ignore: envelope from ${publisher} already accepted`)
+        recordVerdict("txs", "ignore")
+        return { result: "ignore" }
+    }
+
+    // Both on our algorithm, so the verifier is never handed one it lacks
+    if (
+        validityData.rpc_public_key.type !== getSharedState.signingAlgorithm ||
+        validityData.signature.type !== getSharedState.signingAlgorithm
+    ) {
         log.debug(
-            `[GOSSIP] tx reject: publisher ${publisher} uses ${validityData.rpc_public_key.type}, we use ${getSharedState.signingAlgorithm}`,
+            `[GOSSIP] tx reject: publisher ${publisher} uses a ${validityData.rpc_public_key.type} key and a ${validityData.signature.type} signature, we use ${getSharedState.signingAlgorithm}`,
         )
         recordVerdict("txs", "reject")
         return { result: "reject" }
     }
     if (!(await isStaked(publisher))) {
         log.debug(
-            `[GOSSIP] tx reject: publisher ${publisher} not in staked set at height ${getStakedSetHeight()}`,
+            `[GOSSIP] tx ignore: publisher ${publisher} not in staked set at height ${getStakedSetHeight()}`,
         )
-        recordVerdict("txs", "reject")
-        return { result: "reject" }
+        recordVerdict("txs", "ignore")
+        return { result: "ignore" }
     }
     // Check the publisher's budget before paying for the signature check,
     // but charge it only once the signature proves the message is theirs.
@@ -417,7 +539,16 @@ export async function validateTxMessage(
         recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
-    if (!(await verifyValidityDataSignature(validityData))) {
+    let unavailable = false
+    const signed = await verifyValidityDataSignature(validityData, () => {
+        unavailable = true
+    })
+    if (unavailable) {
+        log.debug(`[GOSSIP] tx ignore: signature check unavailable for ${publisher}`)
+        recordVerdict("txs", "ignore")
+        return { result: "ignore" }
+    }
+    if (!signed) {
         log.debug(`[GOSSIP] tx reject: bad envelope signature from ${publisher}`)
         recordVerdict("txs", "reject")
         return { result: "reject" }
@@ -429,6 +560,7 @@ export async function validateTxMessage(
         recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
+    rememberTxEnvelope(validityData.signature.data)
     recordVerdict("txs", "accept")
     return { result: "accept", validityData }
 }

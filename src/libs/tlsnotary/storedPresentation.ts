@@ -11,7 +11,8 @@ KyneSys Labs: https://www.kynesys.xyz/
 
 import { tlsnVerifiedParams } from "@/forks/tlsnVerifiedGate"
 import { judgeStoreTranscript } from "./identityPolicy"
-import { judgePresentation } from "./presentationGate"
+import { judgePresentation, type PresentationChecks } from "./presentationGate"
+import type { StorePass } from "./broadcastChecks"
 
 /**
  * The checks a `tlsn_store` presentation must pass under `tlsnVerified`
@@ -35,6 +36,10 @@ export interface StoredPresentationInput {
     tip: number
     /** Block time, unix seconds, that freshness is judged against. */
     blockTimeSec: number
+    /** The checks the block granted this transaction (`tlsnProofBudget`); none outside a block's apply. */
+    checks?: PresentationChecks
+    /** Admission only: the facts of this store's pass at `tip` (broadcastChecks), reused without the verifier. */
+    passed?: StorePass
 }
 
 export interface StoredPresentationFacts {
@@ -49,9 +54,16 @@ export interface StoredPresentationFacts {
 
 export type StoredPresentationVerdict =
     | ({ ok: true } & StoredPresentationFacts)
-    | { ok: false; reason: string }
+    | {
+          ok: false
+          reason: string
+          /** Refused at every height (broadcastChecks; every `refuse`): a proof that does not decode, bytes the gate refuses as `permanent`, or their transcript. */
+          presentationRefused?: boolean
+          /** Refused for this tip only (broadcastChecks): the gate's `afterVerify`, "stale" kept with the time judged at, except "future", which is checked again. */
+          afterVerify?: true | "stale"
+      }
 
-const refuse = (reason: string): StoredPresentationVerdict => ({ ok: false, reason })
+const refuse = (reason: string): StoredPresentationVerdict => ({ ok: false, reason, presentationRefused: true })
 
 const HEX = /^(?:[0-9a-fA-F]{2})*$/
 
@@ -99,8 +111,21 @@ export function verifyStoredPresentation(input: StoredPresentationInput): Stored
     const decoded = decodeProof(input.proof, params.maxPresentationBytes)
     if (decoded.ok === false) return refuse(decoded.reason)
 
-    const verdict = judgePresentation(decoded.data, { height: input.tip, blockTimeSec: input.blockTimeSec })
-    if (verdict.ok === false) return refuse(verdict.reason)
+    // A reused pass is judged again only for its attested time, against the window and in the words judgePresentation uses.
+    const t = input.passed?.attestedTimeSec
+    if (t !== undefined && t < input.blockTimeSec - params.freshnessWindowSec) return { ok: false, afterVerify: "stale", reason: `attestation is stale: attested at ${t}, more than ${params.freshnessWindowSec}s before the block time ${input.blockTimeSec}` }
+    if (t !== undefined && t > input.blockTimeSec + params.futureSkewSec) return { ok: false, reason: `attestation is from the future: attested at ${t}, more than ${params.futureSkewSec}s after the block time ${input.blockTimeSec}` }
+    if (input.passed) return { ok: true, ...input.passed, canonicalProof: decoded.canonical }
+    const verdict = judgePresentation(
+        decoded.data,
+        { height: input.tip, blockTimeSec: input.blockTimeSec },
+        input.checks,
+    )
+    if (verdict.ok === false) {
+        // At admission the wall clock judges a store: not `afterVerify` when "future", as the clock catches up.
+        const marks = { presentationRefused: verdict.permanent === true, afterVerify: verdict.afterVerify === "future" ? undefined : verdict.afterVerify }
+        return { ok: false, reason: verdict.reason, ...marks }
+    }
     const p = verdict.presentation
 
     const transcript = judgeStoreTranscript(p, input.sender, input.requestTxHash)

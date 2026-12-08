@@ -52,7 +52,6 @@ import {
 } from "@/libs/blockchain/routines/calculateCurrentGas"
 import { generateFeeDistributionEdits } from "@/libs/blockchain/gcr/gcr_routines/feeDistribution"
 import GCR from "@/libs/blockchain/gcr/gcr"
-import { forgeToHex } from "@/libs/crypto/forgeUtils"
 import { isForkActive } from "@/forks/forkGates"
 import { getSharedState } from "@/utilities/sharedState"
 import {
@@ -64,6 +63,7 @@ import {
     withoutLegacyGas,
 } from "@/libs/blockchain/validation/legacyGas"
 import { generateGcrEdits } from "@/libs/blockchain/validation/generateGcrEdits"
+import { feePayer } from "@/libs/blockchain/validation/feePayer"
 
 /**
  * What the block debits the sender of a native transaction besides its fee
@@ -71,8 +71,9 @@ import { generateGcrEdits } from "@/libs/blockchain/validation/generateGcrEdits"
  * among the edits regenerated from the signed body, which the block binds the
  * shipped edits to, less the retired gas edit. A send debits its amount, a
  * TLSNotary request or store its special-operation burn. The sender is the
- * account of the nonce edit, the ed25519 identity, which for a PQC-signed
- * transaction is not the `from` the fee edits debit.
+ * account of the nonce edit, the ed25519 identity. For a PQC-signed
+ * transaction it is not `from`, which the fee edits debit before
+ * feePayerBinding; from that fork they debit this account (feePayer).
  */
 async function nativeSenderDebit(
     tx: ApplyGasFeeSeparationTx,
@@ -185,10 +186,11 @@ function feeInLedgerUnits(tx: ApplyGasFeeSeparationTx, total: number): bigint {
 /**
  * Where the fee edits are the whole fee (legacyGasRetired), the block debits
  * the fee and the transaction's own debits in ledger units and nothing else,
- * so each account must hold what it is debited: the fee from `from`, the
- * amount (a TLSNotary operation's burn) from the nonce-edit account, both
- * from one account when they are the same. Before, the amount alone was
- * checked, and the fee was compared as a DEM count against an OS balance.
+ * so each account must hold what it is debited: the fee from the fee payer
+ * (feePayer), the amount (a TLSNotary operation's burn) from the nonce-edit
+ * account, both from one account when they are the same. Before, the amount
+ * alone was checked, and the fee was compared as a DEM count against an OS
+ * balance.
  */
 async function retiredGasBalanceRefusal(
     tx: ApplyGasFeeSeparationTx,
@@ -224,15 +226,21 @@ async function retiredGasBalanceRefusal(
 export async function applyGasFeeSeparation(
     tx: ApplyGasFeeSeparationTx,
 ): Promise<ApplyGasFeeSeparationResult> {
-    // Normalise sender pubkey to hex string; tx.content.from may be
-    // either string or Uint8Array depending on entry point. Mirrors
-    // the coercion in the legacy defineGas() path.
+    // The account the fee edits debit at apply (feePayer): before
+    // feePayerBinding `from`, a string or a Uint8Array depending on the entry
+    // point; from that fork the account of the nonce edit, and a transaction
+    // without one is refused.
     let senderAddress: string
     try {
-        senderAddress =
-            typeof tx.content.from === "string"
-                ? tx.content.from
-                : forgeToHex(tx.content.from)
+        const payer = feePayer(tx)
+        if (payer === null) {
+            return {
+                ok: false,
+                message:
+                    "failed to resolve sender address: from_ed25519_address is not a 32-byte hex address",
+            }
+        }
+        senderAddress = payer
     } catch (e) {
         // CodeRabbit PR #817: `String(e)` on a plain object collapses
         // to `[object Object]` which kills debuggability when a

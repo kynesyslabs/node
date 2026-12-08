@@ -50,10 +50,19 @@ jest.mock("src/libs/blockchain/chain", () => ({
 }))
 
 // Every fork is active except the wider reference block room, which a test
-// switches on to see the window move.
+// switches on to see the window move. A test of a round before identityQuorum
+// switches that one off, and one switches ed25519SmallOrderRefusal off.
 let roomFork = false
+let identityQuorumOff = false
+let smallOrderFork = true
 jest.mock("@/forks", () => ({
-    isForkActive: jest.fn((name: string) => name !== "referenceBlockRoom10" || roomFork),
+    isForkActive: jest.fn((name: string) =>
+        name === "identityQuorum"
+            ? !identityQuorumOff
+            : name === "ed25519SmallOrderRefusal"
+              ? smallOrderFork
+              : name !== "referenceBlockRoom10" || roomFork,
+    ),
 }))
 
 let blockCapsOn = false
@@ -101,10 +110,16 @@ jest.mock("src/libs/blockchain/validation/systemRelayTx", () => ({
 }))
 
 const editsVerdict: { ok: boolean; reason?: string } = { ok: true }
+/** The options of each admissionReads the merge made. */
+const admissionReadsOptions: unknown[] = []
 jest.mock("src/libs/blockchain/validation/editBinding", () => ({
     verifyAdmissionEdits: jest.fn(async () => editsVerdict),
-    // The reads feed verifyAdmissionEdits alone, mocked above.
-    admissionReads: () => ({}),
+    // The reads feed verifyAdmissionEdits, mocked above, and tell the merge whether the tip it judged at
+    // settles batches: as isForkActive above, every fork is active there.
+    admissionReads: (options: unknown) => {
+        admissionReadsOptions.push(options)
+        return { state: async () => ({ settling: true }) }
+    },
     loadAdmissionReads: jest.fn(async () => {}),
 }))
 
@@ -147,10 +162,11 @@ import {
     resetSeatAdmissionForTesting,
     seatAdmittedHere,
 } from "src/features/staking/seatAdmission"
+import { resetRoundTxs, endRoundTxs, holdRoundTxs } from "src/libs/consensus/v2/routines/roundTxs"
 
 // lastBlock=100, referenceBlockRoom=1: deep window cutoff 100 - 5*1 = 95.
 let mempoolRows: Array<{ hash: string }> = []
-let heldBySender: Array<{ hash: string; sender: string; nonce: string }> = []
+let heldBySender: Array<{ hash: string; sender: string; nonce: string; type?: string }> = []
 let deletedHashes: string[] = []
 
 /**
@@ -198,6 +214,7 @@ function resetReceiveState() {
     getExistingTransactionHashes.mockClear()
     blockCapsOn = false
     roomFork = false
+    identityQuorumOff = false
     heldBySender = []
     deletedHashes = []
     rejections = []
@@ -940,6 +957,62 @@ describe("Mempool.receive per-sender cap", () => {
         expect(deletedHashes).toEqual([])
     })
 
+    describe("an identity tx whose proof only admission judges, under identityQuorum", () => {
+        // 0xheld0 as such a tx, and 0xheld1 as an identity tx of a kind
+        // apply checks again; the pool reads back the content of both.
+        const identity = (hash: string, nonce: number, method: string) => {
+            const t = fromSender(hash, nonce)
+            t.content = { ...t.content, type: "identity", data: ["identity", { method }] }
+            return t
+        }
+        const holdWithClaim = () => {
+            mempoolRows = [
+                identity("0xheld0", 10, "xm_identity_assign"),
+                identity("0xheld1", 11, "xm_identity_remove"),
+            ]
+            return fullHold().map((row, i) => (i < 2 ? { ...row, type: "identity" } : row))
+        }
+        beforeEach(() => {
+            blockCapsOn = true
+        })
+
+        it("gives it no sender slot when it is held", async () => {
+            // A member that does not hold 0xheld0 has 63 txs of this sender
+            // and room for one more, and for no second one.
+            heldBySender = holdWithClaim()
+            await Mempool.receive([fromSender("0xnext", 74), fromSender("0xlast", 75)])
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xnext"])
+            expect(deletedHashes).toEqual([])
+        })
+
+        it("gives it no sender slot when it is pooled on a quorum's vouch, and removes no held tx for it", async () => {
+            heldBySender = fullHold()
+            await Mempool.receive(
+                [identity("0xclaim", 1, "web2_identity_assign"), identity("0xremoval", 2, "xm_identity_remove")],
+                false,
+                { vouched: true },
+            )
+            // The kind apply checks again is held to the cap as any tx is.
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xclaim", "0xremoval"])
+            expect(deletedHashes).toEqual(["0xheld63"])
+        })
+
+        it("does not trim its sender for it at the start of a round", async () => {
+            heldBySender = [...holdWithClaim(), { hash: "0xnext", sender: SENDER, nonce: "74" }]
+            expect(await Mempool.capPoolSenders()).toEqual([])
+            heldBySender.push({ hash: "0xlast", sender: SENDER, nonce: "75" })
+            expect(await Mempool.capPoolSenders()).toEqual(["0xlast"])
+        })
+
+        it("counts it as any tx before the fork", async () => {
+            identityQuorumOff = true
+            heldBySender = [...holdWithClaim(), { hash: "0xnext", sender: SENDER, nonce: "74" }]
+            expect(await Mempool.capPoolSenders()).toEqual(["0xnext"])
+            await Mempool.receive([fromSender("0xlast", 75)])
+            expect(insertedRows).toEqual([])
+        })
+    })
+
     it("leaves the merge uncapped before the fork", async () => {
         heldBySender = fullHold()
         await Mempool.receive([fromSender("0xlow", 1), fromSender("0xhigh", 500)])
@@ -1058,12 +1131,31 @@ describe("Mempool per-sender cap: what stays queued past it", () => {
         await Mempool.receive([fromSender("0xlocked", 80)], false, { rebuild: true })
         expect(insertedRows.map(r => r.hash)).toEqual(["0xlocked"])
         expect(deletedHashes).toEqual([])
+        // The released list's fetch: a settlement batch's proof is still checked.
+        expect(admissionReadsOptions.at(-1)).toEqual({ lockedCandidate: false, merge: false })
     })
 
-    it("still refuses that tx to an ordinary merge", async () => {
+    it("tells admission when the txs restore a locked candidate", async () => {
+        heldBySender = hold(64)
+        await Mempool.receive([fromSender("0xlocked", 80)], false, { rebuild: true, lockedCandidate: true })
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xlocked"])
+        expect(admissionReadsOptions.at(-1)).toEqual({ lockedCandidate: true, merge: false })
+    })
+
+    it("hands admission the proof checks of the released list it fetches for", async () => {
+        heldBySender = hold(64)
+        const listChecks = { started: 0 }
+        await Mempool.receive([fromSender("0xlocked", 80)], false, { rebuild: true, listChecks })
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xlocked"])
+        expect(admissionReadsOptions.at(-1)).toEqual({ lockedCandidate: false, listChecks, merge: false })
+        expect((admissionReadsOptions.at(-1) as { listChecks: object }).listChecks).toBe(listChecks)
+    })
+
+    it("still refuses that tx to an ordinary merge, which admission judges as a peer's merge", async () => {
         heldBySender = hold(64)
         await Mempool.receive([fromSender("0xlocked", 80)], false)
         expect(insertedRows).toHaveLength(0)
+        expect(admissionReadsOptions.at(-1)).toEqual({ lockedCandidate: false, merge: true })
     })
 
     it("does not offer a locked tx to a full pool's eviction", async () => {
@@ -1116,6 +1208,76 @@ describe("Mempool per-sender cap: what stays queued past it", () => {
     })
 })
 
+describe("Mempool per-sender cap: the txs of a running round's lists", () => {
+    const SENDER = "0x" + "ab".repeat(32)
+    // The pool gathers for the block on tip 100.
+    const HEIGHT = 101
+    const fromSender = (hash: string, nonce: number) => {
+        const t = tx(hash, 100)
+        t.content = { ...t.content, from: SENDER, nonce }
+        return t
+    }
+    // 64 txs of the sender that the per-sender cap ranks ahead of the listed one.
+    const betterRanked = () => Array.from({ length: 64 }, (_, i) => fromSender(`0x00${String(i).padStart(2, "0")}`, 5))
+    const listed = { hash: "0xlisted", sender: SENDER, nonce: "5" }
+
+    beforeEach(() => {
+        resetReceiveState()
+        blockCapsOn = true
+        resetRoundTxs()
+    })
+    afterEach(() => resetRoundTxs())
+
+    it("evicts a tx no list holds when a merge brings 64 better-ranked txs of its sender", async () => {
+        heldBySender = [listed]
+        await Mempool.receive(betterRanked())
+        expect(deletedHashes).toEqual(["0xlisted"])
+    })
+
+    it("keeps a listed tx through that merge, and takes in what the merge brings", async () => {
+        heldBySender = [listed]
+        holdRoundTxs(HEIGHT, ["0xlisted"])
+        await Mempool.receive(betterRanked())
+        expect(deletedHashes).toEqual([])
+        expect(insertedRows).toHaveLength(64)
+        expect(heldBySender.some(row => row.hash === "0xlisted")).toBe(true)
+    })
+
+    it("keeps a listed tx when the round start holds every sender to the cap", async () => {
+        heldBySender = [
+            ...Array.from({ length: 64 }, (_, i) => ({ hash: `0xheld${i}`, sender: SENDER, nonce: String(i + 10) })),
+            { hash: "0xlisted", sender: SENDER, nonce: "80" },
+        ]
+        holdRoundTxs(HEIGHT, ["0xlisted"])
+        expect(await Mempool.capPoolSenders()).toEqual([])
+    })
+
+    it("does not offer a listed tx to a full pool's eviction", async () => {
+        (Mempool as any).repo.query = jest.fn(async () => [
+            { hash: "0xlisted", ts: "1", fee: { network_fee: 1 }, bytes: "10" },
+            { hash: "0xother", ts: "2", fee: { network_fee: 1 }, bytes: "10" },
+        ])
+        holdRoundTxs(HEIGHT, ["0xlisted"])
+        const candidates = await Mempool.listEvictionCandidates()
+        expect(candidates.map(c => c.hash)).toEqual(["0xother"])
+    })
+
+    it("gives the tx up to the cap again once the round has ended, or at another height", async () => {
+        heldBySender = [listed]
+        holdRoundTxs(HEIGHT, ["0xlisted"])
+        endRoundTxs(HEIGHT)
+        await Mempool.receive(betterRanked())
+        expect(deletedHashes).toEqual(["0xlisted"])
+
+        resetReceiveState()
+        blockCapsOn = true
+        heldBySender = [listed]
+        holdRoundTxs(HEIGHT + 1, ["0xlisted"])
+        await Mempool.receive(betterRanked())
+        expect(deletedHashes).toEqual(["0xlisted"])
+    })
+})
+
 describe("Mempool.receive: system relay txs", () => {
     beforeEach(resetReceiveState)
 
@@ -1146,5 +1308,34 @@ describe("Mempool.receive: system relay txs", () => {
         badSignatures = new Set(["0xforged"])
         await Mempool.receive([tx("0xforged", 100), batch("0xbatch")])
         expect(insertedRows.map(r => r.hash)).toEqual(["0xbatch"])
+    })
+
+    it("refuses small-order ed25519 keys and out-of-range S on entry, whatever the fork", async () => {
+        smallOrderFork = false
+        try {
+            await Mempool.receive([batch("0xbatch")])
+        } finally {
+            smallOrderFork = true
+        }
+        expect(verifySystemRelayTx).toHaveBeenCalledWith(
+            expect.objectContaining({ hash: "0xbatch" }),
+            true,
+        )
+    })
+
+    it("judges a block being rebuilt by ed25519SmallOrderRefusal at tip + 1", async () => {
+        for (const on of [false, true]) {
+            verifySystemRelayTx.mockClear()
+            smallOrderFork = on
+            try {
+                await Mempool.receive([batch(`0xbatch${on}`)], false, { rebuild: true })
+            } finally {
+                smallOrderFork = true
+            }
+            expect(verifySystemRelayTx).toHaveBeenCalledWith(
+                expect.objectContaining({ hash: `0xbatch${on}` }),
+                on,
+            )
+        }
     })
 })

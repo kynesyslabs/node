@@ -69,11 +69,21 @@ describe("handleMempool sender gate", () => {
         const res = await ServerHandlers.handleMempool(envelope([{ hash: "0x1" }]), STAKED)
         expect(res.result).toBe(200)
         expect(receive).toHaveBeenCalledTimes(1)
+        // The proof checks the merge starts are taken from this sender's bucket.
+        expect(receive).toHaveBeenCalledWith([{ hash: "0x1" }], true, { from: STAKED, round: 5, mergePeer: STAKED })
         expect(res.response).toEqual({
             txs: [{ hash: "0xdiff" }],
             peerlist: ["obs"],
         })
         expect(contributePeerlist).toHaveBeenCalledTimes(1)
+    })
+
+    it("passes on who sent the request and for which round, so its identity txs count as vouched for", async () => {
+        await ServerHandlers.handleMempool(envelope([{ hash: "0x1" }]), STAKED)
+        expect(receive.mock.calls[0]).toEqual([[{ hash: "0x1" }], true, { from: STAKED, round: 5, mergePeer: STAKED }])
+        receive.mockClear()
+        await ServerHandlers.handleMempool([{ hash: "0x1" }], STAKED)
+        expect(receive.mock.calls[0]).toEqual([[{ hash: "0x1" }], true, { from: STAKED, mergePeer: STAKED }])
     })
 
     it("keeps the plain-list form working for an eligible validator", async () => {

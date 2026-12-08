@@ -70,7 +70,6 @@ export const DEFAULT_CONFIG: AppConfig = {
         identityFile: ".demos_identity",
         peerListFile: "demos_peerlist.json",
         exposedUrl: "", // calculated from serverPort if empty
-        sudoPubkey: null,
         maxMessageSize: 0,
         consensusCheckInterval: 0,
         consensusTime: 0,

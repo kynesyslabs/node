@@ -7,6 +7,7 @@
  * @fileoverview StorageProgram GCR routines for storage operations
  */
 
+import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import type { Repository } from "typeorm"
 import { types, storage } from "@kynesyslabs/demosdk"
 
@@ -1059,7 +1060,7 @@ export class GCRStorageProgramRoutines {
         const r =
             typeof requesterAddress === "string" &&
             requesterAddress.length > 0
-                ? requesterAddress
+                ? foldAddress(requesterAddress)
                 : undefined
 
         // Defense-in-depth: alias is interpolated directly into SQL, so
@@ -1134,6 +1135,8 @@ export class GCRStorageProgramRoutines {
         requesterAddress?: string,
         options?: { limit?: number; offset?: number },
     ): Promise<GCRStorageProgram[]> {
+        owner = foldAddress(owner)
+        requesterAddress = foldAddress(requesterAddress)
         const rawLimit = options?.limit ?? 200
         const limit = Math.min(Math.max(1, Math.floor(rawLimit)), 200)
         const rawOffset = options?.offset ?? 0
@@ -1224,6 +1227,7 @@ export class GCRStorageProgramRoutines {
         program: GCRStorageProgram,
         requesterAddress?: string,
     ): boolean {
+        requesterAddress = foldAddress(requesterAddress)
         const acl = program.acl
 
         // Public mode - everyone can read

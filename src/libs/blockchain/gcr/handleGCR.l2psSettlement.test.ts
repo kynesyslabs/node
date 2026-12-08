@@ -233,6 +233,20 @@ describe("l2psBatch settlement under the fork", () => {
         expect(verified).toHaveLength(1)
     })
 
+    it("pays a transfer once under l2psSettlementBinding: a batch is not a native transaction", async () => {
+        ;(getSharedState.forkConfig as any).l2psSettlementBinding = { activationHeight: 0 }
+        const tx = batch(proven([pay(ALICE, BOB.account, 5n * OS, 5n)]))
+
+        const out = await apply([tx])
+
+        expect(out.successfulTxs).toEqual([tx.hash])
+        expect(out.failedTxs).toEqual([])
+        expect(balanceOf(ALICE.account)).toBe(100n * OS - 5n * OS - FEE)
+        expect(balanceOf(BOB.account)).toBe(10n * OS + 5n * OS)
+        expect(l2psNonce(ALICE.account)).toBe(5)
+        expect(nonceOf(ALICE.account)).toBe(9)
+    })
+
     it("lets two batches over the same account in one block see each other's effects", async () => {
         const first = [pay(ALICE, BOB.account, 5n * OS, 5n)]
         const firstRecord = proven(first)
@@ -794,5 +808,81 @@ describe("an account only a settlement names, absent from the database", () => {
         const out = await HandleGCR.applyTransactions([failed, sentByDave] as any[], false, clock, { defer: true })
 
         expect(stored(out).has(DAVE.account)).toBe(true)
+    })
+})
+
+describe("transfer signatures under ed25519SmallOrderRefusal", () => {
+    // A small-order key (the identity point) signing with R = identity and
+    // S = 0: refused once the fork is active, the earlier verdict below it.
+    const IDENTITY = "01" + "00".repeat(31)
+    const SMALL = { seed: "", account: "0x" + IDENTITY, sign: () => "0x" + IDENTITY + "00".repeat(32) }
+    const H = 101
+    const at = (height: number) => ({ height, timestampSec: 1_800_000_000 })
+    const smallOrderBatch = () => batch(proven([pay(SMALL, BOB.account, OS, 1n)]))
+    const honestBatch = () => batch(proven([pay(ALICE, BOB.account, OS, 5n)]))
+
+    beforeEach(() => {
+        caches.accounts.set(SMALL.account, {
+            pubkey: SMALL.account,
+            balance: 100n * OS,
+            nonce: 0,
+            l2psNonces: {},
+        } as any)
+        getSharedState.forkConfig.ed25519SmallOrderRefusal.activationHeight = H
+    })
+
+    it("applies a small-order signer's S = 0 transfer in block H - 1, as before", async () => {
+        const tx = smallOrderBatch()
+
+        const out = await HandleGCR.applyTransactions([tx], false, at(H - 1))
+
+        expect(out.successfulTxs).toEqual([tx.hash])
+        expect(balanceOf(BOB.account)).toBe(11n * OS)
+    })
+
+    it("fails it in block H as a bad signature fails: no edits, and the block stands", async () => {
+        const tx = smallOrderBatch()
+        const before = snapshot()
+
+        const out = await HandleGCR.applyTransactions([tx], false, at(H))
+
+        expect(out.failedTxs).toEqual([tx.hash])
+        expect(out.successfulTxs).toEqual([])
+        expect(snapshot()).toEqual(before)
+        expect(logged.some(m => m.includes(`transfer 0 signature does not verify for ${SMALL.account}`))).toBe(true)
+    })
+
+    it("applies it in block H while the fork is off", async () => {
+        getSharedState.forkConfig.ed25519SmallOrderRefusal.activationHeight = null
+        const tx = smallOrderBatch()
+
+        const out = await HandleGCR.applyTransactions([tx], false, at(H))
+
+        expect(out.successfulTxs).toEqual([tx.hash])
+    })
+
+    it("applies an honest batch on both sides of H", async () => {
+        for (const height of [H - 1, H]) {
+            caches = freshCaches()
+            const tx = honestBatch()
+
+            const out = await HandleGCR.applyTransactions([tx], false, at(height))
+
+            expect(out.successfulTxs).toEqual([tx.hash])
+        }
+    })
+
+    it("refuses the small-order batch at admission (producer insert and merge) on every height, and admits an honest one", async () => {
+        const { settlementAdmissionRefusal } = await import("@/libs/l2ps/settlement/admission")
+        const validators = new Set([NODE.account])
+        // A locked candidate's batch: its proof is left to apply, so only the signatures are judged here.
+        const context = { tip: H, lockedCandidate: true }
+        for (const activation of [null, 0, H]) {
+            getSharedState.forkConfig.ed25519SmallOrderRefusal.activationHeight = activation
+            expect(await settlementAdmissionRefusal(smallOrderBatch(), validators, context)).toBe(
+                `transfer 0 signature does not verify for ${SMALL.account}`,
+            )
+            expect(await settlementAdmissionRefusal(honestBatch(), validators, context)).toBeNull()
+        }
     })
 })

@@ -15,7 +15,7 @@ const sharedState: Record<string, any> = {
     lastBlockNumber: 10,
     keypair: { publicKey: new Uint8Array(32).fill(7) },
     publicKeyHex: "07".repeat(32),
-    SUDO_PUBKEY: "",
+    genesisSudoPubkey: "",
     connectionString: "http://us:53550",
     serverPort: 0,
     PROD: false,

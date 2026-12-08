@@ -39,7 +39,7 @@ mock.module("src/utilities/logger", () => ({
         error: capture(logged.other),
     },
 }))
-mock.module("src/utilities/sharedState", () => ({ getSharedState: { SUDO_PUBKEY: "" } }))
+mock.module("src/utilities/sharedState", () => ({ getSharedState: { genesisSudoPubkey: "" } }))
 mock.module("../peer", () => ({ PeerManager: { getInstance: () => ({ updatePeerLastSeen: () => undefined }) } }))
 mock.module("./endpointHandlers", () => ({ __esModule: true, default: { handleMempool } }))
 mock.module("./manageAuth", () => ({ manageAuth: jest.fn() }))

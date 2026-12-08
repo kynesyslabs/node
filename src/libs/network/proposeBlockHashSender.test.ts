@@ -153,6 +153,24 @@ describe("proposeBlockHash sender", () => {
         expect(res.result).toBe(200)
     })
 
+    it("accepts a member that signs as its key in upper or mixed case", async () => {
+        // Round members carry the peer table's key: "0x" and lower-case hex
+        const upper = "0x" + MEMBER_A.slice(2).toUpperCase()
+        const mixed = "0x" + "A1".repeat(16) + "a1".repeat(16)
+        for (const sender of [upper, mixed]) {
+            const res = await propose(sender, sender, {})
+
+            expect(res.result).toBe(200)
+        }
+    })
+
+    it("still refuses a non-member in upper case", async () => {
+        const res = await propose("0x" + OUTSIDER.slice(2).toUpperCase(), MEMBER_A, {})
+
+        expect(res.result).toBe(401)
+        expect(res.extra).toBe("Validator is not in the shard")
+    })
+
     it("drops a signature from outside the eligible pool and merges the pool's own", async () => {
         const res = await propose(MEMBER_A, MEMBER_A, {
             [OUTSIDER]: sig,

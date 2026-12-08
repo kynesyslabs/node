@@ -15,6 +15,7 @@ import {
     makeSigner,
     mockCommitteeChain,
 } from "../../../../../testing/consensus/committeeTestKit"
+import { peerIdentityKey } from "src/libs/network/peerHttpAuth"
 
 const sharedState: Record<string, any> = {
     signingAlgorithm: "ed25519",
@@ -47,6 +48,10 @@ class StubPeerManager {
     }
     getOfflinePeers() {
         return Object.fromEntries(offlinePeers)
+    }
+    // As the peer manager: one entry per key, found by any spelling of it
+    getOfflinePeer(id: string) {
+        return offlinePeers.get(peerIdentityKey(id))
     }
 }
 jest.mock("src/libs/peer/PeerManager", () => ({ __esModule: true, default: StubPeerManager }))
@@ -584,6 +589,16 @@ describe("precommit exchange", () => {
         expect(retries.get(c.identity)).toBe(1)
         expect(retries.get(a.identity)).toBe(2)
         expect(retries.get(b.identity)).toBe(2)
+    })
+
+    it("reaches a member marked offline that the committee spells in another case", () => {
+        const [a, b, c] = others
+        for (const s of [a, b]) peers.set(s.identity, { identity: s.identity })
+        offlinePeers.set(c.identity, { identity: c.identity })
+        const upper = "0x" + c.identity.slice(2).toUpperCase()
+
+        const reached = precommit.committeePeers([node.identity, a.identity, b.identity, upper])
+        expect(reached.map(p => p.identity)).toEqual([a.identity, b.identity, c.identity])
     })
 
     it("asks for a fork schedule comparison when a member refuses or fails the precommit", async () => {

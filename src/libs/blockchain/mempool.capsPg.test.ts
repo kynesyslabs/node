@@ -129,6 +129,22 @@ describe.skipIf(!PG_URL)("mempool admission queries on Postgres", () => {
         expect(await Mempool.getUsage()).toEqual({ count: 0, bytes: 0 })
     })
 
+    it("reads a sender's highest pending nonce, any case, without its relay batches", async () => {
+        const at = (hash: string, from: string, nonce: number, type = "identity") => {
+            const r = row(hash, { from, type }) as any
+            r.content.nonce = nonce
+            return r
+        }
+        await ds.getRepository(MempoolTx).insert([
+            at("0x1", OWN_KEY, 20),
+            at("0x2", OWN_KEY.toUpperCase().replace("0X", "0x"), 21, "instantMessaging"),
+            at("0x3", OWN_KEY, 1_800_000_000_000_000, "l2psBatch"),
+            at("0x4", "0xother", 99),
+        ])
+        expect(await Mempool.highestPendingNonce(OWN_KEY)).toBe(21)
+        expect(await Mempool.highestPendingNonce("0xnobody")).toBe(0)
+    })
+
     it("counts pending txs per sender case-insensitively, whatever their reference block", async () => {
         await ds.getRepository(MempoolTx).insert([
             row("0x1", { from: "0xAbC" }),

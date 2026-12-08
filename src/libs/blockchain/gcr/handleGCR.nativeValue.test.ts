@@ -2,9 +2,8 @@
  * What a block pays out for a native transaction, judged on the signed body:
  *  - `nativeSendBinding`: a send pays the recipient and amount its body names
  *    (`content.to`, `content.amount`), never other ones hidden in its args;
- *  - `canonicalAddresses`: an account is keyed by its lowercase hex, so a
- *    transfer to an upper-case spelling would land in an account no wallet
- *    reads;
+ *  - canonical addresses (always on): an account is keyed by its lowercase
+ *    hex, so a transfer to an upper-case spelling is refused;
  *  - `feeBinding`: the fee a native transaction carries is the one the
  *    network charges, whatever path brought it into the block.
  * Before each fork the block applies what it always did.
@@ -85,7 +84,7 @@ function freshCaches(): GCREntityCaches {
     }
 }
 
-type Rules = { send?: boolean; canonical?: boolean; fee?: boolean; gasFee?: boolean }
+type Rules = { send?: boolean; fee?: boolean; gasFee?: boolean }
 
 /** Mainnet-like forks, with the rules under test switched on or left dormant. */
 function forks(rules: Rules) {
@@ -96,7 +95,6 @@ function forks(rules: Rules) {
     config.gasFeeSeparation.activationHeight = rules.gasFee ? 0 : null
     // Written by name, so the test runs against a build without these forks.
     config.nativeSendBinding = { activationHeight: rules.send ? 0 : null }
-    config.canonicalAddresses = { activationHeight: rules.canonical ? 0 : null }
     config.feeBinding = { activationHeight: rules.fee ? 0 : null }
     getSharedState.forkConfig = config
     getSharedState.lastBlockNumber = 100
@@ -252,19 +250,8 @@ describe("a native send whose args name another payment than its body", () => {
 })
 
 describe("a native send to an upper-case spelling of an address", () => {
-    it("credits a separate account before canonicalAddresses", async () => {
+    it("is refused whatever the forks say, and nothing moves", async () => {
         forks({})
-        const tx = onTheWire(await DemosTransactions.pay(PEER_UPPER, 3n * OS, demos))
-
-        const out = await HandleGCR.applyTransactions([tx], false)
-
-        expect(out.failedTxs).toEqual([])
-        expect(balanceOf(PEER_UPPER)).toBe(3n * OS)
-        expect(balanceOf(PEER)).toBe(0n)
-    })
-
-    it("is refused behind canonicalAddresses, and nothing moves", async () => {
-        forks({ canonical: true })
         const tx = onTheWire(await DemosTransactions.pay(PEER_UPPER, 3n * OS, demos))
 
         const out = await HandleGCR.applyTransactions([tx], false)
@@ -276,8 +263,8 @@ describe("a native send to an upper-case spelling of an address", () => {
         expect(nonceOf(SENDER)).toBe(7)
     })
 
-    it("lets a lowercase transfer through behind canonicalAddresses", async () => {
-        forks({ canonical: true })
+    it("lets a lowercase transfer through", async () => {
+        forks({})
         const tx = onTheWire(await DemosTransactions.pay(PEER, 3n * OS, demos))
 
         const out = await HandleGCR.applyTransactions([tx], false)

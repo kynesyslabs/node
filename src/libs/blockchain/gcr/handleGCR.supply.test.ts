@@ -92,7 +92,7 @@ function freshCaches(senderBalance: bigint): GCREntityCaches {
 /** The safety forks a mainnet genesis sets at 0, with the fee forks chosen. */
 function forks(rules: { gasFee: boolean; fee: boolean }) {
     const config = cloneDefaultForkConfig() as ForkConfigByName & Record<string, { activationHeight: number | null }>
-    for (const name of ["osDenomination", "editBinding", "nonceIntegrity", "nativeSendBinding", "canonicalAddresses"]) {
+    for (const name of ["osDenomination", "editBinding", "nonceIntegrity", "nativeSendBinding"]) {
         config[name] = { ...config[name], activationHeight: 0 }
     }
     config.nonceEnforcement.activationHeight = null
@@ -265,6 +265,8 @@ registerAtomicWorkProfile({
     roles: [],
     domains: DOMAINS,
     verifyAuthorizations: () => {},
+    // Effect binding is the DACS profile's, tested with its envelope.
+    assertEffects: () => {},
 })
 declareNativeOperationKinds()
 

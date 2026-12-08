@@ -24,6 +24,7 @@ import {
 } from "../commitLock/domain"
 import { getNetworkTimestamp } from "src/libs/utils/calibrateTime"
 import { checkCosignTimestamp } from "./cosignTimestamp"
+import { peerIdentityKey } from "@/libs/network/peerHttpAuth"
 
 function getIncomingSignatures(
     validationData: ValidationData,
@@ -64,7 +65,7 @@ async function mergeIncomingSignatures(
                 message: new TextEncoder().encode(signedMessage),
                 signature: hexToUint8Array(signature),
                 publicKey: hexToUint8Array(identity),
-            })
+            }, "consensus")
         } catch (e) {
             log.error(
                 `[manageProposeBlockHash] Signature verification failed for ${identity}: ${errorMessage(e)}`,
@@ -183,7 +184,10 @@ export default async function manageProposeBlockHash(
             JSON.stringify(shard.map(s => s.connection.string), null, 2),
     )
 
-    const validator = shard.find(validator => validator.identity === peerId)
+    // Members carry the peer table's spelling of their key
+    const validator = shard.find(
+        validator => validator.identity === peerIdentityKey(peerId),
+    )
     const peer = PeerManager.getInstance().getPeer(peerId)
     if (!validator) {
         log.error(

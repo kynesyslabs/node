@@ -199,7 +199,6 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "instantMessagingBinding",
     "genesisTxBinding",
     "nativeSendBinding",
-    "canonicalAddresses",
     "feeBinding",
     "blockCaps",
     "unpinnedCommittee",
@@ -221,6 +220,14 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "peerlistFloor",
     "zkProofBudget",
     "zkEnrollmentBinding",
+    "releasedTxSet",
+    "identityQuorum",
+    "l2psSettlementBinding",
+    "secretaryPassOver",
+    "ed25519SmallOrderRefusal",
+    "tlsnProofBudget",
+    "zkCanonicalSignals",
+    "feePayerBinding",
 ]
 
 /**

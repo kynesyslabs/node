@@ -25,8 +25,10 @@ import type {
 } from "src/features/staking/types"
 import { isAllowlistedMint } from "src/features/staking/nftAllowlist"
 import {
+    keepOutage,
+    proofSupersedes,
+    readRecordedProofSlot,
     verifyChallengeEvidence,
-    verifyProofSupersedes,
     verifyCurrentOwner,
     verifyNftProof,
     type SolanaCheck,
@@ -300,20 +302,32 @@ export default class ValidatorsManagement {
         const verdictKey = stakeVerdictKey(nft.proofTx, validator)
         const held = options.fresh ? null : refusedVerdict(verdictKey)
         if (held !== null) return { valid: false, message: held }
-        const proof = await verifyNftProof(nft, validator, txTimestampMs, undefined, options)
-        if (proof.status !== "valid") return judged(proof, "NFT proof", verdictKey)
-        const owner = await verifyCurrentOwner(nft.mint, nft.owner, options)
-        if (owner.status !== "valid") return judged(owner, "NFT ownership", verdictKey)
         // Another seat backed by this mint is evicted when the stake applies;
         // the new proof must be later than the one that seat was taken with.
         const holder = await GCR.getGCRValidatorByMint(nft.mint)
-        if (holder && holder.address !== sender) {
-            if (holder.nft_proof_tx) {
-                const order = await verifyProofSupersedes(proof.slot, holder.nft_proof_tx, options)
-                if (order.status !== "valid") return judged(order, "NFT proof", verdictKey)
-            }
-            return { valid: true, message: `NFT proof valid; evicts ${holder.address}` }
+        const evicted = holder && holder.address !== sender ? holder : null
+        // The reads run at once: with read slots free a stake, rebinding too,
+        // costs one read timeout of the merge's seat verdict budget. The read
+        // limiter holds these three reads for each of 40 stakes at once, the
+        // batch a merge judges and its own seat txs judged again alongside; a
+        // read queued past one read timeout, or refused a slot, can leave the
+        // stake out of that merge, judged again later. Others' outages are
+        // marked only once the proof passes.
+        const alongside = { ...options, unmarked: true }
+        const [proof, owner, recorded] = await Promise.all([
+            verifyNftProof(nft, validator, txTimestampMs, undefined, options),
+            verifyCurrentOwner(nft.mint, nft.owner, alongside),
+            evicted?.nft_proof_tx ? readRecordedProofSlot(evicted.nft_proof_tx, alongside) : null,
+        ])
+        if (proof.status !== "valid") return judged(proof, "NFT proof", verdictKey)
+        keepOutage(owner)
+        if (owner.status !== "valid") return judged(owner, "NFT ownership", verdictKey)
+        if (recorded !== null) {
+            keepOutage(recorded)
+            const order = proofSupersedes(proof.slot, recorded)
+            if (order.status !== "valid") return judged(order, "NFT proof", verdictKey)
         }
+        if (evicted) return { valid: true, message: `NFT proof valid; evicts ${evicted.address}` }
         return { valid: true, message: "NFT proof valid" }
     }
 

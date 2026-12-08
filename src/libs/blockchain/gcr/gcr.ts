@@ -45,6 +45,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 // TODO insert it in the gcr automatically so that the parameters of the
 // TODO chain are both immutable and editable at the same time
 
+import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import {
     VALIDATOR_STATUS_ACTIVE,
     VALIDATOR_STATUS_UNSTAKING,
@@ -61,6 +62,7 @@ import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
 import log from "@/utilities/logger"
 import { skeletons } from "@kynesyslabs/demosdk/websdk"
 import { getSharedState } from "@/utilities/sharedState"
+import { VALIDATOR_REWARDS_BUCKET, awardCallBucketRefusal } from "./awardBuckets"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import {
     awardSignerProblem,
@@ -68,6 +70,7 @@ import {
 } from "@/libs/blockchain/validation/editBinding"
 import HandleGCR from "./handleGCR"
 import Mempool from "../mempool"
+import { withNodeTxNonce } from "../nodeTxNonce"
 import {
     serializeTransactionContent,
     txSignaturePreimageForPendingBlock,
@@ -137,6 +140,7 @@ export default class GCR {
      * @returns The balance of the account
      */
     static async getAccountBalance(pubkey: string): Promise<bigint> {
+        pubkey = foldAddress(pubkey)
         const db = await Datasource.getInstance()
         const gcrRepository = db.getDataSource().getRepository(GCRMain)
 
@@ -154,6 +158,7 @@ export default class GCR {
     }
 
     static async getAccountNonce(pubkey: string): Promise<number> {
+        pubkey = foldAddress(pubkey)
         const db = await Datasource.getInstance()
         const gcrRepository = db.getDataSource().getRepository(GCRMain)
 
@@ -171,14 +176,14 @@ export default class GCR {
         const gcrRepository = db.getDataSource().getRepository(GCRMain)
 
         const accounts = await gcrRepository.find({
-            where: { pubkey: In(pubkeys) },
+            where: { pubkey: In(pubkeys.map(foldAddress)) },
             select: ["pubkey", "nonce"],
         })
 
         // return a map of pubkey to nonce, 0 for missing accounts
         return pubkeys.reduce((acc, pubkey) => {
             acc[pubkey] =
-                accounts.find(account => account.pubkey === pubkey)?.nonce ?? 0
+                accounts.find(account => account.pubkey === foldAddress(pubkey))?.nonce ?? 0
             return acc
         }, {})
     }
@@ -336,7 +341,7 @@ export default class GCR {
         const info = await repository.findOne({
             where: {
                 first_seen: LessThanOrEqual(blockNumber),
-                address: publicKeyHex,
+                address: foldAddress(publicKeyHex),
             },
         })
         return info || null
@@ -836,12 +841,67 @@ export default class GCR {
         return addressToPubkeyMap
     }
 
+    /** Builds, checks and pools the award, under the node nonce `nonce`. */
+    private static async queueAwardPoints(accounts: AccountParams[], nonce: number, bucket?: string) {
+        const tx = await this.createAwardPointsTransaction(accounts, nonce, bucket)
+
+        // The same check admission applies, before the award is queued.
+        const edits = await verifyAdmissionEdits(tx)
+        if (!edits.ok) {
+            log.error("[awardPoints] refused: " + edits.reason)
+            return {
+                success: false,
+                error: edits.reason,
+                message: "Failed: " + edits.reason,
+                confirmationBlock: null,
+            }
+        }
+
+        const entities = await HandleGCR.prepareEntities([tx])
+        const simulateResult = await HandleGCR.applyTransaction(
+            entities,
+            tx,
+            false,
+            true,
+        )
+
+        if (!simulateResult.success) {
+            log.error("Failed to apply GCREdit")
+            return {
+                success: false,
+                message: "Failed to apply transaction",
+                confirmationBlock: null,
+            }
+        }
+
+        // The pool takes the reference block from the signed content.
+        const { confirmationBlock, error } = await Mempool.addTransactionWithLock(
+            tx as typeof tx & { reference_block: number },
+        )
+
+        if (error) {
+            log.error("Failed to add transaction to mempool")
+            return {
+                success: false,
+                message: "Failed to add transaction to mempool",
+                confirmationBlock: null,
+            }
+        }
+
+        return {
+            success: true,
+            message: "Points awarded",
+            txhash: tx.hash,
+            confirmationBlock,
+        }
+    }
+
     /**
      * Create a transaction to award points to the users
      * @param accounts List of accounts to award points to (supports web2 platforms, native addresses, and web3 accounts)
      *
      */
-    static async createAwardPointsTransaction(accounts: AccountParams[]) {
+    static async createAwardPointsTransaction(accounts: AccountParams[], nonce: number, bucket?: string) {
         const awardDate = new Date().toISOString()
 
         // Separate accounts by type
@@ -860,6 +920,9 @@ export default class GCR {
         const nativeAddresses = await this.getAddressesByNativeAddresses(
             nativeAccounts.map(a => a.address),
         )
+        for (const { address } of nativeAccounts) {
+            if (/^0x[0-9a-f]{64}$/i.test(address)) nativeAddresses[address] = address.toLowerCase()
+        }
 
         const xmAddresses = await this.getAddressesByXmAccounts(
             xmAccounts.map(a => ({
@@ -913,6 +976,7 @@ export default class GCR {
                     amount: Number(account.points),
                     date: awardDate,
                     txhash: "",
+                    ...(bucket === undefined ? {} : { bucket }),
                 })
                 accountAny.address = allAddresses[addressKey]
                 accountAny.comment = "Account found. Points awarded."
@@ -928,11 +992,11 @@ export default class GCR {
         tx.content.to = getSharedState.publicKeyHex
         tx.content.from_ed25519_address = getSharedState.publicKeyHex
         tx.content.gcr_edits = edits
-        tx.content.nonce = 1
+        tx.content.nonce = nonce
         tx.content.timestamp = Date.now()
         tx.content.amount = 0
         // @ts-expect-error This is a custom tx type
-        tx.content.data = ["awardPoints", accounts]
+        tx.content.data = bucket === undefined ? ["awardPoints", accounts] : ["awardPoints", accounts, bucket]
         // REVIEW: P2 — fork-aware serialization for the awardPoints tx hash.
         // The chain head is the correct reference; this tx is created at
         // runtime, not bound to a specific block.
@@ -1033,15 +1097,26 @@ export default class GCR {
 
     /**
      * @param accounts List of accounts to award points to (supports multiple web2 platforms)
+     * @param bucket Required: "weeklyChallenge" for the account's ordinary points, or "validatorRewards" for the separate validator total
      * @returns Result of the award points operation
      */
-    static async awardPoints(accounts: AccountParams[]): Promise<{
+    static async awardPoints(accounts: AccountParams[], bucket: string): Promise<{
         success: boolean
         error?: string
         message: string
         txhash?: string
         confirmationBlock: number
     }> {
+        const bucketProblem = awardCallBucketRefusal(bucket)
+        if (bucketProblem) {
+            return {
+                success: false,
+                error: bucketProblem,
+                message: "Failed: " + bucketProblem,
+                confirmationBlock: null,
+            }
+        }
+
         if (!accounts || accounts.length === 0) {
             log.warning("No accounts provided")
             return {
@@ -1133,57 +1208,9 @@ export default class GCR {
             }
         }
 
-        const tx = await this.createAwardPointsTransaction(accounts)
-
-        // The same check admission applies, before the award is queued.
-        const edits = await verifyAdmissionEdits(tx)
-        if (!edits.ok) {
-            log.error("[awardPoints] refused: " + edits.reason)
-            return {
-                success: false,
-                error: edits.reason,
-                message: "Failed: " + edits.reason,
-                confirmationBlock: null,
-            }
-        }
-
-        const entities = await HandleGCR.prepareEntities([tx])
-        const simulateResult = await HandleGCR.applyTransaction(
-            entities,
-            tx,
-            false,
-            true,
-        )
-
-        if (!simulateResult.success) {
-            log.error("Failed to apply GCREdit")
-            return {
-                success: false,
-                message: "Failed to apply transaction",
-                confirmationBlock: null,
-            }
-        }
-
-        // The pool takes the reference block from the signed content.
-        const { confirmationBlock, error } = await Mempool.addTransactionWithLock(
-            tx as typeof tx & { reference_block: number },
-        )
-
-        if (error) {
-            log.error("Failed to add transaction to mempool")
-            return {
-                success: false,
-                message: "Failed to add transaction to mempool",
-                confirmationBlock: null,
-            }
-        }
-
-        return {
-            success: true,
-            message: "Points awarded",
-            txhash: tx.hash,
-            confirmationBlock,
-        }
+        // An ordinary award carries no bucket.
+        const awardBucket = bucket === VALIDATOR_REWARDS_BUCKET ? bucket : undefined
+        return await withNodeTxNonce(nonce => this.queueAwardPoints(accounts, nonce, awardBucket))
 
         // const db = await Datasource.getInstance()
         // const gcrMainRepository = db.getDataSource().getRepository(GCRMain)

@@ -66,7 +66,7 @@ describe("parseSettlement", () => {
         }
         const out = parseSettlement(batchTx(record, { l2psUid: vectors.l2psUid }))
         expect(out.ok).toBe(true)
-        if (out.ok) expect(settlementSignatureRefusal(out.value, vectors.chainId)).toBeNull()
+        if (out.ok) expect(settlementSignatureRefusal(out.value, vectors.chainId, true)).toBeNull()
     })
 
     it("refuses number-like strings that are not plain decimals before converting them", () => {
@@ -125,9 +125,11 @@ describe("settlementNonceRefusal", () => {
     })
 
     it("refuses a signature for another chain", () => {
-        expect(settlementSignatureRefusal(parsed(), CHAIN_ID)).toBeNull()
-        expect(settlementSignatureRefusal(parsed(), CHAIN_ID + 1)).toContain("does not verify")
-        expect(settlementSignatureRefusal(parsed(), null)).toContain("no id")
+        for (const refuseSmallOrder of [true, false]) {
+            expect(settlementSignatureRefusal(parsed(), CHAIN_ID, refuseSmallOrder)).toBeNull()
+            expect(settlementSignatureRefusal(parsed(), CHAIN_ID + 1, refuseSmallOrder)).toContain("does not verify")
+            expect(settlementSignatureRefusal(parsed(), null, refuseSmallOrder)).toContain("no id")
+        }
     })
 })
 

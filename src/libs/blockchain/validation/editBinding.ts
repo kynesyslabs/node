@@ -56,8 +56,10 @@ import {
     nftGatingAtTip,
     nftGatingRefusal,
 } from "@/forks/nftValidatorGatingGate"
+import { awardBucketRefusal } from "@/libs/blockchain/gcr/awardBuckets"
 import { getSharedState } from "@/utilities/sharedState"
 import { carriesWorkEdits } from "@/libs/atomic-work/atomicApply"
+import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
 import { generateGcrEdits } from "./generateGcrEdits"
 import { valueRulesRefusal, type ValueRules } from "./nativeValueRules"
 import {
@@ -65,6 +67,7 @@ import {
     genesisTxRefusal,
     isNodeMessage,
     nodeMessageRefusal,
+    settlementBoundNativeRefusal,
     validatorKeysAt,
 } from "./txTypes"
 import {
@@ -149,7 +152,7 @@ async function osDenominationActive(): Promise<boolean> {
  * `stakeChecks` are the `networkGovernance`, `txTypeAllowList`,
  * `instantMessagingBinding` and `stakeApplyChecks` states, read from the same
  * tip so admission and apply judge them alike, and so are the value rules
- * (`nativeSendBinding`, `canonicalAddresses`, `feeBinding`) and
+ * (`nativeSendBinding`, `feeBinding`) and
  * `stakingOpen`, whether token staking is open (`tokenStakingGate`,
  * `tokenStaking`), and `l2psOff` and `tlsnOff`, the `l2psGate` and
  * `tlsnDisabled` states, and `nftGating`, the `nftValidatorGating` state;
@@ -171,6 +174,8 @@ export interface EditBindingState extends ValueRules {
     nftGating: boolean
     /** l2psSettlement: a batch settles through its record, so it is admitted as one. */
     settling: boolean
+    /** l2psSettlementBinding: an L2PS transfer's inner transaction moves value only through settlement. */
+    settlementBound: boolean
     tip: number
 }
 
@@ -190,11 +195,25 @@ export async function editBindingState(): Promise<EditBindingState> {
         tlsnOff: tlsnDisabledAt(tip),
         nftGating: nftGatingActive(tip),
         settling: isForkActive("l2psSettlement", tip),
+        settlementBound: isForkActive("l2psSettlementBinding", tip),
         sendBound: isForkActive("nativeSendBinding", tip),
-        canonical: isForkActive("canonicalAddresses", tip),
         feeBound: isForkActive("feeBinding", tip),
         tip,
     }
+}
+
+/**
+ * `state` for block `blockNumber` when its height is known (block apply and
+ * sync): `l2psSettlementBinding` judged on the tip that block is applied on,
+ * `blockNumber - 1`, not on the live tip. Without one (pool admission, the
+ * consensus merge) the live tip stands, the tip the next block is built on.
+ */
+export function settlementBoundForBlock(
+    state: EditBindingState,
+    blockNumber: number | undefined,
+): EditBindingState {
+    if (blockNumber === undefined) return state
+    return { ...state, settlementBound: isForkActive("l2psSettlementBinding", blockNumber - 1) }
 }
 
 /**
@@ -211,9 +230,23 @@ export interface AdmissionReads {
     state(): Promise<EditBindingState>
     validators(): Promise<ReadonlySet<string>>
     parameters(): Promise<void>
+    /** The txs restore a locked candidate (`ReceiveOptions.lockedCandidate`). */
+    readonly lockedCandidate: boolean
+    /** The txs are a released list's (`ReceiveOptions.listChecks`). */
+    readonly listChecks?: ProofChecks
+    /**
+     * Set for a peer's merge (`Mempool.receive` without `rebuild`): the
+     * settlement batches whose proofs it leaves unchecked, which
+     * `loadAdmissionReads` adds.
+     */
+    readonly mergeUnchecked?: Set<string>
+    /** The merge request's authenticated sender (`ReceiveOptions.mergePeer`). */
+    readonly mergePeer?: string
 }
 
-export function admissionReads(): AdmissionReads {
+export function admissionReads(
+    options: { lockedCandidate?: boolean; listChecks?: ProofChecks; merge?: boolean; mergePeer?: string } = {},
+): AdmissionReads {
     let state: Promise<EditBindingState> | undefined
     let validators: Promise<ReadonlySet<string>> | undefined
     let parameters: Promise<void> | undefined
@@ -227,6 +260,10 @@ export function admissionReads(): AdmissionReads {
             (parameters ??= readState("network parameters", () =>
                 ensureNetworkParametersCurrent(),
             )),
+        lockedCandidate: options.lockedCandidate === true,
+        listChecks: options.listChecks,
+        mergeUnchecked: options.merge ? new Set() : undefined,
+        mergePeer: options.mergePeer,
     }
     return reads
 }
@@ -238,6 +275,8 @@ export function admissionReads(): AdmissionReads {
  * leave this node alone without transactions every peer keeps. Under
  * `feeBinding` that includes the network parameters the fees are judged on:
  * after a failed refresh they may predate a fee change every peer applied.
+ * For a peer's merge it also picks, from all of `txs`, the settlement batches
+ * whose proofs the merge leaves unchecked (see mergeUncheckedBatches).
  */
 export async function loadAdmissionReads(
     txs: Transaction[],
@@ -245,6 +284,11 @@ export async function loadAdmissionReads(
 ): Promise<void> {
     const { messageBinding, feeBound, settling } = await reads.state()
     const batches = settling && txs.some(isSettlementBatch)
+    if (batches && reads.mergeUnchecked) {
+        // Lazy: the settlement checks reach gcr.ts, which imports this module.
+        const { mergeUncheckedBatches } = await import("@/libs/l2ps/settlement/admission")
+        for (const hash of mergeUncheckedBatches(txs)) reads.mergeUnchecked.add(hash)
+    }
     if ((feeBound || batches) && txs.length > 0) await reads.parameters()
     if ((messageBinding && txs.some(isNodeMessage)) || batches) await reads.validators()
 }
@@ -252,17 +296,23 @@ export async function loadAdmissionReads(
 /**
  * Why `tx` is refused because the feature it uses is off on this network
  * (`l2psGate`, `tlsnDisabled`), or an edit `nftValidatorGating` confines to
- * another transaction type, or null. Judged before any edit is looked
- * at, so a refused transaction pays no fee and spends no nonce.
+ * another transaction type, or under `l2psSettlementBinding` it is an L2PS
+ * transfer's inner transaction, accepted only through settlement, or null.
+ * Judged before any edit is looked at, so a refused transaction pays no fee
+ * and spends no nonce.
  */
 export function featureGateRefusal(
     tx: { content?: unknown },
-    state: Pick<EditBindingState, "l2psOff" | "tlsnOff"> & { nftGating?: boolean },
+    state: Pick<EditBindingState, "l2psOff" | "tlsnOff"> & {
+        nftGating?: boolean
+        settlementBound?: boolean
+    },
 ): string | null {
     return (
         l2psGateRefusal(tx, state.l2psOff) ??
         tlsnDisabledRefusal(tx, state.tlsnOff) ??
-        nftGatingRefusal(tx, state.nftGating === true)
+        nftGatingRefusal(tx, state.nftGating === true) ??
+        (state.settlementBound === true ? settlementBoundNativeRefusal(tx) : null)
     )
 }
 
@@ -305,12 +355,11 @@ export async function nonceIntegrityActive(): Promise<boolean> {
 
 /**
  * Why this node cannot create an award transaction that the network would
- * accept, or null. Once `editBinding` is active a peer drops an award not
- * signed by the genesis award signer, so a node signing with another key must
- * say so instead of reporting an award that never lands.
+ * accept, or null. A peer drops an award not signed by the genesis award
+ * signer, so a node signing with another key must say so instead of
+ * reporting an award that never lands.
  */
 export async function awardSignerProblem(): Promise<string | null> {
-    if (!(await editBindingState()).active) return null
     const signer = getSharedState.genesisSudoPubkey
     if (!signer) return "genesis names no award signer, so no award is accepted"
     if (getSharedState.publicKeyHex?.toLowerCase() !== signer) {
@@ -352,7 +401,8 @@ const AWARD_EDIT_KEYS = new Set([
  * addresses were resolved from the node's own records when the award was
  * created and travel in the signed data. So the rule is explicit: it is
  * signed by the award signer committed in genesis, and its edits are exactly
- * one points credit per resolved account in its own data.
+ * one points credit per resolved account in its own data. The data may name
+ * a bucket as its third element, and then every edit names the same one.
  *
  * The signer is read from block 0, never from node configuration, because apply
  * depends on it and every node must decide alike. A genesis that names none
@@ -368,10 +418,15 @@ function verifyAwardPoints(tx: Transaction): EditVerdict {
         return refuse("awardPoints: not signed by the genesis award signer")
     }
 
-    const accounts = (tx.content.data as unknown as [string, unknown])[1]
+    const data = tx.content.data as unknown as unknown[]
+    const accounts = data[1]
     if (!Array.isArray(accounts)) {
         return refuse("awardPoints: data carries no account list")
     }
+    if (data.length > 3) return refuse("awardPoints: data carries unexpected elements")
+    const bucket: unknown = data.length === 3 ? data[2] : undefined
+    const bucketProblem = awardBucketRefusal(bucket)
+    if (bucketProblem) return refuse(`awardPoints: ${bucketProblem}`)
     const expected = accounts.filter(
         a => typeof a?.address === "string" && a.address.length > 0,
     ) as Array<{ address: string; points: unknown }>
@@ -392,7 +447,7 @@ function verifyAwardPoints(tx: Transaction): EditVerdict {
         if (!Number.isFinite(points) || points <= 0) {
             return refuse(`awardPoints: invalid points for ${expected[i].address}`)
         }
-        if (Object.keys(edit).some(k => !AWARD_EDIT_KEYS.has(k))) {
+        if (Object.keys(edit).some(k => !AWARD_EDIT_KEYS.has(k) && k !== "bucket")) {
             return refuse(`awardPoints: edit ${i} carries unexpected fields`)
         }
         if (
@@ -404,6 +459,9 @@ function verifyAwardPoints(tx: Transaction): EditVerdict {
             edit.amount !== points
         ) {
             return refuse(`awardPoints: edit ${i} is not the credit its data implies`)
+        }
+        if ("bucket" in edit !== (bucket !== undefined) || edit.bucket !== bucket) {
+            return refuse(`awardPoints: edit ${i} does not name the bucket its data names`)
         }
         // One award has one date; rollback finds its entries by it.
         const d = edit.date
@@ -616,7 +674,7 @@ export function verifyNonceEditBinding(tx: Transaction): EditVerdict {
  * bound as well: the value-edit projection does not look at it. The
  * `networkGovernance`, `tokenStakingGate`, `txTypeAllowList`, `genesisTxBinding`, `l2psGate`,
  * `tlsnDisabled` and `instantMessagingBinding` rules and the value rules (`nativeSendBinding`,
- * `canonicalAddresses`, `feeBinding`) also hold on either side of
+ * `feeBinding`, canonical addresses) also hold on either side of
  * `editBinding`.
  *
  * Fails closed: a transaction that cannot be checked is refused. A batch
@@ -673,7 +731,9 @@ function isSettlementBatch(tx: { content?: unknown }): boolean {
 /**
  * Why a settlement batch may not be pooled, or null: the same verdict for the
  * producer's own insert and for a peer's batch in the merge, so every member
- * holds the batches the producer does. Throws when a read fails.
+ * holds the batches the producer does. Its proof is checked here too, except
+ * in a locked candidate's rebuild (see settlementAdmissionRefusal). Throws when
+ * a read fails.
  */
 export async function settlementBatchRefusal(
     tx: Transaction,
@@ -682,15 +742,16 @@ export async function settlementBatchRefusal(
     // Lazy: the settlement checks reach gcr.ts, which imports this module.
     const { settlementAdmissionRefusal } = await import("@/libs/l2ps/settlement/admission")
     await reads.parameters()
-    return settlementAdmissionRefusal(tx, await reads.validators())
+    const { lockedCandidate, listChecks, mergeUnchecked, mergePeer } = reads
+    return settlementAdmissionRefusal(tx, await reads.validators(), { tip: (await reads.state()).tip, lockedCandidate, listChecks, mergeUnchecked, mergePeer })
 }
 
 /** What admission checked before `editBinding`, kept for nodes on either side of its height. */
 async function verifyAdmissionEditsBeforeBinding(tx: Transaction): Promise<EditVerdict> {
-    // The award cannot be regenerated by the SDK, so before the fork it
-    // keeps the value-edit projection it always had.
+    // The award rule holds on either side of the fork.
+    if (isAwardPointsTx(tx)) return verifyAwardPoints(tx)
     const type = tx.content?.type
-    const wholeIdentity = type === "identity" && !isAwardPointsTx(tx)
+    const wholeIdentity = type === "identity"
     if (type === "native" || wholeIdentity || carriesWorkEdits(tx)) {
         const { match } = await verifyGcrEditsMatch(tx, { expectFeeEdits: false })
         return match ? OK : refuse("gcr_edits do not match regenerated set")

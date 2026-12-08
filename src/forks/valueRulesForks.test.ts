@@ -1,6 +1,5 @@
 /**
- * The value-rule forks (`nativeSendBinding`, `canonicalAddresses`,
- * `feeBinding`) ship dormant, so existing history applies as before; the
+ * The value-rule forks (`nativeSendBinding`, `feeBinding`) ship dormant, so existing history applies as before; the
  * mainnet genesis template and the devnet genesis set them to 0.
  */
 
@@ -12,7 +11,7 @@ import { getSharedState } from "@/utilities/sharedState"
 import devnetGenesis from "../../testing/devnet/genesis.devnet.json"
 import template from "../../docs/mainnet/genesis.template.json"
 
-const FORKS = ["nativeSendBinding", "canonicalAddresses", "feeBinding"] as const
+const FORKS = ["nativeSendBinding", "feeBinding"] as const
 
 describe("value-rule fork config", () => {
     let saved: ForkConfigByName

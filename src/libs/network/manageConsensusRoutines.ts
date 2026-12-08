@@ -14,11 +14,13 @@ import {
 } from "../consensus/v2/PoRBFT"
 import log from "src/utilities/logger"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
+import { LAST_PHASE } from "../consensus/v2/types/validationStatusTypes"
 import { Waiter } from "src/utilities/waiter"
 import { PeerManager } from "../peer"
 import { fastSync } from "../blockchain/routines/Sync"
 import { handleError } from "src/errors/handleError"
 import { committedHeightRefusal } from "../consensus/v2/routines/committedBlock"
+import { peerIdentityKey } from "./peerHttpAuth"
 
 export interface ConsensusMethod {
     method:
@@ -27,6 +29,7 @@ export interface ConsensusMethod {
         | "proposeBlockHash"
         | "precommitBlockHash"
         | "getLock"
+        | "passOver"
         | "broadcastBlock"
         | "getCommonValidatorSeed"
         | "getValidatorTimestamp"
@@ -51,11 +54,12 @@ async function handleGreenlight(
     response: RPCResponse,
 ): Promise<RPCResponse | null> {
     try {
-        const [blockRef, timestamp, validatorPhase, peerlist] = params as [
+        const [blockRef, timestamp, validatorPhase, peerlist, txSet] = params as [
             number, // blockRef
             number, // timestamp
             number, // validatorPhase
             unknown?, // merged peerlist, phase 3 only
+            unknown?, // released transaction list, phase 4 only
         ]
 
         const manager = SecretaryManager.getInstance(blockRef)
@@ -64,8 +68,8 @@ async function handleGreenlight(
             return null
         }
 
-        // INFO: Check if the sender is the secretary
-        if (sender !== manager.secretary.identity) {
+        // INFO: Check if the sender is the secretary, in the peer table's spelling
+        if (peerIdentityKey(sender) !== manager.secretary?.identity) {
             log.debug("returning a 401")
             response.result = 401
             response.response = "Greenlight not accepted: secretary identity mismatch"
@@ -88,6 +92,7 @@ async function handleGreenlight(
             timestamp,
             validatorPhase,
             peerlist,
+            txSet,
         )
         response.result = greenLightReceived ? 200 : 400
         response.response = greenLightReceived
@@ -149,6 +154,14 @@ export default async function manageConsensusRoutines(
             "../consensus/v2/commitLock/getLock"
         )
         return await manageGetLock(sender, payload.params)
+    }
+    // Pass-over statements come as an attempt ends, often outside the
+    // window, and never start a round.
+    if (payload.method === "passOver") {
+        const { managePassOver } = await import(
+            "../consensus/v2/routines/passOver"
+        )
+        return await managePassOver(sender, payload.params)
     }
 
     /* REVIEW
@@ -362,7 +375,7 @@ export default async function manageConsensusRoutines(
         // SECTION: New Secretary Manager class handlers
         case "setValidatorPhase": {
             try {
-                const [phase, seed, blockRef] = payload.params
+                const [phase, seed, blockRef, untakenTxs] = payload.params
                 const manager = SecretaryManager.getInstance(blockRef)
 
                 if (!manager) {
@@ -403,7 +416,8 @@ export default async function manageConsensusRoutines(
                     }
                 }
 
-                const peerKey = sender
+                // Members, their phases and waiters are keyed as the peer table keys them
+                const peerKey = peerIdentityKey(sender)
 
                 log.debug("Received setValidatorPhase from: " + sender)
                 const peer = PeerManager.getInstance().getPeer(sender)
@@ -439,7 +453,7 @@ export default async function manageConsensusRoutines(
                 }
 
                 // INFO: Check if sender is in the consensus
-                if (!manager.shard.members.some(m => m.identity === sender)) {
+                if (!manager.shard.members.some(m => m.identity === peerKey)) {
                     response.result = 401
                     response.response = "Sender not in the consensus"
                     response.extra = manager.committeeView("committeeMismatch")
@@ -459,6 +473,11 @@ export default async function manageConsensusRoutines(
                         peer.connection.string,
                 )
                 log.debug("Is us: " + isUs)
+                // A member's last report may name listed transactions it
+                // could not forge.
+                if (phase === LAST_PHASE && untakenTxs !== undefined) {
+                    manager.receiveUntakenTxs(peerKey, untakenTxs)
+                }
                 const data = await manager.receiveValidatorPhase(peerKey, phase)
                 response.result = 200
                 response.response = `Validator phase set to ${phase}`
@@ -469,6 +488,12 @@ export default async function manageConsensusRoutines(
                 data["blockRef"] = manager.shard.blockRef
                 if (manager.mergedPeerlist) {
                     data["peerlist"] = manager.mergedPeerlist
+                }
+                // A member released on its phase 4 report takes the round's
+                // transaction list from this answer.
+                const txSet = data.greenlight ? manager.txSetForPhase(phase) : null
+                if (txSet) {
+                    data["txSet"] = txSet
                 }
                 response.extra = data
             } catch (error) {

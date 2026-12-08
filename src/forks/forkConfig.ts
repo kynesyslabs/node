@@ -404,21 +404,6 @@ export type NftValidatorGatingConfig = BaseForkConfig
 export type NativeSendBindingConfig = BaseForkConfig
 
 /**
- * `canonicalAddresses` fork: account keys are lowercase hex. The ledger keys
- * an account by the exact string, so `0xAB…` and `0xab…` are two accounts,
- * and a transfer to an upper-case spelling lands in one no wallet reads.
- *
- * At admission and at apply, from the activation height, a transaction is
- * refused when its sender, the recipient of a native send, or the account of
- * any balance edit it carries is a hex address with an upper-case digit.
- *
- * Activation at H binds from the block applied on tip H, which is block
- * H + 1. Dormant by default; a mainnet genesis sets 0. No payload beyond
- * the base.
- */
-export type CanonicalAddressesConfig = BaseForkConfig
-
-/**
  * `feeBinding` fork: the fee a native transaction carries is the one the
  * network charges. Apply derives the fee edits from the shipped
  * `transaction_fee`, which only the RPC confirm step compared with the
@@ -442,6 +427,31 @@ export type CanonicalAddressesConfig = BaseForkConfig
  * the base.
  */
 export type FeeBindingConfig = BaseForkConfig
+
+/**
+ * `feePayerBinding` fork: a transaction's fee is charged to the account whose
+ * nonce it spends. A transaction signed with a PQC key names that key as
+ * `from` and the account it spends from as `from_ed25519_address`; the fee
+ * edits and the confirm fee check named `from`, a key that holds nothing and
+ * cannot be sent anything, so confirm refused every such transaction.
+ *
+ * From the activation height the fee payer is the account of the nonce edit,
+ * `from_ed25519_address` (feePayer): at confirm, where the fee is checked
+ * against its balance, and at apply, where the fee edits debit it, the edit
+ * check regenerates them and a failed transaction is charged them. For an
+ * ed25519-signed transaction that account is `from`, as before. A transaction
+ * whose `from_ed25519_address` is not a 32-byte hex address is refused at
+ * confirm; in a block it gets no fee edits, and the apply-time edit check
+ * (under nonceEnforcement) refuses it. That refusal runs only where
+ * nonceEnforcement is active, so feePayerBinding should activate at or after
+ * it (both are at 0 in the mainnet template and the devnet genesis).
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. Dormant by default (`activationHeight: null`), so a node carrying
+ * the code applies existing history exactly as before; a mainnet genesis
+ * sets 0. No payload beyond the base.
+ */
+export type FeePayerBindingConfig = BaseForkConfig
 
 /**
  * `telegramSenderBinding` fork: a Telegram identity attestation must have
@@ -796,6 +806,143 @@ export type CanonicalSignersConfig = BaseForkConfig
 export type ZkProofBudgetConfig = BaseForkConfig
 
 /**
+ * `tlsnProofBudget` fork: a block checks at most
+ * TLSN_PRESENTATION_CHECKS_PER_BLOCK TLSNotary presentations, for its
+ * `tlsn_store` and `tlsn_identity_assign` transactions together.
+ *
+ * Before its stores are checked, the block grants its checks to its
+ * senders in turns, one transaction per turn in block order, in an order
+ * drawn per block from its height; a transaction gets all the checks its
+ * store and its links can use or none. A presentation that passes the checks
+ * that need no verify (shape, size, hex, the pinned verifier) uses one of
+ * its transaction's checks when the verify starts, whether it then holds or
+ * not. A transaction without a check left fails without a verify and can be
+ * sent again: a store is refused with no edits, a link fails like any failed
+ * transaction. The grant depends only on the block, so every node grants
+ * the same.
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. Dormant by default (`activationHeight: null`), so a node carrying
+ * the code applies existing history exactly as before; a chain started from
+ * genesis with this build sets it to 0. No payload beyond the base.
+ */
+export type TlsnProofBudgetConfig = BaseForkConfig
+
+/**
+ * `zkCanonicalSignals` fork: a ZK attestation's public signals (nullifier,
+ * context, Merkle root) count only in their canonical decimal form: digits
+ * only, no sign, whitespace or leading zero, below the BN254 field order. An
+ * attestation with any other signal fails before the database reads and the
+ * proof check, and uses none of the block's proof checks. The context rule,
+ * the nullifier record and the proof check read the same values.
+ *
+ * Admission refuses such an attestation whatever the schedule; the fork
+ * decides block apply. Activation at H binds from the block applied on tip
+ * H, which is block H + 1. Dormant by default (`activationHeight: null`), so
+ * a node carrying the code applies existing history exactly as before; a
+ * chain started from genesis with this build sets it to 0. No payload beyond
+ * the base.
+ */
+export type ZkCanonicalSignalsConfig = BaseForkConfig
+
+/**
+ * `releasedTxSet` fork: every committee member forges the round's block
+ * from one ordered transaction list, the one the secretary released for the
+ * round, as it already forges with the secretary's timestamp and peerlist.
+ *
+ *  - Each member judges its own pool as before and reports phase 4; the
+ *    secretary's phase 4 greenlight carries the list it judged.
+ *  - A member whose own list is the same forges it. Otherwise it reads the
+ *    listed transactions from its pool, fetches the ones it lacks from the
+ *    committee through its own admission checks, and forges the list only
+ *    if its own rules give exactly that block; if not, it signs nothing in
+ *    that attempt.
+ *  - A block a commit lock binds is rebuilt from the lock as before.
+ *
+ * The list is bounded by the block cap and names each transaction once, so
+ * the rule applies only where `blockCaps` and `nonceIntegrity` do (see
+ * releasedTxSetGate). Activation at H applies to block H and later. Dormant
+ * by default (`activationHeight: null`): it changes what members sign, and
+ * a missing genesis entry hydrates from here. A chain launched from genesis
+ * with this build sets 0. No payload beyond the base.
+ */
+export type ReleasedTxSetConfig = BaseForkConfig
+
+/**
+ * `identityQuorum` fork: a block takes an identity transaction whose proof
+ * only admission judges (a provider score, a web2 post, a cross-chain
+ * signature) only when a quorum of the committee holds it.
+ *
+ * Under the fork a member's merge request vouches for the transactions of
+ * that kind it carries, and a round forges with one only when 2/3 + 1 of
+ * the committee vouched for it; a member whose own check refused it then
+ * pools it from a voucher's copy. Below that the transaction stays pooled
+ * where it is held, is offered again every round, and is left out of the
+ * block.
+ *
+ * Activation at H applies to the round that forges block H. Dormant by
+ * default (`activationHeight: null`): it changes which txs a member forges
+ * with, so every member must switch at the same height, and a missing
+ * genesis entry hydrates from here. A chain launched from genesis with this
+ * build sets 0. No payload beyond the base.
+ */
+export type IdentityQuorumConfig = BaseForkConfig
+
+/**
+ * `l2psSettlementBinding` fork: a native transaction whose payload carries
+ * `l2ps_uid` or `settlement`, the inner transaction of an L2PS transfer, is
+ * accepted only through settlement. Pool admission and the consensus merge
+ * refuse it, and a block that carries one fails it with no edits. RPC and
+ * gossip intake refuse it whatever the forks say (clientTxTypeRefusal). A
+ * settlement batch is an `l2psBatch`, not a native transaction, so it applies
+ * as before.
+ *
+ * Activation at H binds from the block applied on tip H, which is block
+ * H + 1. Dormant by default: it fails transactions a running chain applies,
+ * and a missing genesis entry hydrates from here. A mainnet genesis sets 0.
+ * No payload beyond the base.
+ */
+export type L2psSettlementBindingConfig = BaseForkConfig
+
+/**
+ * `secretaryPassOver` fork: each attempt at a height has a target, the first
+ * member of the bound committee (of the parent block), in its order, that a
+ * quorum of it has not signed as passed over there in the current lap. A
+ * member whose attempt ends without that height's block signs that its
+ * target is passed over, whichever member it followed, and exchanges its
+ * statements with the committee. Once a quorum signed (the quorum a block
+ * needs) the next member is the target; a lap ends once every member is
+ * passed over. The secretary is the base draw among live members not passed
+ * over; if none is left, the attempt has no live secretary and only passes
+ * the target over (the lap then moves on). So a member can lead several
+ * attempts before it is the target. A secretary replaced inside an attempt is
+ * replaced as before.
+ * Applies where `committeeBinding` does. Activation at H binds from block
+ * H + 1 (on tip H). Dormant by default (`activationHeight: null`): it changes
+ * which secretary members follow; a missing genesis entry hydrates from here.
+ * A chain launched from genesis with this build sets 0. No payload.
+ */
+export type SecretaryPassOverConfig = BaseForkConfig
+
+/**
+ * `ed25519SmallOrderRefusal` fork: a block's transactions are judged with
+ * the ed25519 refusal of src/libs/crypto/ed25519Refusal.ts. A signature by a
+ * key of small order, or with S zero or not below L, does not verify, so a
+ * block carrying one is invalid. At apply, a settlement transfer signature or
+ * Work authorization judged by the same rule fails its transaction, as any
+ * signature that does not verify there does.
+ *
+ * Admission refuses them on every height; this fork decides only what a
+ * block may carry (verifyBlockTxSignatures, sync, the forger's check of
+ * PQC-only transactions, a rebuilt block) and how its settlement batches and
+ * Work transactions apply. Activation at H applies to block H
+ * and later. Dormant by default (`activationHeight: null`), so a node
+ * carrying the code judges existing blocks as before; a chain launched from
+ * genesis with this build sets 0. No payload beyond the base.
+ */
+export type Ed25519SmallOrderRefusalConfig = BaseForkConfig
+
+/**
  * `gasFeeSeparation` fork (DEM-665): splits the single lump-sum gas fee
  * into three components (network / rpc / additional) with distinct
  * distribution rules, plus a new special-ops rule for TLSN.
@@ -842,7 +989,6 @@ export type ForkConfig =
     | InstantMessagingBindingConfig
     | GenesisTxBindingConfig
     | NativeSendBindingConfig
-    | CanonicalAddressesConfig
     | FeeBindingConfig
     | BlockCapsConfig
     | CanonicalSignersConfig
@@ -856,6 +1002,10 @@ export type ForkConfig =
     | TlsnDisabledConfig
     | TlsnVerifiedConfig
     | ZkProofBudgetConfig
+    | IdentityQuorumConfig
+    | Ed25519SmallOrderRefusalConfig
+    | TlsnProofBudgetConfig
+    | ZkCanonicalSignalsConfig
 
 /**
  * Centralized registry of known fork names. Keeping this as a literal union
@@ -885,7 +1035,6 @@ export type ForkName =
     | "instantMessagingBinding"
     | "genesisTxBinding"
     | "nativeSendBinding"
-    | "canonicalAddresses"
     | "feeBinding"
     | "blockCaps"
     | "canonicalSigners"
@@ -905,6 +1054,14 @@ export type ForkName =
     | "peerlistFloor"
     | "zkProofBudget"
     | "zkEnrollmentBinding"
+    | "releasedTxSet"
+    | "identityQuorum"
+    | "l2psSettlementBinding"
+    | "secretaryPassOver"
+    | "ed25519SmallOrderRefusal"
+    | "tlsnProofBudget"
+    | "zkCanonicalSignals"
+    | "feePayerBinding"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -933,7 +1090,6 @@ export interface ForkConfigByName {
     instantMessagingBinding: InstantMessagingBindingConfig
     genesisTxBinding: GenesisTxBindingConfig
     nativeSendBinding: NativeSendBindingConfig
-    canonicalAddresses: CanonicalAddressesConfig
     feeBinding: FeeBindingConfig
     blockCaps: BlockCapsConfig
     canonicalSigners: CanonicalSignersConfig
@@ -953,6 +1109,14 @@ export interface ForkConfigByName {
     peerlistFloor: PeerlistFloorConfig
     zkProofBudget: ZkProofBudgetConfig
     zkEnrollmentBinding: ZkEnrollmentBindingConfig
+    releasedTxSet: ReleasedTxSetConfig
+    identityQuorum: IdentityQuorumConfig
+    l2psSettlementBinding: L2psSettlementBindingConfig
+    secretaryPassOver: SecretaryPassOverConfig
+    ed25519SmallOrderRefusal: Ed25519SmallOrderRefusalConfig
+    tlsnProofBudget: TlsnProofBudgetConfig
+    zkCanonicalSignals: ZkCanonicalSignalsConfig
+    feePayerBinding: FeePayerBindingConfig
 }
 
 /**
@@ -972,6 +1136,14 @@ export interface ForkConfigByName {
  */
 export const PLACEHOLDER_TREASURY_ADDRESS =
     "0x" + "0".repeat(64)
+
+/**
+ * Forks this build no longer schedules because their rule always holds. A
+ * genesis may still list one at height 0, the height it always had.
+ */
+export const ALWAYS_ON_FORKS: Readonly<Record<string, true>> = Object.freeze({
+    canonicalAddresses: true,
+})
 
 /**
  * Chain ids of the testnet (data/genesis.json) and the devnets. Signatures
@@ -1197,13 +1369,6 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A native send pays the recipient and amount its signed body names: its args " +
             "must equal content.to and content.amount.",
     },
-    canonicalAddresses: {
-        // Dormant by default, as above. A mainnet genesis sets 0.
-        activationHeight: null,
-        description:
-            "Accounts are keyed by lowercase hex: a sender, recipient or balance edit " +
-            "account spelled with upper-case digits is refused.",
-    },
     feeBinding: {
         // Dormant by default, as above. A mainnet genesis sets 0.
         activationHeight: null,
@@ -1379,6 +1544,76 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "An identity commitment is enrolled only from an account with a linked web2 identity " +
             "for its provider, once per account and provider and once per linked identity.",
     },
+    releasedTxSet: {
+        // Dormant by default: it changes which transactions a member forges
+        // and signs, and a missing genesis entry hydrates from here. A
+        // mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "Committee members forge the ordered transaction list the secretary released " +
+            "for the round, each after judging it by its own rules, instead of its own pool.",
+    },
+    identityQuorum: {
+        // Dormant by default: it changes which txs a member forges with, and
+        // a missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A block takes an identity transaction whose proof only admission judges " +
+            "when a quorum of the committee holds it; otherwise it waits in the pool.",
+    },
+    l2psSettlementBinding: {
+        // Dormant by default: it refuses transactions a running chain applies,
+        // and a missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A native transaction carrying L2PS settlement fields (l2ps_uid, settlement) is " +
+            "refused in pool admission and fails at apply: it is accepted only through settlement.",
+    },
+    secretaryPassOver: {
+        // Dormant by default: it changes which secretary members follow at
+        // a height, and a missing genesis entry hydrates from here. A
+        // mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "An attempt at a height that ends without the block signs for its target, the first committee member " +
+            "a quorum has not passed over there; once a quorum signs, the next attempt's target is the next member.",
+    },
+    ed25519SmallOrderRefusal: {
+        // Dormant by default: it changes which blocks are valid, and a
+        // missing genesis entry hydrates from here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A block's transaction signatures, settlement transfer signatures and Work " +
+            "authorizations by an ed25519 key of small order, or with S zero or not below " +
+            "the group order, do not verify.",
+    },
+    tlsnProofBudget: {
+        // Dormant by default: it changes which TLSNotary transactions of a
+        // block apply, and a missing genesis entry hydrates from here. A
+        // mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "A block checks a bounded number of TLSNotary presentations; transactions " +
+            "past the bound fail without a check and can be sent again.",
+    },
+    zkCanonicalSignals: {
+        // Dormant by default: it changes which attestations of a block
+        // apply, and a missing genesis entry hydrates from here. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A ZK attestation's public signals count only in their canonical decimal form; " +
+            "an attestation with any other signal fails before its proof is checked.",
+    },
+    feePayerBinding: {
+        // Dormant by default: it changes which account a block's fee edits
+        // debit, and a missing genesis entry hydrates from here. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A transaction's fee is charged to the account whose nonce it spends " +
+            "(from_ed25519_address), not to a PQC signing key named as from.",
+    },
 }
 
 /**
@@ -1411,7 +1646,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         instantMessagingBinding: { ...DEFAULT_FORK_CONFIG.instantMessagingBinding },
         genesisTxBinding: { ...DEFAULT_FORK_CONFIG.genesisTxBinding },
         nativeSendBinding: { ...DEFAULT_FORK_CONFIG.nativeSendBinding },
-        canonicalAddresses: { ...DEFAULT_FORK_CONFIG.canonicalAddresses },
         feeBinding: { ...DEFAULT_FORK_CONFIG.feeBinding },
         blockCaps: { ...DEFAULT_FORK_CONFIG.blockCaps },
         canonicalSigners: { ...DEFAULT_FORK_CONFIG.canonicalSigners },
@@ -1431,5 +1665,13 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         peerlistFloor: { ...DEFAULT_FORK_CONFIG.peerlistFloor },
         zkProofBudget: { ...DEFAULT_FORK_CONFIG.zkProofBudget },
         zkEnrollmentBinding: { ...DEFAULT_FORK_CONFIG.zkEnrollmentBinding },
+        releasedTxSet: { ...DEFAULT_FORK_CONFIG.releasedTxSet },
+        identityQuorum: { ...DEFAULT_FORK_CONFIG.identityQuorum },
+        l2psSettlementBinding: { ...DEFAULT_FORK_CONFIG.l2psSettlementBinding },
+        secretaryPassOver: { ...DEFAULT_FORK_CONFIG.secretaryPassOver },
+        ed25519SmallOrderRefusal: { ...DEFAULT_FORK_CONFIG.ed25519SmallOrderRefusal },
+        tlsnProofBudget: { ...DEFAULT_FORK_CONFIG.tlsnProofBudget },
+        zkCanonicalSignals: { ...DEFAULT_FORK_CONFIG.zkCanonicalSignals },
+        feePayerBinding: { ...DEFAULT_FORK_CONFIG.feePayerBinding },
     }
 }

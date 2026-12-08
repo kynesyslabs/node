@@ -14,6 +14,24 @@ import { l2psOff } from "@/forks/l2psGate"
 import { LAUNCH_DORMANT_FORKS, MAINNET_FORKS } from "../../scripts/launch-go-no-go"
 import devnetGenesis from "../../testing/devnet/genesis.devnet.json"
 import template from "../../docs/mainnet/genesis.template.json"
+import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
+
+/**
+ * A genesis that schedules l2psSettlement at `settlement` and releasedTxSet,
+ * blockCaps and nonceIntegrity at `others`, then each fork in `overrides` at
+ * its height there.
+ */
+const schedule = (settlement: number | null, others: number | null, overrides: Record<string, number | null> = {}) => ({
+    forks: Object.fromEntries(
+        Object.entries({
+            l2psSettlement: settlement,
+            releasedTxSet: others,
+            blockCaps: others,
+            nonceIntegrity: others,
+            ...overrides,
+        }).map(([name, activationHeight]) => [name, { activationHeight }]),
+    ),
+})
 
 describe("l2psSettlement fork config", () => {
     let saved: { forkConfig: ForkConfigByName; lastBlockNumber: number }
@@ -57,7 +75,7 @@ describe("l2psSettlement fork config", () => {
     })
 
     it("is judged at the tip", () => {
-        loadForkConfigFromGenesis({ forks: { l2psSettlement: { activationHeight: 100 } } })
+        loadForkConfigFromGenesis(schedule(100, 100))
         getSharedState.lastBlockNumber = 99
         expect(l2psSettlementActive()).toBe(false)
         getSharedState.lastBlockNumber = 100
@@ -69,6 +87,36 @@ describe("l2psSettlement fork config", () => {
             expect(() =>
                 loadForkConfigFromGenesis({ forks: { l2psSettlement: { activationHeight } } }),
             ).toThrow(ForkConfigValidationError)
+        }
+    })
+
+    it("loads with releasedTxSet, blockCaps and nonceIntegrity scheduled at its height or earlier", () => {
+        loadForkConfigFromGenesis(schedule(0, 0))
+        expect(isForkActive("l2psSettlement", 0)).toBe(true)
+        expect(releasedTxSetActive(0)).toBe(true)
+        loadForkConfigFromGenesis(schedule(10, 5))
+        expect(getSharedState.forkConfig.l2psSettlement.activationHeight).toBe(10)
+        expect(releasedTxSetActive(10)).toBe(true)
+    })
+
+    it("loads unscheduled with the other three unscheduled", () => {
+        loadForkConfigFromGenesis(schedule(null, null))
+        expect(getSharedState.forkConfig.l2psSettlement.activationHeight).toBeNull()
+        expect(getSharedState.forkConfig.releasedTxSet.activationHeight).toBeNull()
+    })
+
+    it("refuses a genesis that schedules it without releasedTxSet, blockCaps or nonceIntegrity, or before one of them", () => {
+        const refused: [Record<string, number | null>, string][] = [
+            [{ releasedTxSet: null }, "releasedTxSet is not scheduled"],
+            [{ releasedTxSet: 5 }, "releasedTxSet is scheduled only at 5"],
+            [{ blockCaps: null }, "blockCaps is not scheduled"],
+            [{ nonceIntegrity: 1 }, "nonceIntegrity is scheduled only at 1"],
+        ]
+        for (const [late, reason] of refused) {
+            expect(() => loadForkConfigFromGenesis(schedule(0, 0, late))).toThrow(ForkConfigValidationError)
+            expect(() => loadForkConfigFromGenesis(schedule(0, 0, late))).toThrow(
+                `[FORKS] l2psSettlement is scheduled at 0 but ${reason}`,
+            )
         }
     })
 })
