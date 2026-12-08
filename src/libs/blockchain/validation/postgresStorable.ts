@@ -325,11 +325,22 @@ export function isJsonbStorable(value: unknown): boolean {
 }
 
 /**
- * Admission: the whole transaction, any depth. What it carries ends up in
- * jsonb rows through the edits it implies, so nothing that jsonb refuses is
- * let in.
+ * Nesting a whole transaction may have. Hashing, sizing and storing it turn
+ * it into text with recursive serializers, which run out of stack a few
+ * thousand levels down; an honest transaction nests a few levels plus its
+ * payload (storage program data is held to 64).
+ */
+export const TX_MAX_NESTING = 256
+
+/**
+ * Admission: the whole transaction. Nothing nested past TX_MAX_NESTING, so
+ * no later step throws on it, and nothing that jsonb refuses: what it
+ * carries ends up in jsonb rows through the edits it implies.
  */
 export function admissionRefusal(tx: unknown): string | null {
+    if (nestsDeeperThan(tx, TX_MAX_NESTING)) {
+        return `Transaction nests deeper than ${TX_MAX_NESTING} levels`
+    }
     return isJsonbStorable(tx) ? null : `Transaction ${NOT_STORABLE}`
 }
 

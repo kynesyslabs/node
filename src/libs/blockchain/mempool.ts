@@ -1775,8 +1775,15 @@ export default class Mempool {
         // first, since the chain lookup below queries by the hash.
         const unseenCandidates = incoming.filter(tx => {
             if (existingHashes[tx.hash]) return false
-            const unstorable =
-                this.permanentRefusal(tx) ?? (sizeBar ? identitySizeRefusal(tx) : null)
+            // One peer's tx that a check throws on is refused alone; it must
+            // not end the merge of every other tx with it.
+            let unstorable: string | null
+            try {
+                unstorable =
+                    this.permanentRefusal(tx) ?? (sizeBar ? identitySizeRefusal(tx) : null)
+            } catch (error) {
+                unstorable = `its checks failed: ${error instanceof Error ? error.name : "error"}`
+            }
             if (unstorable !== null) {
                 log.error(
                     `[Mempool.receive] Rejecting tx ${String(tx?.hash).slice(0, 80)}: ${unstorable}`,

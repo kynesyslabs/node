@@ -122,3 +122,13 @@ describe("oversizeTxRefusal", () => {
         expect(selectBlockTransactions([over], 1, true)).toEqual([])
     })
 })
+
+describe("content no serializer can write", () => {
+    it("counts as over any cap instead of throwing", () => {
+        let deep: unknown[] = []
+        for (let i = 0; i < 100_000; i++) deep = [deep]
+        const tx = { content: { type: "native", data: deep } } as any
+        expect(txContentBytes(tx, true)).toBe(Number.POSITIVE_INFINITY)
+        expect(oversizeTxRefusal(tx, true)).toMatch(/no block can take it/)
+    })
+})

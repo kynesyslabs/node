@@ -357,6 +357,18 @@ describe("Mempool.receive admission", () => {
         expect(insertedRows.map(r => r.hash)).toEqual(["0xa"])
     })
 
+    it("drops a tx nested past the serializers' stack and keeps the rest", async () => {
+        // A peer's merge reply with such a tx made every member's sizing
+        // throw and sit the round out.
+        let deep: unknown[] = []
+        for (let i = 0; i < 100_000; i++) deep = [deep]
+        const poison = tx("0xdeep", 100)
+        ;(poison.content as any).data = ["storageProgram", deep]
+        const res = await Mempool.receive([poison, tx("0xa", 100)])
+        expect(res.success).toBe(true)
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xa"])
+    })
+
     it("skips txs already in the mempool without querying the chain for them", async () => {
         mempoolRows = [{ hash: "0xheld" }]
         await Mempool.receive([tx("0xheld", 100), tx("0xnew", 100)])
