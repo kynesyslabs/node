@@ -73,3 +73,23 @@ describe("heights publishing with a second copy of the key", () => {
         expect(await publish()).toBe(true)
     })
 })
+
+describe("which own-key heights records show a second copy", () => {
+    const STARTED = 1_000_000
+
+    it("ignores a record signed before this process started", async () => {
+        const { isTwinHeightsRecord: twin } = await import("./GossipManager")
+        expect(twin({ seq: STARTED - 1, peerId: "other", url: "http://other" }, "peer", "http://us", STARTED)).toBe(false)
+    })
+
+    it("ignores our own record coming back", async () => {
+        const { isTwinHeightsRecord: twin } = await import("./GossipManager")
+        expect(twin({ seq: STARTED + 5, peerId: "peer", url: "http://us" }, "peer", "http://us", STARTED)).toBe(false)
+    })
+
+    it("reports a fresh record from another peer or URL", async () => {
+        const { isTwinHeightsRecord: twin } = await import("./GossipManager")
+        expect(twin({ seq: STARTED + 5, peerId: "other", url: "http://us" }, "peer", "http://us", STARTED)).toBe(true)
+        expect(twin({ seq: STARTED + 5, peerId: "peer", url: "http://other" }, "peer", "http://us", STARTED)).toBe(true)
+    })
+})

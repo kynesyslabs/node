@@ -88,11 +88,16 @@ mock.module("src/libs/consensus/v2/types/secretaryManager", () => ({
     __esModule: true,
     default: { getInstance: () => null },
 }))
+let yielding = false
 mock.module("src/libs/gossip/GossipManager", () => ({
     __esModule: true,
     default: {
         isEnabled: () => gossipReady,
-        getInstance: () => ({ isReady: () => gossipReady, publishOwnHeights: publish }),
+        getInstance: () => ({
+            isReady: () => gossipReady,
+            publishOwnHeights: publish,
+            yieldingToTwin: () => yielding,
+        }),
     },
 }))
 mock.module("src/libs/gossip/metrics", () => ({ observeBlockFirstSeen: () => undefined }))
@@ -116,6 +121,7 @@ beforeEach(() => {
     for (const id of Object.keys(replies)) delete replies[id]
     sent.length = 0
     gossipReady = false
+    yielding = false
     publish.mockReset()
     publish.mockImplementation(async () => true)
     probe.mockClear()
@@ -187,6 +193,14 @@ describe("sync data over gossip", () => {
         await BroadcastManager.broadcastOurSyncData()
         expect(publish).toHaveBeenCalledTimes(2)
         expect(sent).toEqual([])
+    })
+
+    it("goes over HTTP while gossip stays quiet for a copy of our key", async () => {
+        gossipReady = true
+        yielding = true
+        publish.mockImplementation(async () => false)
+        await BroadcastManager.broadcastOurSyncData()
+        expect(sentTo()).toEqual(["a", "b"])
     })
 })
 
