@@ -80,6 +80,7 @@ import { deserializeUint8Array } from "@kynesyslabs/demosdk/utils" // FIXME Impo
 import log from "@/utilities/logger"
 import { handleError } from "@/errors"
 import TxValidatorPool from "@/libs/blockchain/validation/txValidatorPool"
+import { PoolBusyError } from "@/libs/blockchain/validation/txValidatorPool.errors"
 import {
     INDEX_KEY_MAX_BYTES,
     fitsIndexKey,
@@ -440,8 +441,16 @@ export class SignalingServer {
                 return
             }
 
-            // Validate the proof
-            const verified = await TxValidatorPool.getInstance().verify(deserializedProof)
+            // Validate the proof. Any client may send one, so it waits
+            // behind the same cap as an HTTP request's signature check.
+            let verified: boolean
+            try {
+                verified = await TxValidatorPool.getInstance().verifyUnlessBusy(deserializedProof)
+            } catch (error) {
+                if (!(error instanceof PoolBusyError)) throw error
+                this.sendError(ws, ImErrorType.INTERNAL_ERROR, "Node busy, retry later")
+                return
+            }
 
             if (!verified) {
                 this.sendError(ws, ImErrorType.INVALID_PROOF, "Invalid proof")
