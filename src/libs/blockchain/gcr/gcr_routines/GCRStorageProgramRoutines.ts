@@ -516,6 +516,43 @@ function validateACLStructure(acl: unknown): {
     return { valid: true, message: "ACL structure valid" }
 }
 
+// List replies never carry program bodies: a page of 200 programs at the
+// 1 MiB cap each would otherwise be read and serialised per request.
+const LIST_COLUMNS = [
+    "storageAddress",
+    "owner",
+    "programName",
+    "encoding",
+    "sizeBytes",
+    "storageLocation",
+    "isDeleted",
+    "createdAt",
+    "updatedAt",
+] as const satisfies readonly (keyof GCRStorageProgram)[]
+
+const MAX_LIST_PAGE = 200
+
+/** Clamp caller-supplied paging to [1, 200] rows and a non-negative offset. */
+export function listWindow(
+    options: { limit?: unknown; offset?: unknown } | undefined,
+    defaultLimit: number,
+): { limit: number; offset: number } {
+    const rawLimit = Number(options?.limit ?? defaultLimit)
+    const limit = Number.isFinite(rawLimit)
+        ? Math.min(Math.max(1, Math.floor(rawLimit)), MAX_LIST_PAGE)
+        : defaultLimit
+    const rawOffset = Number(options?.offset ?? 0)
+    const offset = Number.isFinite(rawOffset)
+        ? Math.max(0, Math.floor(rawOffset))
+        : 0
+    return { limit, offset }
+}
+
+/** Make `%`, `_` and `\` in a search term match literally under ILIKE. */
+export function escapeLikePattern(term: string): string {
+    return term.replace(/[\\%_]/g, match => `\\${match}`)
+}
+
 /**
  * GCRStorageProgramRoutines handles the storage and retrieval of StorageProgram data.
  * Programs are stored via CREATE_STORAGE_PROGRAM and WRITE_STORAGE operations.
@@ -1173,14 +1210,12 @@ export class GCRStorageProgramRoutines {
     ): Promise<GCRStorageProgram[]> {
         owner = foldAddress(owner)
         requesterAddress = foldAddress(requesterAddress)
-        const rawLimit = options?.limit ?? 200
-        const limit = Math.min(Math.max(1, Math.floor(rawLimit)), 200)
-        const rawOffset = options?.offset ?? 0
-        const offset = Math.max(0, Math.floor(rawOffset))
+        const { limit, offset } = listWindow(options, 200)
 
         // Owner fast-path: same owner index as before, no jsonb evaluation.
         if (requesterAddress === owner) {
             return repository.find({
+                select: [...LIST_COLUMNS],
                 where: { owner, isDeleted: false },
                 order: { createdAt: "DESC" },
                 take: limit,
@@ -1190,6 +1225,7 @@ export class GCRStorageProgramRoutines {
 
         const qb = repository
             .createQueryBuilder("sp")
+            .select(LIST_COLUMNS.map(column => `sp.${column}`))
             .where("sp.owner = :owner", { owner })
             .andWhere("sp.isDeleted = false")
 
@@ -1228,17 +1264,18 @@ export class GCRStorageProgramRoutines {
             requesterAddress?: string
         },
     ): Promise<GCRStorageProgram[]> {
-        const limit = options?.limit ?? 50
-        const offset = options?.offset ?? 0
+        const { limit, offset } = listWindow(options, 50)
         const exactMatch = options?.exactMatch ?? false
 
-        const qb = repository.createQueryBuilder("sp")
+        const qb = repository
+            .createQueryBuilder("sp")
+            .select(LIST_COLUMNS.map(column => `sp.${column}`))
 
         if (exactMatch) {
             qb.where("sp.programName = :name", { name: namePattern })
         } else {
-            qb.where("sp.programName ILIKE :pattern", {
-                pattern: `%${namePattern}%`,
+            qb.where("sp.programName ILIKE :pattern ESCAPE '\\'", {
+                pattern: `%${escapeLikePattern(namePattern)}%`,
             })
         }
         qb.andWhere("sp.isDeleted = false")

@@ -15,6 +15,7 @@ import { BroadcastManager } from "../communications/broadcastManager"
 import { GCRStorageProgramRoutines } from "../blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
 import Datasource from "@/model/datasource"
 import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
+import { toStorageProgramListItem } from "./routines/nodecalls/storageProgramShared"
 import { getSharedState } from "@/utilities/sharedState"
 import { syncLock } from "../blockchain/routines/Sync"
 import { rateLimitSubject } from "./middleware/rateLimitSubject"
@@ -449,17 +450,9 @@ export default async function manageGCRRoutines(
                         },
                     )
 
-                response.response = accessiblePrograms.map(p => ({
-                    storageAddress: p.storageAddress,
-                    programName: p.programName,
-                    encoding: p.encoding,
-                    sizeBytes: p.sizeBytes,
-                    data: p.data,
-                    acl: p.acl,
-                    storageLocation: p.storageLocation,
-                    createdAt: p.createdAt.toISOString(),
-                    updatedAt: p.updatedAt.toISOString(),
-                }))
+                response.response = accessiblePrograms.map(
+                    toStorageProgramListItem,
+                )
             } catch (error) {
                 response.result = 500
                 response.response = null
@@ -500,9 +493,9 @@ export default async function manageGCRRoutines(
                             : String(query),
                         repository,
                         {
-                            limit: options.limit || 50,
-                            offset: options.offset || 0,
-                            exactMatch: options.exactMatch || false,
+                            limit: options.limit,
+                            offset: options.offset,
+                            exactMatch: options.exactMatch === true,
                             requesterAddress:
                                 typeof requesterAddress === "string" &&
                                 requesterAddress.length > 0
@@ -511,17 +504,9 @@ export default async function manageGCRRoutines(
                         },
                     )
 
-                response.response = accessiblePrograms.map(p => ({
-                    storageAddress: p.storageAddress,
-                    programName: p.programName,
-                    encoding: p.encoding,
-                    sizeBytes: p.sizeBytes,
-                    data: p.data,
-                    acl: p.acl,
-                    storageLocation: p.storageLocation,
-                    createdAt: p.createdAt.toISOString(),
-                    updatedAt: p.updatedAt.toISOString(),
-                }))
+                response.response = accessiblePrograms.map(
+                    toStorageProgramListItem,
+                )
             } catch (error) {
                 response.result = 500
                 response.response = null
