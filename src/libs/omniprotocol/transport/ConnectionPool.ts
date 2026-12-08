@@ -394,8 +394,14 @@ export class ConnectionPool extends EventEmitter {
             retiring = this.closeConnection(retired)
         }
 
-        // Create new outbound connection
-        const connection = new PeerConnection(peerIdentity, connectionString)
+        // Create new outbound connection. The peer can send requests on it
+        // too, so they count against the same limits as on inbound ones.
+        const connection = new PeerConnection(
+            peerIdentity,
+            connectionString,
+            undefined,
+            this.rateLimiter,
+        )
 
         // Add to pool before connecting (allows tracking). Re-read: retiring
         // may have removed this peer's entry.

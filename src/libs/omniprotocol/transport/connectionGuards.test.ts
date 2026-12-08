@@ -37,6 +37,7 @@ const {
     OMNI_BUFFER_BUDGET_PER_IP_BYTES,
     OMNI_MAX_FAILED_AUTH,
     OMNI_MAX_SERVING_PER_CONNECTION,
+    OMNI_MAX_UNSENT_REPLY_BYTES,
     PREAUTH_MAX_PAYLOAD_SIZE,
 } = await import("../constants")
 const { SignatureAlgorithm, SignatureMode } = await import("../auth/types")
@@ -47,6 +48,8 @@ class FakeSocket extends EventEmitter {
     destroyed = false
     ended = false
     written: Buffer[] = []
+    writableLength = 0
+    paused = false
     constructor(public remoteAddress = "203.0.113.70") {
         super()
     }
@@ -59,6 +62,12 @@ class FakeSocket extends EventEmitter {
     }
     end() {
         this.ended = true
+    }
+    pause() {
+        this.paused = true
+    }
+    resume() {
+        this.paused = false
     }
     destroy() {
         if (this.destroyed) return
@@ -205,5 +214,29 @@ describe("bad auth blocks and handler concurrency", () => {
 
         expect(sent).toEqual([0xf429])
         expect(conn.servingRequests).toBe(OMNI_MAX_SERVING_PER_CONNECTION)
+    })
+})
+
+describe("replies the peer does not read", () => {
+    it("stop reading its requests until they drain", async () => {
+        const { conn, socket } = inbound()
+        conn._state = ConnectionState.READY
+
+        await conn.sendResponse(1, Buffer.alloc(16))
+        expect(socket.paused).toBe(false)
+
+        socket.writableLength = OMNI_MAX_UNSENT_REPLY_BYTES
+        await conn.sendResponse(2, Buffer.alloc(16))
+        await conn.sendResponse(3, Buffer.alloc(16))
+        expect(socket.paused).toBe(true)
+        expect(socket.listenerCount("drain")).toBe(1)
+
+        socket.writableLength = 0
+        socket.emit("drain")
+        expect(socket.paused).toBe(false)
+
+        socket.writableLength = OMNI_MAX_UNSENT_REPLY_BYTES
+        await conn.sendResponse(4, Buffer.alloc(16))
+        expect(socket.paused).toBe(true)
     })
 })

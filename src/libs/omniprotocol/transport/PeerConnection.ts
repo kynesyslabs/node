@@ -37,6 +37,7 @@ import {
     OMNI_MAX_FAILED_AUTH,
     OMNI_MAX_SERVING_PER_CONNECTION,
     OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION,
+    OMNI_MAX_UNSENT_REPLY_BYTES,
     PEER_CLOSE_GRACE_MS,
     PREAUTH_MAX_PAYLOAD_SIZE,
 } from "../constants"
@@ -147,6 +148,8 @@ export class PeerConnection extends EventEmitter {
     // Peer requests this node is still answering. Closing the socket loses
     // the answer: the peer's pending request waits on this socket only.
     private servingRequests = 0
+    /** Sockets whose reads wait for our unsent replies to drain. */
+    private readonly readsHeld = new WeakSet<Socket>()
 
     // Auth blocks from this peer that failed verification (OMNI_MAX_FAILED_AUTH).
     private failedAuth = 0
@@ -195,7 +198,7 @@ export class PeerConnection extends EventEmitter {
      * @param peerIdentity Peer public key or identifier (can be temporary for inbound until auth)
      * @param connectionString Connection string (e.g., "tcp://ip:port") - empty for inbound
      * @param socket Optional existing socket for inbound connections
-     * @param rateLimiter Optional rate limiter for inbound request throttling
+     * @param rateLimiter Rate limiter for the requests the peer sends on this connection
      */
     constructor(
         peerIdentity: string,
@@ -737,6 +740,7 @@ export class PeerConnection extends EventEmitter {
 
         const messageBuffer = MessageFramer.encodeMessage(header, payload)
         return new Promise<void>(resolve => {
+            this.holdReadsWhileUnsent(socket, messageBuffer.length)
             socket.write(messageBuffer, error => {
                 if (error) {
                     log.warning(
@@ -750,6 +754,24 @@ export class PeerConnection extends EventEmitter {
                 }
                 resolve()
             })
+        })
+    }
+
+    /**
+     * Stops reading the peer's requests while our replies to it sit unsent
+     * past OMNI_MAX_UNSENT_REPLY_BYTES, and reads again once they drain. A
+     * peer that sends requests but never reads the answers then stops at the
+     * TCP window instead of growing our write buffer.
+     */
+    private holdReadsWhileUnsent(socket: Socket, adding: number): void {
+        const unsent = socket.writableLength
+        if (typeof unsent !== "number" || unsent + adding <= OMNI_MAX_UNSENT_REPLY_BYTES) return
+        if (this.readsHeld.has(socket)) return
+        this.readsHeld.add(socket)
+        socket.pause()
+        socket.once("drain", () => {
+            this.readsHeld.delete(socket)
+            if (!socket.destroyed) socket.resume()
         })
     }
 
@@ -1071,7 +1093,7 @@ export class PeerConnection extends EventEmitter {
             return
         }
 
-        // Check rate limits (for inbound connections)
+        // Check rate limits (on inbound and outbound connections alike)
         if (this.rateLimiter) {
             const ipAddress = this.socket?.remoteAddress || "unknown"
 
