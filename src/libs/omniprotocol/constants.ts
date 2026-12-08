@@ -98,6 +98,12 @@ export const OMNI_MAX_SERVING_PER_CONNECTION = 32
 export const OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION = 256
 
 /**
+ * Reply bytes a connection may have waiting in its write buffer before the
+ * node stops reading that peer's requests until they drain.
+ */
+export const OMNI_MAX_UNSENT_REPLY_BYTES = 8 * 1024 * 1024
+
+/**
  * A frame that has started arriving must finish within this time, or at
  * this rate for a large frame (whichever is longer), or the connection is
  * closed: a partial frame is held in memory until it completes.
