@@ -134,8 +134,10 @@ async function verifyTelegramProof(
             }
         }
 
-        // INFO: Verify user signature
-        const userSignatureValid = await TxValidatorPool.getInstance().verify({
+        // Both signatures are checked in this thread, not on the worker pool:
+        // apply re-checks a Telegram link, and a pool that is busy or down
+        // would fail it on one node while the others link it.
+        const userSignatureValid = await ucrypto.verify({
             algorithm: "ed25519",
             message: new TextEncoder().encode(attestationPayload.challenge),
             publicKey: hexToUint8Array(attestationPayload.public_key),
@@ -154,7 +156,7 @@ async function verifyTelegramProof(
 
         // Verify BOT signature against the attestation payload
         // The bot has already verified the user signature locally
-        const botSignatureValid = await TxValidatorPool.getInstance().verify({
+        const botSignatureValid = await ucrypto.verify({
             algorithm: signature.type,
             message: new TextEncoder().encode(messageToVerify),
             publicKey: hexToUint8Array(botAddress), // Bot's public key
