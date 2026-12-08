@@ -5,6 +5,47 @@ import { handleError } from "src/errors"
 import Chain from "src/libs/blockchain/chain"
 import { heldRoundTxs } from "src/libs/consensus/v2/routines/roundTxs"
 import log from "src/utilities/logger"
+import {
+    TX_REPLY_MAX_BYTES,
+    TX_REPLY_ROW_OVERHEAD_BYTES,
+} from "src/utilities/constants"
+
+/**
+ * Running byte count of one reply. The first row is always taken so a reply
+ * makes progress; after that a row that would pass the limit fills it.
+ */
+class ReplyBudget {
+    private used = 0
+    private taken = 0
+    full = false
+
+    constructor(private readonly limit: number) {}
+
+    take(bytes: number): boolean {
+        if (this.full) return false
+        const cost = bytes + TX_REPLY_ROW_OVERHEAD_BYTES
+        if (this.taken > 0 && this.used + cost > this.limit) {
+            this.full = true
+            return false
+        }
+        this.used += cost
+        this.taken++
+        return true
+    }
+}
+
+/** Serialised size of an in-memory row (pool or held round tx). */
+function rowBytes(tx: unknown): number {
+    try {
+        return Buffer.byteLength(
+            JSON.stringify(tx, (_key, value) =>
+                typeof value === "bigint" ? value.toString() : value,
+            ) ?? "",
+        )
+    } catch {
+        return TX_REPLY_MAX_BYTES
+    }
+}
 
 interface InterfaceGetTxsByHashesData {
     hashes: string[]
@@ -37,20 +78,32 @@ export default async function getTxsByHashes(
     )
 
     try {
-        let hashes = data.hashes
-        if (hashes.length > getSharedState.batchSyncTxLimit) {
-            // INFO: Limit maximum number of transactions to be sent back at a time
-            hashes = data.hashes.slice(0, getSharedState.batchSyncTxLimit)
+        const hashes = [
+            ...new Set(
+                data.hashes
+                    .slice(0, getSharedState.batchSyncTxLimit)
+                    .filter((hash): hash is string => typeof hash === "string"),
+            ),
+        ]
+        const budget = new ReplyBudget(TX_REPLY_MAX_BYTES)
+
+        // Sizes come from the database first, so rows past the budget are
+        // never loaded into this process.
+        const sizes = await Chain.getTransactionSizes(hashes)
+        const fitting: string[] = []
+        for (const hash of hashes) {
+            const bytes = sizes.get(hash)
+            if (bytes === undefined) continue
+            if (!budget.take(bytes)) break
+            fitting.push(hash)
         }
+        const transactions: Array<Record<string, any>> =
+            fitting.length > 0
+                ? await Chain.getTransactionsFromHashes(fitting)
+                : []
 
-        const toGet = new Set(hashes)
-        const transactions = await Chain.getTransactionsFromHashes(hashes)
-
-        for (const tx of transactions) {
-            toGet.delete(tx.hash)
-        }
-
-        if (toGet.size > 0) {
+        const toGet = new Set(hashes.filter(hash => !sizes.has(hash)))
+        if (toGet.size > 0 && !budget.full) {
             // NOTE: If peer tries to fetch transactions for a block not
             // finalized by this peer yet,
             // (because block is broadcasted right after voting,
@@ -81,21 +134,23 @@ export default async function getTxsByHashes(
                     ? await Mempool.getTransactionsByHashes(Array.from(toGet))
                     : []
             const missing = [...(held as unknown as typeof pooled), ...pooled]
-            transactions.push(
-                ...missing.map(tx => ({
+            for (const tx of missing) {
+                if (!budget.take(rowBytes(tx))) break
+                transactions.push({
                     ...tx,
                     blockNumber: getSharedState.lastBlockNumber,
                     pending: true,
-                })),
-            )
+                })
+            }
         }
+        const extra = budget.full ? { truncated: true } : ""
 
-        if (transactions && transactions.length > 0) {
+        if (transactions.length > 0) {
             return {
                 result: 200,
                 response: transactions,
                 require_reply: false,
-                extra: "",
+                extra,
             }
         }
 

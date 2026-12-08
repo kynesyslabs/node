@@ -15,6 +15,7 @@ import { TAG_TO_CATEGORY, type LogCategory } from "./tagCategories"
 import { getSharedState } from "@/utilities/sharedState"
 import { Config } from "src/config"
 import fs from "fs"
+import { capLogMessage } from "src/utilities/logSafe"
 import path from "path"
 
 /**
@@ -27,6 +28,33 @@ export function nodeLogsDir(
     identityFile: string,
 ): string {
     return path.join(baseDir, `logs_${port}_${identityFile}`)
+}
+
+/** Bytes served from the end of each public log file. */
+const PUBLIC_LOG_TAIL_BYTES = 64 * 1024
+
+/** How long a rendered public log page is served before it is read again. */
+const PUBLIC_LOGS_CACHE_MS = 5_000
+
+/**
+ * The last `maxBytes` of a file, read from an offset so a large file is never
+ * loaded whole; null when it cannot be read.
+ */
+export function readTail(file: string, maxBytes: number): string | null {
+    let fd: number | null = null
+    try {
+        fd = fs.openSync(file, "r")
+        const size = fs.fstatSync(fd).size
+        const length = Math.min(size, maxBytes)
+        const buffer = Buffer.alloc(length)
+        fs.readSync(fd, buffer, 0, length, size - length)
+        const text = buffer.toString("utf8")
+        return length < size ? `... [${size - length} earlier bytes]\n${text}` : text
+    } catch {
+        return null
+    } finally {
+        if (fd !== null) fs.closeSync(fd)
+    }
 }
 
 /**
@@ -232,7 +260,7 @@ export default class LegacyLoggerAdapter {
         cleanFile = false,
     ): Promise<void> {
         if (this.LOG_ONLY_ENABLED) return
-        const stringifiedMessage = stringify(message)
+        const stringifiedMessage = capLogMessage(stringify(message))
 
         const customPath = `${this.LOG_CUSTOM_PREFIX}${logfile}.log`
         const timestamp = new Date().toISOString()
@@ -336,7 +364,10 @@ export default class LegacyLoggerAdapter {
      * Get public logs (legacy API)
      */
     static getPublicLogs(): string {
-        let logs = ""
+        const now = Date.now()
+        if (this.publicLogsCache && now - this.publicLogsCache.at < PUBLIC_LOGS_CACHE_MS) {
+            return this.publicLogsCache.text
+        }
 
         if (!fs.existsSync(this.LOGS_DIR)) {
             return "No logs directory found"
@@ -346,33 +377,31 @@ export default class LegacyLoggerAdapter {
             .readdirSync(this.LOGS_DIR)
             .filter(file => file.startsWith("custom_"))
 
-        logs += "Public logs:\n"
+        let logs = "Public logs:\n"
         logs += "==========\n"
 
         for (const file of files) {
             logs += `${file}\n`
             logs += "----------\n"
-            try {
-                logs += fs.readFileSync(`${this.LOGS_DIR}/${file}`, "utf8")
-            } catch {
-                logs += "(unable to read)\n"
-            }
+            logs += readTail(`${this.LOGS_DIR}/${file}`, PUBLIC_LOG_TAIL_BYTES) ?? "(unable to read)\n"
             logs += "\n\n"
         }
 
+        this.publicLogsCache = { at: now, text: logs }
         return logs
     }
+
+    private static publicLogsCache: { at: number; text: string } | null = null
 
     /**
      * Get diagnostics (legacy API)
      */
     static getDiagnostics(): string {
         const diagnosticsPath = `${this.LOGS_DIR}/custom_diagnostics.log`
-        try {
-            return fs.readFileSync(diagnosticsPath, "utf8")
-        } catch {
-            return "No diagnostics available"
-        }
+        return (
+            readTail(diagnosticsPath, PUBLIC_LOG_TAIL_BYTES) ??
+            "No diagnostics available"
+        )
     }
 
     // SECTION New API Access

@@ -117,7 +117,7 @@ import {
     type RebuiltTransactions,
 } from "./commitLock/candidate"
 import { broadcastPrecommit, lockAndPrecommit } from "./commitLock/precommit"
-import { proofOfLock } from "./commitLock/votes"
+import { waitForProofOfLock } from "./commitLock/votes"
 import { latestPrevote, withLockMutex } from "./commitLock/roundState"
 import { CosignTimestampError } from "./routines/cosignTimestamp"
 
@@ -1497,11 +1497,11 @@ async function precommitPhase(
         )
     }
     const height = block.number
-    const pol = await proofOfLock(
+    const pol = await waitForProofOfLock(
         height,
         round,
         block.hash,
-        block.validation_data?.signatures,
+        () => block.validation_data?.signatures,
         committee,
     )
     if (!pol) {

@@ -283,6 +283,27 @@ export async function getTransactionsFromHashes(
     )
 }
 
+/**
+ * Stored size in bytes of each known tx among `hashes` (content text and
+ * signatures), read without loading the rows into this process.
+ */
+export async function getTransactionSizes(
+    hashes: string[],
+): Promise<Map<string, number>> {
+    if (hashes.length === 0) return new Map()
+    const rows: Array<{ hash: string; bytes: string | number }> =
+        await getTransactionsRepo()
+            .createQueryBuilder("tx")
+            .select("tx.hash", "hash")
+            .addSelect(
+                "octet_length(tx.content::text) + octet_length(tx.signature) + coalesce(octet_length(tx.ed25519_signature), 0)",
+                "bytes",
+            )
+            .where("tx.hash IN (:...hashes)", { hashes })
+            .getRawMany()
+    return new Map(rows.map(row => [row.hash, Number(row.bytes)]))
+}
+
 export async function getTransactions(
     start: "latest" | number,
     limit: number,

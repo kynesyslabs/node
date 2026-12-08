@@ -20,6 +20,7 @@ import {
 } from "@kynesyslabs/demosdk/types"
 import _ from "lodash"
 import log from "src/utilities/logger"
+import { chargeMerge } from "./mergeBudget"
 import { getSharedState } from "src/utilities/sharedState"
 import PeerManager from "src/libs/peer/PeerManager"
 import Mempool from "src/libs/blockchain/mempool"
@@ -32,7 +33,7 @@ import { emptyResponse } from "./rpcDispatch"
 
 import {
     contributePeerlist,
-    getLocalSyncObservations,
+    localPeerlistContribution,
 } from "src/libs/consensus/v2/routines/peerlistMerge"
 import { handleValidateTransaction } from "./endpointValidation"
 import { handleExecuteTransaction } from "./endpointExecution"
@@ -157,6 +158,19 @@ export default class ServerHandlers {
             }
         }
 
+        const overBudget = chargeMerge(sender, txs.length)
+        if (overBudget) {
+            log.debug(
+                `[handleMempool] merge from ${sender} over budget (${overBudget}); not merged`,
+            )
+            return {
+                result: 429,
+                response: "Mempool exchange over budget",
+                extra: "Mempool not merged",
+                requireReply: false,
+            }
+        }
+
         let response: { success: boolean; mempool: unknown[] } = {
             success: false,
             mempool: [],
@@ -194,7 +208,7 @@ export default class ServerHandlers {
             const replyTxs = capMergeReply(pending)
             responsePayload = {
                 txs: replyTxs,
-                peerlist: await getLocalSyncObservations(envelope.blockRef),
+                peerlist: await localPeerlistContribution(envelope.blockRef),
                 ...(replyTxs.length < pending.length ? { more: true } : {}),
             }
         } else {

@@ -25,6 +25,7 @@ import {
     verifyBlockCertificate,
     withCountedSignatures,
 } from "../validation/verifyBlock"
+import { signerRuleOf } from "../validation/signerRule"
 import {
     SyncBlockRejectedError,
     checkResultsAgainstNextBlock,
@@ -69,9 +70,11 @@ import { GCRAssignedTx } from "@/model/entities/GCRv2/GCRAssignedTx"
 import { getLastBlockSigners } from "../chainBlocks"
 import { stillStakedSigners } from "./waitTargets"
 import { getStakedSet } from "src/libs/consensus/stakedSet"
+import { quorumThreshold } from "src/libs/consensus/v2/quorum"
 import { TRANSACTION_STATUS } from "@/utilities/constants"
 import { orderDeterministically } from "@/libs/consensus/v2/routines/deterministicOrder"
 import Hashing from "@/libs/crypto/hashing"
+import { fetchTxsInBatches } from "./txBatchFetch"
 import {
     CommittedBlockFollowUpError,
     stopAfterCommittedBlockFailure,
@@ -218,6 +221,18 @@ function selectSyncPeer(
 }
 
 const FAST_SYNC_TIMEOUT_MS = 30_000
+
+/** Time to fetch a block's missing transactions from its signers, all asked together. */
+const SIGNER_TX_FETCH_BUDGET_MS = 10_000
+/** Signers asked at once for a block's missing transactions. */
+const SIGNER_TX_FETCH_CONCURRENCY = 4
+
+/**
+ * How long the round start still waits for the rest once a quorum of the
+ * awaited peers holds our tip. Peer heights are self-reported, so one peer
+ * reporting late must not hold every node for the whole timeout.
+ */
+const PEER_STATUS_GRACE_MS = 1_500
 
 /**
  * Per-peer bound for fork-recovery polling. `Peer.call` has no timeout option,
@@ -519,7 +534,88 @@ async function verifyLastBlockIntegrity(
     return "unverified"
 }
 
-async function verifyBlockAttrs(block: Block, txs: Transaction[]) {
+/**
+ * Peers to ask for a block's missing transactions: the signers the block's
+ * height admits (its committee, or the eligible pool before committee
+ * binding), each once, without the peer that served the block. The
+ * signature map is not hashed, so a served copy can carry any keys; only
+ * the admitted ones are asked.
+ */
+export async function signerFetchList(
+    block: Block,
+    servedBy?: Peer,
+): Promise<Peer[]> {
+    let members: string[]
+    try {
+        members = (await signerRuleOf(block.number)).members
+    } catch (e) {
+        log.warning(
+            `[fastSync] signers of block ${block.number} unresolved: ${getErrorMessage(e)}`,
+        )
+        return []
+    }
+    const admitted = new Set(members.map(id => id.toLowerCase()))
+    const skip = servedBy?.identity?.toLowerCase()
+    const asked = new Set<string>()
+    const peers: Peer[] = []
+    for (const signer of Object.keys(block.validation_data?.signatures ?? {})) {
+        const id = signer.toLowerCase()
+        if (!admitted.has(id) || id === skip || asked.has(id)) continue
+        asked.add(id)
+        const peer = peerManager.getPeer(signer)
+        if (peer) peers.push(peer)
+    }
+    return peers
+}
+
+/**
+ * Fetch `block`'s missing transactions from its admitted signers, a few at a
+ * time and all under one deadline, until none is missing. Adds what arrives
+ * to `txs` and returns the hashes still missing.
+ */
+export async function fetchMissingFromSigners(
+    block: Block,
+    txs: Transaction[],
+    servedBy: Peer | undefined,
+    deadline: number,
+): Promise<Set<string>> {
+    const missingTxs = new Set(block.content.ordered_transactions).difference(
+        new Set(txs.map(tx => tx.hash)),
+    )
+    const queue = await signerFetchList(block, servedBy)
+    const worker = async () => {
+        while (missingTxs.size > 0 && Date.now() < deadline) {
+            const peer = queue.shift()
+            if (!peer) return
+            let served: Transaction[]
+            try {
+                served = await askTxsForBlock(block, peer, deadline)
+            } catch (e) {
+                log.debug(
+                    `[fastSync] signer ${peer.identity} did not serve block ${block.number} txs: ${getErrorMessage(e)}`,
+                )
+                continue
+            }
+            for (const tx of served) {
+                if (missingTxs.has(tx.hash)) {
+                    txs.push(tx)
+                    missingTxs.delete(tx.hash)
+                }
+            }
+        }
+    }
+    await Promise.all(
+        Array.from({ length: SIGNER_TX_FETCH_CONCURRENCY }, worker),
+    )
+    return missingTxs
+}
+
+async function verifyBlockAttrs(
+    block: Block,
+    txs: Transaction[],
+    servedBy?: Peer,
+    fetchDeadline?: number,
+) {
     // NODE_CRITICAL_DEBUG (DO NOT REMOVE COMMENTED OUT CODE):
 
     if (txs.length < block.content.ordered_transactions.length) {
@@ -528,35 +624,19 @@ async function verifyBlockAttrs(block: Block, txs: Transaction[]) {
         )
         log.debug("Trying to get transaction from signers")
 
-        const masterSet = new Set(block.content.ordered_transactions)
-        const missingTxs = masterSet.difference(new Set(txs.map(tx => tx.hash)))
-
-        // get signers for block
-        const signers = Object.keys(block.validation_data?.signatures || {})
-        for (const signer of signers) {
-            const peer = peerManager.getPeer(signer)
-
-            if (!peer) continue
-
-            const res = await askTxsForBlock(block, peer)
-
-            for (const tx of res) {
-                if (missingTxs.has(tx.hash)) {
-                    txs.push(tx)
-                    missingTxs.delete(tx.hash)
-                }
-            }
-
-            if (missingTxs.size === 0) break
-        }
+        const missingTxs = await fetchMissingFromSigners(
+            block,
+            txs,
+            servedBy,
+            fetchDeadline ?? Date.now() + SIGNER_TX_FETCH_BUDGET_MS,
+        )
 
         if (missingTxs.size > 0) {
             log.error(
                 `[fastSync] Still missing ${missingTxs.size} transactions even after asking from signers`,
             )
             log.error(
-                "Missing transactions: " +
-                    JSON.stringify(Array.from(missingTxs), null, 2),
+                `Missing transactions: ${Array.from(missingTxs).slice(0, 20).join(", ")}`,
             )
             if (debugAssertionsEnabled()) {
                 process.exit(1)
@@ -791,7 +871,7 @@ export async function syncBlock(
     await assertNoUnreconciledGcrState()
 
     try {
-        await verifyBlockAttrs(block, txs)
+        await verifyBlockAttrs(block, txs, peer, fetchDeadline)
         await applyVerifiedBlock(block, txs)
     } catch (error) {
         return handleApplyError(error, block, peer)
@@ -894,38 +974,45 @@ export async function askTxsForBlocksBatch(
     // Remove duplicates
     const uniqueTxHashes = [...new Set(allTxHashes)]
 
-    // Fetch transactions in batches
-    const batchSize = getSharedState.batchSyncTxSize
-    const txMap = {}
-
-    for (let i = 0; i < uniqueTxHashes.length; i += batchSize) {
-        const batch = uniqueTxHashes.slice(i, i + batchSize)
-
-        const txRequest: RPCRequest = {
-            method: "nodeCall",
-            params: [
+    // Fetch transactions in batches; a reply cut by its byte cap is asked
+    // again for the rest, so no block of the batch goes without its txs.
+    const txMap: Record<string, Transaction> = {}
+    await fetchTxsInBatches(
+        uniqueTxHashes,
+        getSharedState.batchSyncTxSize,
+        async batch => {
+            const txResponse = await peer.call(
                 {
-                    message: "getTxsByHashes",
-                    data: { hashes: batch },
-                    muid: null,
+                    method: "nodeCall",
+                    params: [
+                        {
+                            message: "getTxsByHashes",
+                            data: { hashes: batch },
+                            muid: null,
+                        },
+                    ],
                 },
-            ],
-        }
-
-        const txResponse = await peer.call(txRequest, false)
-
-        if (txResponse.result === 200) {
-            const transactions = txResponse.response as Transaction[]
-            // Build hash -> transaction map
-            transactions.forEach(tx => {
-                txMap[tx.hash] = tx
-            })
-        } else {
-            log.error(
-                "[askTxsForBlocksBatch] Failed to fetch batch of transactions",
+                false,
             )
-        }
-    }
+            if (
+                txResponse.result !== 200 ||
+                !Array.isArray(txResponse.response)
+            ) {
+                log.error(
+                    "[askTxsForBlocksBatch] Failed to fetch batch of transactions",
+                )
+                return []
+            }
+            const wanted = new Set(batch)
+            const served: string[] = []
+            for (const tx of txResponse.response as Transaction[]) {
+                if (!tx || !wanted.has(tx.hash)) continue
+                txMap[tx.hash] = tx
+                served.push(tx.hash)
+            }
+            return served
+        },
+    )
 
     return txMap
 }
@@ -2004,20 +2091,38 @@ async function fetchAllBlockTxs(
     ) {
         return res.response as Transaction[]
     }
-    res = await peer.longCall(
-        {
-            method: "nodeCall",
-            params: [
+    const byHash = new Map<string, Transaction>()
+    await fetchTxsInBatches(
+        block.content.ordered_transactions,
+        getSharedState.batchSyncTxSize,
+        async batch => {
+            const reply = await peer.longCall(
                 {
-                    message: "getTxsByHashes",
-                    data: { hashes: block.content.ordered_transactions },
+                    method: "nodeCall",
+                    params: [
+                        {
+                            message: "getTxsByHashes",
+                            data: { hashes: batch },
+                        },
+                    ],
                 },
-            ],
+                true,
+                { protocol: "http", sleepTime: 1000, retries: 3 },
+            )
+            if (reply.result !== 200 || !Array.isArray(reply.response)) {
+                return null
+            }
+            const wanted = new Set(batch)
+            const served: string[] = []
+            for (const tx of reply.response as Transaction[]) {
+                if (!tx || !wanted.has(tx.hash)) continue
+                byHash.set(tx.hash, tx)
+                served.push(tx.hash)
+            }
+            return served
         },
-        true,
-        { protocol: "http", sleepTime: 1000, retries: 3 },
     )
-    return res.result === 200 ? (res.response as Transaction[]) : []
+    return [...byHash.values()]
 }
 
 /**
@@ -2313,6 +2418,9 @@ export async function fastSync(
 /**
  * Block the consensus until peers reach the same block as us.
  *
+ * Returns once every awaited peer holds our tip, or a quorum of them has
+ * held it for PEER_STATUS_GRACE_MS, or at the timeout.
+ *
  * @param lastBlockSignersOnly - If true, only wait for peers that signed the last block.
  *                               If false, wait for online peers that are level or 1 block behind.
  * @returns False if any peer is ahead of us (caller should abort the round); true otherwise.
@@ -2353,6 +2461,7 @@ export async function waitForPeerStatus(
     }
 
     const start = Date.now()
+    let quorumAlignedAt: number | null = null
     while (Date.now() - start < TIMEOUT_MS) {
         const onlinePeers = peerManager.getPeers()
 
@@ -2391,11 +2500,28 @@ export async function waitForPeerStatus(
             return true
         }
 
-        const lagging = waitFor.filter(p => !isAligned(p)).length
+        // We are one of the quorum, so it needs one fewer of the others
+        const aligned = waitFor.filter(isAligned).length
+        const needed = Math.min(
+            waitFor.length,
+            Math.max(0, quorumThreshold(getSharedState.shardSize) - 1),
+        )
+        if (aligned >= needed) {
+            quorumAlignedAt ??= Date.now()
+            if (Date.now() - quorumAlignedAt >= PEER_STATUS_GRACE_MS) {
+                log.warning(
+                    `[waitForPeerStatus] ${aligned}/${waitFor.length} peer(s) aligned at block ${ourBlock}; not waiting longer for the rest`,
+                )
+                return true
+            }
+        } else {
+            quorumAlignedAt = null
+        }
+
+        const lagging = waitFor.length - aligned
         log.only(
             `[waitForPeerStatus] Waiting on ${lagging}/${waitFor.length} at block ${ourBlock}`,
         )
-        log.only("😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒")
         await sleep(POLL_MS)
     }
 

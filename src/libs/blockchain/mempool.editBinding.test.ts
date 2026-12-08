@@ -102,7 +102,7 @@ async function forged(base: keyof typeof builders, tamper: Forgery[2]): Promise<
 }
 
 const validity = (tx: Transaction): ValidityData =>
-    ({ data: { transaction: tx, reference_block: 100 } }) as unknown as ValidityData
+    ({ data: { valid: true, transaction: tx, reference_block: 100 } }) as unknown as ValidityData
 
 beforeEach(() => {
     chainIs(true)

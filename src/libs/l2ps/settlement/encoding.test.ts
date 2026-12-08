@@ -7,6 +7,7 @@ import {
     FIELD_ORDER,
     fieldToHex,
     parseDelta,
+    parseUnsigned,
     settlementCommitment,
     settlementPublicHash,
     settlementPublicSignals,
@@ -68,6 +69,16 @@ describe("encoding rules", () => {
         for (const bad of ["-0", "01", "+1", "1e3", "", " 1"]) {
             expect(() => parseDelta(bad)).toThrow()
         }
+    })
+
+    it("refuses a decimal far longer than its range before reading it", () => {
+        const long = "9".repeat(100_000)
+        expect(() => parseUnsigned(long, 2n ** 128n, "amount")).toThrow(/amount is out of range/)
+        expect(() => parseDelta(long)).toThrow(/delta is out of range/)
+        expect(() => parseDelta("-" + long)).toThrow(/delta is out of range/)
+        const top = (2n ** 128n - 1n).toString()
+        expect(parseUnsigned(top, 2n ** 128n, "amount")).toBe(2n ** 128n - 1n)
+        expect(() => parseUnsigned("1" + "0".repeat(top.length), 2n ** 128n, "amount")).toThrow(/out of range/)
     })
 
     it("refuses out-of-range openings", () => {

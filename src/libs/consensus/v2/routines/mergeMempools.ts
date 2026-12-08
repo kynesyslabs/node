@@ -1,5 +1,6 @@
 import { Peer } from "@/libs/peer"
 import log from "@/utilities/logger"
+import { sanitizeForLog } from "@/utilities/logSafe"
 import Mempool from "@/libs/blockchain/mempool"
 import {
     RPCRequest,
@@ -11,8 +12,11 @@ import {
     capMergeReply,
     splitMergeBatches,
 } from "@/libs/blockchain/mempoolLimits"
-import { MERGE_REPLY_MAX_PAGES } from "@/utilities/constants"
-import { contributePeerlist, getLocalSyncObservations } from "./peerlistMerge"
+import {
+    MERGE_EXCHANGE_BUDGET_MS,
+    MERGE_REPLY_MAX_PAGES,
+} from "@/utilities/constants"
+import { contributePeerlist, localPeerlistContribution } from "./peerlistMerge"
 
 const PEER_CALL_TIMEOUT_MS = 10_000
 
@@ -70,7 +74,7 @@ export async function mergeMempools(
     // splitMergeBatches), and the receiver refuses an oversized request
     // before merging anything, so the pool goes out in bounded requests.
     const batches = splitMergeBatches(mempool)
-    const peerlist = await getLocalSyncObservations(blockRef)
+    const peerlist = await localPeerlistContribution(blockRef)
     const buildRequest = (txs: Transaction[], after?: string): RPCRequest => ({
         method: "mempool",
         params: [
@@ -83,16 +87,24 @@ export async function mergeMempools(
         ],
     })
 
-    // One peer's requests go out in order and stop at the first failure;
-    // the peers are reached in parallel.
+    // One peer's requests go out in order and stop at the first failure or
+    // at the exchange deadline; the peers are reached in parallel.
     const exchange = async (
         peer: Peer,
     ): Promise<PromiseSettledResult<RPCResponse>[]> => {
         log.only(
             `[mergeMempools] Merging mempool with ${peer.connection.string} in ${batches.length} request(s)`,
         )
+        const deadline = Date.now() + MERGE_EXCHANGE_BUDGET_MS
         const outcomes: PromiseSettledResult<RPCResponse>[] = []
         const call = async (request: RPCRequest) => {
+            const budget = Math.min(PEER_CALL_TIMEOUT_MS, deadline - Date.now())
+            if (budget <= 0) {
+                log.warning(
+                    `[mergeMempools] exchange with ${peer.connection.string} out of time; the rest merges next round`,
+                )
+                return null
+            }
             const [outcome] = await Promise.allSettled([
                 withTimeout(
                     // One attempt with the whole budget: a receiver still
@@ -101,9 +113,9 @@ export async function mergeMempools(
                     // run on in the background with its reply discarded.
                     peer.longCall(request, true, {
                         retries: 1,
-                        timeoutMs: PEER_CALL_TIMEOUT_MS,
+                        timeoutMs: budget,
                     }),
-                    PEER_CALL_TIMEOUT_MS,
+                    budget,
                     peer,
                 ),
             ])
@@ -120,11 +132,16 @@ export async function mergeMempools(
         }
         // A pool larger than one reply holds txs other members merged into
         // it after its own requests went out; ask for the rest.
+        // Pages run in hash order, so a page that does not move past the
+        // last one has nothing new.
+        let previous: string | null = null
         for (let page = 1; page < MERGE_REPLY_MAX_PAGES && last; page++) {
             const reply = last.response as { txs?: unknown; more?: unknown }
             const txs = Array.isArray(reply?.txs) ? reply.txs : []
             const after = (txs[txs.length - 1] as { hash?: unknown })?.hash
             if (reply?.more !== true || typeof after !== "string") break
+            if (previous !== null && after <= previous) break
+            previous = after
             last = await call(buildRequest([], after))
         }
         return outcomes
@@ -154,7 +171,7 @@ export async function mergeMempools(
 
         if (response.result !== 200) {
             log.error(
-                `[mergeMempools] Non-200 from ${peer.connection.string}: ${JSON.stringify(response, null, 2)}`,
+                `[mergeMempools] Non-200 from ${peer.connection.string}: ${response.result} ${sanitizeForLog(JSON.stringify(response.response ?? null), 256)}`,
             )
             continue
         }

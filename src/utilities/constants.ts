@@ -64,6 +64,25 @@ export const MERGE_PAYLOAD_MAX_BYTES = 12 * 1024 * 1024
  * comes in the next round, which bounds the work a peer pushes onto this one.
  */
 export const MERGE_REPLY_MAX_PAGES = 4
+/**
+ * Time for one whole merge exchange with a peer: every batch and page. Under
+ * the secretary's phase grace, so a member that answers slowly cannot hold
+ * honest members past it; a pool cut short here merges next round.
+ */
+export const MERGE_EXCHANGE_BUDGET_MS = 4_000
+/**
+ * Merge requests one validator may send us: an honest member sends a few
+ * per round (its batches and the pages it asks for), so the burst covers
+ * several rounds at once.
+ */
+export const MERGE_REQUESTS_BURST = 32
+export const MERGE_REQUESTS_PER_SEC = 2
+/** Merged txs one validator may hand us: two full pools per block time. */
+export const MERGE_TXS_BURST = 4 * MEMPOOL_MAX_TXS
+export const MERGE_TXS_PER_SEC = MEMPOOL_MAX_TXS / 5
+/** Merge requests from all validators together. */
+export const MERGE_REQUESTS_GLOBAL_BURST = 2_000
+export const MERGE_REQUESTS_GLOBAL_PER_SEC = 200
 /** Most pending txs one sender may hold. */
 export const MEMPOOL_MAX_PENDING_PER_SENDER = 64
 /**
@@ -132,6 +151,14 @@ export const BATCH_SYNC_BLOCK_SIZE = 100
 export const BATCH_SYNC_TX_SIZE = 1000
 export const BATCH_SYNC_TX_LIMIT = 1000
 export const BATCH_SYNC_BLOCK_LIMIT = 100
+/**
+ * Most bytes of transaction rows one getTxsByHashes reply carries; a reply
+ * past it is cut to a prefix and marked truncated, and callers ask again for
+ * the rest. Under the 16 MiB Omni frame with room for the envelope.
+ */
+export const TX_REPLY_MAX_BYTES = 12 * 1024 * 1024
+/** Bytes counted per row on top of its content and signatures. */
+export const TX_REPLY_ROW_OVERHEAD_BYTES = 1024
 
 // --- Rate limiting defaults ---
 export const RATE_LIMIT_DEFAULT_MAX_REQUESTS = 2000
@@ -144,6 +171,9 @@ export const RATE_LIMIT_GET_WINDOW_MS = 60_000
 /** Failed request-signature checks a source may make before it is blocked. */
 export const RATE_LIMIT_AUTH_FAILURE_MAX_REQUESTS = 60
 export const RATE_LIMIT_AUTH_FAILURE_WINDOW_MS = 60_000
+/** Reads of /public_logs and /diagnostics: each serves log file tails. */
+export const RATE_LIMIT_PUBLIC_LOGS_MAX_REQUESTS = 6
+export const RATE_LIMIT_PUBLIC_LOGS_WINDOW_MS = 60_000
 export const RATE_LIMIT_TX_PER_BLOCK = 4
 /** How long an IP stays blocked after it exceeds a rate limit. */
 export const RATE_LIMIT_DEFAULT_BLOCK_DURATION_MS = 60_000

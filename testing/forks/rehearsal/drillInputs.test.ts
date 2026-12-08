@@ -546,8 +546,11 @@ describe("launch fork set (drill_inputs.py launch-forks)", () => {
             for (const [forkSet, binding, committee] of [[null, "on", 0], ["devnet", "on", 0], [null, "off", null]] as const) {
                 const { r, genesis: g } = gen(forkSet, binding)
                 expect(r.status).toBe(0)
-                // off turns commitLock off with committeeBinding: the loader refuses it alone
-                const lock = binding === "off" ? { commitLock: { activationHeight: null } } : {}
+                // off turns commitLock and committeeEvidence off with committeeBinding: the loader refuses them alone
+                const lock =
+                    binding === "off"
+                        ? { commitLock: { activationHeight: null }, committeeEvidence: { activationHeight: null } }
+                        : {}
                 expect(g.forks).toEqual({ ...devnet.forks, quorumParity: { activationHeight: 0 }, committeeBinding: { activationHeight: committee }, ...lock })
                 // no exclusion list for the other scenarios
                 expect(existsSync(join(dir, `run-${forkSet}-${binding}-4`, "inputs", "launch-excluded.json"))).toBe(false)
@@ -564,6 +567,7 @@ describe("launch fork set (drill_inputs.py launch-forks)", () => {
                     const height = binding === "on" ? 0 : null
                     expect(loaded.committeeBinding.activationHeight).toBe(height)
                     expect(loaded.commitLock.activationHeight).toBe(height)
+                    expect(loaded.committeeEvidence.activationHeight).toBe(height)
                     expect(loaded.quorumParity.activationHeight).toBe(0)
                 }
                 // what the loader refused before: commitLock at 0 without committeeBinding

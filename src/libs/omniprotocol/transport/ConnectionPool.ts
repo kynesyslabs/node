@@ -282,19 +282,10 @@ export class ConnectionPool extends EventEmitter {
         peerIdentity: string,
     ): Promise<void> {
         if (!this.ipSlots.has(connection)) return
-        let validator = false
-        try {
-            const { isMergePeerEligible } = await import(
-                "src/libs/consensus/mergePeerEligibility"
-            )
-            // Same rule as committee membership: the staked set and the
-            // eligible pool from chain state, not the self-reported peerlist.
-            validator = await isMergePeerEligible(peerIdentity)
-        } catch (error) {
-            log.warning(
-                `[ConnectionPool] Validator lookup failed for ${peerIdentity}, keeping its per-IP slot: ${error}`,
-            )
-        }
+        // The connection asked the chain when the identity was proven (same
+        // rule as committee membership: the staked set and the eligible
+        // pool, not the self-reported peerlist); a failed lookup is no.
+        const validator = await connection.provenValidatorVerdict()
         if (validator) {
             connection.markProvenValidator()
             this.releaseIpSlot(connection, true)
@@ -946,13 +937,20 @@ export class ConnectionPool extends EventEmitter {
 
             connectionsToClose.push(...terminalConnections)
 
-            // Keep one idle connection per identity to maintain peer presence
-            if (
-                activeConnections.length === 0 &&
-                idleTimedOutConnections.length > 0
-            ) {
-                connectionsToClose.push(...idleTimedOutConnections.slice(1))
-                activeConnections.push(idleTimedOutConnections[0])
+            // Keep one idle connection per identity to maintain peer
+            // presence: one we opened, or one from a proven validator. An
+            // idle inbound connection from any other key is closed, or a
+            // fresh key per connection would keep each one forever.
+            const keep = idleTimedOutConnections.find(
+                connection =>
+                    connection.origin === "outbound" ||
+                    connection.isProvenValidator(),
+            )
+            if (activeConnections.length === 0 && keep) {
+                connectionsToClose.push(
+                    ...idleTimedOutConnections.filter(c => c !== keep),
+                )
+                activeConnections.push(keep)
             } else {
                 connectionsToClose.push(...idleTimedOutConnections)
             }

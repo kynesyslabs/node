@@ -38,6 +38,17 @@ export function systemRelayContentString(content: unknown): string {
     return JSON.stringify(content)
 }
 
+/** One signature check: the SDK's unified verify, or the same in a worker. */
+export type RelaySignatureVerifier = (signed: {
+    algorithm: string
+    message: Uint8Array
+    signature: Uint8Array
+    publicKey: Uint8Array
+}) => Promise<boolean>
+
+export const verifyRelaySignatureHere: RelaySignatureVerifier = signed =>
+    ucrypto.verify(signed as Parameters<typeof ucrypto.verify>[0])
+
 /**
  * Verify a system relay transaction by the rule its producer signs under.
  *
@@ -68,6 +79,7 @@ export function systemRelayContentString(content: unknown): string {
 export async function verifySystemRelayTx(
     tx: Transaction,
     refuseSmallOrderEd25519: boolean,
+    verify: RelaySignatureVerifier = verifyRelaySignatureHere,
 ): Promise<TxValidationResult> {
     const hash = tx?.hash
     const invalid = (reason: string): TxValidationResult => ({
@@ -120,7 +132,7 @@ export async function verifySystemRelayTx(
                 tx.signature.type === "ed25519" &&
                 isRefusedEd25519(publicKey, signature)
             ) &&
-            (await ucrypto.verify({
+            (await verify({
                 algorithm: tx.signature.type,
                 message: new TextEncoder().encode(
                     `${BATCH_SIGNATURE_DOMAIN}:${contentString}`,

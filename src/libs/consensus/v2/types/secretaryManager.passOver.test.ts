@@ -250,6 +250,15 @@ function member(identity: string) {
                 }
                 return reply
             }
+            if (inner.method === "setValidatorPhase" && !silent.has(identity)) {
+                // The secretary's greenlight call, which follows its answer.
+                const [reported, , blockRef] = inner.params as [number, string, number]
+                // It reaches the attempt that reported, not a later one.
+                const reporter = managers.getInstance(blockRef)
+                setTimeout(() => {
+                    if (!reporter.ended) void reporter.receiveGreenLight(NOW, reported)
+                }, 0)
+            }
             return {
                 result: 200,
                 response: "Validator phase set",
@@ -1697,5 +1706,63 @@ describe("before secretaryPassOver", () => {
         await end(first)
         expect(exchanged).toEqual([])
         expect(passOver.heldPassOver(HEIGHT)).toEqual({})
+    })
+})
+
+describe("committeeEvidence: the target leads, with no substitute from a member's own view", () => {
+    beforeEach(() => {
+        sharedState.forkConfig = {
+            committeeBinding: { activationHeight: 0 },
+            secretaryPassOver: { activationHeight: 0 },
+            committeeEvidence: { activationHeight: 0 },
+        }
+    })
+
+    test("members that see the target's tip differently all follow it", async () => {
+        // Before the fork US, seeing S a block behind, followed N.
+        const views: Record<string, Record<string, number>> = { [N]: {}, [B]: {}, [US]: { [S]: 1 } }
+        const led: Record<string, string> = {}
+        for (const identity of [N, B, US]) {
+            asNode(identity)
+            behind = views[identity]
+            const manager = await attempt()
+            led[identity] = manager.shard.secretaryKey
+            await end(manager)
+        }
+        expect(led).toEqual({ [N]: S, [B]: S, [US]: S })
+    }, SLOW)
+
+    test("a target out of our draw ends the attempt at once, which signs its pass-over", async () => {
+        behind = { [S]: 2 }
+        const manager = managers.getInstance(HEIGHT, true)
+        await expect(manager.initializeShard(SEED, 100)).rejects.toThrow("not a member we can reach")
+        expect(manager.shard.secretaryKey).toBe(S)
+        await end(manager)
+        expect(Object.keys(passOver.heldPassOver(HEIGHT))).toEqual([`0:${S}`])
+    })
+
+    test("a secretary that stops serving ends the attempt instead of being replaced", async () => {
+        const manager = await attempt()
+        expect(manager.shard.secretaryKey).toBe(S)
+        await expect(manager.handleSecretaryGoneOffline(true)).rejects.toThrow("ending the attempt for its pass-over")
+        expect(manager.shard.secretaryKey).toBe(S)
+        await end(manager)
+        expect(Object.keys(passOver.heldPassOver(HEIGHT))).toEqual([`0:${S}`])
+    })
+
+    test("a secretary that fails our report ends our wait at once, not at the greenlight timeout", async () => {
+        const head = sharedState.lastBlockNumber
+        const manager = managers.getInstance(head + 1, true)
+        await manager.initializeShard(SEED, head)
+        ;(manager as any)._greenlight_timeout = 10_000
+        await manager.setOurValidatorPhase(1, true)
+        const secretary = manager.shard.members.find(m => m.identity === S) as any
+        secretary.longCall = async () => ({ result: 500, response: "Max retries reached", require_reply: false, extra: null })
+
+        const started = Date.now()
+        expect(await manager.sendOurValidatorPhaseToSecretary(1)).toBe("abortConsensus" as any)
+        expect(Date.now() - started).toBeLessThan(2_000)
+        await end(manager)
+        expect(Object.keys(passOver.heldPassOver(HEIGHT))).toEqual([`0:${S}`])
     })
 })

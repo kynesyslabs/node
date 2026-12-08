@@ -51,6 +51,21 @@ jest.mock("../routines/peerlistMerge", () => ({
         validateCalls.push(args)
         return args[1]
     },
+    evidenceRelease: async (...args: unknown[]) => {
+        evidenceCalls.push(args)
+        return release
+    },
+}))
+const evidenceCalls: unknown[][] = []
+const releaseChecks: unknown[][] = []
+let release: { peers: string[]; reports: unknown[] } = { peers: [], reports: [] }
+const realEvidence = await import("../routines/peerlistEvidence")
+jest.mock("../routines/peerlistEvidence", () => ({
+    ...realEvidence,
+    validateRelease: async (...args: unknown[]) => {
+        releaseChecks.push(args)
+        return (args[1] as { peers: string[] }).peers
+    },
 }))
 
 const realGetShard = await import("../routines/getShard")
@@ -238,4 +253,42 @@ describe("SecretaryManager secretary choice", () => {
         await manager.handleSecretaryGoneOffline()
         expect(manager.shard.secretaryKey).toBe(FIFTH)
     }, 10_000)
+})
+
+describe("SecretaryManager peerlist under committeeEvidence", () => {
+    beforeEach(() => {
+        sharedState.lastBlockNumber = 100
+        sharedState.lastBlockHash = "hash-100"
+        sharedState.forkConfig.committeeEvidence = { activationHeight: 0 }
+        evidenceCalls.length = 0
+        releaseChecks.length = 0
+        mergeCalls.length = 0
+        validateCalls.length = 0
+        release = { peers: [MEMBER], reports: [{ member: OUR_KEY }, { member: SECRETARY }, { member: MEMBER }] }
+    })
+
+    test("the secretary releases the list with its reports, and a member checks the release alone", async () => {
+        const manager = managers.getInstance(101, true)
+        await manager.initializeShard("seed", 100)
+
+        expect(await manager.ensureMergedPeerlist()).toEqual([MEMBER])
+        expect(manager.peerlistPayload()).toEqual(release as never)
+        expect(evidenceCalls).toEqual([[101, committee]])
+        expect(mergeCalls).toHaveLength(0)
+
+        const member = managers.getInstance(101, true)
+        await member.initializeShard("seed", 100)
+        await member.receiveMergedPeerlist(release)
+        expect(releaseChecks).toEqual([[101, release, committee]])
+        expect(validateCalls).toHaveLength(0)
+        expect(member.mergedPeerlist).toEqual([MEMBER])
+    })
+
+    test("a secretary with fewer than a quorum of reports ends the attempt", async () => {
+        release = { peers: [], reports: [{ member: OUR_KEY }, { member: MEMBER }] }
+        const manager = managers.getInstance(101, true)
+        await manager.initializeShard("seed", 100)
+        manager.shard.secretaryKey = OUR_KEY
+        await expect(manager.resolveMergedPeerlist()).rejects.toThrow("2 signed peerlist reports")
+    })
 })

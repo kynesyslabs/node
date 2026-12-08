@@ -24,6 +24,7 @@ import { formBlock } from "../routines/createBlock"
 import { isForkActive } from "src/forks/forkGates"
 import { identityQuorumActive } from "src/forks/identityQuorumGate"
 import { closePrevotes, withLockMutex } from "./roundState"
+import { fetchTxsInBatches } from "src/libs/blockchain/routines/txBatchFetch"
 
 /**
  * One block this attempt may prevote, with every set of inputs reported
@@ -203,55 +204,62 @@ async function fetchMissingTransactions(
         )
         const missing = hashes.filter(h => !have.has(h) && !held?.has(h))
         if (missing.length === 0) return
-        // getTxsByHashes serves at most batchSyncTxLimit hashes per call, so
-        // a large block is asked for in batches, as sync does.
-        const batchSize = getSharedState.batchSyncTxSize
-        for (let i = 0; i < missing.length; i += batchSize) {
-            const batch = missing.slice(i, i + batchSize)
-            let response: RPCResponse
-            try {
-                response = await source.call(
-                    {
-                        method: "nodeCall",
-                        params: [
-                            {
-                                message: "getTxsByHashes",
-                                data: { hashes: batch },
-                                muid: null,
-                            },
-                        ],
-                    },
+        // getTxsByHashes serves at most batchSyncTxLimit hashes, and a
+        // byte-capped share of them, per call, so a large block is asked
+        // for in batches, as sync does.
+        await fetchTxsInBatches(
+            missing,
+            getSharedState.batchSyncTxSize,
+            async batch => {
+                let response: RPCResponse
+                try {
+                    response = await source.call(
+                        {
+                            method: "nodeCall",
+                            params: [
+                                {
+                                    message: "getTxsByHashes",
+                                    data: { hashes: batch },
+                                    muid: null,
+                                },
+                            ],
+                        },
+                        false,
+                    )
+                } catch (e) {
+                    log.warning(
+                        `[commitLock] getTxsByHashes from ${source.identity} failed: ${e instanceof Error ? e.message : String(e)}`,
+                    )
+                    return null
+                }
+                if (
+                    response?.result !== 200 ||
+                    !Array.isArray(response.response)
+                ) {
+                    return []
+                }
+                const wanted = new Set(batch)
+                const served = (
+                    response.response as MempoolTransaction[]
+                ).filter(tx => tx && wanted.has(tx.hash))
+                if (served.length === 0) return []
+                // Admitted only through the mempool's own validation. The
+                // per-sender cap does not refuse them: they are the txs the
+                // block was voted with, and a peer's later txs may have
+                // pushed them out. A settlement batch's proof is left to
+                // block apply, and is checked once no lock binds it
+                // (Mempool.dropUnprovenBatches). Those only our identity
+                // check refuses go to `held`, unpooled.
+                await Mempool.receive(
+                    served,
                     false,
+                    held
+                        ? { rebuild: true, held, lockedCandidate: true }
+                        : { rebuild: true, lockedCandidate: true },
                 )
-            } catch (e) {
-                log.warning(
-                    `[commitLock] getTxsByHashes from ${source.identity} failed: ${e instanceof Error ? e.message : String(e)}`,
-                )
-                break
-            }
-            if (
-                response?.result !== 200 ||
-                !Array.isArray(response.response)
-            ) {
-                continue
-            }
-            const wanted = new Set(batch)
-            const served = (response.response as MempoolTransaction[]).filter(
-                tx => tx && wanted.has(tx.hash),
-            )
-            if (served.length === 0) continue
-            // Admitted only through the mempool's own validation. The
-            // per-sender cap does not refuse them: they are the txs the block
-            // was voted with, and a peer's later txs may have pushed them out.
-            // A settlement batch's proof is left to block apply, and is
-            // checked once no lock binds it (Mempool.dropUnprovenBatches).
-            // Those only our identity check refuses go to `held`, unpooled.
-            await Mempool.receive(
-                served,
-                false,
-                held ? { rebuild: true, held, lockedCandidate: true } : { rebuild: true, lockedCandidate: true },
-            )
-        }
+                return served.map(tx => tx.hash)
+            },
+        )
     }
 }
 

@@ -30,13 +30,37 @@ import {
     computeMergedPeerlist,
     freezeLocalSyncObservations,
     validateMergedPeerlist,
+    evidenceRelease,
 } from "../routines/peerlistMerge"
+import {
+    committeeEvidenceActive,
+    type PeerlistRelease,
+    validateRelease,
+} from "../routines/peerlistEvidence"
 import { BLOCK_MAX_TXS } from "@/utilities/constants"
 import { noteUntakenTxs } from "../routines/roundTxs"
 import { quorumThreshold } from "../quorum"
 
 /** The phase whose greenlight carries the secretary's merged peerlist. */
 export const PEERLIST_PHASE = 3
+
+/** A peerlist as a greenlight or phase answer carries it: a list, or a release object. */
+function isPeerlistPayload(value: unknown): boolean {
+    return Array.isArray(value) || (value !== null && typeof value === "object")
+}
+/** A release in a log line: its size, not its content (the secretary chooses that). */
+function describeRelease(value: unknown): string {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return `not a release (${typeof value})`
+    const { peers, reports } = value as Record<string, unknown>
+    const count = (v: unknown) => (Array.isArray(v) ? String(v.length) : "?")
+    return `release of ${count(peers)} peers from ${count(reports)} reports`
+}
+
+// How long a member waits for the secretary's greenlight call after the
+// answer to its report said the phase is released, before reporting again,
+// and how many times it reports again.
+const GREENLIGHT_CALL_WAIT_MS = 1_500
+const GREENLIGHT_CALL_REREPORTS = 2
 // How long a round waits for the head of the draw to report our tip before
 // passing it over: long enough for a status report in flight, short against
 // the block time.
@@ -151,6 +175,8 @@ export default class SecretaryManager {
     public ended = false
     /** The peerlist committed in this round's block, dictated by the secretary. */
     public mergedPeerlist: string[] | null = null
+    /** Under committeeEvidence: the release that carries mergedPeerlist. */
+    public peerlistRelease: PeerlistRelease | null = null
     /**
      * Under `releasedTxSet`: the ordered transaction hashes this node judged
      * for the round's block, set before it reports phase 4. The secretary's
@@ -187,8 +213,28 @@ export default class SecretaryManager {
 
     constructor() {}
 
+    /** Under committeeEvidence: the list travels with the reports it is the tally of. */
+    private evidenceBound(): boolean {
+        return this.boundCommittee !== null && committeeEvidenceActive(this.shard.blockRef)
+    }
+
+    /** What a release of the merged peerlist carries: the list, or under committeeEvidence the release. */
+    public peerlistPayload(): string[] | PeerlistRelease | null {
+        return this.evidenceBound() ? this.peerlistRelease : this.mergedPeerlist
+    }
+
     /** Secretary only: merges the round's contributions once. */
     public async ensureMergedPeerlist(): Promise<string[]> {
+        if (!this.mergedPeerlist && this.evidenceBound()) {
+            const release = await evidenceRelease(this.shard.blockRef, this.boundCommittee)
+            if (!this.mergedPeerlist) {
+                this.peerlistRelease = release
+                this.mergedPeerlist = release.peers
+                log.only(
+                    `[SECRETARY ROUTINE] Merged peerlist for block ${this.shard.blockRef}: ${release.peers.length} validators from ${release.reports.length} signed reports`,
+                )
+            }
+        }
         if (!this.mergedPeerlist) {
             this.mergedPeerlist = await computeMergedPeerlist(
                 this.shard.blockRef,
@@ -213,24 +259,37 @@ export default class SecretaryManager {
 
     /** Member only: adopts the secretary's merged peerlist after checking it. */
     public async receiveMergedPeerlist(peerlist: unknown): Promise<void> {
-        const valid = await validateMergedPeerlist(
-            this.shard.blockRef,
-            peerlist,
-            this.peerlistVoters(),
-        )
+        const evidence = this.evidenceBound()
+        const valid = evidence
+            ? await validateRelease(this.shard.blockRef, peerlist, this.boundCommittee)
+            : await validateMergedPeerlist(
+                  this.shard.blockRef,
+                  peerlist,
+                  this.peerlistVoters(),
+              )
         if (!valid) {
+            const shown = evidence ? describeRelease(peerlist) : JSON.stringify(peerlist)
             log.error(
-                `[SECRETARY ROUTINE] Rejected the merged peerlist from ${this.secretary?.identity} for block ${this.shard.blockRef}: ${JSON.stringify(peerlist)}`,
+                `[SECRETARY ROUTINE] Rejected the merged peerlist from ${this.secretary?.identity} for block ${this.shard.blockRef}: ${shown}`,
             )
             return
         }
         this.mergedPeerlist = valid
+        if (evidence) this.peerlistRelease = peerlist as PeerlistRelease
     }
 
     /** The round's peerlist: computed if we are the secretary, else as received. */
     public async resolveMergedPeerlist(): Promise<string[]> {
         if (this.checkIfWeAreSecretary()) {
-            return await this.ensureMergedPeerlist()
+            const list = await this.ensureMergedPeerlist()
+            // Fewer than a quorum of reports is a release no member accepts.
+            const quorum = quorumThreshold(getSharedState.shardSize)
+            if (this.evidenceBound() && (this.peerlistRelease?.reports.length ?? 0) < quorum) {
+                throw new AbortConsensusError(
+                    `Only ${this.peerlistRelease?.reports.length ?? 0} signed peerlist reports for block ${this.shard.blockRef}, ${quorum} needed`,
+                )
+            }
+            return list
         }
         if (!this.mergedPeerlist) {
             throw new AbortConsensusError(
@@ -369,6 +428,7 @@ export default class SecretaryManager {
         this.passOver = null
         this.blockTimestamp = null
         this.mergedPeerlist = null
+        this.peerlistRelease = null
         this.ownTxSet = null
         this.releasedTxSet = null
         this.untakenTxs = []
@@ -475,13 +535,25 @@ export default class SecretaryManager {
                 `No live member left to lead block ${this.shard.blockRef} in lap ${this.drawnLap}: ending the attempt, ${this.drawnSecretary} is its target`,
             )
         }
-        const deadline = Date.now() + HEAD_ALIGN_WAIT_MS
-        while (!this.canLead(head) && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 100))
+        if (bound && this.evidenceBound()) {
+            // Under committeeEvidence the target leads: chain data and
+            // quorum-signed pass-overs, the same on every member. A target we
+            // cannot reach ends our attempt, which signs its pass-over.
+            this.shard.secretaryKey = this.drawnSecretary
+            if (!this.secretary || !this.canReach(this.secretary)) {
+                throw new AbortConsensusError(
+                    `The target ${this.drawnSecretary} of block ${this.shard.blockRef} in lap ${this.drawnLap} is not a member we can reach: ending the attempt`,
+                )
+            }
+        } else {
+            const deadline = Date.now() + HEAD_ALIGN_WAIT_MS
+            while (!this.canLead(head) && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 100))
+            }
+            this.shard.secretaryKey = (
+                leaders.find(m => this.canLead(m)) ?? head
+            ).identity
         }
-        this.shard.secretaryKey = (
-            leaders.find(m => this.canLead(m)) ?? head
-        ).identity
         // A member behind our tip cannot reach any phase of this round; the
         // secretary would otherwise wait out a timeout for it on every block.
         // One that reports a phase leaves the set again.
@@ -545,10 +617,11 @@ export default class SecretaryManager {
 
     /** Ourselves, or a reachable member on our tip. */
     private canLead(member: Peer): boolean {
-        return (
-            member.identity === this.ourKey ||
-            (Boolean(member.connection.string) && this.holdsOurTip(member))
-        )
+        return this.canReach(member) && (member.identity === this.ourKey || this.holdsOurTip(member))
+    }
+
+    private canReach(member: Peer): boolean {
+        return member.identity === this.ourKey || Boolean(member.connection.string)
     }
 
     /** Under secretaryPassOver: a quorum passed `id` over in this lap. */
@@ -859,6 +932,15 @@ export default class SecretaryManager {
             }
         }
 
+        // Under committeeEvidence no member picks a replacement from its own
+        // view: the attempt ends and signs the target's pass-over, and the
+        // next target is drawn once a quorum signed.
+        if (this.passOver && this.evidenceBound()) {
+            throw new AbortConsensusError(
+                `Secretary ${this.secretary.identity} is not serving block ${this.shard.blockRef}: ending the attempt for its pass-over`,
+            )
+        }
+
         if (this.shard.members.length < 2) {
             throw new AbortConsensusError(
                 "No committee members available to replace the secretary",
@@ -1021,6 +1103,9 @@ export default class SecretaryManager {
         this.shard.validationPhases[memberKey].waitStatus = true
         this.unresponsiveMembers.delete(memberKey)
         this.behindMembers.delete(memberKey)
+        // Reporting again means it is back: later phases wait for it, each
+        // still bounded by the grace.
+        this.missedPhaseMembers.delete(memberKey)
 
         if (!this.checkIfWeAreSecretary()) {
             log.debug(
@@ -1242,8 +1327,9 @@ export default class SecretaryManager {
         }
 
         // The merged peerlist travels with the phase 3 greenlight.
+        if (phase === PEERLIST_PHASE) await this.ensureMergedPeerlist()
         const peerlist =
-            phase === PEERLIST_PHASE ? await this.ensureMergedPeerlist() : undefined
+            phase === PEERLIST_PHASE ? this.peerlistPayload() ?? undefined : undefined
         // The transaction list travels with the phase 4 greenlight, the
         // same list to every member of the round.
         const released = this.txSetForPhase(phase)
@@ -1438,7 +1524,7 @@ export default class SecretaryManager {
             this.blockTimestamp = secretaryBlockTimestamp
         }
 
-        if (validatorPhase === PEERLIST_PHASE && Array.isArray(peerlist)) {
+        if (validatorPhase === PEERLIST_PHASE && isPeerlistPayload(peerlist)) {
             await this.receiveMergedPeerlist(peerlist)
         }
         if (validatorPhase === TX_SET_PHASE) {
@@ -1652,7 +1738,22 @@ export default class SecretaryManager {
             })
         }
 
+        let reReports = 0
+        // The handler runs detached from our wait: an attempt it ends must
+        // end the wait too, not leave it to the greenlight timeout.
         const handleSendStatusRes = async (res: RPCResponse) => {
+            try {
+                return await handleSendStatusResOnce(res)
+            } catch (error) {
+                if (!(error instanceof AbortConsensusError)) throw error
+                log.warning(`[SEND OUR VALIDATOR PHASE] ${error.message}`)
+                if (!this.ended && Waiter.isWaiting(waiterKey)) {
+                    Waiter.resolve<number>(waiterKey, "abortConsensus" as any)
+                }
+                return null
+            }
+        }
+        const handleSendStatusResOnce = async (res: RPCResponse) => {
             log.debug(
                 `Our validator phase (${this.ourValidatorPhase.currentPhase}) sent to the secretary!`,
             )
@@ -1767,13 +1868,38 @@ export default class SecretaryManager {
                 return null
             }
 
+            if (greenlight && !this.secretary?.isLocalNode) {
+                // The answer is not signed by the secretary: it only tells us
+                // the release is out. The round's timestamp, peerlist and
+                // transaction list come with the secretary's greenlight call,
+                // which checks the sender. If that call does not arrive, a
+                // second report makes the secretary send it again.
+                log.debug(
+                    "[SEND OUR VALIDATOR PHASE] Phase released; waiting for the secretary's greenlight call",
+                )
+                if (reReports < GREENLIGHT_CALL_REREPORTS) {
+                    reReports++
+                    setTimeout(() => {
+                        if (this.ended || !Waiter.isWaiting(waiterKey)) return
+                        sendStatus()
+                            .then(handleSendStatusRes)
+                            .catch((error: Error) => {
+                                log.error(
+                                    `Error reporting our validator phase again: ${error}`,
+                                )
+                            })
+                    }, GREENLIGHT_CALL_WAIT_MS)
+                }
+                return null
+            }
+
             if (greenlight) {
                 log.debug(
                     "[SEND OUR VALIDATOR PHASE] SendStatus callback received greenlight",
                 )
                 log.debug(`Response.extra: ${JSON.stringify(res.extra)}`)
 
-                if (Array.isArray(res.extra.peerlist)) {
+                if (this.mergedPeerlist === null && isPeerlistPayload(res.extra.peerlist)) {
                     await this.receiveMergedPeerlist(res.extra.peerlist)
                     if (this.ended) {
                         return null

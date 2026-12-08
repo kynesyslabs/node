@@ -15,8 +15,11 @@ import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
 import log from "@/utilities/logger"
 import {
     isJsonbStorable,
+    nestsDeeperThan,
     NOT_STORABLE,
 } from "@/libs/blockchain/validation/postgresStorable"
+import { isForkActive } from "@/forks/forkGates"
+import { getSharedState } from "@/utilities/sharedState"
 import type { GCRResult } from "../handleGCR"
 
 // Re-export SDK types for convenience
@@ -205,14 +208,12 @@ export function validateStorageProgramPayload(
             }
         }
 
-        // For JSON encoding, validate nesting depth
-        if (encoding === "json" && typeof payload.data === "object") {
-            const nestingDepth = calculateJsonNestingDepth(payload.data)
-            if (nestingDepth > STORAGE_PROGRAM_MAX_JSON_DEPTH) {
-                return {
-                    valid: false,
-                    message: `JSON nesting depth ${nestingDepth} exceeds maximum ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels`,
-                }
+        const depth = depthRefusal(payload.data, "JSON")
+        if (depth) return { valid: false, message: depth }
+        if (encoding === "binary" && typeof payload.data !== "string") {
+            return {
+                valid: false,
+                message: "Binary data must be valid base64 encoded string",
             }
         }
 
@@ -265,7 +266,7 @@ export function validateStorageProgramPayload(
 /**
  * Calculate data size in bytes
  */
-function calculateDataSize(
+export function calculateDataSize(
     data: Record<string, unknown> | string,
     encoding: "json" | "binary",
 ): number {
@@ -357,33 +358,54 @@ function resolveIndex(index: unknown, length: number): number | null {
     return resolved >= 0 && resolved < length ? resolved : null
 }
 
+/** Why `value` nests too deep to store, or null. Iterative: any depth is safe to judge. */
+function depthRefusal(value: unknown, what: string): string | null {
+    return nestsDeeperThan(value, STORAGE_PROGRAM_MAX_JSON_DEPTH)
+        ? `${what} nesting depth exceeds maximum ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels`
+        : null
+}
+
 /**
- * Calculate JSON nesting depth recursively
+ * Whether the storage bounds of `txShapeBinding` hold: judged on the tip, so
+ * a block's transactions on the height before it, as every apply-time fork.
  */
-function calculateJsonNestingDepth(obj: unknown, currentDepth = 0): number {
-    if (typeof obj !== "object" || obj === null) {
-        return currentDepth
+function storageShapeBound(): boolean {
+    return isForkActive("txShapeBinding", getSharedState.lastBlockNumber ?? 0)
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Under `txShapeBinding`, why a create or write cannot store its data and
+ * metadata, or null. Every stored value must have a state-root leaf, which
+ * the root spells canonically, so: data of any encoding and the metadata nest
+ * at most STORAGE_PROGRAM_MAX_JSON_DEPTH deep, binary data is a base64
+ * string, metadata is an object, and data and metadata together fit the size
+ * cap. The metadata is not priced: the SDK burns the fee on the data alone,
+ * and validators regenerate that burn through the pinned SDK.
+ */
+function storedShapeRefusal(
+    encoding: "json" | "binary",
+    data: unknown,
+    metadata: unknown,
+    dataBytes: number,
+): string | null {
+    if (encoding === "binary" && data !== undefined && data !== null && typeof data !== "string") {
+        return "Binary data must be valid base64 encoded string"
     }
-
-    let maxDepth = currentDepth + 1
-
-    if (Array.isArray(obj)) {
-        for (const item of obj) {
-            maxDepth = Math.max(
-                maxDepth,
-                calculateJsonNestingDepth(item, currentDepth + 1),
-            )
-        }
-    } else {
-        for (const value of Object.values(obj)) {
-            maxDepth = Math.max(
-                maxDepth,
-                calculateJsonNestingDepth(value, currentDepth + 1),
-            )
-        }
+    const dataDepth = depthRefusal(data, "JSON")
+    if (dataDepth) return dataDepth
+    if (metadata === undefined || metadata === null) return null
+    if (!isPlainRecord(metadata)) return "Storage program metadata must be an object"
+    const metadataDepth = depthRefusal(metadata, "Metadata")
+    if (metadataDepth) return metadataDepth
+    const totalBytes = dataBytes + Buffer.byteLength(JSON.stringify(metadata), "utf8")
+    if (totalBytes > STORAGE_PROGRAM_MAX_SIZE_BYTES) {
+        return `Data and metadata size ${totalBytes} bytes exceeds maximum ${STORAGE_PROGRAM_MAX_SIZE_BYTES} bytes (1MB)`
     }
-
-    return maxDepth
+    return null
 }
 
 /**
@@ -492,6 +514,43 @@ function validateACLStructure(acl: unknown): {
     }
 
     return { valid: true, message: "ACL structure valid" }
+}
+
+// List replies never carry program bodies: a page of 200 programs at the
+// 1 MiB cap each would otherwise be read and serialised per request.
+const LIST_COLUMNS = [
+    "storageAddress",
+    "owner",
+    "programName",
+    "encoding",
+    "sizeBytes",
+    "storageLocation",
+    "isDeleted",
+    "createdAt",
+    "updatedAt",
+] as const satisfies readonly (keyof GCRStorageProgram)[]
+
+const MAX_LIST_PAGE = 200
+
+/** Clamp caller-supplied paging to [1, 200] rows and a non-negative offset. */
+export function listWindow(
+    options: { limit?: unknown; offset?: unknown } | undefined,
+    defaultLimit: number,
+): { limit: number; offset: number } {
+    const rawLimit = Number(options?.limit ?? defaultLimit)
+    const limit = Number.isFinite(rawLimit)
+        ? Math.min(Math.max(1, Math.floor(rawLimit)), MAX_LIST_PAGE)
+        : defaultLimit
+    const rawOffset = Number(options?.offset ?? 0)
+    const offset = Number.isFinite(rawOffset)
+        ? Math.max(0, Math.floor(rawOffset))
+        : 0
+    return { limit, offset }
+}
+
+/** Make `%`, `_` and `\` in a search term match literally under ILIKE. */
+export function escapeLikePattern(term: string): string {
+    return term.replace(/[\\%_]/g, match => `\\${match}`)
 }
 
 /**
@@ -664,6 +723,11 @@ export class GCRStorageProgramRoutines {
 
         // Calculate size and fee (validate before simulate to catch invalid payloads early)
         const encoding = variables.encoding || "json"
+        // Before the size, which spells the data out recursively
+        if (encoding === "json" || storageShapeBound()) {
+            const depth = depthRefusal(variables.data, "JSON")
+            if (depth) return { success: false, message: depth }
+        }
         const sizeBytes = variables.data
             ? calculateDataSize(variables.data, encoding)
             : 0
@@ -675,21 +739,21 @@ export class GCRStorageProgramRoutines {
             }
         }
 
-        if (encoding === "json" && variables.data && typeof variables.data === "object") {
-            const depth = calculateJsonNestingDepth(variables.data)
-            if (depth > STORAGE_PROGRAM_MAX_JSON_DEPTH) {
-                return {
-                    success: false,
-                    message: `JSON nesting depth ${depth} exceeds maximum ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels`,
-                }
-            }
-        }
 
         if (encoding === "binary" && typeof variables.data === "string" && !isValidBase64(variables.data)) {
             return {
                 success: false,
                 message: "Binary data must be valid base64 encoded string",
             }
+        }
+
+        const metadata =
+            (edit.context.data?.metadata as Record<string, unknown>) ||
+            variables.metadata ||
+            null
+        if (storageShapeBound()) {
+            const refusal = storedShapeRefusal(encoding, variables.data, metadata, sizeBytes)
+            if (refusal) return { success: false, message: refusal }
         }
 
         const chunks = Math.ceil(
@@ -711,10 +775,7 @@ export class GCRStorageProgramRoutines {
         program.data = variables.data || null
         program.sizeBytes = sizeBytes
         program.acl = variables.acl || { mode: "owner" }
-        program.metadata =
-            (edit.context.data?.metadata as Record<string, unknown>) ||
-            variables.metadata ||
-            null
+        program.metadata = metadata
         // REVIEW: IPFS storage location handling - stub for future implementation
         // Currently only supports "onchain" storage. IPFS integration planned for future release.
         const requestedLocation = variables.storageLocation || "onchain"
@@ -796,6 +857,11 @@ export class GCRStorageProgramRoutines {
 
         // Calculate new size and fee (validate before simulate to catch invalid payloads early)
         const encoding = variables.encoding || program.encoding
+        // Before the size, which spells the data out recursively
+        if (encoding === "json" || storageShapeBound()) {
+            const depth = depthRefusal(variables.data, "JSON")
+            if (depth) return { success: false, message: depth }
+        }
         const newSizeBytes = variables.data
             ? calculateDataSize(variables.data, encoding)
             : program.sizeBytes
@@ -807,21 +873,36 @@ export class GCRStorageProgramRoutines {
             }
         }
 
-        if (encoding === "json" && variables.data && typeof variables.data === "object") {
-            const depth = calculateJsonNestingDepth(variables.data)
-            if (depth > STORAGE_PROGRAM_MAX_JSON_DEPTH) {
-                return {
-                    success: false,
-                    message: `JSON nesting depth ${depth} exceeds maximum ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels`,
-                }
-            }
-        }
 
         if (encoding === "binary" && typeof variables.data === "string" && !isValidBase64(variables.data)) {
             return {
                 success: false,
                 message: "Binary data must be valid base64 encoded string",
             }
+        }
+
+        const newMetadata =
+            (edit.context.data?.metadata as Record<string, unknown>) ||
+            variables.metadata
+        const bounded = storageShapeBound()
+        if (bounded) {
+            const sent = storedShapeRefusal(encoding, variables.data, newMetadata, 0)
+            if (sent) return { success: false, message: sent }
+        }
+        const metadata = newMetadata
+            ? deepMerge(
+                  (program.metadata || {}) as Record<string, unknown>,
+                  newMetadata as Record<string, unknown>,
+              )
+            : program.metadata
+        if (bounded) {
+            const stored = storedShapeRefusal(
+                encoding,
+                variables.data ?? program.data,
+                metadata,
+                newSizeBytes,
+            )
+            if (stored) return { success: false, message: stored }
         }
 
         const chunks = Math.ceil(
@@ -861,15 +942,7 @@ export class GCRStorageProgramRoutines {
             )
         }
 
-        if (variables.metadata || edit.context.data?.metadata) {
-            const newMetadata =
-                (edit.context.data?.metadata as Record<string, unknown>) ||
-                variables.metadata
-            program.metadata = deepMerge(
-                (program.metadata || {}) as Record<string, unknown>,
-                newMetadata as Record<string, unknown>,
-            )
-        }
+        program.metadata = metadata
 
         log.info(`[StorageProgram] Updated: ${storageAddress}`)
 
@@ -1137,14 +1210,12 @@ export class GCRStorageProgramRoutines {
     ): Promise<GCRStorageProgram[]> {
         owner = foldAddress(owner)
         requesterAddress = foldAddress(requesterAddress)
-        const rawLimit = options?.limit ?? 200
-        const limit = Math.min(Math.max(1, Math.floor(rawLimit)), 200)
-        const rawOffset = options?.offset ?? 0
-        const offset = Math.max(0, Math.floor(rawOffset))
+        const { limit, offset } = listWindow(options, 200)
 
         // Owner fast-path: same owner index as before, no jsonb evaluation.
         if (requesterAddress === owner) {
             return repository.find({
+                select: [...LIST_COLUMNS],
                 where: { owner, isDeleted: false },
                 order: { createdAt: "DESC" },
                 take: limit,
@@ -1154,6 +1225,7 @@ export class GCRStorageProgramRoutines {
 
         const qb = repository
             .createQueryBuilder("sp")
+            .select(LIST_COLUMNS.map(column => `sp.${column}`))
             .where("sp.owner = :owner", { owner })
             .andWhere("sp.isDeleted = false")
 
@@ -1192,17 +1264,18 @@ export class GCRStorageProgramRoutines {
             requesterAddress?: string
         },
     ): Promise<GCRStorageProgram[]> {
-        const limit = options?.limit ?? 50
-        const offset = options?.offset ?? 0
+        const { limit, offset } = listWindow(options, 50)
         const exactMatch = options?.exactMatch ?? false
 
-        const qb = repository.createQueryBuilder("sp")
+        const qb = repository
+            .createQueryBuilder("sp")
+            .select(LIST_COLUMNS.map(column => `sp.${column}`))
 
         if (exactMatch) {
             qb.where("sp.programName = :name", { name: namePattern })
         } else {
-            qb.where("sp.programName ILIKE :pattern", {
-                pattern: `%${namePattern}%`,
+            qb.where("sp.programName ILIKE :pattern ESCAPE '\\'", {
+                pattern: `%${escapeLikePattern(namePattern)}%`,
             })
         }
         qb.andWhere("sp.isDeleted = false")
@@ -1382,10 +1455,8 @@ export class GCRStorageProgramRoutines {
             return fail(`Value is required for ${operation} operation`)
         }
         const footprint = granularWriteFootprint(variables)
-        const depth = calculateJsonNestingDepth(footprint)
-        if (depth > STORAGE_PROGRAM_MAX_JSON_DEPTH) {
-            return fail(`JSON nesting depth ${depth} exceeds maximum ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels`)
-        }
+        const depth = depthRefusal(footprint, "JSON")
+        if (depth) return fail(depth)
         return {
             value: structuredClone(variables.value),
             fee: granularWriteFee(variables),

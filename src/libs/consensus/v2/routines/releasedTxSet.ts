@@ -11,6 +11,7 @@ import { judgeBlockTransactions, type BlockTransactions } from "./blockTransacti
 import { compareTxDeterministic } from "./deterministicOrder"
 import type { FailedTranscation, MempoolTransaction } from "./mempoolFilters"
 import { heldRoundTxs, holdRoundTxs, untakenTxs } from "./roundTxs"
+import { fetchTxsInBatches } from "@/libs/blockchain/routines/txBatchFetch"
 
 /**
  * How long a member asks the committee for listed transactions it lacks:
@@ -65,53 +66,65 @@ async function readListed(
     for (const source of sources) {
         const missing = hashes.filter(hash => !rows.has(hash))
         if (missing.length === 0) break
-        // getTxsByHashes serves at most batchSyncTxLimit hashes per call.
-        const batchSize = getSharedState.batchSyncTxSize
-        for (let i = 0; i < missing.length; i += batchSize) {
-            const left = deadline - Date.now()
-            if (left < RELEASED_SET_MIN_CALL_MS) return rows
-            const batch = missing.slice(i, i + batchSize)
-            let response: RPCResponse
-            try {
-                response = await source.call(
-                    {
-                        method: "nodeCall",
-                        params: [
-                            {
-                                message: "getTxsByHashes",
-                                data: { hashes: batch },
-                                muid: null,
-                            },
-                        ],
-                    },
-                    false,
-                    // The budget is this round's, so a timeout is no
-                    // verdict on the member asked.
-                    {
-                        timeoutMs: Math.min(left, RELEASED_SET_CALL_MS),
-                        offlineOnTimeout: false,
-                    },
-                )
-            } catch (e) {
-                log.warning(
-                    `[releasedTxSet] getTxsByHashes from ${source.identity} failed: ${e instanceof Error ? e.message : String(e)}`,
-                )
-                break
-            }
-            if (
-                response?.result !== 200 ||
-                !Array.isArray(response.response)
-            ) {
-                continue
-            }
-            const wanted = new Set(batch)
-            const served = (response.response as MempoolTransaction[]).filter(
-                tx => tx && wanted.has(tx.hash),
-            )
-            if (served.length === 0) continue
-            await Mempool.receive(served, false, { rebuild: true, listChecks })
-            await readPooled(served.map(tx => tx.hash))
-        }
+        // getTxsByHashes serves at most batchSyncTxLimit hashes, and a
+        // byte-capped share of them, per call.
+        let outOfTime = false
+        await fetchTxsInBatches(
+            missing,
+            getSharedState.batchSyncTxSize,
+            async batch => {
+                const left = deadline - Date.now()
+                if (left < RELEASED_SET_MIN_CALL_MS) {
+                    outOfTime = true
+                    return null
+                }
+                let response: RPCResponse
+                try {
+                    response = await source.call(
+                        {
+                            method: "nodeCall",
+                            params: [
+                                {
+                                    message: "getTxsByHashes",
+                                    data: { hashes: batch },
+                                    muid: null,
+                                },
+                            ],
+                        },
+                        false,
+                        // The budget is this round's, so a timeout is no
+                        // verdict on the member asked.
+                        {
+                            timeoutMs: Math.min(left, RELEASED_SET_CALL_MS),
+                            offlineOnTimeout: false,
+                        },
+                    )
+                } catch (e) {
+                    log.warning(
+                        `[releasedTxSet] getTxsByHashes from ${source.identity} failed: ${e instanceof Error ? e.message : String(e)}`,
+                    )
+                    return null
+                }
+                if (
+                    response?.result !== 200 ||
+                    !Array.isArray(response.response)
+                ) {
+                    return []
+                }
+                const wanted = new Set(batch)
+                const served = (
+                    response.response as MempoolTransaction[]
+                ).filter(tx => tx && wanted.has(tx.hash))
+                if (served.length === 0) return []
+                await Mempool.receive(served, false, {
+                    rebuild: true,
+                    listChecks,
+                })
+                await readPooled(served.map(tx => tx.hash))
+                return served.map(tx => tx.hash)
+            },
+        )
+        if (outOfTime) return rows
     }
     return rows
 }

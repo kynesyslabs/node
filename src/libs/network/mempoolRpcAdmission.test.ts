@@ -26,7 +26,7 @@ mock.module("src/libs/consensus/mergePeerEligibility", () => ({
 mock.module("src/libs/blockchain/mempool", () => ({ __esModule: true, default: { receive } }))
 mock.module("src/libs/consensus/v2/routines/peerlistMerge", () => ({
     contributePeerlist,
-    getLocalSyncObservations: () => ["obs"],
+    localPeerlistContribution: async () => ["obs"],
 }))
 mock.module("src/libs/peer/PeerManager", () => ({ __esModule: true, default: {} }))
 mock.module("./routines/transactions/handleL2PS", () => ({ __esModule: true, default: jest.fn() }))
@@ -42,10 +42,12 @@ mock.module("./endpointConsensus", () => ({ handleConsensusRequest: jest.fn() })
 mock.module("./endpointL2PSHash", () => ({ handleL2PSHashUpdate: jest.fn() }))
 
 const { default: ServerHandlers } = await import("./endpointHandlers")
+const { __resetMergeBudget, chargeMerge } = await import("./mergeBudget")
 
 const envelope = (txs: unknown[]) => [{ txs, peerlist: [], blockRef: 5 }]
 
 beforeEach(() => {
+    __resetMergeBudget()
     receive.mockClear()
     contributePeerlist.mockClear()
 })
@@ -148,5 +150,36 @@ describe("handleMempool payload shape", () => {
         const res = await ServerHandlers.handleMempool(envelope(txs), STAKED)
         expect(res.result).toBe(400)
         expect(receive).not.toHaveBeenCalled()
+    })
+})
+
+describe("handleMempool sender budget", () => {
+    it("refuses a validator's requests beyond its burst before any validation work", async () => {
+        const codes: number[] = []
+        for (let i = 0; i < 40; i++) {
+            const res = await ServerHandlers.handleMempool(envelope([{ hash: "0x1" }]), STAKED)
+            codes.push(res.result)
+        }
+        expect(codes.slice(0, 32).every(code => code !== 429)).toBe(true)
+        expect(codes.slice(32).every(code => code === 429)).toBe(true)
+        expect(receive).toHaveBeenCalledTimes(32)
+    })
+
+    it("counts one validator the same however its key is spelled", () => {
+        const key = "0x" + "ab".repeat(32)
+        for (let i = 0; i < 32; i++) expect(chargeMerge(key, 1)).toBeNull()
+        expect(chargeMerge(key.slice(2).toUpperCase(), 1)).toBe("publisher_rate")
+        expect(chargeMerge("0x" + "cd".repeat(32), 1)).toBeNull()
+    })
+
+    it("refuses a validator that hands over more txs than its budget", async () => {
+        const full = Array.from({ length: 10_000 }, (_, i) => ({ hash: `0x${i}` }))
+        for (let i = 0; i < 4; i++) {
+            const res = await ServerHandlers.handleMempool(envelope(full), STAKED)
+            expect(res.result).not.toBe(429)
+        }
+        const res = await ServerHandlers.handleMempool(envelope(full), STAKED)
+        expect(res.result).toBe(429)
+        expect(res.response).toBe("Mempool exchange over budget")
     })
 })

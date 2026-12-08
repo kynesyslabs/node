@@ -101,7 +101,7 @@ async function withNulMemo(): Promise<Transaction> {
 const atRpc = (tx: Transaction) => ({ ...tx, reference_block: 100 })
 
 const validity = (tx: Transaction): ValidityData =>
-    ({ data: { transaction: tx, reference_block: 100 } }) as unknown as ValidityData
+    ({ data: { valid: true, transaction: tx, reference_block: 100 } }) as unknown as ValidityData
 
 const pending = (tx: Transaction) =>
     ({ ...tx, reference_block: 100, blockNumber: 100, status: "pending" }) as unknown as Transaction

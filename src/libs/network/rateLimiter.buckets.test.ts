@@ -271,7 +271,7 @@ describe("RateLimiter identity confirm count", () => {
         await hit(limiter, "/", "POST")
         const confirm = {
             method: "execute",
-            params: [{ extra: "confirmTx", data: { content: { data: ["identity", {}] } } }],
+            params: [{ extra: "confirmTx", data: { content: { type: "identity", data: ["x", {}] } } }],
         }
         const req = new Request("http://node/", { method: "POST" })
         expect(limiter.admitIdentityConfirm(`::ffff:${IP}`)).toBe(true)
@@ -281,6 +281,15 @@ describe("RateLimiter identity confirm count", () => {
         expect(handleIdentityTxRateLimit(req, IP, confirm as never, limiter)?.status).toBe(429)
         expect(limiter.admitIdentityConfirm(`::ffff:${IP}`)).toBe(false)
         expect(limiter.admitIdentityConfirm("198.51.100.20")).toBe(true)
+    })
+
+    it("counts every address of one IPv6 /64 as one client", async () => {
+        const limiter = makeLimiter()
+        for (let i = 1; i <= 4; i++) {
+            expect(limiter.admitIdentityConfirm(`2001:db8:1:2::${i}`)).toBe(true)
+        }
+        expect(limiter.admitIdentityConfirm("2001:db8:1:2::ffff")).toBe(false)
+        expect(limiter.admitIdentityConfirm("2001:db8:1:3::1")).toBe(true)
     })
 })
 
@@ -568,5 +577,29 @@ describe("RateLimiter signed requests", () => {
         for (let i = 0; i < 2; i++) expect((await forged("0x1234")).status).toBe(401)
         expect((await forged("0x5678")).status).toBe(429)
         expect([...limiter.ipRequests.keys()]).toEqual([`auth-failure|${IP}`])
+    })
+})
+
+describe("RateLimiter public log routes", () => {
+    afterEach(() => mock.restore())
+
+    it("gives /public_logs and /diagnostics their own small buckets", async () => {
+        now = 1_000_000
+        spyOn(Date, "now").mockImplementation(() => now)
+        const limiter = makeLimiter({
+            defaultLimit: { maxRequests: 100, windowMs: 60_000 },
+            methodLimits: {
+                public_logs: { maxRequests: 2, windowMs: 60_000 },
+                diagnostics: { maxRequests: 2, windowMs: 60_000 },
+            },
+        })
+        try {
+            expect((await hit(limiter, "/public_logs")).status).toBe(200)
+            expect((await hit(limiter, "/public_logs")).status).toBe(200)
+            expect((await hit(limiter, "/public_logs")).status).toBe(429)
+            expect(limiter.ipRequests.has(`public_logs|${IP}`)).toBe(true)
+        } finally {
+            limiter.destroy()
+        }
     })
 })

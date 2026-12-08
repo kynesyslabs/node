@@ -41,10 +41,10 @@ const heights = (pubkey = PUBLISHER, sig = "bb".repeat(64)) =>
 let txNonce = 0
 // A fresh signature per envelope: an accepted envelope's later copies are ignored (GHSA-x653).
 let envelopes = 0
-const freshSignature = () => (++envelopes).toString(16).padStart(128, "b")
+const freshSignature = () => "0x" + (++envelopes).toString(16).padStart(128, "b")
 const tx = (publisher = PUBLISHER, signatureType = "ed25519", keyType = "ed25519", signature = freshSignature()) =>
     encode({
-        data: { reference_block: 100, transaction: { hash: (++txNonce).toString(16).padStart(64, "0") } },
+        data: { valid: true, reference_block: 100, transaction: { hash: (++txNonce).toString(16).padStart(64, "0"), content: { reference_block: 100 } } },
         signature: { type: signatureType, data: signature },
         rpc_public_key: { type: keyType, data: publisher },
     })
@@ -52,7 +52,7 @@ const unavailable = async () => {
     throw new Error("validator request timed out after 30000ms")
 }
 // Not hex, or hex of a length no ed25519 signature has (64 bytes)
-const MALFORMED = ["zz", "0e0", "0e0e0e", "bb".repeat(63), "bb".repeat(65)]
+const MALFORMED = ["zz", "0e0", "0e0e0e", "bb".repeat(63), "bb".repeat(65)].map(hex => "0x" + hex)
 // What the ed25519 verifier does with a signature of another length
 const wrongLength = async () => {
     throw new Error("bad signature length")

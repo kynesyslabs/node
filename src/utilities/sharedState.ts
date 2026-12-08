@@ -37,6 +37,8 @@ import {
     RATE_LIMIT_GET_WINDOW_MS,
     RATE_LIMIT_AUTH_FAILURE_MAX_REQUESTS,
     RATE_LIMIT_AUTH_FAILURE_WINDOW_MS,
+    RATE_LIMIT_PUBLIC_LOGS_MAX_REQUESTS,
+    RATE_LIMIT_PUBLIC_LOGS_WINDOW_MS,
     RATE_LIMIT_TX_PER_BLOCK,
     RATE_LIMIT_IDENTITIES_MAX_REQUESTS,
     RATE_LIMIT_IDENTITIES_WINDOW_MS,
@@ -545,6 +547,14 @@ export default class SharedState {
             "auth-failure": {
                 maxRequests: RATE_LIMIT_AUTH_FAILURE_MAX_REQUESTS,
                 windowMs: RATE_LIMIT_AUTH_FAILURE_WINDOW_MS,
+            },
+            public_logs: {
+                maxRequests: RATE_LIMIT_PUBLIC_LOGS_MAX_REQUESTS,
+                windowMs: RATE_LIMIT_PUBLIC_LOGS_WINDOW_MS,
+            },
+            diagnostics: {
+                maxRequests: RATE_LIMIT_PUBLIC_LOGS_MAX_REQUESTS,
+                windowMs: RATE_LIMIT_PUBLIC_LOGS_WINDOW_MS,
             },
         },
         txPerBlock: RATE_LIMIT_TX_PER_BLOCK,

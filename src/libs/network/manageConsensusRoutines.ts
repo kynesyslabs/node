@@ -486,8 +486,9 @@ export default async function manageConsensusRoutines(
                 // NOTE: We also attach the block timestamp to the response
                 data["timestamp"] = manager.blockTimestamp
                 data["blockRef"] = manager.shard.blockRef
-                if (manager.mergedPeerlist) {
-                    data["peerlist"] = manager.mergedPeerlist
+                const peerlist = manager.peerlistPayload()
+                if (peerlist) {
+                    data["peerlist"] = peerlist
                 }
                 // A member released on its phase 4 report takes the round's
                 // transaction list from this answer.

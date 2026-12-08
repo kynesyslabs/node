@@ -62,6 +62,7 @@ mockBoth("libs/blockchain/chain", () => ({
         getLastBlockNumber: async () => HEAD,
         getExistingTransactionHashes: async () => new Set<string>(),
         getTransactionsFromHashes: async () => [],
+        getTransactionSizes: async () => new Map(),
     },
 }))
 // Signatures and derived edits are not what this file is about: every row

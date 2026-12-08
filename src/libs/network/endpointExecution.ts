@@ -10,6 +10,7 @@ import {
     IWeb2Payload,
 } from "@kynesyslabs/demosdk/types"
 import log from "src/utilities/logger"
+import { sanitizeForLog } from "src/utilities/logSafe"
 import handleDemosWorkRequest from "./routines/transactions/demosWork/handleDemosWorkRequest"
 import { demoScriptRefusal } from "./routines/transactions/demosWork/scriptLimits"
 import multichainDispatcher from "src/features/multichain/XMDispatcher"
@@ -320,9 +321,9 @@ export async function handleExecuteTransaction(
     if (!signatureValid) {
         log.error(
             "[handleExecuteTransaction] Invalid validityData signature: " +
-                validatedData.signature.data +
+                sanitizeForLog(validatedData.signature?.data) +
                 " - " +
-                validatedData.rpc_public_key.data,
+                sanitizeForLog(validatedData.rpc_public_key?.data),
         )
         result.success = false
         result.response = false

@@ -84,6 +84,29 @@ const SIDECAR_TAIL_LINES = 30
 // that has not signed yet keeps from announcing its URL.
 const TWIN_YIELD_MS = 60_000
 
+function isYieldingToTwin(): boolean {
+    return twinSeenWithin(TWIN_YIELD_MS) && !signedAnyBlockThisProcess()
+}
+
+/** Heights records carry seq = Date.now() at signing. */
+const PROCESS_STARTED_AT = Date.now()
+
+/**
+ * Whether a heights record signed by our own key shows another live process
+ * using it: signed after this process started (a replay of an older record
+ * of ours proves nothing) and from another gossip peer or URL than ours (a
+ * copy of our own record coming back is not another process).
+ */
+export function isTwinHeightsRecord(
+    record: Pick<HeightsRecord, "seq" | "peerId" | "url">,
+    ourPeerId: string | null,
+    ourUrl: string,
+    startedAt = PROCESS_STARTED_AT,
+): boolean {
+    if (!(record.seq > startedAt)) return false
+    return record.peerId !== (ourPeerId ?? "") || record.url !== ourUrl
+}
+
 interface SidecarStats {
     connections: number
     perTopic: Record<
@@ -1089,6 +1112,15 @@ export class GossipManager {
         return true
     }
 
+    /**
+     * Two live copies of one key each announce their own URL, and peers
+     * follow whichever record came last. Until this copy has signed a block,
+     * one that already signs keeps the key's URL.
+     */
+    yieldingToTwin(): boolean {
+        return isYieldingToTwin()
+    }
+
     async publishOwnHeights(): Promise<boolean> {
         if (!(await this.mayPublish(HEIGHTS_TOPIC))) return false
         // Peers send the key's consensus calls to the URL in its latest
@@ -1099,13 +1131,7 @@ export class GossipManager {
             this.logPublishSkipped(HEIGHTS_TOPIC, "block signing is stopped")
             return false
         }
-        // Two live copies of one key each announce their own URL, and peers
-        // follow whichever record came last. Until this copy has signed a
-        // block, one that already signs keeps the key's URL.
-        if (
-            twinSeenWithin(TWIN_YIELD_MS) &&
-            !signedAnyBlockThisProcess()
-        ) {
+        if (isYieldingToTwin()) {
             countPublishSkipped("twin_yield")
             this.logPublishSkipped(
                 HEIGHTS_TOPIC,
@@ -1285,7 +1311,15 @@ export class GossipManager {
             record.pubkey.toLowerCase() ===
             getSharedState.publicKeyHex?.toLowerCase()
         ) {
-            reportTwin("heights", record.url || record.addrs.join(","))
+            if (
+                isTwinHeightsRecord(
+                    record,
+                    this.getPeerId(),
+                    getSharedState.exposedUrl ?? "",
+                )
+            ) {
+                reportTwin("heights", record.url || record.addrs.join(","))
+            }
             return
         }
         const peerman = PeerManager.getInstance()

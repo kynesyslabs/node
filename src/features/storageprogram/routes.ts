@@ -19,6 +19,7 @@ import log from "@/utilities/logger"
 import Datasource from "@/model/datasource"
 import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
 import { GCRStorageProgramRoutines } from "@/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
+import { toStorageProgramListItem } from "@/libs/network/routines/nodecalls/storageProgramShared"
 
 // ============================================================================
 // Response Types
@@ -62,8 +63,6 @@ interface StorageProgramsListResponse {
         programName: string
         encoding: "json" | "binary"
         sizeBytes: number
-        data?: Record<string, unknown> | string | null
-        acl?: { mode: string; allowed?: string[]; blacklisted?: string[]; groups?: Record<string, unknown> }
         storageLocation: string
         createdAt: string
         updatedAt: string
@@ -671,17 +670,7 @@ async function listByOwnerHandler(req: Request): Promise<Response> {
         // Map to response format
         const response: StorageProgramsListResponse = {
             success: true,
-            programs: accessiblePrograms.map(p => ({
-                storageAddress: p.storageAddress,
-                programName: p.programName,
-                encoding: p.encoding,
-                sizeBytes: p.sizeBytes,
-                data: p.data,
-                acl: p.acl,
-                storageLocation: p.storageLocation,
-                createdAt: p.createdAt.toISOString(),
-                updatedAt: p.updatedAt.toISOString(),
-            })),
+            programs: accessiblePrograms.map(toStorageProgramListItem),
             count: accessiblePrograms.length,
         }
 
@@ -748,17 +737,7 @@ async function searchByNameHandler(req: Request): Promise<Response> {
         // Map to response format
         const response: StorageProgramsListResponse = {
             success: true,
-            programs: accessiblePrograms.map(p => ({
-                storageAddress: p.storageAddress,
-                programName: p.programName,
-                encoding: p.encoding,
-                sizeBytes: p.sizeBytes,
-                data: p.data,
-                acl: p.acl,
-                storageLocation: p.storageLocation,
-                createdAt: p.createdAt.toISOString(),
-                updatedAt: p.updatedAt.toISOString(),
-            })),
+            programs: accessiblePrograms.map(toStorageProgramListItem),
             count: accessiblePrograms.length,
         }
 

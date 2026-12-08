@@ -24,6 +24,7 @@ import type {
     FeeBindingConfig,
     FeePayerBindingConfig,
     TxShapeBindingConfig,
+    CommitteeEvidenceConfig,
     BlockCapsConfig,
     CanonicalSignersConfig,
     TokenStakingGateConfig,
@@ -326,6 +327,7 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
     assertCommitLockHasCommittee()
     assertAtomicWorkAfterNonceEnforcement()
     assertSettlementHasReleasedList()
+    assertCommitteeEvidenceHasItsRules()
 
     primeFeeDistributionFromForkConfig()
 }
@@ -379,6 +381,24 @@ function assertSettlementHasReleasedList(): void {
         if (settlement !== null && (height === null || height > settlement)) {
             const late = height === null ? "not scheduled" : `scheduled only at ${height}`
             throw new ForkConfigValidationError(`[FORKS] l2psSettlement is scheduled at ${settlement} but ${name} is ${late}`)
+        }
+    }
+}
+
+/**
+ * committeeEvidence checks releases against the bound committee and the
+ * peerlistFloor bar, and its secretary is the secretaryPassOver target. With
+ * any of them scheduled later, a round would mix the new release shape with
+ * the old secretary choice or bar, so such a genesis is refused at boot.
+ */
+function assertCommitteeEvidenceHasItsRules(): void {
+    const evidence = getSharedState.forkConfig.committeeEvidence?.activationHeight ?? null
+    if (evidence === null) return
+    for (const name of ["committeeBinding", "peerlistFloor", "secretaryPassOver"] as const) {
+        const height = getSharedState.forkConfig[name]?.activationHeight ?? null
+        if (height === null || height > evidence) {
+            const late = height === null ? "not scheduled" : `scheduled only at ${height}`
+            throw new ForkConfigValidationError(`[FORKS] committeeEvidence is scheduled at ${evidence} but ${name} is ${late}`)
         }
     }
 }
@@ -572,6 +592,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             break
         case "txShapeBinding":
             getSharedState.forkConfig.txShapeBinding = config as TxShapeBindingConfig
+            return
+        case "committeeEvidence":
+            getSharedState.forkConfig.committeeEvidence = config as CommitteeEvidenceConfig
             return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
@@ -780,6 +803,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as FeePayerBindingConfig
         case "txShapeBinding":
             return base as TxShapeBindingConfig
+        case "committeeEvidence":
+            return base as CommitteeEvidenceConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

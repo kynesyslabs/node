@@ -250,7 +250,7 @@ async function refused(
     )
     const confirm = {
         method: "execute",
-        params: [{ extra: "confirmTx", data: { content: { data: ["identity"] } } }],
+        params: [{ extra: "confirmTx", data: { content: { type: "identity", data: ["identity"] } } }],
     }
     let confirms = 0
     for (let i = 0; i < 6; i++) {

@@ -268,12 +268,20 @@ export class BroadcastManager {
                         log.debug(
                             `[GOSSIP] routing sync data over gossip: ${syncData}`,
                         )
-                        successful = await GossipManager.getInstance()
+                        const gossip = GossipManager.getInstance()
+                        successful = await gossip
                             .publishOwnHeights()
                             .catch(() => false)
                         // Marked only once published, so a failure is retried
                         if (successful) {
                             BroadcastManager.lastBroadcastSyncData = syncData
+                        } else if (gossip.yieldingToTwin()) {
+                            // Peers still need our height while gossip
+                            // stays quiet for a copy of our key
+                            successful =
+                                await BroadcastManager.sendSyncDataToPeers(
+                                    syncData,
+                                )
                         }
                     }
                 } else {

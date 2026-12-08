@@ -91,6 +91,15 @@ describe("identity confirmTx limit over OmniProtocol", () => {
         expect(status(await execute(identityTx, "198.51.100.1"))).toBe(200)
     })
 
+    it("counts an identity transaction whatever its payload tag says", async () => {
+        const retagged = { content: { ...identityTx.content, data: ["x", identityTx.content.data[1]] } }
+        for (let i = 0; i < 2; i++) {
+            expect(status(await execute(retagged, "198.51.100.7"))).toBe(200)
+            expect(status(await confirm(retagged, "198.51.100.7"))).toBe(200)
+        }
+        expect(status(await execute(retagged, "198.51.100.7"))).toBe(429)
+    })
+
     it("counts the CONFIRM opcode against the same limit", async () => {
         for (let i = 0; i < 2; i++) {
             expect(status(await execute(identityTx, "198.51.100.3"))).toBe(200)

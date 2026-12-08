@@ -67,6 +67,34 @@ const XM_REMOVE = { chain: "eth", subchain: "mainnet", targetAddress: "0x" + "ab
 const identity = (context: string, method = "xm_identity_remove", payload: unknown = XM_REMOVE) =>
     handMade("identity", { context, method, payload }).then(onTheWire)
 const d402 = (payload: unknown) => handMade("d402_payment", payload, PEER).then(onTheWire)
+const STORE = "stor-" + "ab".repeat(20)
+/**
+ * A storage program create. The SDK signer cannot price some of these bodies
+ * (binary data that is not a string); an attacker signs them without it, so
+ * the body is changed after signing. The rules read the body, not the signature.
+ */
+async function storage(extra: Record<string, unknown>): Promise<Transaction> {
+    const tx = await handMade(
+        "storageProgram",
+        { operation: "CREATE_STORAGE_PROGRAM", storageAddress: STORE, programName: "probe", data: { a: 1 } },
+        STORE,
+    )
+    Object.assign((tx.content.data as any)[1], extra)
+    return onTheWire(tx)
+}
+/** A storage program create the SDK signer builds as it is. */
+const builtStorage = (extra: Record<string, unknown>) =>
+    handMade(
+        "storageProgram",
+        { operation: "CREATE_STORAGE_PROGRAM", storageAddress: STORE, programName: "probe", data: { a: 1 }, ...extra },
+        STORE,
+    ).then(onTheWire)
+
+function nested(levels: number): unknown {
+    let value: unknown = 1
+    for (let i = 0; i < levels; i++) value = { d: value }
+    return value
+}
 
 /** Each malformed body, with the reason it is refused. */
 async function malformed(): Promise<Array<[Transaction, string]>> {
@@ -97,6 +125,19 @@ async function malformed(): Promise<Array<[Transaction, string]>> {
             await d402({ to: PEER, amount: 5, memo: "m".repeat(D402_MEMO_MAX + 1) }),
             `d402 payload memo must be a string of at most ${D402_MEMO_MAX} characters`,
         ],
+        [
+            await handMade("identity", { context: "zk", method: "zk_attestationadd", payload: [{ proof: "p" }] }).then(onTheWire),
+            "zk attestation proof is not an object",
+        ],
+        [await storage({ metadata: { m: nested(64) } }), "storage metadata nests deeper than 64 levels"],
+        [await storage({ encoding: "binary", data: { a: 1 } }), "binary storage data must be a base64 string"],
+        [await storage({ encoding: "binary", data: nested(65) }), "binary storage data must be a base64 string"],
+        [await storage({ data: nested(65) }), "storage data nests deeper than 64 levels"],
+        [await storage({ metadata: ["a"] }), "storage program metadata must be an object"],
+        [
+            await storage({ data: { s: "x".repeat(700_000) }, metadata: { m: "y".repeat(400_000) } }),
+            "storage data and metadata take 1100016 bytes, more than 1048576",
+        ],
     ]
 }
 
@@ -107,6 +148,8 @@ async function wellFormed(): Promise<Transaction[]> {
         await identity("xm"),
         await d402({ to: PEER, amount: "5000000000", memo: "resourceId:r1" }),
         await d402({ to: PEER, amount: 5 }),
+        await builtStorage({ data: nested(64), metadata: { m: nested(63) } }),
+        await builtStorage({ encoding: "binary", data: "AAAA" }),
     ]
 }
 

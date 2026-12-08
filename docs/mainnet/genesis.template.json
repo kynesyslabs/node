@@ -64,6 +64,9 @@
     "txShapeBinding": {
       "activationHeight": 0
     },
+    "committeeEvidence": {
+      "activationHeight": 0
+    },
     "blockCaps": {
       "activationHeight": 0
     },
