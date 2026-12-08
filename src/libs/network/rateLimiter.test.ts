@@ -125,6 +125,27 @@ describe("RateLimiter trusted internal requests", () => {
         }
     })
 
+    it("reports a block's refusals when cleanup drops it or it is lifted by hand", () => {
+        const warn = spyOn(log, "warning")
+        try {
+            const consume = (ip: string, now: number) => (rateLimiter as any).consume("default", ip, now)
+            for (const ip of ["203.0.113.51", "203.0.113.52"]) {
+                for (let i = 0; i < 11; i++) consume(ip, 1_000_000)
+                for (let i = 0; i < 3; i++) consume(ip, 1_000_100)
+            }
+            rateLimiter.unblockIP(["203.0.113.52"])
+            setSystemTime(new Date(10_000_000))
+            ;(rateLimiter as any).cleanup()
+            const ended = warn.mock.calls.map(c => String(c[0])).filter(l => l.includes("ended")).sort()
+            expect(ended).toEqual([
+                "[Rate Limiter] Block on IP 203.0.113.51 ended; it refused 3 request(s)",
+                "[Rate Limiter] Block on IP 203.0.113.52 ended; it refused 3 request(s)",
+            ])
+        } finally {
+            warn.mockRestore()
+        }
+    })
+
     it("re-reads an empty validator set at most every few seconds", async () => {
         setSystemTime(new Date(1_000_000))
         await rateLimiter.refreshValidatorKeys()

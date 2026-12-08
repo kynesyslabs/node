@@ -31,6 +31,9 @@ mock.module("src/libs/blockchain/validation/txValidatorPool", () => ({
                     signature: Buffer.from(signed.signature),
                     publicKey: Buffer.from(signed.publicKey),
                 }),
+            verifyUnlessBusy(signed: any) {
+                return (this as any).verify(signed)
+            },
         }),
     },
 }))

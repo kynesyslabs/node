@@ -57,10 +57,9 @@ interface PendingRequest {
 export type PoolLane = "consensus" | "general"
 
 /**
- * Requests the general lane may hold waiting at once. Past it a sign or
- * verify there is refused with PoolBusyError instead of queued: what feeds
- * that lane comes from outside, and an unbounded queue would delay the
- * node's own checks behind it.
+ * Requests the general lane may hold waiting before verifyUnlessBusy
+ * refuses with PoolBusyError instead of queueing: outside requests feed it,
+ * and an unbounded queue would delay the node's own checks behind them.
  */
 export const GENERAL_LANE_MAX_PENDING = 4096
 
@@ -412,7 +411,6 @@ export default class TxValidatorPool {
                 "TxValidatorPool.sign() called but pool is not started",
             )
         }
-        if (lane === "general" && this.generalLaneFull()) throw new PoolBusyError()
         const handle = this.pickWorker(lane)
         if (!handle) {
             throw new Error("no workers available")
@@ -438,7 +436,6 @@ export default class TxValidatorPool {
                 "TxValidatorPool.verify() called but pool is not started",
             )
         }
-        if (lane === "general" && this.generalLaneFull()) throw new PoolBusyError()
         const handle = this.pickWorker(lane)
         if (!handle) {
             throw new Error("no workers available")
@@ -449,6 +446,16 @@ export default class TxValidatorPool {
             requestId,
             signedObject: signed,
         })
+    }
+
+    /**
+     * verify() on the general lane for work an outside request asks for:
+     * refused with PoolBusyError, not queued, once that lane holds
+     * GENERAL_LANE_MAX_PENDING requests.
+     */
+    async verifyUnlessBusy(signed: signedObject): Promise<boolean> {
+        if (this.generalLaneFull()) throw new PoolBusyError()
+        return this.verify(signed)
     }
 
     /**

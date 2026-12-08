@@ -74,6 +74,9 @@ jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
                     signature: Buffer.from(signed.signature) as any,
                     publicKey: Buffer.from(signed.publicKey) as any,
                 }),
+            verifyUnlessBusy(signed: any) {
+                return (this as any).verify(signed)
+            },
         }),
     },
 }))

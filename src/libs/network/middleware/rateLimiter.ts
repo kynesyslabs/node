@@ -557,6 +557,8 @@ export class RateLimiter {
             if (data.blocked && data.blockExpiry > now) {
                 continue
             }
+            // A block that ran out with no request after it is reported here.
+            if (data.refusedWhileBlocked) this.logBlockEnd(parts.ip, data)
 
             // Past its block the entry still carries the count of its
             // window, which is what holds a long-window cap.
@@ -1249,9 +1251,9 @@ export class RateLimiter {
             const parts = splitBucketKey(key)
             const asked = parts ? bySubject.get(parts.ip) : undefined
             if (!asked || !ipData.blocked) continue
+            this.logBlockEnd(parts!.ip, ipData)
             ipData.blocked = false
             delete ipData.blockExpiry
-            delete ipData.refusedWhileBlocked
             ipData.count = 0
             ipData.firstRequest = Date.now()
             for (const ip of asked) results[ip] = true

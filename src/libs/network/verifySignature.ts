@@ -266,7 +266,7 @@ export async function verifySignature(
                 algorithm === "ed25519" &&
                 isRefusedEd25519(signatureObj.publicKey, signatureObj.signature)
             ) &&
-                (await TxValidatorPool.getInstance().verify(signatureObj)))
+                (await TxValidatorPool.getInstance().verifyUnlessBusy(signatureObj)))
         if (isValid && headerKey !== null) {
             rememberVerifiedHeader(headerKey, Number(timestamp) + AUTH_TIMESTAMP_MAX_AGE_MS)
         }

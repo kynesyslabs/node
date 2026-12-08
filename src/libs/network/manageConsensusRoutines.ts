@@ -115,7 +115,9 @@ async function handleGreenlight(
  * from any caller that signs with any key, so it is never logged whole.
  */
 function describePayload(payload: ConsensusMethod): string {
-    const method = typeof payload?.method === "string" ? payload.method.slice(0, 64) : typeof payload?.method
+    // Quoted, so a newline or control character in it cannot start a line.
+    const method =
+        typeof payload?.method === "string" ? JSON.stringify(payload.method.slice(0, 64)) : typeof payload?.method
     const params = Array.isArray(payload?.params) ? payload.params.length : 0
     return `method ${method}, ${params} param(s)`
 }
