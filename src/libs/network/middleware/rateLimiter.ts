@@ -43,6 +43,8 @@ interface RateLimitData {
      * The block expiry time in milliseconds
      */
     blockExpiry?: number
+    /** Requests refused during the current block: logged once, when it ends. */
+    refusedWhileBlocked?: number
 }
 
 /** Counter key: one per limit bucket per client subject. */
@@ -448,6 +450,17 @@ export class RateLimiter {
      * value falls back to the default: a block that expires the moment it
      * is set, or never gets a valid expiry, would not block at all.
      */
+    /** Logs how many requests a block refused, once it is over. */
+    private logBlockEnd(clientIP: string, ipData: RateLimitData): void {
+        const refused = ipData.refusedWhileBlocked ?? 0
+        delete ipData.refusedWhileBlocked
+        if (refused > 0) {
+            log.warning(
+                `[Rate Limiter] Block on IP ${clientIP} ended; it refused ${refused} request(s)`,
+            )
+        }
+    }
+
     private blockDurationMs(): number {
         const configured = this.config.blockDurationMs
         return Number.isFinite(configured) && configured > 0
@@ -1069,18 +1082,19 @@ export class RateLimiter {
         if (ipData.blocked && !(ipData.blockExpiry > now)) {
             ipData.blocked = false
             delete ipData.blockExpiry
+            this.logBlockEnd(clientIP, ipData)
         }
 
         const isBlocked = ipData.blocked
 
-        // Check if IP is currently blocked
+        // Check if IP is currently blocked. One line when the block starts
+        // and one when it ends: a line per refused request would let the
+        // refused flood itself fill the log pipe.
         if (isBlocked) {
             const remainingTime = Math.ceil(
                 (ipData.blockExpiry - now) / 1000,
             )
-            log.warning(
-                `[Rate Limiter] Blocked request from IP ${clientIP}, ${remainingTime}s remaining`,
-            )
+            ipData.refusedWhileBlocked = (ipData.refusedWhileBlocked ?? 0) + 1
 
             return this.blockedResponse(
                 remainingTime,
@@ -1203,6 +1217,7 @@ export class RateLimiter {
             if (!asked || !ipData.blocked) continue
             ipData.blocked = false
             delete ipData.blockExpiry
+            delete ipData.refusedWhileBlocked
             ipData.count = 0
             ipData.firstRequest = Date.now()
             for (const ip of asked) results[ip] = true

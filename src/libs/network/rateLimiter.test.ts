@@ -107,6 +107,24 @@ describe("RateLimiter trusted internal requests", () => {
         getGCRValidatorsAtBlockOrThrow.mockClear()
     })
 
+    it("logs a block once when it starts and once when it ends, not per refused request", () => {
+        const warn = spyOn(log, "warning")
+        try {
+            const consume = (now: number) => (rateLimiter as any).consume("default", "203.0.113.50", now)
+            for (let i = 0; i < 10; i++) expect(consume(1_000_000)).toBeNull()
+            expect(consume(1_000_000)?.status).toBe(429)
+            const startLines = warn.mock.calls.length
+            for (let i = 0; i < 500; i++) expect(consume(1_000_100)?.status).toBe(429)
+            expect(warn.mock.calls.length).toBe(startLines)
+
+            consume(1_002_000)
+            const ended = warn.mock.calls.map(c => String(c[0])).filter(l => l.includes("ended"))
+            expect(ended).toEqual(["[Rate Limiter] Block on IP 203.0.113.50 ended; it refused 500 request(s)"])
+        } finally {
+            warn.mockRestore()
+        }
+    })
+
     it("re-reads an empty validator set at most every few seconds", async () => {
         setSystemTime(new Date(1_000_000))
         await rateLimiter.refreshValidatorKeys()

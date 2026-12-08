@@ -33,3 +33,20 @@ describe("the message cap", () => {
         expect(entry!.message.length).toBeLessThan(LOG_MESSAGE_MAX_CHARS + 64)
     })
 })
+
+describe("a log file that falls behind", () => {
+    it("drops lines instead of queueing them, and says how many once it drains", () => {
+        CategorizedLogger.resetInstance()
+        const logger = CategorizedLogger.getInstance({ minLevel: "debug", terminalOutput: false }) as any
+        const written: string[] = []
+        const stream = { writableLength: 9 * 1024 * 1024, write: (text: string) => written.push(text) }
+        logger.getOrCreateStream = () => stream
+
+        for (let i = 0; i < 1000; i++) logger.appendToFile("all.log", `line ${i}\n`)
+        expect(written).toEqual([])
+
+        stream.writableLength = 0
+        logger.appendToFile("all.log", "after\n")
+        expect(written).toEqual(["[logger] dropped 1000 line(s) while writing fell behind\nafter\n"])
+    })
+})
