@@ -16,6 +16,12 @@ KyneSys Labs: https://www.kynesys.xyz/
  */
 
 import { CLIENT_TX_TYPES } from "./txTypes"
+import { nestsDeeperThan } from "./postgresStorable"
+import {
+    calculateDataSize,
+    STORAGE_PROGRAM_MAX_JSON_DEPTH,
+    STORAGE_PROGRAM_MAX_SIZE_BYTES,
+} from "@/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
 
 type TxView = { content?: unknown }
 
@@ -141,7 +147,49 @@ export function bodyFieldsRefusal(tx: TxView): string | null {
     return null
 }
 
+/**
+ * Why a storage program payload cannot be stored as sent, or null; null for
+ * every other type. Every stored value has a leaf in the storage state root,
+ * so data of any encoding, metadata and a granular value nest at most
+ * STORAGE_PROGRAM_MAX_JSON_DEPTH deep; binary data is a string; metadata is
+ * an object; data and metadata together fit the size cap.
+ */
+export function storagePayloadRefusal(tx: TxView): string | null {
+    const content = contentOf(tx)
+    if (content?.type !== "storageProgram") return null
+    const payload = payloadOf(content)
+    if (!isPlainObject(payload)) return "storage program payload must be an object"
+    const { data, metadata, value } = payload
+    const encoding = payload.encoding ?? "json"
+    if (encoding !== "json" && encoding !== "binary") {
+        return "storage program encoding must be json or binary"
+    }
+    const present = (v: unknown) => v !== undefined && v !== null
+    if (encoding === "binary" && present(data) && typeof data !== "string") {
+        return "binary storage data must be a base64 string"
+    }
+    const max = STORAGE_PROGRAM_MAX_JSON_DEPTH
+    if (nestsDeeperThan(data, max)) return `storage data nests deeper than ${max} levels`
+    if (nestsDeeperThan(value, max)) return `storage value nests deeper than ${max} levels`
+    if (!present(metadata)) return null
+    if (!isPlainObject(metadata)) return "storage program metadata must be an object"
+    if (nestsDeeperThan(metadata, max)) return `storage metadata nests deeper than ${max} levels`
+    const dataBytes = present(data)
+        ? calculateDataSize(data as Record<string, unknown> | string, encoding)
+        : 0
+    const bytes = dataBytes + Buffer.byteLength(JSON.stringify(metadata), "utf8")
+    if (bytes > STORAGE_PROGRAM_MAX_SIZE_BYTES) {
+        return `storage data and metadata take ${bytes} bytes, more than ${STORAGE_PROGRAM_MAX_SIZE_BYTES}`
+    }
+    return null
+}
+
 /** Why `tx` is refused under `txShapeBinding`, or null. */
 export function txShapeRefusal(tx: TxView): string | null {
-    return bodyFieldsRefusal(tx) ?? identityContextRefusal(tx) ?? d402PayloadRefusal(tx)
+    return (
+        bodyFieldsRefusal(tx) ??
+        identityContextRefusal(tx) ??
+        d402PayloadRefusal(tx) ??
+        storagePayloadRefusal(tx)
+    )
 }
