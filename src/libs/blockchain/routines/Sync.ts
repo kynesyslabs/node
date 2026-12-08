@@ -25,6 +25,7 @@ import {
     verifyBlockCertificate,
     withCountedSignatures,
 } from "../validation/verifyBlock"
+import { signerRuleOf } from "../validation/signerRule"
 import {
     SyncBlockRejectedError,
     checkResultsAgainstNextBlock,
@@ -219,6 +220,11 @@ function selectSyncPeer(
 }
 
 const FAST_SYNC_TIMEOUT_MS = 30_000
+
+/** Time to fetch a block's missing transactions from its signers, all asked together. */
+const SIGNER_TX_FETCH_BUDGET_MS = 10_000
+/** Signers asked at once for a block's missing transactions. */
+const SIGNER_TX_FETCH_CONCURRENCY = 4
 
 /**
  * Per-peer bound for fork-recovery polling. `Peer.call` has no timeout option,
@@ -520,7 +526,88 @@ async function verifyLastBlockIntegrity(
     return "unverified"
 }
 
-async function verifyBlockAttrs(block: Block, txs: Transaction[]) {
+/**
+ * Peers to ask for a block's missing transactions: the signers the block's
+ * height admits (its committee, or the eligible pool before committee
+ * binding), each once, without the peer that served the block. The
+ * signature map is not hashed, so a served copy can carry any keys; only
+ * the admitted ones are asked.
+ */
+export async function signerFetchList(
+    block: Block,
+    servedBy?: Peer,
+): Promise<Peer[]> {
+    let members: string[]
+    try {
+        members = (await signerRuleOf(block.number)).members
+    } catch (e) {
+        log.warning(
+            `[fastSync] signers of block ${block.number} unresolved: ${getErrorMessage(e)}`,
+        )
+        return []
+    }
+    const admitted = new Set(members.map(id => id.toLowerCase()))
+    const skip = servedBy?.identity?.toLowerCase()
+    const asked = new Set<string>()
+    const peers: Peer[] = []
+    for (const signer of Object.keys(block.validation_data?.signatures ?? {})) {
+        const id = signer.toLowerCase()
+        if (!admitted.has(id) || id === skip || asked.has(id)) continue
+        asked.add(id)
+        const peer = peerManager.getPeer(signer)
+        if (peer) peers.push(peer)
+    }
+    return peers
+}
+
+/**
+ * Fetch `block`'s missing transactions from its admitted signers, a few at a
+ * time and all under one deadline, until none is missing. Adds what arrives
+ * to `txs` and returns the hashes still missing.
+ */
+export async function fetchMissingFromSigners(
+    block: Block,
+    txs: Transaction[],
+    servedBy: Peer | undefined,
+    deadline: number,
+): Promise<Set<string>> {
+    const missingTxs = new Set(block.content.ordered_transactions).difference(
+        new Set(txs.map(tx => tx.hash)),
+    )
+    const queue = await signerFetchList(block, servedBy)
+    const worker = async () => {
+        while (missingTxs.size > 0 && Date.now() < deadline) {
+            const peer = queue.shift()
+            if (!peer) return
+            let served: Transaction[]
+            try {
+                served = await askTxsForBlock(block, peer, deadline)
+            } catch (e) {
+                log.debug(
+                    `[fastSync] signer ${peer.identity} did not serve block ${block.number} txs: ${getErrorMessage(e)}`,
+                )
+                continue
+            }
+            for (const tx of served) {
+                if (missingTxs.has(tx.hash)) {
+                    txs.push(tx)
+                    missingTxs.delete(tx.hash)
+                }
+            }
+        }
+    }
+    await Promise.all(
+        Array.from({ length: SIGNER_TX_FETCH_CONCURRENCY }, worker),
+    )
+    return missingTxs
+}
+
+async function verifyBlockAttrs(
+    block: Block,
+    txs: Transaction[],
+    servedBy?: Peer,
+    fetchDeadline?: number,
+) {
     // NODE_CRITICAL_DEBUG (DO NOT REMOVE COMMENTED OUT CODE):
 
     if (txs.length < block.content.ordered_transactions.length) {
@@ -529,35 +616,19 @@ async function verifyBlockAttrs(block: Block, txs: Transaction[]) {
         )
         log.debug("Trying to get transaction from signers")
 
-        const masterSet = new Set(block.content.ordered_transactions)
-        const missingTxs = masterSet.difference(new Set(txs.map(tx => tx.hash)))
-
-        // get signers for block
-        const signers = Object.keys(block.validation_data?.signatures || {})
-        for (const signer of signers) {
-            const peer = peerManager.getPeer(signer)
-
-            if (!peer) continue
-
-            const res = await askTxsForBlock(block, peer)
-
-            for (const tx of res) {
-                if (missingTxs.has(tx.hash)) {
-                    txs.push(tx)
-                    missingTxs.delete(tx.hash)
-                }
-            }
-
-            if (missingTxs.size === 0) break
-        }
+        const missingTxs = await fetchMissingFromSigners(
+            block,
+            txs,
+            servedBy,
+            fetchDeadline ?? Date.now() + SIGNER_TX_FETCH_BUDGET_MS,
+        )
 
         if (missingTxs.size > 0) {
             log.error(
                 `[fastSync] Still missing ${missingTxs.size} transactions even after asking from signers`,
             )
             log.error(
-                "Missing transactions: " +
-                    JSON.stringify(Array.from(missingTxs), null, 2),
+                `Missing transactions: ${Array.from(missingTxs).slice(0, 20).join(", ")}`,
             )
             if (debugAssertionsEnabled()) {
                 process.exit(1)
@@ -792,7 +863,7 @@ export async function syncBlock(
     await assertNoUnreconciledGcrState()
 
     try {
-        await verifyBlockAttrs(block, txs)
+        await verifyBlockAttrs(block, txs, peer, fetchDeadline)
         await applyVerifiedBlock(block, txs)
     } catch (error) {
         return handleApplyError(error, block, peer)
