@@ -1021,6 +1021,9 @@ export default class SecretaryManager {
         this.shard.validationPhases[memberKey].waitStatus = true
         this.unresponsiveMembers.delete(memberKey)
         this.behindMembers.delete(memberKey)
+        // Reporting again means it is back: later phases wait for it, each
+        // still bounded by the grace.
+        this.missedPhaseMembers.delete(memberKey)
 
         if (!this.checkIfWeAreSecretary()) {
             log.debug(

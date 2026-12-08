@@ -64,6 +64,12 @@ export const MERGE_PAYLOAD_MAX_BYTES = 12 * 1024 * 1024
  * comes in the next round, which bounds the work a peer pushes onto this one.
  */
 export const MERGE_REPLY_MAX_PAGES = 4
+/**
+ * Time for one whole merge exchange with a peer: every batch and page. Under
+ * the secretary's phase grace, so a member that answers slowly cannot hold
+ * honest members past it; a pool cut short here merges next round.
+ */
+export const MERGE_EXCHANGE_BUDGET_MS = 4_000
 /** Most pending txs one sender may hold. */
 export const MEMPOOL_MAX_PENDING_PER_SENDER = 64
 /**

@@ -51,7 +51,7 @@ const { __resetMempoolLimits, __setMempoolLimits } = await import(
     "@/libs/blockchain/mempoolLimits"
 )
 const { mergeMempools } = await import("./mergeMempools")
-const { MERGE_REPLY_MAX_PAGES } = await import("@/utilities/constants")
+const { MERGE_EXCHANGE_BUDGET_MS, MERGE_REPLY_MAX_PAGES } = await import("@/utilities/constants")
 
 const tx = (hash: string) =>
     ({ hash, content: { from: "0xa" }, signature: {} }) as never
@@ -165,6 +165,24 @@ describe("mergeMempools batching", () => {
         expect(peer.requests.length).toBe(MERGE_REPLY_MAX_PAGES)
     })
 
+    it("stops paging when a page does not move past the previous one", async () => {
+        const peer = fakePeer("0xp1", () => ({
+            ...ok(),
+            response: { txs: [tx("same")], peerlist: [], more: true },
+        }))
+        await mergeMempools([], [peer], 7)
+        expect(peer.requests.map((r: any) => r.after)).toEqual([undefined, "same"])
+    })
+
+    it("ends the exchange with a peer that never answers at the exchange deadline", async () => {
+        const stuck = fakePeer("0xstuck", () => new Promise(() => {}))
+        const good = fakePeer("0xgood", () => ok([tx("g")]))
+        const started = Date.now()
+        await mergeMempools([], [stuck, good], 7)
+        expect(Date.now() - started).toBeLessThan(MERGE_EXCHANGE_BUDGET_MS + 1_000)
+        expect((received[0] as Array<{ hash: string }>).map(t => t.hash)).toEqual(["g"])
+    }, 10_000)
+
     it("stops sending to a peer that fails, without affecting the others", async () => {
         __setMempoolLimits({ maxTxs: 1 })
         const bad = fakePeer("0xbad", () => ({ result: 400, response: "no", require_reply: false, extra: "" }))
@@ -176,7 +194,7 @@ describe("mergeMempools batching", () => {
 })
 
 describe("mergeMempools attempts", () => {
-    it("sends a batch that got no answer once, with the whole budget", async () => {
+    it("sends a batch that got no answer once, with what is left of the exchange budget", async () => {
         const { default: Peer } = await import("@/libs/peer/Peer")
         const slow = {
             identity: "0xslow",
@@ -192,7 +210,9 @@ describe("mergeMempools attempts", () => {
         await mergeMempools([tx("a")], [slow], 7)
         await new Promise(resolve => setTimeout(resolve, 300))
         expect(slow.call).toHaveBeenCalledTimes(1)
-        expect((slow.call.mock.calls[0] as any[])[2].timeoutMs).toBe(10_000)
+        const timeoutMs = (slow.call.mock.calls[0] as any[])[2].timeoutMs
+        expect(timeoutMs).toBeGreaterThan(0)
+        expect(timeoutMs).toBeLessThanOrEqual(MERGE_EXCHANGE_BUDGET_MS)
     })
 })
 
