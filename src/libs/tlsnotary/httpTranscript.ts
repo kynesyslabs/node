@@ -42,6 +42,24 @@ export interface ParsedResponse {
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; reason: string }
 
+/**
+ * Transcript rules that depend on the height judged. With `singleExchange`
+ * (txShapeBinding) a hidden span can only be a header value: every header
+ * line reveals its name, colon and line end, a response hides only
+ * Set-Cookie values, and a response without framing must reveal
+ * `Connection: close`. A whole hidden line could hold the rest of one
+ * request and a second one, answered by a second response read as this one.
+ */
+export interface TranscriptRules {
+    singleExchange?: boolean
+}
+
+/** Response headers whose value may stay hidden under singleExchange. */
+const HIDDEN_RESPONSE_VALUES = new Set(["set-cookie"])
+
+/** Which header values may stay hidden: any (null) or only the listed. */
+type HiddenValues = ReadonlySet<string> | null
+
 const fail = <T>(reason: string): Parsed<T> => ({ ok: false, reason })
 
 const CR = 0x0d
@@ -119,13 +137,18 @@ function headersOf(
     mask: Uint8Array,
     from: number,
     to: number,
+    rules: TranscriptRules = {},
+    hiddenValues: HiddenValues = null,
 ): Parsed<HeaderLine[]> {
     if (from >= to) return { ok: true, value: [] }
     const lines = linesOf(bytes, mask, from, to)
     if (lines.length > MAX_HEADER_LINES) return fail("too many header lines")
     const headers: HeaderLine[] = []
     for (const [start, end] of lines) {
-        if (!anyAuthed(mask, start, end)) continue
+        if (!anyAuthed(mask, start, end)) {
+            if (rules.singleExchange) return fail("a header line is hidden whole")
+            continue
+        }
         let colon = -1
         for (let i = start; i < end; i++) {
             if (!mask[i]) break
@@ -149,6 +172,9 @@ function headersOf(
         // another header, so bytes revealed after it could be a credential
         // read as part of this header.
         if (revealed && !full) return fail(`the ${name.toLowerCase()} header value is partly revealed`)
+        if (rules.singleExchange && !full && hiddenValues && !hiddenValues.has(name.toLowerCase())) {
+            return fail(`the ${name.toLowerCase()} header value is hidden`)
+        }
         headers.push({
             name: name.toLowerCase(),
             value: full ? latin1(bytes, v, vEnd) : null,
@@ -169,7 +195,7 @@ function headersOf(
  */
 export function parseAuthedRequest(
     sent: AuthedBytes,
-    options: { allowBody?: boolean } = {},
+    options: { allowBody?: boolean } & TranscriptRules = {},
 ): Parsed<ParsedRequest> {
     const { bytes } = sent
     const mask = maskOf(sent)
@@ -189,7 +215,7 @@ export function parseAuthedRequest(
     }
     const [method, target, version] = parts
     if (version !== "HTTP/1.1") return fail(`request is ${version}, not HTTP/1.1`)
-    const headers = rest.length === 0 ? { ok: true as const, value: [] } : headersOf(bytes, mask, rest[0][0], end)
+    const headers = rest.length === 0 ? { ok: true as const, value: [] } : headersOf(bytes, mask, rest[0][0], end, options)
     if (headers.ok === false) return fail(headers.reason)
     if (options.allowBody) {
         const framing = requestBodyLength(headers.value)
@@ -286,7 +312,12 @@ interface ResponseHead {
     next: number
 }
 
-function responseHeadAt(bytes: Uint8Array, mask: Uint8Array, at: number): Parsed<ResponseHead> {
+function responseHeadAt(
+    bytes: Uint8Array,
+    mask: Uint8Array,
+    at: number,
+    rules: TranscriptRules,
+): Parsed<ResponseHead> {
     const end = headEnd(bytes, mask, at)
     if (end < 0) return fail("response has no authenticated end of headers")
     const [first, ...rest] = linesOf(bytes, mask, at, end)
@@ -295,7 +326,10 @@ function responseHeadAt(bytes: Uint8Array, mask: Uint8Array, at: number): Parsed
     }
     const status = /^HTTP\/1\.1 ([1-5][0-9]{2})(?: .*)?$/.exec(latin1(bytes, first[0], first[1]))
     if (!status) return fail("malformed status line")
-    const headers = rest.length === 0 ? { ok: true as const, value: [] } : headersOf(bytes, mask, rest[0][0], end)
+    const headers =
+        rest.length === 0
+            ? { ok: true as const, value: [] }
+            : headersOf(bytes, mask, rest[0][0], end, rules, HIDDEN_RESPONSE_VALUES)
     if (headers.ok === false) return fail(headers.reason)
     return { ok: true, value: { status: Number(status[1]), headers: headers.value, next: end + 4 } }
 }
@@ -303,11 +337,12 @@ function responseHeadAt(bytes: Uint8Array, mask: Uint8Array, at: number): Parsed
 function responseHeadsOf(
     bytes: Uint8Array,
     mask: Uint8Array,
+    rules: TranscriptRules,
 ): Parsed<{ interim: HeaderLine[][]; final: ResponseHead }> {
     const interim: HeaderLine[][] = []
     let at = 0
     for (;;) {
-        const head = responseHeadAt(bytes, mask, at)
+        const head = responseHeadAt(bytes, mask, at, rules)
         if (head.ok === false) return fail(head.reason)
         if (head.value.status >= 200) return { ok: true, value: { interim, final: head.value } }
         // After a 101 the connection speaks another protocol: no final
@@ -331,10 +366,11 @@ function responseHeadsOf(
 export function parseAuthedResponseHead(
     recv: AuthedBytes,
     requestMethod: string,
+    rules: TranscriptRules = {},
 ): Parsed<{ status: number; interim: HeaderLine[][]; headers: HeaderLine[] }> {
     const { bytes } = recv
     const mask = maskOf(recv)
-    const heads = responseHeadsOf(bytes, mask)
+    const heads = responseHeadsOf(bytes, mask, rules)
     if (heads.ok === false) return fail(heads.reason)
     const { interim, final } = heads.value
     const end = responseEnd(bytes, mask, final, requestMethod)
@@ -370,8 +406,12 @@ function responseEnd(
         if (next + Number(cl[0].value) !== bytes.length) return fail("Content-Length does not end the transcript")
         return { ok: true, value: true }
     }
-    // Read to the close: a hidden span could hold the real framing header,
-    // so the server must say in the open that it closed after this response.
+    return closesConnection(headers)
+}
+
+// Read to the close: a hidden span could hold the real framing header, so
+// the server must say in the open that it closed after this response.
+function closesConnection(headers: HeaderLine[]): Parsed<true> {
     const connection = headers.filter(h => h.name === "connection")
     if (connection.length !== 1 || connection[0].value?.toLowerCase() !== "close") {
         return fail("response is not framed by a revealed Content-Length, chunked coding or Connection: close")
@@ -388,10 +428,10 @@ function responseEnd(
  * so the transcript ends where the body does). Every byte the body takes
  * must be authenticated, and the body must end the transcript.
  */
-export function parseAuthedResponse(recv: AuthedBytes): Parsed<ParsedResponse> {
+export function parseAuthedResponse(recv: AuthedBytes, rules: TranscriptRules = {}): Parsed<ParsedResponse> {
     const { bytes } = recv
     const mask = maskOf(recv)
-    const heads = responseHeadsOf(bytes, mask)
+    const heads = responseHeadsOf(bytes, mask, rules)
     if (heads.ok === false) return fail(heads.reason)
     const { interim, final } = heads.value
     const { status, headers, next: bodyStart } = final
@@ -424,6 +464,10 @@ export function parseAuthedResponse(recv: AuthedBytes): Parsed<ParsedResponse> {
         if (!allAuthed(mask, bodyStart, bytes.length)) return fail("response body is not fully revealed")
         body = bytes.subarray(bodyStart)
     } else {
+        if (rules.singleExchange) {
+            const closed = closesConnection(headers)
+            if (closed.ok === false) return fail(closed.reason)
+        }
         if (!allAuthed(mask, bodyStart, bytes.length)) return fail("response body is not fully revealed")
         body = bytes.subarray(bodyStart)
     }

@@ -8,6 +8,7 @@ import {
     parseAuthedRequest,
     parseAuthedResponse,
     parseAuthedResponseHead,
+    type TranscriptRules,
     singleHeader,
     type HeaderLine,
 } from "./httpTranscript"
@@ -176,6 +177,7 @@ export function judgeIdentityTranscript(
     context: string,
     sender: string,
     endpoints: Readonly<Record<string, TlsnIdentityEndpoint>> = tlsnIdentityEndpoints(false),
+    rules: TranscriptRules = {},
 ): IdentityVerdict {
     const endpoint = tlsnIdentityEndpoint(context, endpoints)
     if (!endpoint) return refuse(`TLSN context ${context} cannot be linked with a TLSNotary proof`)
@@ -184,7 +186,7 @@ export function judgeIdentityTranscript(
         return refuse(`presentation is from ${p.serverName}, ${context} links come from ${endpoint.server}`)
     }
 
-    const request = parseAuthedRequest({ bytes: p.sent, authed: p.sentAuthed })
+    const request = parseAuthedRequest({ bytes: p.sent, authed: p.sentAuthed }, rules)
     if (request.ok === false) return refuse(`request: ${request.reason}`)
     const req = request.value
     // Before anything else is read: a presentation that reveals a credential
@@ -212,7 +214,7 @@ export function judgeIdentityTranscript(
         return refuse("X-Demos-Bind names another account than the transaction sender")
     }
 
-    const response = parseAuthedResponse({ bytes: p.recv, authed: p.recvAuthed })
+    const response = parseAuthedResponse({ bytes: p.recv, authed: p.recvAuthed }, rules)
     if (response.ok === false) return refuse(`response: ${response.reason}`)
     for (const block of [...response.value.interim, response.value.headers]) {
         const cookie = revealedSecret(block, SECRET_RESPONSE_HEADERS)
@@ -260,13 +262,14 @@ export function judgeStoreTranscript(
     p: AcceptedPresentation,
     sender: string,
     requestTxHash: string,
+    rules: TranscriptRules = {},
 ): StoreTranscriptVerdict {
-    const request = parseAuthedRequest({ bytes: p.sent, authed: p.sentAuthed }, { allowBody: true })
+    const request = parseAuthedRequest({ bytes: p.sent, authed: p.sentAuthed }, { ...rules, allowBody: true })
     if (request.ok === false) return { ok: false, reason: `request: ${request.reason}` }
     const leak = revealedSecret(request.value.headers, SECRET_REQUEST_HEADERS)
     if (leak) return { ok: false, reason: `presentation reveals the ${leak} header value` }
 
-    const response = parseAuthedResponseHead({ bytes: p.recv, authed: p.recvAuthed }, request.value.method)
+    const response = parseAuthedResponseHead({ bytes: p.recv, authed: p.recvAuthed }, request.value.method, rules)
     if (response.ok === false) return { ok: false, reason: `response: ${response.reason}` }
     for (const block of [...response.value.interim, response.value.headers]) {
         const cookie = revealedSecret(block, SECRET_RESPONSE_HEADERS)

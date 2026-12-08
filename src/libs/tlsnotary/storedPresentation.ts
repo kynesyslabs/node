@@ -10,6 +10,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 */
 
 import { tlsnVerifiedParams } from "@/forks/tlsnVerifiedGate"
+import { isForkActive } from "@/forks/forkGates"
 import { judgeStoreTranscript } from "./identityPolicy"
 import { judgePresentation, type PresentationChecks } from "./presentationGate"
 import type { StorePass } from "./broadcastChecks"
@@ -128,7 +129,9 @@ export function verifyStoredPresentation(input: StoredPresentationInput): Stored
     }
     const p = verdict.presentation
 
-    const transcript = judgeStoreTranscript(p, input.sender, input.requestTxHash)
+    const transcript = judgeStoreTranscript(p, input.sender, input.requestTxHash, {
+        singleExchange: isForkActive("txShapeBinding", input.tip),
+    })
     if (transcript.ok === false) return refuse(transcript.reason)
 
     return {
