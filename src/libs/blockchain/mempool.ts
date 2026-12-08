@@ -927,6 +927,9 @@ export default class Mempool {
     public static async ingestGossiped(
         validityData: ValidityData,
     ): Promise<{ accepted: boolean; reason?: string; confirmationBlock?: number }> {
+        if (validityData.data?.valid !== true) {
+            return { accepted: false, reason: "envelope does not approve its tx" }
+        }
         // The envelope's reference block is not read: the row takes the one
         // the sender signed, in addTransaction.
         const tx = validityData.data.transaction as Transaction & {

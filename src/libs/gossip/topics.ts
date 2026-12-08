@@ -12,6 +12,19 @@ export const BLOCKS_MAX_BYTES = 1024 * 1024 + 4096
  */
 export const TXS_MAX_BYTES = 256 * 1024
 
+/**
+ * Accepted tx envelopes remembered for duplicate detection. Entries leave
+ * once their reference block falls out of the deep window, which the gate
+ * refuses anyway; this is the hard bound under a flood.
+ */
+export const TXS_ACCEPTED_ENVELOPES_MAX = 65_536
+/**
+ * Blocks a gossiped tx's signed reference block may be ahead of our head
+ * and still be passed on: a node one or two blocks behind keeps relaying
+ * fresh txs.
+ */
+export const TXS_REFERENCE_AHEAD_SLACK = 2
+
 export const TOPIC_MAX_BYTES: Readonly<Record<string, number>> = {
     [HEIGHTS_TOPIC]: HEIGHTS_MAX_BYTES,
     [BLOCKS_TOPIC]: BLOCKS_MAX_BYTES,

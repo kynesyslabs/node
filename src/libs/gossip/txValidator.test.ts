@@ -31,8 +31,8 @@ const { TXS_ORIGIN_BURST } = await import("./topics")
 function envelope(n: number): Uint8Array {
     return new TextEncoder().encode(
         JSON.stringify({
-            data: { reference_block: 100, transaction: { hash: "0x" + n.toString(16).padStart(64, "0") } },
-            signature: { type: "ed25519", data: "bb".repeat(64) },
+            data: { valid: true, reference_block: 100, transaction: { hash: "0x" + n.toString(16).padStart(64, "0"), content: { reference_block: 100 } } },
+            signature: { type: "ed25519", data: "0x" + "bb".repeat(64) },
             rpc_public_key: { type: "ed25519", data: PUBLISHER },
         }),
     )
@@ -66,13 +66,23 @@ describe("validateTxMessage origin budget", () => {
     })
 })
 
-function signedEnvelope(sig: string, extra: Record<string, unknown> = {}, space?: number): Uint8Array {
+function signedEnvelope(
+    sig: string,
+    extra: Record<string, unknown> = {},
+    space?: number,
+    tx: { hash?: string; reference?: number; valid?: unknown; publisher?: string } = {},
+): Uint8Array {
+    const reference = tx.reference ?? 100
     return new TextEncoder().encode(
         JSON.stringify(
             {
-                data: { reference_block: 100, transaction: { hash: "0x" + "cd".repeat(32) } },
+                data: {
+                    valid: "valid" in tx ? tx.valid : true,
+                    reference_block: 100,
+                    transaction: { hash: tx.hash ?? "0x" + "cd".repeat(32), content: { reference_block: reference } },
+                },
                 signature: { type: "ed25519", data: sig },
-                rpc_public_key: { type: "ed25519", data: PUBLISHER },
+                rpc_public_key: { type: "ed25519", data: tx.publisher ?? PUBLISHER },
                 ...extra,
             },
             null,
@@ -84,7 +94,7 @@ function signedEnvelope(sig: string, extra: Record<string, unknown> = {}, space?
 describe("validateTxMessage byte-distinct copies", () => {
     it("accepts one envelope once, and ignores padded or re-spaced copies without a signature check", async () => {
         verify.mockImplementation(async () => true)
-        const sig = "c1".repeat(64)
+        const sig = "0xc1" + "c1".repeat(63)
         expect((await validateTxMessage(signedEnvelope(sig), "a")).result).toBe("accept")
         expect(verify).toHaveBeenCalledTimes(1)
 
@@ -100,10 +110,88 @@ describe("validateTxMessage byte-distinct copies", () => {
     })
 
     it("does not remember an envelope whose signature failed", async () => {
-        const sig = "c2".repeat(64)
+        const sig = "0xc2" + "c2".repeat(63)
+        const tx = { hash: "0x" + "c2".repeat(32) }
         verify.mockImplementation(async () => false)
-        expect((await validateTxMessage(signedEnvelope(sig), "c")).result).toBe("reject")
+        expect((await validateTxMessage(signedEnvelope(sig, {}, undefined, tx), "c")).result).toBe("reject")
         verify.mockImplementation(async () => true)
-        expect((await validateTxMessage(signedEnvelope(sig), "d")).result).toBe("accept")
+        expect((await validateTxMessage(signedEnvelope(sig, {}, undefined, tx), "d")).result).toBe("accept")
+    })
+})
+
+function hashOf(n: number): string {
+    return "0x" + (0xe000 + n).toString(16).padStart(64, "0")
+}
+
+describe("validateTxMessage admission", () => {
+    beforeEach(() => verify.mockImplementation(async () => true))
+
+    it("rejects an envelope that does not approve its tx, before any signature check", async () => {
+        for (const valid of [false, undefined, "true", 1]) {
+            const message = signedEnvelope("0x" + "d1".repeat(64), {}, undefined, { hash: hashOf(1), valid })
+            expect((await validateTxMessage(message, "e")).result).toBe("reject")
+        }
+        expect(verify).not.toHaveBeenCalled()
+    })
+
+    it("rejects signature text that is not 0x and lowercase hex", async () => {
+        const hex = "d2".repeat(64)
+        for (const sig of [hex, "0X" + hex, "0x" + hex.toUpperCase(), "0x" + hex + " "]) {
+            const message = signedEnvelope(sig, {}, undefined, { hash: hashOf(2) })
+            expect((await validateTxMessage(message, "e")).result).toBe("reject")
+        }
+        expect(verify).not.toHaveBeenCalled()
+    })
+
+    it("ignores a tx whose signed reference block is outside the deep window", async () => {
+        for (const reference of [0, 1, 200]) {
+            const message = signedEnvelope("0x" + "d3".repeat(64), {}, undefined, { hash: hashOf(3), reference })
+            expect((await validateTxMessage(message, "e")).result).toBe("ignore")
+        }
+        expect(verify).not.toHaveBeenCalled()
+        const fresh = signedEnvelope("0x" + "d3".repeat(64), {}, undefined, { hash: hashOf(3), reference: 99 })
+        expect((await validateTxMessage(fresh, "e")).result).toBe("accept")
+    })
+
+    it("accepts one of several concurrent copies", async () => {
+        let release: () => void = () => {}
+        const gate = new Promise<void>(resolve => {
+            release = resolve
+        })
+        verify.mockImplementation(async () => {
+            await gate
+            return true
+        })
+        const message = signedEnvelope("0x" + "d4".repeat(64), {}, undefined, { hash: hashOf(4) })
+        const verdicts = [1, 2, 3].map(i => validateTxMessage(message, `o${i}`))
+        release()
+        const results = (await Promise.all(verdicts)).map(v => v.result).sort()
+        expect(results).toEqual(["accept", "ignore", "ignore"])
+        expect(verify).toHaveBeenCalledTimes(1)
+    })
+
+    it("treats a respelled publisher key as the same envelope", async () => {
+        const tx = { hash: hashOf(5) }
+        expect((await validateTxMessage(signedEnvelope("0x" + "d5".repeat(64), {}, undefined, tx), "e")).result).toBe("accept")
+        const respelled = signedEnvelope("0x" + "d5".repeat(64), {}, undefined, { ...tx, publisher: "0x" + PUBLISHER.toUpperCase() })
+        expect((await validateTxMessage(respelled, "f")).result).toBe("ignore")
+        expect(verify).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not let a forged copy in flight shut out the real one", async () => {
+        let release: () => void = () => {}
+        const gate = new Promise<void>(resolve => {
+            release = resolve
+        })
+        verify.mockImplementation(async (vd: unknown) => {
+            await gate
+            return (vd as { signature: { data: string } }).signature.data.startsWith("0xd6")
+        })
+        const tx = { hash: hashOf(6) }
+        const forged = validateTxMessage(signedEnvelope("0x" + "ee".repeat(64), {}, undefined, tx), "racer")
+        const real = validateTxMessage(signedEnvelope("0x" + "d6".repeat(64), {}, undefined, tx), "honest")
+        release()
+        expect((await forged).result).toBe("reject")
+        expect((await real).result).toBe("accept")
     })
 })

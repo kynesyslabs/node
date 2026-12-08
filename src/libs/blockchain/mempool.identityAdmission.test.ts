@@ -189,7 +189,7 @@ const twitterTx = (hash: string, userId: string) =>
 
 const gossip = (tx: any) =>
     Mempool.ingestGossiped({
-        data: { transaction: tx, reference_block: tx.reference_block },
+        data: { valid: true, transaction: tx, reference_block: tx.reference_block },
     } as any)
 
 // A TLSN identity link of the valid-github vector, checked by the pinned wasm.
