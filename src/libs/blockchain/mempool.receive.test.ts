@@ -107,6 +107,7 @@ const verifySystemRelayTx = jest.fn(async (t: { hash: string }) =>
 jest.mock("src/libs/blockchain/validation/systemRelayTx", () => ({
     isSystemRelayTx: (t: any) => t?.content?.type === "l2psBatch",
     verifySystemRelayTx,
+    verifyRelaySignatureHere: async () => true,
 }))
 
 const editsVerdict: { ok: boolean; reason?: string } = { ok: true }
@@ -1320,6 +1321,7 @@ describe("Mempool.receive: system relay txs", () => {
         expect(verifySystemRelayTx).toHaveBeenCalledWith(
             expect.objectContaining({ hash: "0xbatch" }),
             true,
+            expect.any(Function),
         )
     })
 
@@ -1335,6 +1337,7 @@ describe("Mempool.receive: system relay txs", () => {
             expect(verifySystemRelayTx).toHaveBeenCalledWith(
                 expect.objectContaining({ hash: `0xbatch${on}` }),
                 on,
+                expect.any(Function),
             )
         }
     })

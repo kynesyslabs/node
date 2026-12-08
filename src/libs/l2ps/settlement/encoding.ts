@@ -86,6 +86,11 @@ export function parseUnsigned(value: string, limit: bigint, what: string): bigin
     if (typeof value !== "string" || !DECIMAL.test(value)) {
         throw new SettlementEncodingError(`${what} is not a decimal string`)
     }
+    // DECIMAL has no leading zeros, so a longer string is at least `limit`:
+    // refused before BigInt spends time on it.
+    if (value.length > limit.toString().length) {
+        throw new SettlementEncodingError(`${what} is out of range`)
+    }
     const n = BigInt(value)
     if (n >= limit) throw new SettlementEncodingError(`${what} is out of range`)
     return n
@@ -99,6 +104,9 @@ export function parseUnsigned(value: string, limit: bigint, what: string): bigin
 export function parseDelta(value: string): bigint {
     if (typeof value !== "string" || !SIGNED_DECIMAL.test(value)) {
         throw new SettlementEncodingError("delta is not a signed decimal string")
+    }
+    if (value.replace(/^-/, "").length > AMOUNT_LIMIT.toString().length) {
+        throw new SettlementEncodingError("delta is out of range")
     }
     const n = BigInt(value)
     if ((n < 0n ? -n : n) >= AMOUNT_LIMIT) {

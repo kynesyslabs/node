@@ -70,6 +70,19 @@ export const MERGE_REPLY_MAX_PAGES = 4
  * honest members past it; a pool cut short here merges next round.
  */
 export const MERGE_EXCHANGE_BUDGET_MS = 4_000
+/**
+ * Merge requests one validator may send us: an honest member sends a few
+ * per round (its batches and the pages it asks for), so the burst covers
+ * several rounds at once.
+ */
+export const MERGE_REQUESTS_BURST = 32
+export const MERGE_REQUESTS_PER_SEC = 2
+/** Merged txs one validator may hand us: two full pools per block time. */
+export const MERGE_TXS_BURST = 4 * MEMPOOL_MAX_TXS
+export const MERGE_TXS_PER_SEC = MEMPOOL_MAX_TXS / 5
+/** Merge requests from all validators together. */
+export const MERGE_REQUESTS_GLOBAL_BURST = 2_000
+export const MERGE_REQUESTS_GLOBAL_PER_SEC = 200
 /** Most pending txs one sender may hold. */
 export const MEMPOOL_MAX_PENDING_PER_SENDER = 64
 /**

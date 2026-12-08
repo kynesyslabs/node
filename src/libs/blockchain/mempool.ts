@@ -13,6 +13,7 @@ import { getSharedState } from "@/utilities/sharedState"
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
 import TxValidatorPool from "./validation/txValidatorPool"
 import { isSystemRelayTx, verifySystemRelayTx } from "./validation/systemRelayTx"
+import { verifyRelayInPool } from "./validation/relayVerifyPool"
 import type { TxValidationResult } from "./validation/types"
 import { chunkedInsert } from "./chainDb"
 import {
@@ -1888,14 +1889,22 @@ export default class Mempool {
         )
         const verdictByTx = new Map<Transaction, TxValidationResult>()
         standardTxs.forEach((tx, i) => verdictByTx.set(tx, standardResults[i]))
-        for (const tx of unseenTransactions) {
-            if (isSystemRelayTx(tx)) {
-                verdictByTx.set(
+        // The signature check runs in the pool's workers, all at once: a
+        // relay tx can be as large as a block, and its verify on this thread
+        // stalls everything else the node does.
+        const relayVerdicts = await Promise.all(
+            unseenTransactions
+                .filter(isSystemRelayTx)
+                .map(async tx => [
                     tx,
-                    await verifySystemRelayTx(tx, signatureDomain.ed25519SmallOrderRefusal),
-                )
-            }
-        }
+                    await verifySystemRelayTx(
+                        tx,
+                        signatureDomain.ed25519SmallOrderRefusal,
+                        verifyRelayInPool,
+                    ),
+                ] as const),
+        )
+        for (const [tx, verdict] of relayVerdicts) verdictByTx.set(tx, verdict)
         const results = unseenTransactions.map(tx => verdictByTx.get(tx)!)
         const end = Date.now()
         log.only(
