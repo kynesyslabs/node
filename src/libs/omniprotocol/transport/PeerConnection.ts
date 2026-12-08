@@ -769,9 +769,18 @@ export class PeerConnection extends EventEmitter {
         if (this.readsHeld.has(socket)) return
         this.readsHeld.add(socket)
         socket.pause()
+        // The peer cannot finish a frame we are not reading, so the frame's
+        // deadline stops for the pause and resumes with the time it had left.
+        const heldAt = Date.now()
+        this.clearPartialFrameTimer(false)
         socket.once("drain", () => {
             this.readsHeld.delete(socket)
-            if (!socket.destroyed) socket.resume()
+            if (socket.destroyed) return
+            if (this.partialFrameBytes > 0) {
+                this.partialFrameStartedAt += Date.now() - heldAt
+                this.armPartialFrameTimer()
+            }
+            socket.resume()
         })
     }
 
@@ -989,7 +998,14 @@ export class PeerConnection extends EventEmitter {
         if (!this.partialFrameTimer) this.partialFrameStartedAt = Date.now()
         this.clearPartialFrameTimer(false)
         this.partialFrameBytes = frameBytes
-        const deadline = PeerConnection.partialFrameDeadline(frameBytes)
+        this.armPartialFrameTimer()
+    }
+
+    /** Closes the connection if the started frame is not whole by its deadline. */
+    private armPartialFrameTimer(): void {
+        // Reads held for our own unsent replies: armed again on drain.
+        if (this.socket && this.readsHeld.has(this.socket)) return
+        const deadline = PeerConnection.partialFrameDeadline(this.partialFrameBytes)
         const left = Math.max(0, this.partialFrameStartedAt + deadline - Date.now())
         this.partialFrameTimer = setTimeout(() => {
             this.partialFrameTimer = null

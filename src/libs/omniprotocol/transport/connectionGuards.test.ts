@@ -239,4 +239,25 @@ describe("replies the peer does not read", () => {
         await conn.sendResponse(4, Buffer.alloc(16))
         expect(socket.paused).toBe(true)
     })
+
+    it("stop a started frame's deadline while reads are held, and give it the rest after", async () => {
+        PeerConnection.partialFrameDeadline = () => 60
+        const { conn, socket } = inbound()
+        conn._state = ConnectionState.READY
+        socket.emit("data", Buffer.concat([header(1024 * 1024), Buffer.alloc(4096)]))
+        await sleep(20)
+
+        socket.writableLength = OMNI_MAX_UNSENT_REPLY_BYTES
+        await conn.sendResponse(1, Buffer.alloc(16))
+        expect(socket.paused).toBe(true)
+        await sleep(150)
+        expect(socket.ended).toBe(false)
+
+        socket.writableLength = 0
+        socket.emit("drain")
+        await sleep(20)
+        expect(socket.ended).toBe(false)
+        await sleep(60)
+        expect(socket.ended).toBe(true)
+    })
 })
