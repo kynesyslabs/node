@@ -148,10 +148,12 @@ else:
     # "off" keeps the fork dormant, to reproduce the pre-fork behaviour on the
     # same code. It turns commitLock off too: genesis.devnet.json has it at 0,
     # and the fork loader refuses commitLock without committeeBinding
-    # (assertCommitLockHasCommittee in src/forks/loadForkConfig.ts)
+    # (assertCommitLockHasCommittee in src/forks/loadForkConfig.ts). The same
+    # goes for committeeEvidence (assertCommitteeEvidenceHasItsRules).
     forks["committeeBinding"] = {"activationHeight": 0 if a.binding == "on" else None}
     if a.binding == "off":
         forks["commitLock"] = {"activationHeight": None}
+        forks["committeeEvidence"] = {"activationHeight": None}
 stake = "1000000000000000000"
 g["validators"] = [
     {
