@@ -450,6 +450,25 @@ export class RateLimiter {
      * value falls back to the default: a block that expires the moment it
      * is set, or never gets a valid expiry, would not block at all.
      */
+    /**
+     * The 429 for a signed request whose source is blocked on the bucket the
+     * request counts against, or null. Read only: nothing is counted here.
+     */
+    private overRequestBudget(req: Request, clientIP: string, identity: string): Response | null {
+        if (this.isTrustedInternalRequest(req, clientIP)) return null
+        const claimedKey = identity.includes(":") ? identity.slice(identity.lastIndexOf(":") + 1) : identity
+        // A key exempt once verified (whitelisted, or a validator) is let
+        // through to prove itself; a false claim fails verification and is
+        // counted in that key's own failure bucket.
+        if (isKeyWhitelisted(claimedKey, this.config.whitelistedKeys)) return null
+        if (this.isTrustedPeerKey(claimedKey)) return null
+        const data = this.ipRequests.get(bucketKey(this.bucketFor(this.getMethodFromRequest(req)), clientIP))
+        const now = Date.now()
+        if (!data?.blocked || !(data.blockExpiry > now)) return null
+        data.refusedWhileBlocked = (data.refusedWhileBlocked ?? 0) + 1
+        return this.blockedResponse(Math.ceil((data.blockExpiry - now) / 1000), "IP blocked due to rate limiting")
+    }
+
     /** Logs how many requests a block refused, once it is over. */
     private logBlockEnd(clientIP: string, ipData: RateLimitData): void {
         const refused = ipData.refusedWhileBlocked ?? 0
@@ -943,6 +962,11 @@ export class RateLimiter {
                     )
                 }
 
+                // So is a source already over its request budget: a valid
+                // signature would not get it served, so none is verified.
+                const overBudget = this.overRequestBudget(req, clientIP, identity)
+                if (overBudget) return overBudget
+
                 // AUDIT C3b — once nonceEnforcement is active, require the
                 // timestamp-bound auth signature (kills the static replayable
                 // token). Pre-fork keeps the legacy bare-pubkey verification so
@@ -959,6 +983,16 @@ export class RateLimiter {
                     bodyHash,
                     audience,
                 )
+
+                if (verifyResult.busy) {
+                    return new Response(
+                        JSON.stringify({ error: verifyResult.error }),
+                        {
+                            status: 503,
+                            headers: { "Content-Type": "application/json", "Retry-After": "1" },
+                        },
+                    )
+                }
 
                 if (!verifyResult.valid) {
                     log.error(

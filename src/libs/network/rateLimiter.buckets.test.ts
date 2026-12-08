@@ -412,6 +412,52 @@ describe("RateLimiter tracked counter cap", () => {
     })
 })
 
+describe("RateLimiter signed requests over the request budget", () => {
+    let limiter: InstanceType<typeof RateLimiter>
+    const key = "ab".repeat(32)
+    const signedPost = () =>
+        limiter.createMiddleware()(
+            new Request("http://node/", {
+                method: "POST",
+                headers: { identity: `ed25519:${key}`, signature: "0xsig", timestamp: "1" },
+            }),
+            ok,
+            server,
+        )
+
+    beforeEach(() => {
+        now = 1_000_000
+        verifyCalls = 0
+        signer = key
+        spyOn(Date, "now").mockImplementation(() => now)
+        limiter = makeLimiter({ blockDurationMs: 60_000 })
+    })
+
+    afterEach(() => {
+        signer = null
+        limiter.destroy()
+        mock.restore()
+    })
+
+    it("are refused without verifying once the source is blocked", async () => {
+        for (let i = 0; i < 3; i++) expect((await signedPost()).status).toBe(200)
+        expect((await signedPost()).status).toBe(429)
+        const verifiedBefore = verifyCalls
+        for (let i = 0; i < 50; i++) expect((await signedPost()).status).toBe(429)
+        expect(verifyCalls).toBe(verifiedBefore)
+    })
+
+    it("still verify a validator's key, which the budget does not bind", async () => {
+        stakedKeys = new Set([`0x${key}`])
+        for (let i = 0; i < 4; i++) await hit(limiter, "/", "POST")
+        expect((await hit(limiter, "/", "POST")).status).toBe(429)
+        const verifiedBefore = verifyCalls
+        expect((await signedPost()).status).toBe(200)
+        expect(verifyCalls).toBe(verifiedBefore + 1)
+        stakedKeys = new Set()
+    })
+})
+
 describe("RateLimiter failed signature checks", () => {
     let limiter: InstanceType<typeof RateLimiter>
 

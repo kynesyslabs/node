@@ -10,7 +10,8 @@ import { mockLogger } from "@/utilities/testSupport/coreMocks"
 mockLogger()
 mock.module("./prefetchIdentities", () => ({ __esModule: true, default: async () => ({}) }))
 
-const { default: TxValidatorPool } = await import("./txValidatorPool")
+const { default: TxValidatorPool, GENERAL_LANE_MAX_PENDING } = await import("./txValidatorPool")
+const { PoolBusyError } = await import("./txValidatorPool.errors")
 
 /** Workers that never answer: each posted request stays pending. */
 function poolWith(workerCount: number) {
@@ -58,5 +59,18 @@ describe("TxValidatorPool lanes", () => {
         void pool.verify(signed)
         void pool.verify(signed, "consensus")
         expect(posted).toEqual([0, 0])
+    })
+
+    it("refuses general work past the lane's cap and still takes consensus work", async () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < GENERAL_LANE_MAX_PENDING; i++) void pool.verify(signed)
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING)
+        await expect(pool.verify(signed)).rejects.toBeInstanceOf(PoolBusyError)
+        await expect(pool.sign("ed25519", new Uint8Array(1))).rejects.toBeInstanceOf(PoolBusyError)
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING)
+        void pool.verify(signed, "consensus")
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING + 1)
+        expect(posted.at(-1)).toBe(0)
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
     })
 })
