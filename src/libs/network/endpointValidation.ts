@@ -5,6 +5,7 @@ import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import { ValidityData, GCREdit } from "@kynesyslabs/demosdk/types"
 
 import log from "src/utilities/logger"
+import { jsonForLog } from "src/utilities/logSafe"
 import GCR from "../blockchain/gcr/gcr"
 import Hashing from "src/libs/crypto/hashing"
 import Chain from "src/libs/blockchain/chain"
@@ -127,6 +128,14 @@ async function checkSenderFeeBalance(
     }
 }
 
+const EDITS_LOG_PREFIX_CHARS = 512
+
+/** Edit count and a short single-line prefix: the edits are client data, of any size and depth. */
+function editsForLog(edits: unknown): string {
+    const count = Array.isArray(edits) ? edits.length : "?"
+    return `${count} edits: ${jsonForLog(edits, EDITS_LOG_PREFIX_CHARS)}`
+}
+
 export async function handleValidateTransaction(
     tx: Transaction,
     sender: string,
@@ -219,20 +228,19 @@ export async function handleValidateTransaction(
                 )
                 log.error(
                     "[handleValidateTransaction] Incoming tx edits (normalized): " +
-                        JSON.stringify(normalisedTxEdits, null, 2),
+                        editsForLog(normalisedTxEdits),
                 )
-
                 log.error(
                     "[handleValidateTransaction] RPC-generated tx hash: " +
                         gcrEditsHash,
                 )
                 log.error(
                     "[handleValidateTransaction] RPC-generated tx edits: " +
-                        JSON.stringify(normalisedRegen, null, 2),
+                        editsForLog(normalisedRegen),
                 )
                 log.error(
                     "[handleValidateTransaction] Incoming tx edits (raw): " +
-                        JSON.stringify(tx.content.gcr_edits ?? []),
+                        editsForLog(tx.content.gcr_edits ?? []),
                 )
             } catch (dumpErr) {
                 log.error(

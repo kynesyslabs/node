@@ -152,6 +152,9 @@ export const RATE_LIMIT_GET_WINDOW_MS = 60_000
 /** Failed request-signature checks a source may make before it is blocked. */
 export const RATE_LIMIT_AUTH_FAILURE_MAX_REQUESTS = 60
 export const RATE_LIMIT_AUTH_FAILURE_WINDOW_MS = 60_000
+/** Reads of /public_logs and /diagnostics: each serves log file tails. */
+export const RATE_LIMIT_PUBLIC_LOGS_MAX_REQUESTS = 6
+export const RATE_LIMIT_PUBLIC_LOGS_WINDOW_MS = 60_000
 export const RATE_LIMIT_TX_PER_BLOCK = 4
 /** How long an IP stays blocked after it exceeds a rate limit. */
 export const RATE_LIMIT_DEFAULT_BLOCK_DURATION_MS = 60_000

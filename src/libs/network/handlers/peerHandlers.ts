@@ -3,7 +3,6 @@ import getPeerInfo from "../routines/nodecalls/getPeerInfo"
 import getPeerlist from "../routines/nodecalls/getPeerlist"
 import PeerManager from "src/libs/peer/PeerManager"
 import { peerlistDigest } from "src/libs/peer/routines/peerGossip"
-import log from "src/utilities/logger"
 import type { NodeCallHandler } from "./types"
 
 export const peerHandlers: Record<string, NodeCallHandler> = {
@@ -19,11 +18,6 @@ export const peerHandlers: Record<string, NodeCallHandler> = {
 
     getPeerlistHash: async (_data, response) => {
         response.response = peerlistDigest(PeerManager.getInstance().getPeers())
-        log.custom(
-            "manageNodeCall",
-            "Peerlist hash: " + response.response,
-            true,
-        )
         return response
     },
 

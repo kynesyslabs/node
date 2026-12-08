@@ -10,6 +10,7 @@ import fs from "fs"
 import os from "os"
 import path from "path"
 import { Config } from "src/config"
+import { capLogMessage } from "src/utilities/logSafe"
 
 // Capture original console.error at module initialization to avoid TUI interception/recursion
 const originalConsoleError = console.error.bind(console)
@@ -390,7 +391,7 @@ export class CategorizedLogger extends EventEmitter {
             id: ++this.entryCounter,
             level,
             category,
-            message,
+            message: capLogMessage(message),
             timestamp: new Date(),
         }
 

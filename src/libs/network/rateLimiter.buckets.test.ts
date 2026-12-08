@@ -579,3 +579,27 @@ describe("RateLimiter signed requests", () => {
         expect([...limiter.ipRequests.keys()]).toEqual([`auth-failure|${IP}`])
     })
 })
+
+describe("RateLimiter public log routes", () => {
+    afterEach(() => mock.restore())
+
+    it("gives /public_logs and /diagnostics their own small buckets", async () => {
+        now = 1_000_000
+        spyOn(Date, "now").mockImplementation(() => now)
+        const limiter = makeLimiter({
+            defaultLimit: { maxRequests: 100, windowMs: 60_000 },
+            methodLimits: {
+                public_logs: { maxRequests: 2, windowMs: 60_000 },
+                diagnostics: { maxRequests: 2, windowMs: 60_000 },
+            },
+        })
+        try {
+            expect((await hit(limiter, "/public_logs")).status).toBe(200)
+            expect((await hit(limiter, "/public_logs")).status).toBe(200)
+            expect((await hit(limiter, "/public_logs")).status).toBe(429)
+            expect(limiter.ipRequests.has(`public_logs|${IP}`)).toBe(true)
+        } finally {
+            limiter.destroy()
+        }
+    })
+})

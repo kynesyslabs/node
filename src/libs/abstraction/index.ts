@@ -11,6 +11,7 @@ import { hexToUint8Array, ucrypto } from "@kynesyslabs/demosdk/encryption"
 import { Twitter } from "../identity/tools/twitter"
 import type { GenesisBlock } from "node_modules/@kynesyslabs/demosdk/build/types/blockchain/blocks" // TODO Properly import from types
 import log from "src/utilities/logger"
+import { sanitizeForLog } from "src/utilities/logSafe"
 import {
     TelegramAttestationPayload,
     TelegramSignedAttestation,
@@ -60,9 +61,9 @@ async function verifyTelegramProof(
     try {
         // Parse the telegram attestation from proof field
         const telegramAttestation = payload.proof as TelegramSignedAttestation
-        log.info(
-            "telegramAttestation" +
-                JSON.stringify(telegramAttestation, null, 2),
+        log.debug(
+            "telegramAttestation from " +
+                sanitizeForLog(telegramAttestation?.payload?.telegram_user_id ?? "?"),
         )
 
         // Validate attestation structure

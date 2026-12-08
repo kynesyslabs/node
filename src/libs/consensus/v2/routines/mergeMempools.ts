@@ -1,5 +1,6 @@
 import { Peer } from "@/libs/peer"
 import log from "@/utilities/logger"
+import { sanitizeForLog } from "@/utilities/logSafe"
 import Mempool from "@/libs/blockchain/mempool"
 import {
     RPCRequest,
@@ -154,7 +155,7 @@ export async function mergeMempools(
 
         if (response.result !== 200) {
             log.error(
-                `[mergeMempools] Non-200 from ${peer.connection.string}: ${JSON.stringify(response, null, 2)}`,
+                `[mergeMempools] Non-200 from ${peer.connection.string}: ${response.result} ${sanitizeForLog(JSON.stringify(response.response ?? null), 256)}`,
             )
             continue
         }
