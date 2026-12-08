@@ -28,7 +28,7 @@ mock.module("@/utilities/sharedState", () => ({
 }))
 mock.module("./peerlistMerge", () => ({
     contributePeerlist: jest.fn(),
-    getLocalSyncObservations: () => [],
+    localPeerlistContribution: async () => [],
 }))
 mock.module("src/features/metrics/MetricsService", () => ({
     getMetricsService: () => ({

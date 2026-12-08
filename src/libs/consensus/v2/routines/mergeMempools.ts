@@ -16,7 +16,7 @@ import {
     MERGE_EXCHANGE_BUDGET_MS,
     MERGE_REPLY_MAX_PAGES,
 } from "@/utilities/constants"
-import { contributePeerlist, getLocalSyncObservations } from "./peerlistMerge"
+import { contributePeerlist, localPeerlistContribution } from "./peerlistMerge"
 
 const PEER_CALL_TIMEOUT_MS = 10_000
 
@@ -74,7 +74,7 @@ export async function mergeMempools(
     // splitMergeBatches), and the receiver refuses an oversized request
     // before merging anything, so the pool goes out in bounded requests.
     const batches = splitMergeBatches(mempool)
-    const peerlist = await getLocalSyncObservations(blockRef)
+    const peerlist = await localPeerlistContribution(blockRef)
     const buildRequest = (txs: Transaction[], after?: string): RPCRequest => ({
         method: "mempool",
         params: [

@@ -949,6 +949,18 @@ export type L2psSettlementBindingConfig = BaseForkConfig
 export type SecretaryPassOverConfig = BaseForkConfig
 
 /**
+ * `committeeEvidence` fork (docs/design/committee-evidence.md): the round's
+ * merged peerlist travels with the signed member reports it was tallied
+ * from, and every member checks it against exactly those reports; the
+ * secretary is the attempt's pass-over target, with no substitute chosen
+ * from a member's own view. Applies where `committeeBinding` and
+ * `secretaryPassOver` do. Activation at H binds from block H + 1 (on tip H).
+ * Dormant by default: it changes the consensus messages and which secretary
+ * members follow. A chain launched from genesis with this build sets 0.
+ */
+export type CommitteeEvidenceConfig = BaseForkConfig
+
+/**
  * `ed25519SmallOrderRefusal` fork: a block's transactions are judged with
  * the ed25519 refusal of src/libs/crypto/ed25519Refusal.ts. A signature by a
  * key of small order, or with S zero or not below L, does not verify, so a
@@ -1087,6 +1099,7 @@ export type ForkName =
     | "zkCanonicalSignals"
     | "feePayerBinding"
     | "txShapeBinding"
+    | "committeeEvidence"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1143,6 +1156,7 @@ export interface ForkConfigByName {
     zkCanonicalSignals: ZkCanonicalSignalsConfig
     feePayerBinding: FeePayerBindingConfig
     txShapeBinding: TxShapeBindingConfig
+    committeeEvidence: CommitteeEvidenceConfig
 }
 
 /**
@@ -1649,6 +1663,14 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A transaction's signed body has the shape its rules read: string to/from, an amount key, " +
             "an identity context bound to its method, a bounded d402 payload; a d402 payment pays the network fee.",
     },
+    committeeEvidence: {
+        // Dormant by default: it changes the consensus messages and which
+        // secretary members follow. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "The merged peerlist is checked against the signed member reports it was tallied from, " +
+            "and the secretary is the attempt's pass-over target with no locally chosen substitute.",
+    },
 }
 
 /**
@@ -1709,5 +1731,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         zkCanonicalSignals: { ...DEFAULT_FORK_CONFIG.zkCanonicalSignals },
         feePayerBinding: { ...DEFAULT_FORK_CONFIG.feePayerBinding },
         txShapeBinding: { ...DEFAULT_FORK_CONFIG.txShapeBinding },
+        committeeEvidence: { ...DEFAULT_FORK_CONFIG.committeeEvidence },
     }
 }

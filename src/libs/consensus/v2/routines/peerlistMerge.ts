@@ -7,6 +7,18 @@ import type { Validators } from "src/model/entities/Validators"
 import { isForkActive } from "@/forks/forkGates"
 import { peerlistFloorThreshold, quorumThreshold } from "../quorum"
 import { compareIdentities } from "./poolRules"
+import {
+    committeeEvidenceActive,
+    parentHashOf,
+    type PeerlistRelease,
+    type PeerlistReport,
+    reportBar,
+    reportShape,
+    reportSigned,
+    signReport,
+    stakedAtParent,
+    tallyReports,
+} from "./peerlistEvidence"
 
 export const MERGE_PEERLIST_MAX_ENTRIES_PER_PEER = 1000
 /** Entries of one report that are read before the rest is ignored. */
@@ -36,6 +48,10 @@ let contributionsBlockRef: number | null = null
 let contributions = new Map<string, SyncObservation[]>()
 let snapshotBlockRef: number | null = null
 let snapshot: SyncObservation[] | null = null
+// Under committeeEvidence: the signed reports held for contributionsBlockRef,
+// by member, and our own report of the round we opened.
+let reports = new Map<string, PeerlistReport>()
+let ownReport: { blockRef: number; report: Promise<PeerlistReport | null> } | null = null
 
 // The staked-set read for the latest height asked, shared by every report of
 // that height, including reports that arrive while the read is in flight.
@@ -46,6 +62,8 @@ export function __resetPeerlistMerge(): void {
     stakedCache = null
     contributionsBlockRef = null
     contributions = new Map()
+    reports = new Map()
+    ownReport = null
     snapshotBlockRef = null
     snapshot = null
 }
@@ -80,6 +98,78 @@ export async function getLocalSyncObservations(
     }
     if (!staked) return table
     return table.filter(o => staked.has(o.identity.toLowerCase()))
+}
+
+/**
+ * What we send as our peerlist contribution in a mempool merge: under
+ * committeeEvidence our signed report, else our observation table.
+ */
+export async function localPeerlistContribution(blockRef: number): Promise<unknown> {
+    if (!committeeEvidenceActive(blockRef)) return await getLocalSyncObservations(blockRef)
+    return await ourPeerlistReport(blockRef)
+}
+
+/**
+ * Our signed report for the round at `blockRef`, made once: the staked
+ * identities at the parent height our frozen table places at the parent
+ * block. Null when the parent or the staked set cannot be read here.
+ */
+export function ourPeerlistReport(blockRef: number): Promise<PeerlistReport | null> {
+    if (ownReport?.blockRef === blockRef) return ownReport.report
+    const report = (async () => {
+        try {
+            const [parentHash, staked] = await Promise.all([parentHashOf(blockRef), stakedAtParent(blockRef)])
+            if (parentHash === null) return null
+            const table =
+                blockRef === snapshotBlockRef && snapshot ? snapshot : collectLocalSyncObservations()
+            const peers = [
+                ...new Set(
+                    table
+                        .filter(o => o.block === blockRef - 1 && o.block_hash === parentHash)
+                        .map(o => o.identity.toLowerCase())
+                        .filter(id => !staked || staked.has(id)),
+                ),
+            ].sort(compareIdentities)
+            return await signReport(blockRef, parentHash, peers)
+        } catch (error) {
+            log.error(`[peerlistMerge] Could not sign our peerlist report for block ${blockRef}: ${error}`)
+            return null
+        }
+    })()
+    ownReport = { blockRef, report }
+    // A failed report is not kept: the next ask tries again.
+    void report.then(made => {
+        if (made === null && ownReport?.report === report) ownReport = null
+    })
+    return report
+}
+
+/**
+ * Secretary only, under committeeEvidence: the merged list and the reports
+ * it is the tally of, ours and every held report of a `committee` member for
+ * this round's parent block.
+ */
+export async function evidenceRelease(
+    blockRef: number,
+    committee: readonly string[],
+): Promise<PeerlistRelease> {
+    const members = new Set(committee.map(m => m.toLowerCase()))
+    const [own, parentHash, staked] = await Promise.all([
+        ourPeerlistReport(blockRef),
+        parentHashOf(blockRef),
+        stakedAtParent(blockRef),
+    ])
+    const used = new Map<string, PeerlistReport>()
+    if (own && members.has(own.member)) used.set(own.member, own)
+    if (contributionsBlockRef === blockRef) {
+        for (const [member, report] of reports) {
+            if (members.has(member) && report.parentHash === parentHash && !used.has(member)) {
+                used.set(member, report)
+            }
+        }
+    }
+    const chosen = [...used.values()].sort((a, b) => compareIdentities(a.member, b.member))
+    return { peers: tallyReports(chosen, reportBar(blockRef, members.size), staked), reports: chosen }
 }
 
 /**
@@ -153,7 +243,8 @@ export async function contributePeerlist(
     if (typeof blockRef !== "number" || !Number.isInteger(blockRef)) {
         return
     }
-    if (!contributor || !Array.isArray(peerlist)) {
+    const evidence = committeeEvidenceActive(blockRef)
+    if (!contributor || (evidence ? Array.isArray(peerlist) : !Array.isArray(peerlist))) {
         return
     }
 
@@ -186,12 +277,25 @@ export async function contributePeerlist(
         )
         return
     }
+    if (evidence) {
+        const report = await admittedReport(blockRef, contributor, peerlist, staked)
+        if (!report) return
+        if (contributionsBlockRef !== blockRef) {
+            if (contributionsBlockRef !== null && blockRef < contributionsBlockRef) return
+            contributions = new Map()
+            reports = new Map()
+            contributionsBlockRef = blockRef
+        }
+        reports.set(report.member, report)
+        return
+    }
 
     if (contributionsBlockRef !== blockRef) {
         if (contributionsBlockRef !== null && blockRef < contributionsBlockRef) {
             return
         }
         contributions = new Map()
+        reports = new Map()
         contributionsBlockRef = blockRef
     }
 
@@ -200,7 +304,7 @@ export async function contributePeerlist(
     // slot; twice the cap is examined. Without one, the report is cut to the
     // cap before validating.
     const cap = Math.max(MERGE_PEERLIST_MAX_ENTRIES_PER_PEER, staked?.size ?? 0)
-    const candidates = peerlist.slice(
+    const candidates = (peerlist as unknown[]).slice(
         0,
         staked ? Math.max(MERGE_PEERLIST_MAX_EXAMINED_PER_PEER, 2 * cap) : cap,
     )
@@ -243,6 +347,33 @@ export async function contributePeerlist(
     }
 
     contributions.set(contributor, entries)
+}
+
+/**
+ * `peerlist` as the signed report of `contributor` for `blockRef`: well
+ * formed, its own, naming staked identities only, and signed. A report
+ * already held with the same signature is not verified again.
+ */
+async function admittedReport(
+    blockRef: number,
+    contributor: string,
+    peerlist: unknown,
+    staked: Set<string> | null,
+): Promise<PeerlistReport | null> {
+    const cap = Math.max(MERGE_PEERLIST_MAX_ENTRIES_PER_PEER, staked?.size ?? 0)
+    const report = reportShape(peerlist, cap)
+    const member = contributor.toLowerCase()
+    if (!report || report.member.toLowerCase() !== member || report.blockRef !== blockRef) return null
+    if (staked && report.peers.some(p => !staked.has(p))) return null
+    const held = contributionsBlockRef === blockRef ? reports.get(member) : undefined
+    if (held && held.signature === report.signature && held.parentHash === report.parentHash) return held
+    try {
+        if (!(await reportSigned(report))) return null
+    } catch (error) {
+        log.error(`[peerlistMerge] Could not check ${contributor}'s peerlist report for block ${blockRef}: ${error}`)
+        return null
+    }
+    return { ...report, member }
 }
 
 /**

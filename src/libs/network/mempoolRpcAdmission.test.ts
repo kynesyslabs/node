@@ -26,7 +26,7 @@ mock.module("src/libs/consensus/mergePeerEligibility", () => ({
 mock.module("src/libs/blockchain/mempool", () => ({ __esModule: true, default: { receive } }))
 mock.module("src/libs/consensus/v2/routines/peerlistMerge", () => ({
     contributePeerlist,
-    getLocalSyncObservations: () => ["obs"],
+    localPeerlistContribution: async () => ["obs"],
 }))
 mock.module("src/libs/peer/PeerManager", () => ({ __esModule: true, default: {} }))
 mock.module("./routines/transactions/handleL2PS", () => ({ __esModule: true, default: jest.fn() }))

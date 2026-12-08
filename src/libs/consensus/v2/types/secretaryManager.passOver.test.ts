@@ -1699,3 +1699,45 @@ describe("before secretaryPassOver", () => {
         expect(passOver.heldPassOver(HEIGHT)).toEqual({})
     })
 })
+
+describe("committeeEvidence: the target leads, with no substitute from a member's own view", () => {
+    beforeEach(() => {
+        sharedState.forkConfig = {
+            committeeBinding: { activationHeight: 0 },
+            secretaryPassOver: { activationHeight: 0 },
+            committeeEvidence: { activationHeight: 0 },
+        }
+    })
+
+    test("members that see the target's tip differently all follow it", async () => {
+        // Before the fork US, seeing S a block behind, followed N.
+        const views: Record<string, Record<string, number>> = { [N]: {}, [B]: {}, [US]: { [S]: 1 } }
+        const led: Record<string, string> = {}
+        for (const identity of [N, B, US]) {
+            asNode(identity)
+            behind = views[identity]
+            const manager = await attempt()
+            led[identity] = manager.shard.secretaryKey
+            await end(manager)
+        }
+        expect(led).toEqual({ [N]: S, [B]: S, [US]: S })
+    }, SLOW)
+
+    test("a target out of our draw ends the attempt at once, which signs its pass-over", async () => {
+        behind = { [S]: 2 }
+        const manager = managers.getInstance(HEIGHT, true)
+        await expect(manager.initializeShard(SEED, 100)).rejects.toThrow("not a member we can reach")
+        expect(manager.shard.secretaryKey).toBe(S)
+        await end(manager)
+        expect(Object.keys(passOver.heldPassOver(HEIGHT))).toEqual([`0:${S}`])
+    })
+
+    test("a secretary that stops serving ends the attempt instead of being replaced", async () => {
+        const manager = await attempt()
+        expect(manager.shard.secretaryKey).toBe(S)
+        await expect(manager.handleSecretaryGoneOffline(true)).rejects.toThrow("ending the attempt for its pass-over")
+        expect(manager.shard.secretaryKey).toBe(S)
+        await end(manager)
+        expect(Object.keys(passOver.heldPassOver(HEIGHT))).toEqual([`0:${S}`])
+    })
+})

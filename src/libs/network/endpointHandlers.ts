@@ -33,7 +33,7 @@ import { emptyResponse } from "./rpcDispatch"
 
 import {
     contributePeerlist,
-    getLocalSyncObservations,
+    localPeerlistContribution,
 } from "src/libs/consensus/v2/routines/peerlistMerge"
 import { handleValidateTransaction } from "./endpointValidation"
 import { handleExecuteTransaction } from "./endpointExecution"
@@ -208,7 +208,7 @@ export default class ServerHandlers {
             const replyTxs = capMergeReply(pending)
             responsePayload = {
                 txs: replyTxs,
-                peerlist: await getLocalSyncObservations(envelope.blockRef),
+                peerlist: await localPeerlistContribution(envelope.blockRef),
                 ...(replyTxs.length < pending.length ? { more: true } : {}),
             }
         } else {
