@@ -1,4 +1,3 @@
-import forge from "node-forge"
 import { keccak_256 } from "@noble/hashes/sha3.js"
 import {
     AuthBlock,
@@ -9,7 +8,7 @@ import {
 import type { OmniMessageHeader } from "../types/message"
 import { ReplayCache } from "./replayCache"
 import { timestampedSignedData } from "./signedData"
-import { isRefusedEd25519 } from "src/libs/crypto/ed25519Refusal"
+import { verifyEd25519Native } from "src/libs/crypto/ed25519Native"
 import log from "src/utilities/logger"
 import { getSharedState } from "src/utilities/sharedState"
 
@@ -289,15 +288,7 @@ export class SignatureVerifier {
                 return false
             }
 
-            if (isRefusedEd25519(publicKey, signature)) return false
-
-            // Verify using node-forge ed25519 (same as SDK)
-            const valid = forge.pki.ed25519.verify({
-                message: data,
-                signature: signature as forge.pki.ed25519.NativeBuffer,
-                publicKey: publicKey as forge.pki.ed25519.NativeBuffer,
-            })
-            return valid
+            return verifyEd25519Native(data, signature, publicKey)
         } catch (error) {
             log.error(
                 "[SignatureVerifier] Ed25519 verification error: " + error,
