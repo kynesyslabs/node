@@ -1367,11 +1367,10 @@ export class PointSystem {
                 }
             }
 
-            const isOwner = await UDIdentityManager.checkOwnerLinkedWallets(
-                userId,
-                normalizedDomain,
+            // No lookup here: this runs after a block commits, on every node,
+            // and a network answer would differ between nodes and over time.
+            const isOwner = UDIdentityManager.signerIsLinkedWallet(
                 signingAddress,
-                null,
                 account.identities.xm,
             )
 
