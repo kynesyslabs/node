@@ -250,6 +250,15 @@ function member(identity: string) {
                 }
                 return reply
             }
+            if (inner.method === "setValidatorPhase" && !silent.has(identity)) {
+                // The secretary's greenlight call, which follows its answer.
+                const [reported, , blockRef] = inner.params as [number, string, number]
+                // It reaches the attempt that reported, not a later one.
+                const reporter = managers.getInstance(blockRef)
+                setTimeout(() => {
+                    if (!reporter.ended) void reporter.receiveGreenLight(NOW, reported)
+                }, 0)
+            }
             return {
                 result: 200,
                 response: "Validator phase set",

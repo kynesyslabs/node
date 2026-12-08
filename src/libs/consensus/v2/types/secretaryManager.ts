@@ -48,6 +48,11 @@ export const PEERLIST_PHASE = 3
 function isPeerlistPayload(value: unknown): boolean {
     return Array.isArray(value) || (value !== null && typeof value === "object")
 }
+// How long a member waits for the secretary's greenlight call after the
+// answer to its report said the phase is released, before reporting again,
+// and how many times it reports again.
+const GREENLIGHT_CALL_WAIT_MS = 1_500
+const GREENLIGHT_CALL_REREPORTS = 2
 // How long a round waits for the head of the draw to report our tip before
 // passing it over: long enough for a status report in flight, short against
 // the block time.
@@ -1724,6 +1729,7 @@ export default class SecretaryManager {
             })
         }
 
+        let reReports = 0
         const handleSendStatusRes = async (res: RPCResponse) => {
             log.debug(
                 `Our validator phase (${this.ourValidatorPhase.currentPhase}) sent to the secretary!`,
@@ -1836,6 +1842,31 @@ export default class SecretaryManager {
                 this.acceptSecretaryTimestamp(timestamp, "phase report answer")
             ) {
                 this.leaveSupersededRound(timestamp, "phase report answer")
+                return null
+            }
+
+            if (greenlight && !this.secretary?.isLocalNode) {
+                // The answer is not signed by the secretary: it only tells us
+                // the release is out. The round's timestamp, peerlist and
+                // transaction list come with the secretary's greenlight call,
+                // which checks the sender. If that call does not arrive, a
+                // second report makes the secretary send it again.
+                log.debug(
+                    "[SEND OUR VALIDATOR PHASE] Phase released; waiting for the secretary's greenlight call",
+                )
+                if (reReports < GREENLIGHT_CALL_REREPORTS) {
+                    reReports++
+                    setTimeout(() => {
+                        if (this.ended || !Waiter.isWaiting(waiterKey)) return
+                        sendStatus()
+                            .then(handleSendStatusRes)
+                            .catch((error: Error) => {
+                                log.error(
+                                    `Error reporting our validator phase again: ${error}`,
+                                )
+                            })
+                    }, GREENLIGHT_CALL_WAIT_MS)
+                }
                 return null
             }
 

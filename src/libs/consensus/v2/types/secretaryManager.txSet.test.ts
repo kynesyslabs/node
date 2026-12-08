@@ -419,3 +419,40 @@ describe("parseReleasedTxSet", () => {
         }
     })
 })
+
+describe("the answer to a member's phase report", () => {
+    const answering = (manager: InstanceType<typeof SecretaryManager>, extra: Record<string, unknown>) => {
+        const secretary = manager.shard.members[0] as unknown as Member
+        secretary.longCall = jest.fn(async () => ({ result: 200, response: "ok", require_reply: false, extra }))
+        return secretary
+    }
+
+    test("releases nothing and carries no list: the round's data comes with the greenlight call", async () => {
+        const manager = memberRound()
+        answering(manager, { greenlight: true, timestamp: NOW, blockRef: 101, txSet: ["forged"], peerlist: ["x"] })
+
+        let settled = false
+        const sent = manager.sendOurValidatorPhaseToSecretary(1).then(r => ((settled = true), r))
+        await sleep(20)
+        expect(settled).toBe(false)
+        expect(manager.releasedTxSet).toBeNull()
+        expect(manager.mergedPeerlist).toBeNull()
+
+        await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)
+        expect(await sent).toBe(NOW)
+        expect(manager.releasedTxSet).toEqual(LIST)
+        expect(manager.blockTimestamp).toBe(NOW)
+    })
+
+    test("is followed by a second report when the greenlight call does not come", async () => {
+        const manager = memberRound()
+        const secretary = answering(manager, { greenlight: true, timestamp: NOW, blockRef: 101 })
+
+        const sent = manager.sendOurValidatorPhaseToSecretary(1)
+        await sleep(1_700)
+        expect(secretary.longCall).toHaveBeenCalledTimes(2)
+
+        await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)
+        expect(await sent).toBe(NOW)
+    })
+})
