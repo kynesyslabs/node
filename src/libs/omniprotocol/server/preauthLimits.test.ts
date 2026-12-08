@@ -85,13 +85,21 @@ class FakePeerConnection extends EventEmitter {
         this.state = READY
     }
     provenValidator = false
+    private verdict: Promise<boolean> | null = null
     markProvenValidator() {
         this.provenValidator = true
     }
-    /** What PeerConnection does once an auth block verifies. */
+    isProvenValidator() {
+        return this.provenValidator
+    }
+    provenValidatorVerdict() {
+        return this.verdict ?? Promise.resolve(this.provenValidator)
+    }
+    /** What PeerConnection does once an auth block verifies: asks the chain, then announces it. */
     simulateAuth(identity: string) {
         this.id = identity
         this.state = READY
+        this.verdict = eligibility.isMergePeerEligible(identity)
         this.emit("authenticated", identity)
     }
     get peerIdentity() {

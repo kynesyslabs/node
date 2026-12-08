@@ -11,7 +11,7 @@ import {
     InvalidAuthBlockFormatError,
     OmniProtocolError,
 } from "../types/errors"
-import { ERROR_CODE_UNAUTHORIZED } from "../constants"
+import { ERROR_CODE_UNAUTHORIZED, PREAUTH_MAX_PAYLOAD_SIZE } from "../constants"
 
 export type ConnectionState =
     | "PENDING_AUTH" // Waiting for hello_peer
@@ -66,6 +66,9 @@ export class InboundConnection extends EventEmitter {
         this.config = config
         this.rateLimiter = config.rateLimiter
         this.framer = new MessageFramer()
+        // Same rule as PeerConnection: 4 MiB frames until the chain lists
+        // the proven identity as a validator.
+        this.framer.setMaxPayloadSize(PREAUTH_MAX_PAYLOAD_SIZE)
     }
 
     /**
@@ -258,14 +261,14 @@ export class InboundConnection extends EventEmitter {
      * Called by the dispatcher after the signature checks out, never from the
      * unverified claim in the block.
      */
-    private adoptVerifiedIdentity(identity: string): void {
+    private async adoptVerifiedIdentity(identity: string): Promise<void> {
         if (this.peerIdentity) {
             return
         }
 
         this.peerIdentity = identity
         this.state = "AUTHENTICATED"
-        void this.markIfValidator(identity)
+        const validator = this.markIfValidator(identity)
 
         if (this.authTimer) {
             clearTimeout(this.authTimer)
@@ -276,6 +279,7 @@ export class InboundConnection extends EventEmitter {
         log.info(
             `[InboundConnection] ${this.connectionId} authenticated via auth block as ${identity}`,
         )
+        await validator
     }
 
     /**
@@ -289,6 +293,9 @@ export class InboundConnection extends EventEmitter {
                 "src/libs/consensus/mergePeerEligibility"
             )
             this.provenValidator = await isMergePeerEligible(identity)
+            if (this.provenValidator) {
+                this.framer.setMaxPayloadSize(MessageFramer.MAX_PAYLOAD_SIZE)
+            }
         } catch (error) {
             log.warning(
                 `[InboundConnection] ${this.connectionId} validator lookup failed for ${identity}, keeping the per-IP limit: ${error instanceof Error ? error.message : String(error)}`,

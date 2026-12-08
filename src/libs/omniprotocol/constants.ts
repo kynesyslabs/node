@@ -83,6 +83,36 @@ export const PEER_CLOSE_GRACE_MS = 1_000
  */
 export const PREAUTH_MAX_PAYLOAD_SIZE = 4 * 1024 * 1024
 
+/**
+ * Auth blocks on one connection that may fail verification before it is
+ * closed, whatever its state: a verify is cheap, but not free.
+ */
+export const OMNI_MAX_FAILED_AUTH = 8
+
+/**
+ * Requests one connection may have in its handlers at once. Past it a
+ * request is answered "too many requests" without being dispatched. A
+ * proven validator gets more room for consensus bursts.
+ */
+export const OMNI_MAX_SERVING_PER_CONNECTION = 32
+export const OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION = 256
+
+/**
+ * A frame that has started arriving must finish within this time, or at
+ * this rate for a large frame (whichever is longer), or the connection is
+ * closed: a partial frame is held in memory until it completes.
+ */
+export const OMNI_PARTIAL_FRAME_MIN_MS = 10_000
+export const OMNI_PARTIAL_FRAME_MIN_BYTES_PER_SECOND = 256 * 1024
+
+/**
+ * Bytes of partial frames held across all Omni connections, and across the
+ * connections of one IP. A connection that is not a proven validator and
+ * takes either past its budget is closed.
+ */
+export const OMNI_BUFFER_BUDGET_BYTES = 256 * 1024 * 1024
+export const OMNI_BUFFER_BUDGET_PER_IP_BYTES = 32 * 1024 * 1024
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Rate Limiter Defaults (RateLimiter)
 // ─────────────────────────────────────────────────────────────────────────────

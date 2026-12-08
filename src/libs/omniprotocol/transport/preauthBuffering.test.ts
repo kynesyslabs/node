@@ -5,7 +5,7 @@
  * afterwards was still appended to the framer.
  */
 
-import { describe, expect, it, mock } from "bun:test"
+import { beforeEach, describe, expect, it, mock } from "bun:test"
 import { EventEmitter } from "events"
 import forge from "node-forge"
 import { OmniOpcode } from "../protocol/opcodes"
@@ -146,10 +146,24 @@ describe("PeerConnection pre-auth buffering", () => {
         conn.close()
     })
 
-    it("restores the full frame limit once the connection authenticates", () => {
+    it("keeps the pre-auth cap for a proven key the chain does not list as a validator", async () => {
+        PeerConnection.validatorLookup = async () => false
         const socket = new StubbornSocket()
         const conn: any = new PeerConnection("pending:test", "", socket as any)
-        conn.adoptVerifiedIdentity("0x" + "ab".repeat(32))
+        await conn.adoptVerifiedIdentity("0x" + "ab".repeat(32))
+
+        socket.emit("data", partialFrame(PREAUTH_MAX_PAYLOAD_SIZE * 2, 64 * 1024))
+
+        expect(bufferedBytes(conn)).toBe(0)
+        expect(conn.getState()).toBe(ConnectionState.READY)
+        conn.close()
+    })
+
+    it("restores the full frame limit once the identity is a proven validator", async () => {
+        PeerConnection.validatorLookup = async () => true
+        const socket = new StubbornSocket()
+        const conn: any = new PeerConnection("pending:test", "", socket as any)
+        await conn.adoptVerifiedIdentity("0x" + "ab".repeat(32))
 
         socket.emit("data", partialFrame(PREAUTH_MAX_PAYLOAD_SIZE * 2, 64 * 1024))
 
@@ -242,6 +256,26 @@ describe("PeerConnection large first request", () => {
         const inbound: any = new PeerConnection("pending:test", "", inSocket as any)
         return { outbound, inbound, outSocket, inSocket }
     }
+
+    // The inbound side lifts its frame cap for validators only.
+    beforeEach(() => {
+        PeerConnection.validatorLookup = async () => true
+    })
+
+    it("refuses a large request from a key that is not a validator", async () => {
+        PeerConnection.validatorLookup = async () => false
+        const { outbound, inbound } = connected()
+        const payload = nodeCall(PREAUTH_MAX_PAYLOAD_SIZE + 1024)
+
+        const sent = outbound.sendAuthenticated(OmniOpcode.NODE_CALL, payload, privateKey, publicKey, { timeout: 300 })
+
+        await expect(sent).rejects.toThrow()
+        // The proof ping went through; the large frame did not get buffered.
+        expect(inbound.getState()).toBe(ConnectionState.READY)
+        expect(bufferedBytes(inbound)).toBeLessThan(PREAUTH_MAX_PAYLOAD_SIZE)
+        await outbound.close()
+        await inbound.close()
+    })
 
     const nodeCall = (bytes: number) =>
         encodeNodeCallRequest({ method: "getBulk", params: [{ blob: "x".repeat(bytes) }] })
