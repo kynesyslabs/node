@@ -70,6 +70,7 @@ import { GCRAssignedTx } from "@/model/entities/GCRv2/GCRAssignedTx"
 import { getLastBlockSigners } from "../chainBlocks"
 import { stillStakedSigners } from "./waitTargets"
 import { getStakedSet } from "src/libs/consensus/stakedSet"
+import { quorumThreshold } from "src/libs/consensus/v2/quorum"
 import { TRANSACTION_STATUS } from "@/utilities/constants"
 import { orderDeterministically } from "@/libs/consensus/v2/routines/deterministicOrder"
 import Hashing from "@/libs/crypto/hashing"
@@ -225,6 +226,13 @@ const FAST_SYNC_TIMEOUT_MS = 30_000
 const SIGNER_TX_FETCH_BUDGET_MS = 10_000
 /** Signers asked at once for a block's missing transactions. */
 const SIGNER_TX_FETCH_CONCURRENCY = 4
+
+/**
+ * How long the round start still waits for the rest once a quorum of the
+ * awaited peers holds our tip. Peer heights are self-reported, so one peer
+ * reporting late must not hold every node for the whole timeout.
+ */
+const PEER_STATUS_GRACE_MS = 1_500
 
 /**
  * Per-peer bound for fork-recovery polling. `Peer.call` has no timeout option,
@@ -2410,6 +2418,9 @@ export async function fastSync(
 /**
  * Block the consensus until peers reach the same block as us.
  *
+ * Returns once every awaited peer holds our tip, or a quorum of them has
+ * held it for PEER_STATUS_GRACE_MS, or at the timeout.
+ *
  * @param lastBlockSignersOnly - If true, only wait for peers that signed the last block.
  *                               If false, wait for online peers that are level or 1 block behind.
  * @returns False if any peer is ahead of us (caller should abort the round); true otherwise.
@@ -2450,6 +2461,7 @@ export async function waitForPeerStatus(
     }
 
     const start = Date.now()
+    let quorumAlignedAt: number | null = null
     while (Date.now() - start < TIMEOUT_MS) {
         const onlinePeers = peerManager.getPeers()
 
@@ -2488,11 +2500,28 @@ export async function waitForPeerStatus(
             return true
         }
 
-        const lagging = waitFor.filter(p => !isAligned(p)).length
+        // We are one of the quorum, so it needs one fewer of the others
+        const aligned = waitFor.filter(isAligned).length
+        const needed = Math.min(
+            waitFor.length,
+            Math.max(0, quorumThreshold(getSharedState.shardSize) - 1),
+        )
+        if (aligned >= needed) {
+            quorumAlignedAt ??= Date.now()
+            if (Date.now() - quorumAlignedAt >= PEER_STATUS_GRACE_MS) {
+                log.warning(
+                    `[waitForPeerStatus] ${aligned}/${waitFor.length} peer(s) aligned at block ${ourBlock}; not waiting longer for the rest`,
+                )
+                return true
+            }
+        } else {
+            quorumAlignedAt = null
+        }
+
+        const lagging = waitFor.length - aligned
         log.only(
             `[waitForPeerStatus] Waiting on ${lagging}/${waitFor.length} at block ${ourBlock}`,
         )
-        log.only("😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒")
         await sleep(POLL_MS)
     }
 
