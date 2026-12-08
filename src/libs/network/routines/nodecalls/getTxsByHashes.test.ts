@@ -8,10 +8,11 @@
 import { beforeEach, describe, expect, it, jest } from "bun:test"
 
 const getTransactionsFromHashes = jest.fn(async (..._args: unknown[]) => [] as any[])
+const getTransactionSizes = jest.fn(async (..._args: unknown[]) => new Map<string, number>())
 const getTransactionsByHashes = jest.fn(async (..._args: unknown[]) => [] as any[])
 const sharedState = { lastBlockNumber: 4242, batchSyncTxLimit: 100 }
 
-jest.mock("src/libs/blockchain/chain", () => ({ __esModule: true, default: { getTransactionsFromHashes } }))
+jest.mock("src/libs/blockchain/chain", () => ({ __esModule: true, default: { getTransactionsFromHashes, getTransactionSizes } }))
 jest.mock("@/libs/blockchain/mempool", () => ({ __esModule: true, default: { getTransactionsByHashes } }))
 jest.mock("@/utilities/sharedState", () => ({ getSharedState: sharedState }))
 jest.mock("src/utilities/logger", () => ({
@@ -20,12 +21,22 @@ jest.mock("src/utilities/logger", () => ({
 }))
 
 const { default: getTxsByHashes } = await import("./getTxsByHashes")
+const { TX_REPLY_MAX_BYTES } = await import("src/utilities/constants")
 const { resetRoundTxs, endRoundTxs, holdRoundTxs } = await import("src/libs/consensus/v2/routines/roundTxs")
+
+/** Rows the chain holds, each `bytes` big as the database measures it. */
+function storeRows(rows: Array<{ hash: string; [key: string]: unknown }>, bytes = 100) {
+    const have = (hashes: unknown) => rows.filter(row => (hashes as string[]).includes(row.hash))
+    getTransactionsFromHashes.mockImplementation(async hashes => have(hashes))
+    getTransactionSizes.mockImplementation(async hashes => new Map(have(hashes).map(row => [row.hash, bytes])))
+}
 
 beforeEach(() => {
     getTransactionsFromHashes.mockReset()
+    getTransactionSizes.mockReset()
+    getTransactionSizes.mockResolvedValue(new Map())
     getTransactionsByHashes.mockReset()
-    getTransactionsFromHashes.mockResolvedValue([])
+    storeRows([])
     getTransactionsByHashes.mockResolvedValue([])
     sharedState.lastBlockNumber = 4242
 })
@@ -51,7 +62,7 @@ describe("getTxsByHashes", () => {
     })
 
     it("does not mark a stored transaction as pending", async () => {
-        getTransactionsFromHashes.mockResolvedValue([{ hash: "0xstored", blockNumber: 4200 }])
+        storeRows([{ hash: "0xstored", blockNumber: 4200 }])
 
         const reply = await getTxsByHashes({ hashes: ["0xstored"] })
 
@@ -60,7 +71,7 @@ describe("getTxsByHashes", () => {
     })
 
     it("marks only the mempool part of a mixed request", async () => {
-        getTransactionsFromHashes.mockResolvedValue([{ hash: "0xstored", blockNumber: 4200 }])
+        storeRows([{ hash: "0xstored", blockNumber: 4200 }])
         getTransactionsByHashes.mockResolvedValue([{ hash: "0xpending" }])
 
         const reply = await getTxsByHashes({ hashes: ["0xstored", "0xpending"] })
@@ -129,5 +140,54 @@ describe("getTxsByHashes: the rows a running round holds for its lists", () => {
         const reply = await getTxsByHashes({ hashes: ["0xother"] })
 
         expect(reply.result).toBe(404)
+    })
+})
+
+describe("getTxsByHashes: reply byte budget", () => {
+    const MiB = 1024 * 1024
+    const rows = ["0xa", "0xb", "0xc"].map(hash => ({ hash, blockNumber: 7 }))
+
+    it("cuts a reply past the budget to a prefix, without loading the rest", async () => {
+        storeRows(rows, 5 * MiB)
+
+        const reply = await getTxsByHashes({ hashes: ["0xa", "0xb", "0xc"] })
+
+        expect(reply.result).toBe(200)
+        expect(reply.response.map((tx: any) => tx.hash)).toEqual(["0xa", "0xb"])
+        expect(reply.extra).toEqual({ truncated: true })
+        expect(getTransactionsFromHashes).toHaveBeenCalledWith(["0xa", "0xb"])
+        expect(getTransactionsByHashes).not.toHaveBeenCalled()
+    })
+
+    it("always serves the first row, however large", async () => {
+        storeRows(rows, TX_REPLY_MAX_BYTES * 2)
+
+        const reply = await getTxsByHashes({ hashes: ["0xa", "0xb"] })
+
+        expect(reply.response.map((tx: any) => tx.hash)).toEqual(["0xa"])
+        expect(reply.extra).toEqual({ truncated: true })
+    })
+
+    it("leaves a reply within the budget untouched", async () => {
+        storeRows(rows, 1 * MiB)
+
+        const reply = await getTxsByHashes({ hashes: ["0xa", "0xb", "0xc"] })
+
+        expect(reply.response).toHaveLength(3)
+        expect(reply.extra).toBe("")
+    })
+
+    it("counts pool rows against the same budget", async () => {
+        storeRows([rows[0]], 11 * MiB)
+        const big = "x".repeat(2 * MiB)
+        getTransactionsByHashes.mockResolvedValue([
+            { hash: "0xp1", content: { data: big } },
+            { hash: "0xp2", content: { data: big } },
+        ])
+
+        const reply = await getTxsByHashes({ hashes: ["0xa", "0xp1", "0xp2"] })
+
+        expect(reply.response.map((tx: any) => tx.hash)).toEqual(["0xa"])
+        expect(reply.extra).toEqual({ truncated: true })
     })
 })

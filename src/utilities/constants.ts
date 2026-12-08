@@ -132,6 +132,14 @@ export const BATCH_SYNC_BLOCK_SIZE = 100
 export const BATCH_SYNC_TX_SIZE = 1000
 export const BATCH_SYNC_TX_LIMIT = 1000
 export const BATCH_SYNC_BLOCK_LIMIT = 100
+/**
+ * Most bytes of transaction rows one getTxsByHashes reply carries; a reply
+ * past it is cut to a prefix and marked truncated, and callers ask again for
+ * the rest. Under the 16 MiB Omni frame with room for the envelope.
+ */
+export const TX_REPLY_MAX_BYTES = 12 * 1024 * 1024
+/** Bytes counted per row on top of its content and signatures. */
+export const TX_REPLY_ROW_OVERHEAD_BYTES = 1024
 
 // --- Rate limiting defaults ---
 export const RATE_LIMIT_DEFAULT_MAX_REQUESTS = 2000

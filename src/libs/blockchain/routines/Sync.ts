@@ -72,6 +72,7 @@ import { getStakedSet } from "src/libs/consensus/stakedSet"
 import { TRANSACTION_STATUS } from "@/utilities/constants"
 import { orderDeterministically } from "@/libs/consensus/v2/routines/deterministicOrder"
 import Hashing from "@/libs/crypto/hashing"
+import { fetchTxsInBatches } from "./txBatchFetch"
 import {
     CommittedBlockFollowUpError,
     stopAfterCommittedBlockFailure,
@@ -894,38 +895,45 @@ export async function askTxsForBlocksBatch(
     // Remove duplicates
     const uniqueTxHashes = [...new Set(allTxHashes)]
 
-    // Fetch transactions in batches
-    const batchSize = getSharedState.batchSyncTxSize
-    const txMap = {}
-
-    for (let i = 0; i < uniqueTxHashes.length; i += batchSize) {
-        const batch = uniqueTxHashes.slice(i, i + batchSize)
-
-        const txRequest: RPCRequest = {
-            method: "nodeCall",
-            params: [
+    // Fetch transactions in batches; a reply cut by its byte cap is asked
+    // again for the rest, so no block of the batch goes without its txs.
+    const txMap: Record<string, Transaction> = {}
+    await fetchTxsInBatches(
+        uniqueTxHashes,
+        getSharedState.batchSyncTxSize,
+        async batch => {
+            const txResponse = await peer.call(
                 {
-                    message: "getTxsByHashes",
-                    data: { hashes: batch },
-                    muid: null,
+                    method: "nodeCall",
+                    params: [
+                        {
+                            message: "getTxsByHashes",
+                            data: { hashes: batch },
+                            muid: null,
+                        },
+                    ],
                 },
-            ],
-        }
-
-        const txResponse = await peer.call(txRequest, false)
-
-        if (txResponse.result === 200) {
-            const transactions = txResponse.response as Transaction[]
-            // Build hash -> transaction map
-            transactions.forEach(tx => {
-                txMap[tx.hash] = tx
-            })
-        } else {
-            log.error(
-                "[askTxsForBlocksBatch] Failed to fetch batch of transactions",
+                false,
             )
-        }
-    }
+            if (
+                txResponse.result !== 200 ||
+                !Array.isArray(txResponse.response)
+            ) {
+                log.error(
+                    "[askTxsForBlocksBatch] Failed to fetch batch of transactions",
+                )
+                return []
+            }
+            const wanted = new Set(batch)
+            const served: string[] = []
+            for (const tx of txResponse.response as Transaction[]) {
+                if (!tx || !wanted.has(tx.hash)) continue
+                txMap[tx.hash] = tx
+                served.push(tx.hash)
+            }
+            return served
+        },
+    )
 
     return txMap
 }
@@ -2004,20 +2012,38 @@ async function fetchAllBlockTxs(
     ) {
         return res.response as Transaction[]
     }
-    res = await peer.longCall(
-        {
-            method: "nodeCall",
-            params: [
+    const byHash = new Map<string, Transaction>()
+    await fetchTxsInBatches(
+        block.content.ordered_transactions,
+        getSharedState.batchSyncTxSize,
+        async batch => {
+            const reply = await peer.longCall(
                 {
-                    message: "getTxsByHashes",
-                    data: { hashes: block.content.ordered_transactions },
+                    method: "nodeCall",
+                    params: [
+                        {
+                            message: "getTxsByHashes",
+                            data: { hashes: batch },
+                        },
+                    ],
                 },
-            ],
+                true,
+                { protocol: "http", sleepTime: 1000, retries: 3 },
+            )
+            if (reply.result !== 200 || !Array.isArray(reply.response)) {
+                return null
+            }
+            const wanted = new Set(batch)
+            const served: string[] = []
+            for (const tx of reply.response as Transaction[]) {
+                if (!tx || !wanted.has(tx.hash)) continue
+                byHash.set(tx.hash, tx)
+                served.push(tx.hash)
+            }
+            return served
         },
-        true,
-        { protocol: "http", sleepTime: 1000, retries: 3 },
     )
-    return res.result === 200 ? (res.response as Transaction[]) : []
+    return [...byHash.values()]
 }
 
 /**
