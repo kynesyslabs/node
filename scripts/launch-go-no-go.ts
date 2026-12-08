@@ -228,6 +228,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "tlsnProofBudget",
     "zkCanonicalSignals",
     "feePayerBinding",
+    "txShapeBinding",
 ]
 
 /**

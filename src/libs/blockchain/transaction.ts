@@ -394,13 +394,9 @@ export default class Transaction implements ITransaction {
     }
 
     public static toRawTransaction(tx: Transaction): RawTransaction {
-        // NOTE From and To can be either a string or a Buffer
-        if (tx.content.to["data"]?.toString("hex")) {
-            tx.content.to = tx.content.to["data"]?.toString("hex")
-        }
-        if (tx.content.from["data"]?.toString("hex")) {
-            tx.content.from = tx.content.from["data"]?.toString("hex")
-        }
+        // The stored body is the signed one, byte for byte: a peer serves it
+        // back and a syncing node checks it against tx.hash. Only the `to`
+        // and `from` columns take the hex form of a Buffer-shaped value.
 
         // REVIEW P5a: returns the SDK `RawTransaction` shape (`amount` and
         // fees as `string | number`). Callers (`insertTransaction`,
@@ -420,8 +416,8 @@ export default class Transaction implements ITransaction {
             type: tx.content.type,
             from_ed25519_address: tx.content.from_ed25519_address,
 
-            to: tx.content.to,
-            from: tx.content.from,
+            to: addressColumn(tx.content.to),
+            from: addressColumn(tx.content.from),
             amount: tx.content.amount,
             nonce: tx.content.nonce,
             timestamp: tx.content.timestamp,
@@ -457,60 +453,30 @@ export default class Transaction implements ITransaction {
         // lossy views of it (bigint columns come back as strings, key order is
         // fixed here), so a body rebuilt from them no longer hashes to
         // tx.hash and a syncing peer cannot check it.
-        const stored = JSON.parse(rawTx.content)
-        const columnContent = {
-            type: rawTx.type as
-                | "web2Request"
-                | "crosschainOperation"
-                | "demoswork" // ! Remove this horrible thing when possible
-                | "NODE_ONLINE",
-            from: rawTx.from,
-            to: rawTx.to,
-            from_ed25519_address: rawTx.from_ed25519_address,
-            // REVIEW P5a: callers pass either the SDK `RawTransaction` shape
-            // (`amount: string | number`) or the TypeORM `Transactions`
-            // entity (`amount: bigint`). Coerce to the wire-format shape
-            // (`number`) the rest of the node still expects pre-fork; the
-            // serializerGate transforms to OS string when the fork
-            // activates. Bit-identical to pre-bump behavior: TypeORM
-            // historically returned `bigint` columns as JS strings/numbers
-            // depending on driver, and `Number(bigint | string | number)` is
-            // what the legacy code path produced.
-            amount: fromEntityToWireNumber(rawTx.amount),
-            nonce: rawTx.nonce,
-            timestamp: rawTx.timestamp,
-            transaction_fee: {
-                // REVIEW The Transactions entity stores fees as `bigint` columns;
-                // TypeORM hands them back to us as JS strings (or bigint) on
-                // some drivers. The SDK's TxFee type is `string | number`
-                // post-3.1.0, so coerce to `number` (pre-fork wire shape) at
-                // the boundary to keep callers bit-identical to pre-bump.
-                network_fee: fromEntityToWireNumber(rawTx.networkFee),
-                rpc_fee: fromEntityToWireNumber(rawTx.rpcFee),
-                additional_fee: fromEntityToWireNumber(rawTx.additionalFee),
-                // DEM-665: rpc_address is plain varchar — no numeric
-                // coercion. `?? null` normalises undefined (an older
-                // RawTransaction without the field) to the explicit
-                // `null` declared by TxFee.
-                rpc_address:
-                    (rawTx as { rpcAddress?: string | null }).rpcAddress ??
-                    null,
-            },
-
-            data: stored.data,
-            gcr_edits: stored.gcr_edits,
-        }
-
-        const content: Record<string, unknown> = { ...stored }
-        for (const [key, value] of Object.entries(columnContent)) {
-            if (!(key in content)) content[key] = value
-        }
-        tx.content = content as unknown as TransactionContent
+        // Keys the signer left out stay out: adding one from its column
+        // changes the hash.
+        tx.content = JSON.parse(rawTx.content) as TransactionContent
         tx.ed25519_signature = rawTx.ed25519_signature
         tx.attrs = typeof rawTx.attrs === "string" ? JSON.parse(rawTx.attrs) : rawTx.attrs
 
         return tx
     }
+}
+
+/**
+ * The `to` / `from` column value: the address string, or the hex form of a
+ * Buffer-shaped value (`{ data }`), as these columns have always held.
+ */
+function addressColumn(value: unknown): string {
+    // A row without the address is refused, as `transactionRowRefusal` says.
+    if (value === null || value === undefined) throw new TypeError(`address column is ${value}`)
+    if (typeof value === "string") return value
+    const data = (value as { data?: { toString(encoding: string): string } }).data
+    const hex = data?.toString("hex")
+    if (hex) return hex
+    // Any other shape a block carried: the column is a lookup index, and the
+    // signed body keeps the value as it was.
+    return JSON.stringify(value) ?? String(value)
 }
 
 /**
@@ -536,61 +502,6 @@ function toEntityBigint(
         return value
     }
     return BigInt(value)
-}
-
-/**
- * Coerce an entity-shape amount/fee value back to the legacy wire shape
- * (`number`) that downstream node code consumed pre-bump.
- *
- * P5a boundary helper. The TypeORM `bigint` columns surface as `string`
- * (Postgres) or `bigint` (some drivers) at the JS level; the SDK's
- * `TransactionContent.amount` and `TxFee.*` were widened to `string |
- * number` in 3.1.0. We narrow back to `number` here to preserve the
- * pre-bump observable behavior — the serializerGate is the single
- * choke-point that converts to OS strings post-fork.
- *
- * **Fail-loud bound (myc#77, GH#3213223281, GH#3213220462, GH#3215...
- * post-iter-5)**: post-fork OS amounts > `Number.MAX_SAFE_INTEGER`
- * (≈ 9.007e15 OS = ~9.007M DEM) cannot be represented as a JS `number`
- * without precision loss; a silent `Number(big)` cast would round to
- * the nearest double-precision value — corrupting amounts that flow
- * through `fromRawTransaction` into `tx.content.amount` and
- * `transaction_fee.*`. Throwing here surfaces a wire-shape mismatch
- * (pre-fork wire never carries OS-magnitude amounts; a post-fork value
- * showing up at this code path indicates a missing canonicalization
- * upstream).
- */
-function fromEntityToWireNumber(
-    value: string | number | bigint | null | undefined,
-): number | string {
-    if (value === null || value === undefined) {
-        return 0
-    }
-    const big: bigint =
-        typeof value === "bigint" ? value : BigInt(value as string | number)
-    const max = BigInt(Number.MAX_SAFE_INTEGER)
-    // Post-fork: OS-magnitude amounts exceed `Number.MAX_SAFE_INTEGER`
-    // (~9.007e15 OS = ~9.007M DEM). Coerce to a decimal string instead
-    // of throwing — the SDK's `TxFee.{network_fee,rpc_fee,additional_fee}`
-    // and `TransactionContent.amount` are typed `string | number` since
-    // 3.1.0, so the string shape is wire-legal and lossless.
-    //
-    // The previous behaviour (throw on overflow) was inherited from
-    // pre-fork days when this helper only ever saw DEM-magnitude values.
-    // After the osDenomination fork activates, every persisted amount
-    // is in OS — and any post-fork chain that ever processes a transfer
-    // big enough to need OS precision (a 10 % move out of a founder
-    // wallet pre-funded with 10^18 DEM = 10^27 OS, for instance) would
-    // hit this throw on every `getTransactionStatus` poll, exactly the
-    // path the SDK's `broadcastAndWait` walks while waiting for
-    // inclusion. The polling caller then sees an HTTP 500 envelope,
-    // never observes `state: "included"`, and times out — even though
-    // the tx is on chain. Returning a string instead lets the SDK keep
-    // parsing the response and observing the correct lifecycle state.
-    if (big > max || big < -max) {
-        return big.toString()
-    }
-    return Number(big)
 }
 
 /**

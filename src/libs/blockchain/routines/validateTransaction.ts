@@ -248,6 +248,9 @@ async function checkAdmissionAndStructure(
         l2psOff: l2psOff(),
         tlsnOff: tlsnDisabled(),
         nftGating: nftGatingActive(referenceBlock),
+        // A body in another shape than its rules read is refused here
+        // whatever the forks say: that changes only what this node accepts.
+        shapeBound: true,
     })
     if (featureRefusal) {
         validityData.data.message =

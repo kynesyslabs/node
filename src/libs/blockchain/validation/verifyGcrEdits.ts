@@ -46,6 +46,7 @@ import { getSharedState } from "@/utilities/sharedState"
 import { generateFeeDistributionEdits } from "@/libs/blockchain/gcr/gcr_routines/feeDistribution"
 import { feePayer } from "./feePayer"
 import {
+    chargedFromShippedFee,
     legacyGasCredited,
     legacyGasRetired,
     storageFeeCredited,
@@ -186,7 +187,7 @@ export async function verifyGcrEditsMatch(
         "gasFeeSeparation",
         getSharedState.lastBlockNumber ?? 0,
     )
-    if (expectFeeEdits && gasFeeActive && tx.content?.type === "native") {
+    if (expectFeeEdits && gasFeeActive && chargedFromShippedFee(tx)) {
         const fee = tx.content.transaction_fee
         // FAIL CLOSED (Greptile P1): with the fork active, a native tx MUST
         // carry transaction_fee (applyGasFeeSeparation stamps it on every

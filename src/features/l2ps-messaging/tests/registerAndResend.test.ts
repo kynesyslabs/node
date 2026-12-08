@@ -17,11 +17,14 @@ import {
     rows,
     sendAndWait,
     service,
+    sharedState,
     startRelayServer,
     stopRelayServer,
     submitToL2PS,
     type Identity,
 } from "./relayHarness"
+import { sign } from "node:crypto"
+import { registerProofMessage } from "../proofs"
 
 beforeAll(startRelayServer)
 afterAll(stopRelayServer)
@@ -90,16 +93,33 @@ describe("register proof", () => {
         elsewhere.client.close()
     })
 
-    it("lets one legacy proof register the key on two subnets", async () => {
+    it("refuses a proof that does not name this node and its session", async () => {
         const owner = identity()
         const ts = Date.now()
-        const proof = proofFor(owner, ts)
-        const a = await register(owner, "subnet_a", ts, proof)
-        const b = await register(owner, "subnet_b", ts, proof)
-        expect(a.reply.type).toBe("registered")
-        expect(b.reply.type).toBe("registered")
-        a.client.close()
-        b.client.close()
+        const signed = (message: string) => sign(null, Buffer.from(message), owner.privateKey).toString("hex")
+        const node = sharedState.publicKeyHex
+        const session = relay.server.session
+        const foreign = [
+            signed(`register:${owner.publicKey}:${ts}`),
+            signed(`register:subnet_a:${owner.publicKey}:${ts}`),
+            signed(registerProofMessage("dd".repeat(32), session, "subnet_a", owner.publicKey, ts)),
+            signed(registerProofMessage(node, "ff".repeat(32), "subnet_a", owner.publicKey, ts)),
+        ]
+        for (const proof of foreign) {
+            const { client, reply } = await register(owner, "subnet_a", ts, proof)
+            expect(reply.payload).toEqual({ code: "INVALID_PROOF", message: "Signature verification failed" })
+            client.close()
+        }
+    })
+
+    it("says on connect which node key and session the proofs name", async () => {
+        const client = await Client.open()
+        expect((await client.next("hello")).payload).toEqual({
+            nodeKey: sharedState.publicKeyHex,
+            session: relay.server.session,
+            proofDomain: "l2ps-im:v2",
+        })
+        client.close()
     })
 
     it("refuses a proof signed by another key", async () => {
@@ -151,7 +171,7 @@ describe("re-registering a socket on another subnet", () => {
         await w.client.next("peer_joined")
 
         const ts = Date.now() + 1
-        m.client.frame("register", { publicKey: mover.publicKey, l2psUid: "subnet_b", proof: proofFor(mover, ts) }, ts)
+        m.client.frame("register", { publicKey: mover.publicKey, l2psUid: "subnet_b", proof: proofFor(mover, ts, "subnet_b") }, ts)
         expect((await m.client.next("registered")).payload.l2psUid).toBe("subnet_b")
         expect((await w.client.next("peer_left")).payload.publicKey).toBe(mover.publicKey)
 

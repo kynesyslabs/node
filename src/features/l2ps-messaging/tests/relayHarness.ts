@@ -108,11 +108,12 @@ jest.mock("@/libs/blockchain/transaction", () => ({ __esModule: true, default: c
 jest.mock("@/libs/blockchain/l2ps_mempool", () => ({ __esModule: true, default: {} }))
 jest.mock("@/libs/l2ps/L2PSTransactionExecutor", () => ({ __esModule: true, default: {} }))
 /** The node's shared state; a test sets `forkConfig` and `lastBlockNumber` to put the relay under a fork. */
-export const sharedState: Record<string, any> = { signingAlgorithm: "ed25519" }
+export const sharedState: Record<string, any> = { signingAlgorithm: "ed25519", publicKeyHex: "ee".repeat(32) }
 jest.mock("@/utilities/sharedState", () => ({ getSharedState: sharedState }))
 
 const { L2PSMessagingService } = await import("../L2PSMessagingService")
 const { L2PSMessagingServer } = await import("../L2PSMessagingServer")
+const { historyProofMessage, registerProofMessage } = await import("../proofs")
 
 export const service = L2PSMessagingService.getInstance() as any
 const OK = { success: true, txHash: "0xtx" }
@@ -138,8 +139,15 @@ export function identity(): Identity {
     return { publicKey: raw.toString("hex"), privateKey }
 }
 
-export function proofFor(id: Identity, timestamp: number, l2psUid?: string): string {
-    const message = l2psUid ? `register:${l2psUid}:${id.publicKey}:${timestamp}` : `register:${id.publicKey}:${timestamp}`
+/** A register proof for this relay: its node key and session, `l2psUid`, the key and `timestamp`. */
+export function proofFor(id: Identity, timestamp: number, l2psUid = "subnet_a", session = relay.server.session): string {
+    const message = registerProofMessage(sharedState.publicKeyHex, session, l2psUid, id.publicKey, timestamp)
+    return sign(null, Buffer.from(message), id.privateKey).toString("hex")
+}
+
+/** A history proof for this relay, read on `l2psUid` with `peerKey`. */
+export function historyProofFor(id: Identity, peerKey: string, timestamp: number, l2psUid = "subnet_a"): string {
+    const message = historyProofMessage(sharedState.publicKeyHex, relay.server.session, l2psUid, peerKey, timestamp)
     return sign(null, Buffer.from(message), id.privateKey).toString("hex")
 }
 
@@ -220,7 +228,7 @@ export class Client {
 
 export async function register(id: Identity, l2psUid = "subnet_a", timestamp = Date.now(), proof?: string) {
     const client = await Client.open()
-    client.frame("register", { publicKey: id.publicKey, l2psUid, proof: proof ?? proofFor(id, timestamp) }, timestamp)
+    client.frame("register", { publicKey: id.publicKey, l2psUid, proof: proof ?? proofFor(id, timestamp, l2psUid) }, timestamp)
     return { client, reply: await client.next("registered") }
 }
 

@@ -13,6 +13,7 @@ import {
     encrypted,
     faults,
     identity,
+    historyProofFor,
     proofFor,
     queryTake,
     register,
@@ -26,7 +27,6 @@ import {
     submitToL2PS,
     type Identity,
 } from "./relayHarness"
-import { sign } from "node:crypto"
 
 // After the harness: importing the server first would load the real datasource.
 const { MAX_USED_REGISTER_PROOFS_PER_SUBNET } = await import("../L2PSMessagingServer")
@@ -306,7 +306,7 @@ describe("a history read is bounded and does not depend on the caller's types", 
     const historyFrame = (id: Identity, peer: string, extra: Record<string, unknown>) => {
         const ts = Date.now()
         return {
-            payload: { peerKey: peer, proof: sign(null, Buffer.from(`history:${peer}:${ts}`), id.privateKey).toString("hex"), ...extra },
+            payload: { peerKey: peer, proof: historyProofFor(id, peer, ts), ...extra },
             ts,
         }
     }
