@@ -23,6 +23,20 @@ export const SETTLEMENT_SIGNATURE_DOMAIN = "l2ps-settlement:v2:"
  */
 export const L2PS_UID_MAX_LENGTH = 128
 
+/**
+ * A subnet uid a node loads from `data/l2ps/<uid>/`: 1 to
+ * L2PS_UID_MAX_LENGTH characters of [A-Za-z0-9_-], so it is one path segment.
+ * scripts/l2ps-create-subnet.sh applies the same rule.
+ */
+export function isLoadableL2psUid(uid: unknown): uid is string {
+    return (
+        typeof uid === "string" &&
+        uid.length > 0 &&
+        uid.length <= L2PS_UID_MAX_LENGTH &&
+        /^[A-Za-z0-9_-]+$/.test(uid)
+    )
+}
+
 /** A uid a settlement can bind: non-empty, bounded, and without the message separator. */
 export function isSettlementL2psUid(l2psUid: unknown): l2psUid is string {
     return (
