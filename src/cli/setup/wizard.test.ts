@@ -403,6 +403,17 @@ describe("ZK step", () => {
         expect(fs.existsSync(path.join(root, ".env"))).toBe(false)
     })
 
+    it("builds the keys without a subnet when --zk-generate asks for them, and leaves proofs off", async () => {
+        installZkTools(root)
+        seedVkeys()
+        const runner = fakeRunner()
+        const { code, out } = await cli(["--yes", "--only", "zk", "--zk", "--zk-generate"], { runner })
+        expect(code).toBe(0)
+        expect(runner.calls.filter(c => c.startsWith("download"))).toHaveLength(2)
+        expect(out).toContain("No L2PS subnet is configured yet")
+        expect(fs.existsSync(path.join(root, ".env")) ? envOf().L2PS_ZK_ENABLED : undefined).toBeUndefined()
+    })
+
     it("turns proofs off explicitly with --no-zk", async () => {
         writeSubnet(root, "good")
         await cli(["--yes", "--no-zk"])

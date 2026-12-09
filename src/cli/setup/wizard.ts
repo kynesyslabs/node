@@ -720,6 +720,8 @@ type Subnets = { activeSubnets: Set<string> }
 
 const ZK_UNTOUCHED = "  L2PS_ZK_ENABLED was left unchanged."
 const NO_SUBNET_FOR_ZK = "  No L2PS subnet is configured, so there are no batches to prove. Skipping."
+const KEYS_WITHOUT_SUBNET =
+    "  No L2PS subnet is configured yet, so L2PS_ZK_ENABLED was left unchanged. Run the setup with --zk again after adding one."
 
 function reportIdentityKey(deps: WizardDeps, result: WizardResult): void {
     const { ctx, say } = deps
@@ -837,7 +839,10 @@ async function zkSection(
         say("  ZK proofs for L2PS batches: off.")
         return
     }
-    if (state.activeSubnets.size === 0) {
+    // Without a subnet there is nothing to prove, so proofs stay off; an
+    // explicit --zk-generate still builds the keys ahead of the first subnet.
+    const noSubnet = state.activeSubnets.size === 0
+    if (noSubnet && opts.zkGenerate !== true) {
         say(NO_SUBNET_FOR_ZK)
         return
     }
@@ -847,7 +852,8 @@ async function zkSection(
     // A member proves its subnet's settlements, so its keys count as well.
     if (batches.every(b => b.complete) && settlementReady) {
         say("  All batch and settlement keys are in place.")
-        wantedEnv[EnvKey.L2PS_ZK_ENABLED] = "true"
+        if (noSubnet) say(KEYS_WITHOUT_SUBNET)
+        else wantedEnv[EnvKey.L2PS_ZK_ENABLED] = "true"
         return
     }
     const noTools = missingToolsMessage(ctx.codeRoot)
@@ -867,12 +873,14 @@ async function zkSection(
     if (readOnly !== undefined) return refuseBuild(deps, result, readOnly)
     // A failed run never enables proofs, whatever files happen to be on disk.
     const built = await buildBatchKeys(deps, result)
-    if (
+    const complete =
         built &&
         inspectBatchArtifacts(ctx.codeRoot).every(b => b.complete) &&
         inspectSettlementArtifacts(ctx.codeRoot).complete
-    ) {
+    if (complete && !noSubnet) {
         wantedEnv[EnvKey.L2PS_ZK_ENABLED] = "true"
+    } else if (complete) {
+        say(KEYS_WITHOUT_SUBNET)
     } else {
         say(ZK_UNTOUCHED)
     }
