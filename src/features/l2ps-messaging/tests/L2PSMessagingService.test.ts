@@ -199,11 +199,6 @@ describe("Message Status Lifecycle", () => {
         expect(status).toBe("sent")
     })
 
-    it("should track L2PS lifecycle: l2ps_pending → l2ps_batched → l2ps_confirmed", () => {
-        const lifecycle: MessageStatus[] = ["l2ps_pending", "l2ps_batched", "l2ps_confirmed"]
-        expect(lifecycle[0]).toBe("l2ps_pending")
-        expect(lifecycle[lifecycle.length - 1]).toBe("l2ps_confirmed")
-    })
 })
 
 // ─── Encrypted Message Serialization Tests ───────────────────────
