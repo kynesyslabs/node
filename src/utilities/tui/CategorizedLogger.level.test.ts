@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test"
 import path from "node:path"
+import fs from "node:fs"
+import os from "node:os"
 import { CategorizedLogger, LOG_PENDING_MAX_BYTES, type LogLevel } from "./CategorizedLogger"
 import { LOG_MESSAGE_MAX_CHARS } from "src/utilities/logSafe"
 
@@ -85,12 +87,25 @@ describe("a terminal that falls behind", () => {
     })
 
     it("stays bounded on a real stdout pipe nobody reads", async () => {
-        const child = Bun.spawn(["bun", path.join(import.meta.dir, "__fixtures__/stalledStdoutLogger.ts")], {
-            stdout: "pipe",
-            stderr: "pipe",
-        })
-        const report = await new Response(child.stderr).text()
-        await child.exited
+        // A pipe from Bun.spawn is drained by the parent, so the child's
+        // stdout goes to a FIFO that is held open and never read instead.
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stalled-stdout-"))
+        const fifo = path.join(dir, "stdout")
+        expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0)
+        const reader = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+        let report: string
+        try {
+            const fixture = path.join(import.meta.dir, "__fixtures__/stalledStdoutLogger.ts")
+            const child = Bun.spawn(
+                ["sh", "-c", 'exec "$0" "$1" > "$2"', process.execPath, fixture, fifo],
+                { stdout: "ignore", stderr: "pipe" },
+            )
+            report = await new Response(child.stderr).text()
+            await child.exited
+        } finally {
+            fs.closeSync(reader)
+            fs.rmSync(dir, { recursive: true, force: true })
+        }
         const { peak, dropped } = JSON.parse(report.trim().split("\n").at(-1)!)
         expect(peak).toBeLessThanOrEqual(LOG_PENDING_MAX_BYTES + 64 * 1024)
         expect(dropped).toBeGreaterThan(0)
