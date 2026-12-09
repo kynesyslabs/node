@@ -1,4 +1,5 @@
 import type { RPCResponse } from "@kynesyslabs/demosdk/types"
+import fs from "node:fs"
 import _ from "lodash"
 import type Peer from "src/libs/peer/Peer"
 import { emptyResponse } from "src/libs/network/server_rpc"
@@ -19,7 +20,13 @@ import {
     isRound,
     roundAheadRefusal,
 } from "./domain"
-import { isLockInputs, type LockInputs, lockAt } from "./lockStore"
+import {
+    commitLockPath,
+    isLockInputs,
+    type LockInputs,
+    lockAt,
+} from "./lockStore"
+import { signingRecordPath } from "src/libs/identity/signingRecord"
 import { proofOfLock } from "./votes"
 
 /** A lock as one member reported it, with its proof of lock verified. */
@@ -45,6 +52,75 @@ function answer(result: number, extra: unknown): RPCResponse {
  * that rebuild the block, or null; at a height we already committed it is
  * the committed block, as for a proposal.
  */
+/** Lock queries one member may burst, and the rate they refill at. */
+export const GETLOCK_BURST = 8
+export const GETLOCK_REFILL_PER_SECOND = 1
+
+// A member asks once per round it picks a candidate in, seconds apart; the
+// bucket keeps one that asks in a loop from turning each call into chain
+// and disk reads. Entries are members of the current height's committee.
+let budgetHeight = -1
+const budgets = new Map<string, { tokens: number; at: number }>()
+
+function spendLockQuery(sender: string, height: number): boolean {
+    if (height !== budgetHeight) {
+        budgetHeight = height
+        budgets.clear()
+    }
+    const now = Date.now()
+    const budget = budgets.get(sender) ?? { tokens: GETLOCK_BURST, at: now }
+    budget.tokens = Math.min(
+        GETLOCK_BURST,
+        budget.tokens + ((now - budget.at) / 1000) * GETLOCK_REFILL_PER_SECOND,
+    )
+    budget.at = now
+    budgets.set(sender, budget)
+    if (budget.tokens < 1) return false
+    budget.tokens -= 1
+    return true
+}
+
+// The bound committee of a height only changes with its parent block.
+let committeeMemo: { height: number; parent: string; committee: string[] } | null = null
+
+async function boundCommitteeOf(height: number): Promise<string[]> {
+    const parent = getSharedState.lastBlockHash
+    if (committeeMemo?.height === height && committeeMemo.parent === parent) {
+        return committeeMemo.committee
+    }
+    const committee = await getBoundCommittee(height - 1)
+    committeeMemo = { height, parent, committee }
+    return committee
+}
+
+function fileVersion(file: string): string {
+    try {
+        const st = fs.statSync(file)
+        return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return "none"
+        throw e
+    }
+}
+
+// The lock as last read, reused while neither file it is judged from has
+// changed: both are replaced by rename on every write.
+let lockMemo: { key: string; lock: ReturnType<typeof lockAt> } | null = null
+
+function servedLockAt(identityFile: string, genesisHash: string, height: number) {
+    const key = [
+        identityFile,
+        genesisHash,
+        height,
+        fileVersion(commitLockPath(identityFile)),
+        fileVersion(signingRecordPath(identityFile)),
+    ].join("|")
+    if (lockMemo?.key === key) return lockMemo.lock
+    const lock = lockAt(identityFile, genesisHash, height)
+    lockMemo = { key, lock }
+    return lock
+}
+
 export async function manageGetLock(
     sender: string,
     params: unknown[],
@@ -67,7 +143,7 @@ export async function manageGetLock(
 
     let committee: string[]
     try {
-        committee = await getBoundCommittee(height - 1)
+        committee = await boundCommitteeOf(height)
     } catch (e) {
         log.error(
             `[commitLock] Could not resolve the bound committee of ${height}: ${e instanceof Error ? e.message : String(e)}`,
@@ -77,12 +153,15 @@ export async function manageGetLock(
     if (!committee.includes(sender)) {
         return answer(401, "Validator is not in the bound committee")
     }
+    if (!spendLockQuery(sender, height)) {
+        return answer(429, "Too many lock queries")
+    }
 
     const genesisHash = getSharedState.genesisBlockHash
     if (!genesisHash) return answer(500, "Genesis block hash is not loaded")
     let lock
     try {
-        lock = lockAt(getSharedState.identityFile, genesisHash, height)
+        lock = servedLockAt(getSharedState.identityFile, genesisHash, height)
     } catch (e) {
         log.error(
             `[commitLock] Cannot read our commit lock for ${sender}: ${e instanceof Error ? e.message : String(e)}`,
