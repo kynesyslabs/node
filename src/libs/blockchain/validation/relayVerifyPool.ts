@@ -11,8 +11,10 @@ import TxValidatorPool from "./txValidatorPool"
  */
 export const verifyRelayInPool: RelaySignatureVerifier = async signed => {
     try {
+        // Merge and sync verification: off the lane outside requests fill.
         return await TxValidatorPool.getInstance().verify(
             signed as Parameters<TxValidatorPool["verify"]>[0],
+            "consensus",
         )
     } catch {
         return await verifyRelaySignatureHere(signed)

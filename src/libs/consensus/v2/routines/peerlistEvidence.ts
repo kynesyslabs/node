@@ -101,9 +101,11 @@ export async function signReport(
 ): Promise<PeerlistReport> {
     const message = peerlistReportMessage(blockRef, parentHash, peers)
     assertSigningAllowed(getSharedState.identityFile)
+    // Every member needs its report before its first merge request.
     const signed = await TxValidatorPool.getInstance().sign(
         getSharedState.signingAlgorithm,
         new TextEncoder().encode(message),
+        "consensus",
     )
     assertSigningAllowed(getSharedState.identityFile)
     return {

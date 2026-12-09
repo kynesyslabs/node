@@ -1892,10 +1892,13 @@ export default class Mempool {
         // sides of the fork, so the old refusal stalled pre-fork batches too.
         // Small-order ed25519 keys and out-of-range S: as for standard txs.
         const standardTxs = unseenTransactions.filter(tx => !isSystemRelayTx(tx))
+        // Every caller is consensus work (a member's merge, a rebuild, a
+        // released list): outside requests fill only the general lane.
         const standardResults = await TxValidatorPool.getInstance().validate(
             standardTxs,
             coherenceIsPostFork,
             signatureDomain,
+            "consensus",
         )
         const verdictByTx = new Map<Transaction, TxValidationResult>()
         standardTxs.forEach((tx, i) => verdictByTx.set(tx, standardResults[i]))

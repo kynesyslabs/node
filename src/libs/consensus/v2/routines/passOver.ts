@@ -161,6 +161,7 @@ export async function passOverAndExchange(
             new TextEncoder().encode(
                 passOverMessage(height, current.seed, lap, secretary),
             ),
+            "consensus",
         )
         assertSigningAllowed(getSharedState.identityFile)
         if (held !== current) return

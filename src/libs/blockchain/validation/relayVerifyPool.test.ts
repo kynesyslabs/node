@@ -8,12 +8,14 @@ import { beforeEach, describe, expect, it, mock } from "bun:test"
 
 let poolVerdict: () => Promise<boolean>
 let poolCalls = 0
+let poolLane: unknown
 mock.module("./txValidatorPool", () => ({
     __esModule: true,
     default: {
         getInstance: () => ({
-            verify: () => {
+            verify: (_signed: unknown, lane?: unknown) => {
                 poolCalls++
+                poolLane = lane
                 return poolVerdict()
             },
         }),
@@ -48,6 +50,12 @@ describe("verifyRelayInPool", () => {
         expect(await verifyRelayInPool(signed)).toBe(false)
         expect(poolCalls).toBe(1)
         expect(localCalls).toBe(0)
+    })
+
+    it("runs on the consensus lane, which outside requests cannot fill", async () => {
+        poolVerdict = async () => true
+        await verifyRelayInPool(signed)
+        expect(poolLane).toBe("consensus")
     })
 
     it("checks on this thread when the pool cannot run the check", async () => {
