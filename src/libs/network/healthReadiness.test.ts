@@ -136,6 +136,16 @@ describe("/health under a stream of probes", () => {
     })
 })
 
+describe("/public_logs and /diagnostics", () => {
+    it("are refused to a caller that is neither loopback nor the operator key", async () => {
+        for (const path of ["/public_logs", "/diagnostics"]) {
+            const { code, body } = await probe(path)
+            expect(code).toBe(401)
+            expect(body.error).toBe("Unauthorized")
+        }
+    })
+})
+
 describe("/health/live", () => {
     it("stays 200 for a node that is up but not ready", async () => {
         sharedState.syncStatus = false

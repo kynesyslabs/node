@@ -204,6 +204,7 @@
         "/public_logs": {
             "get": {
                 "summary": "Get public logs",
+                "description": "Operator only: loopback, or a request signed by the genesis sudo key. Others get 401.",
                 "tags": ["Info"],
                 "responses": {
                     "200": {
@@ -225,6 +226,7 @@
         "/diagnostics": {
             "get": {
                 "summary": "Get diagnostics",
+                "description": "Operator only: loopback, or a request signed by the genesis sudo key. Others get 401.",
                 "tags": ["Info"],
                 "responses": {
                     "200": {

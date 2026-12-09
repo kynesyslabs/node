@@ -19,8 +19,14 @@ export function isIdentityConfirm(content: any): boolean {
     )
 }
 
+/** Whether an execute request's content is a confirmTx of any type. */
+export function isConfirm(content: any): boolean {
+    return content?.extra === "confirmTx"
+}
+
 /**
- * Rate limit identity transactions per IP address per block.
+ * Rate limit confirmTx calls per IP address per block: identity confirms
+ * under their own small limit, every other type under a shared one.
  *
  * @returns Response if rate limit is exceeded, otherwise null
  */
@@ -48,11 +54,12 @@ export function handleIdentityTxRateLimit(
         return null
     }
 
-    if (!isIdentityConfirm(payload.params?.[0])) {
+    const content = payload.params?.[0]
+    if (!isConfirm(content)) {
         return null
     }
 
-    if (!rateLimiter.admitIdentityConfirm(ip)) {
+    if (!rateLimiter.admitConfirm(ip, isIdentityConfirm(content))) {
         return new Response(
             JSON.stringify({
                 error: "Rate limit exceeded",

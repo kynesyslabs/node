@@ -18,8 +18,11 @@ import { PeerManager } from "@/libs/peer"
 import { getStakedSet } from "@/libs/consensus/stakedSet"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import {
+    RATE_LIMIT_CONFIRMS_PER_BLOCK,
     RATE_LIMIT_DEFAULT_BLOCK_DURATION_MS,
+    RATE_LIMIT_EXEMPT_VERIFIES_IN_FLIGHT,
     RATE_LIMIT_MAX_TRACKED_COUNTERS,
+    RATE_LIMIT_VERIFIES_IN_FLIGHT,
 } from "@/utilities/constants"
 
 /** Separates the bucket name from the client IP in a counter key. */
@@ -96,6 +99,8 @@ interface RateLimitConfig {
     whitelistedKeys: string[]
     methodLimits: Record<string, MethodLimitConfig>
     txPerBlock: number
+    /** confirmTx calls of other types per /64 per block. */
+    confirmsPerBlock?: number
     /** Optional — most counters kept at once; the oldest are dropped past it. */
     maxTrackedCounters?: number
     /**
@@ -281,9 +286,11 @@ export function explicitXffMode(
 
 export class RateLimiter {
     public ipRequests = new Map<string, RateLimitData>()
+    /** Signature checks running per source; an entry lives while one runs. */
+    private verifiesInFlight = new Map<string, number>()
     public config: RateLimitConfig
     /** Identity confirmTx requests per client address in the current block. */
-    private identityConfirms = new Map<string, { block: number; count: number }>()
+    private confirmsThisBlock = new Map<string, { block: number; count: number }>()
     public cleanupInterval: Timer
     private static instance: RateLimiter
     /**
@@ -466,6 +473,31 @@ export class RateLimiter {
         if (!data?.blocked || !(data.blockExpiry > now)) return null
         data.refusedWhileBlocked = (data.refusedWhileBlocked ?? 0) + 1
         return this.blockedResponse(Math.ceil((data.blockExpiry - now) / 1000), "IP blocked due to rate limiting")
+    }
+
+    /**
+     * Takes one of the source's in-flight verify slots. Returns the release,
+     * or null when the source already has its limit running. A claim of a
+     * validator key gets its own, larger allowance, so a source faking one
+     * cannot take the slots of an honest client behind the same address.
+     */
+    private startVerify(req: Request, clientIP: string, exemptClaim: boolean): (() => void) | null {
+        if (this.isTrustedInternalRequest(req, clientIP)) return () => {}
+        const key = `${exemptClaim ? "exempt" : "open"}${BUCKET_SEPARATOR}${rateLimitSubject(clientIP)}`
+        const limit = exemptClaim
+            ? RATE_LIMIT_EXEMPT_VERIFIES_IN_FLIGHT
+            : RATE_LIMIT_VERIFIES_IN_FLIGHT
+        const running = this.verifiesInFlight.get(key) ?? 0
+        if (running >= limit) return null
+        this.verifiesInFlight.set(key, running + 1)
+        let released = false
+        return () => {
+            if (released) return
+            released = true
+            const left = (this.verifiesInFlight.get(key) ?? 1) - 1
+            if (left > 0) this.verifiesInFlight.set(key, left)
+            else this.verifiesInFlight.delete(key)
+        }
     }
 
     /** Whether a signed request's identity names a key exempt once verified. */
@@ -824,20 +856,32 @@ export class RateLimiter {
      * port gets around the other's limit.
      */
     public admitIdentityConfirm(ip: string): boolean {
-        const key = rateLimitSubject(ip)
+        return this.admitConfirm(ip, true)
+    }
+
+    /**
+     * Counts one confirmTx from `ip` in the current block; false once its
+     * limit is already counted there. Identity confirms keep `txPerBlock`;
+     * every other type shares `confirmsPerBlock`.
+     */
+    public admitConfirm(ip: string, identity: boolean): boolean {
+        const key = `${identity ? "identity" : "other"}${BUCKET_SEPARATOR}${rateLimitSubject(ip)}`
+        const limit = identity
+            ? this.config.txPerBlock
+            : (this.config.confirmsPerBlock ?? RATE_LIMIT_CONFIRMS_PER_BLOCK)
         const block = getSharedState.lastBlockNumber
-        const entry = this.identityConfirms.get(key)
+        const entry = this.confirmsThisBlock.get(key)
         if (entry && entry.block === block) {
             entry.count++
-            return entry.count <= this.config.txPerBlock
+            return entry.count <= limit
         }
-        this.identityConfirms.delete(key)
-        this.identityConfirms.set(key, { block, count: 1 })
+        this.confirmsThisBlock.delete(key)
+        this.confirmsThisBlock.set(key, { block, count: 1 })
         const max = this.config.maxTrackedCounters ?? RATE_LIMIT_MAX_TRACKED_COUNTERS
-        if (this.identityConfirms.size > max) {
-            for (const [oldKey, old] of this.identityConfirms) {
-                if (this.identityConfirms.size <= max / 2) break
-                if (old.block !== block) this.identityConfirms.delete(oldKey)
+        if (this.confirmsThisBlock.size > max) {
+            for (const [oldKey, old] of this.confirmsThisBlock) {
+                if (this.confirmsThisBlock.size <= max / 2) break
+                if (old.block !== block) this.confirmsThisBlock.delete(oldKey)
             }
         }
         return true
@@ -984,15 +1028,24 @@ export class RateLimiter {
                     "nonceEnforcement",
                     getSharedState.lastBlockNumber ?? 0,
                 )
-                verifyResult = await verifySignature(
-                    identity,
-                    signature,
-                    timestamp,
-                    requireTimestampBinding,
-                    bodyHash,
-                    audience,
-                    { reserved: this.claimsExemptKey(identity) },
-                )
+                const exemptClaim = this.claimsExemptKey(identity)
+                const release = this.startVerify(req, clientIP, exemptClaim)
+                if (!release) {
+                    return this.blockedResponse(1, "Too many signed requests in flight")
+                }
+                try {
+                    verifyResult = await verifySignature(
+                        identity,
+                        signature,
+                        timestamp,
+                        requireTimestampBinding,
+                        bodyHash,
+                        audience,
+                        { reserved: exemptClaim },
+                    )
+                } finally {
+                    release()
+                }
 
                 if (verifyResult.busy) {
                     return new Response(

@@ -329,9 +329,23 @@ export async function serverRpcBun() {
         jsonResponse(PeerManager.getInstance().getPeers()),
     )
 
-    server.get("/public_logs", () => jsonResponse(log.getPublicLogs()))
+    // Operator-only: log tails and live host load let a caller watch the
+    // effect of its own resource attack on this node.
+    const operatorOnly =
+        (serve: () => Response) =>
+        (req: Request): Response => {
+            const allowed = isOperatorRequest({
+                auth: getAuthContext(req),
+                sudoPubkey: getSharedState.genesisSudoPubkey,
+                socketAddress: server.server?.requestIP(req)?.address,
+                headers: req.headers,
+            })
+            return allowed ? serve() : jsonResponse({ error: "Unauthorized" }, 401)
+        }
 
-    server.get("/diagnostics", () => jsonResponse(log.getDiagnostics()))
+    server.get("/public_logs", operatorOnly(() => jsonResponse(log.getPublicLogs())))
+
+    server.get("/diagnostics", operatorOnly(() => jsonResponse(log.getDiagnostics())))
 
     server.get("/mcp", () => {
         return jsonResponse({
