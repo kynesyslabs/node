@@ -866,7 +866,11 @@ async function zkSection(
     }
     if (opts.dryRun) {
         say(`  would download two Powers of Tau files and build the missing keys under ${L2PS_ZK_DIR}/keys`)
-        say("  would then set L2PS_ZK_ENABLED=true")
+        say(
+            noSubnet
+                ? "  would then leave L2PS_ZK_ENABLED unchanged: no L2PS subnet is configured yet"
+                : "  would then set L2PS_ZK_ENABLED=true",
+        )
         return
     }
     const readOnly = notWritableMessage(ctx.codeRoot)

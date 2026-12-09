@@ -414,6 +414,17 @@ describe("ZK step", () => {
         expect(fs.existsSync(path.join(root, ".env")) ? envOf().L2PS_ZK_ENABLED : undefined).toBeUndefined()
     })
 
+    it("previews the build without a subnet as leaving proofs off, as the run does", async () => {
+        installZkTools(root)
+        seedVkeys()
+        const runner = fakeRunner()
+        const { code, out } = await cli(["--yes", "--dry-run", "--only", "zk", "--zk", "--zk-generate"], { runner })
+        expect(code).toBe(0)
+        expect(out).toContain("would then leave L2PS_ZK_ENABLED unchanged")
+        expect(out).not.toContain("would then set L2PS_ZK_ENABLED=true")
+        expect(runner.calls).toEqual([])
+    })
+
     it("turns proofs off explicitly with --no-zk", async () => {
         writeSubnet(root, "good")
         await cli(["--yes", "--no-zk"])
