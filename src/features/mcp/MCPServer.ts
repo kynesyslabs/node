@@ -9,6 +9,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js"
+import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js"
 import {
     CallToolRequestSchema,
     ListToolsRequestSchema,
@@ -23,6 +24,9 @@ import cors from "cors"
 import http from "http"
 
 export type MCPTransportType = "stdio" | "sse"
+
+/** Concurrent SSE sessions; each holds a Server and an open response. */
+const MAX_SSE_SESSIONS = 16
 
 export interface MCPServerConfig {
     name: string
@@ -53,8 +57,11 @@ export interface MCPTool {
  * - Handle client connections
  */
 export class MCPServerManager {
+    /** The stdio server; SSE gives every connection its own (see `sessions`). */
     private server: Server | null = null
-    private transport: StdioServerTransport | SSEServerTransport | null = null
+    private transport: StdioServerTransport | null = null
+    /** Open SSE sessions by sessionId: an SDK Server serves one transport at a time. */
+    private sessions: Map<string, { server: Server; transport: SSEServerTransport }> = new Map()
     private expressApp: express.Application | null = null
     private httpServer: http.Server | null = null
     private tools: Map<string, MCPTool> = new Map()
@@ -78,15 +85,9 @@ export class MCPServerManager {
         }
     }
 
-    /**
-     * Initialize the MCP server with the provided configuration
-     */
-    private initializeServer(): void {
-        if (this.server) {
-            throw new Error("MCP Server is already initialized")
-        }
-
-        this.server = new Server(
+    /** A Server with this manager's tool handlers, not yet connected to a transport. */
+    private createServer(): Server {
+        const server = new Server(
             {
                 name: this.config.name,
                 version: this.config.version,
@@ -96,28 +97,23 @@ export class MCPServerManager {
                 capabilities: this.config.capabilities as ServerCapabilities,
             },
         )
-
-        this.setupServerHandlers()
-        log.info(
-            `[MCP] Server initialized: ${this.config.name} v${this.config.version}`,
-        )
+        this.setupServerHandlers(server)
+        return server
     }
 
     /**
      * Setup default server handlers for tools and other capabilities
      */
-    private setupServerHandlers(): void {
-        if (!this.server) {
-            throw new Error("Server not initialized")
-        }
-
-        // Handle tool listing requests
-        this.server.setRequestHandler(ListToolsRequestSchema, async () => {
+    private setupServerHandlers(server: Server): void {
+        // Tool listing: clients read the arguments from JSON Schema.
+        server.setRequestHandler(ListToolsRequestSchema, async () => {
             const toolList: Tool[] = Array.from(this.tools.values()).map(
                 tool => ({
                     name: tool.name,
                     description: tool.description,
-                    inputSchema: tool.inputSchema._def as any,
+                    inputSchema: toJsonSchemaCompat(
+                        tool.inputSchema as Parameters<typeof toJsonSchemaCompat>[0],
+                    ) as Tool["inputSchema"],
                 }),
             )
 
@@ -125,7 +121,7 @@ export class MCPServerManager {
         })
 
         // Handle tool execution requests
-        this.server.setRequestHandler(CallToolRequestSchema, async request => {
+        server.setRequestHandler(CallToolRequestSchema, async request => {
             const { name, arguments: args } = request.params
 
             const tool = this.tools.get(name)
@@ -203,12 +199,6 @@ export class MCPServerManager {
         }
 
         try {
-            // Initialize server if not already done
-            if (!this.server) {
-                this.initializeServer()
-            }
-
-            // Create appropriate transport
             if (this.config.transport?.type === "sse") {
                 await this.startSSEServer()
             } else {
@@ -241,10 +231,9 @@ export class MCPServerManager {
      * Start the server with stdio transport (local)
      */
     private async startStdioServer(): Promise<void> {
+        this.server = this.createServer()
         this.transport = new StdioServerTransport()
-        if (this.server) {
-            await this.server.connect(this.transport)
-        }
+        await this.server.connect(this.transport)
     }
 
     /**
@@ -263,82 +252,66 @@ export class MCPServerManager {
         // Create HTTP server
         this.httpServer = http.createServer(this.expressApp)
 
-        // Handle SSE connections
-        this.expressApp.get("/sse", (req, res) => {
-            // Set SSE headers
-            res.writeHead(200, {
-                "Content-Type": "text/event-stream",
-                "Cache-Control": "no-cache",
-                Connection: "keep-alive",
-                "Access-Control-Allow-Origin": "*",
-                "Access-Control-Allow-Headers": "Cache-Control",
-            })
-
-            // Create SSE transport for this connection
-            const sseTransport = new SSEServerTransport("/message", res)
-
-            // Connect server to this SSE transport
-            if (this.server) {
-                this.server.connect(sseTransport).catch(error => {
-                    log.error(
-                        `[MCP] Failed to connect SSE transport: ${String(error)}`,
-                    )
-                    res.end()
-                })
+        // One session per SSE connection: its own transport (which writes
+        // the event-stream headers itself) and its own Server, dropped when
+        // the client goes away.
+        this.expressApp.get("/sse", async (req, res) => {
+            if (this.sessions.size >= MAX_SSE_SESSIONS) {
+                res.status(503).json({ error: "Too many MCP sessions" })
+                return
             }
-
-            // Store the transport (note: in a real implementation, you'd manage multiple connections)
-            if (!this.transport) {
-                this.transport = sseTransport
+            const transport = new SSEServerTransport("/message", res)
+            const server = this.createServer()
+            const sessionId = transport.sessionId
+            this.sessions.set(sessionId, { server, transport })
+            let closed = false
+            const drop = () => {
+                if (closed) return
+                closed = true
+                this.sessions.delete(sessionId)
+                server.close().catch(err =>
+                    log.error(`[MCP] SSE session close error: ${String(err)}`),
+                )
             }
-
-            // Handle client disconnect
-            req.on("close", () => {
+            transport.onclose = drop
+            res.on("close", () => {
                 log.info("[MCP] SSE client disconnected")
-                sseTransport
-                    .close()
-                    .catch(err =>
-                        log.error("[MCP] SSE transport close error:", err),
-                    )
+                drop()
             })
+            try {
+                await server.connect(transport)
+            } catch (error) {
+                log.error(`[MCP] Failed to connect SSE transport: ${String(error)}`)
+                drop()
+                if (!res.headersSent) res.status(500).end()
+                else res.end()
+            }
         })
 
-        // Handle POST messages (for client to server communication).
-        // CSRF defense-in-depth (Epic 14 T2): the SSE GET hands the client
-        // a sessionId in the `endpoint` event; subsequent POSTs must echo
-        // it back. Without this check, any caller that knows the path can
-        // inject messages into the active SSE session (the previous code
-        // only checked `this.transport instanceof SSEServerTransport`,
-        // which is true for any caller).
+        // Client-to-server messages. CSRF defense-in-depth: the SSE GET hands
+        // the client a sessionId in its `endpoint` event, and a POST must
+        // carry an open one, so a caller that only knows the path cannot
+        // inject messages into a session.
         this.expressApp.post("/message", async (req, res) => {
             try {
-                if (!(this.transport instanceof SSEServerTransport)) {
-                    res.status(503).json({
-                        error: "No SSE transport available",
-                    })
-                    return
-                }
                 const provided =
                     typeof req.query.sessionId === "string"
                         ? req.query.sessionId
                         : null
-                const expected = this.transport.sessionId
-                if (!provided || provided !== expected) {
+                const session = provided ? this.sessions.get(provided) : undefined
+                if (!session) {
                     log.warning(
-                        `[MCP] POST /message rejected: sessionId mismatch ` +
-                            `(provided=${provided ?? "<missing>"})`,
+                        `[MCP] POST /message rejected: unknown sessionId ` +
+                            `(provided=${provided?.slice(0, 64) ?? "<missing>"})`,
                     )
                     res.status(401).json({
                         error: "Invalid or missing sessionId",
                     })
                     return
                 }
-                // Hand the request to the SSE transport so it can parse
-                // the JSON-RPC body and dispatch it through the server's
-                // message handler. The transport owns the response —
-                // the previous `res.json({status:"received"})` was a
-                // no-op ack that dropped every message.
-                await this.transport.handlePostMessage(req, res)
+                // express.json() has consumed the request stream already;
+                // the transport takes the parsed body instead.
+                await session.transport.handlePostMessage(req, res, req.body)
             } catch (error) {
                 log.error(`[MCP] Error handling message: ${String(error)}`)
                 if (!res.headersSent) {
@@ -387,6 +360,10 @@ export class MCPServerManager {
                 await this.transport.close()
                 this.transport = null
             }
+
+            const sessions = [...this.sessions.values()]
+            this.sessions.clear()
+            await Promise.all(sessions.map(s => s.server.close().catch(() => undefined)))
 
             // Close HTTP server if using SSE transport
             if (this.httpServer) {
