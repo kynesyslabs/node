@@ -7,6 +7,7 @@ import {
     UDIdentityAssignPayload,
 } from "@kynesyslabs/demosdk/abstraction"
 import { verifyWeb2Proof } from "@/libs/abstraction"
+import { xmFieldLengthRefusal } from "@/libs/identity/xmProof"
 import { Transaction } from "@kynesyslabs/demosdk/types"
 import { PqcIdentityAssignPayload } from "@kynesyslabs/demosdk/abstraction"
 import IdentityManager from "@/libs/blockchain/gcr/gcr_routines/identityManager"
@@ -249,7 +250,13 @@ export default async function handleIdentityRequest(
                 message: "Identity removed",
             }
         }
-        case "xm_identity_remove":
+        case "xm_identity_remove": {
+            // No link holds a longer field, and canonicalizing the target
+            // to find the entry can decode it.
+            const lengthRefusal = xmFieldLengthRefusal(payload.payload)
+            if (lengthRefusal) return { success: false, message: lengthRefusal }
+            return { success: true, message: "Identity removed" }
+        }
         case "pqc_identity_remove":
         case "nomis_identity_remove":
         case "ethos_identity_remove":

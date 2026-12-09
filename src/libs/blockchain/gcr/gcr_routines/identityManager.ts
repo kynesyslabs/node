@@ -429,7 +429,8 @@ export default class IdentityManager {
      * EVM and Solana addresses are the same on every subchain, so any subchain
      * counts unless `subchain` is given. Stored entries are compared in their
      * canonical form, so one linked before canonical spellings were enforced
-     * still matches.
+     * still matches. Fields longer than a link may hold never match, and are
+     * refused before canonicalizing, which can decode them.
      */
     static async isXmWalletLinked(
         sender: string,
@@ -437,6 +438,7 @@ export default class IdentityManager {
         address: string,
         subchain?: string,
     ): Promise<boolean> {
+        if (xmFieldLengthRefusal({ chain, subchain, targetAddress: address })) return false
         const comparable = (a: string) =>
             canonicalWalletAddress(chain, a) ?? canonicalXmAddress(chain, a)
         const xm = (await this.getIdentities(sender, "xm")) || {}
