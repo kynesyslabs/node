@@ -92,7 +92,7 @@ jest.mock("../transport/PeerConnection", () => {
 const { PeerOmniAdapter } = await import("./peerAdapter")
 const { ConnectionPool } = await import("../transport/ConnectionPool")
 const { DEFAULT_OMNIPROTOCOL_CONFIG } = await import("../types/config")
-const { RequestTimeoutError } = await import("../types/errors")
+const { PoolCapacityError, RequestTimeoutError } = await import("../types/errors")
 
 const PEER = "0x" + "ab".repeat(32)
 const URL_A = "http://10.0.0.9:53550"
@@ -187,6 +187,23 @@ describe("a connection the peer closed before sending a byte", () => {
 
         expect(response.response).toBe("http")
         expect(peer.httpCall).toHaveBeenCalledTimes(1)
+        await pool.shutdown?.()
+    })
+})
+
+describe("a pool with no room for a new connection", () => {
+    it("sends the call over HTTP without taking the peer off Omni", async () => {
+        const pool = new ConnectionPool()
+        const adapter = adapterWithPool(pool)
+        const peer = fakePeer()
+        ;(pool as any).acquire = async () => {
+            throw new PoolCapacityError("Pool at capacity: 100/100 connections")
+        }
+
+        const response = await adapter.adaptCall(peer, { method: "consensus_routine", params: [] })
+
+        expect(response.response).toBe("http")
+        expect(adapter.shouldUseOmni(PEER, URL_A)).toBe(true)
         await pool.shutdown?.()
     })
 })

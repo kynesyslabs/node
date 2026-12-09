@@ -21,6 +21,7 @@ import { OmniOpcode } from "../protocol/opcodes"
 import {
     ConnectionLostError,
     PeerRefusedRequestError,
+    PoolCapacityError,
     RequestTimeoutError,
 } from "../types/errors"
 import { ERROR_CODE_UNAUTHORIZED, MIN_HTTP_FALLBACK_MS } from "../constants"
@@ -257,8 +258,12 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
                 error,
         )
 
-        // Mark peer as HTTP-only to avoid repeated TCP failures
-        this.markHttpPeer(peer.identity)
+        // Mark peer as HTTP-only to avoid repeated TCP failures. A full
+        // pool is this node's state, not the peer's: the next call tries
+        // Omni again.
+        if (!(error instanceof PoolCapacityError)) {
+            this.markHttpPeer(peer.identity)
+        }
 
         // The fallback gets what the failed connect left of the call's
         // budget: a full fresh timeout would outlive callers that stop
