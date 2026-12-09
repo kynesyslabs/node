@@ -130,5 +130,7 @@ describe("content no serializer can write", () => {
         const tx = { content: { type: "native", data: deep } } as any
         expect(txContentBytes(tx, true)).toBe(Number.POSITIVE_INFINITY)
         expect(oversizeTxRefusal(tx, true)).toMatch(/no block can take it/)
-    })
+        // Each serializer runs into the stack limit (about 1 s each here),
+        // four times in all: slower than the default 5 s on CI runners.
+    }, 30_000)
 })
