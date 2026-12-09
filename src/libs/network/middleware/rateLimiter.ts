@@ -10,6 +10,7 @@ import { getAuthContext, setAuthContext } from "../authContext"
 import { AUDIENCE_HEADER, BODY_HASH_HEADER } from "../peerHttpAuth"
 import {
     verifySignature,
+    identityKey,
     isKeyWhitelisted,
     VerificationResult,
 } from "../verifySignature"
@@ -469,7 +470,7 @@ export class RateLimiter {
 
     /** Whether a signed request's identity names a key exempt once verified. */
     private claimsExemptKey(identity: string): boolean {
-        const claimedKey = identity.includes(":") ? identity.slice(identity.lastIndexOf(":") + 1) : identity
+        const claimedKey = identityKey(identity).publicKeyHex
         return (
             isKeyWhitelisted(claimedKey, this.config.whitelistedKeys) ||
             this.isTrustedPeerKey(claimedKey)
@@ -783,8 +784,7 @@ export class RateLimiter {
      * behind the same address claiming that very key can block it.
      */
     private authFailureBucketFor(identity: string): string {
-        const claimed = identity.slice(identity.indexOf(":") + 1)
-        const key = claimed.trim().toLowerCase().replace(/^0x/, "")
+        const key = identityKey(identity).publicKeyHex.trim().toLowerCase().replace(/^0x/, "")
         if (!/^[0-9a-f]+$/.test(key)) return AUTH_FAILURE_BUCKET
         const localKey = getSharedState.keypair?.publicKey
             ? uint8ArrayToHex(getSharedState.keypair.publicKey as Uint8Array)

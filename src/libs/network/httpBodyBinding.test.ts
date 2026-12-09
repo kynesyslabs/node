@@ -369,6 +369,26 @@ describe("the larger body limit for validators", () => {
         expect(reservedClaims).toEqual([true, false])
     })
 
+    it("does not give that room to a request that names a validator's key after the key it is signed with", async () => {
+        const validator = "0x" + "ab".repeat(32)
+        staked.delete(SENDER)
+        staked.add(validator)
+        reservedClaims.length = 0
+        try {
+            const headers = await bodyBoundAuthHeaders({
+                genesisHash: OUR_GENESIS,
+                identity: `${IDENTITY}:${validator}`,
+                body: merge,
+                sign: signAsSender,
+                audience: OUR_NODE,
+            })
+            await deliver(merge, headers)
+        } finally {
+            staked.delete(validator)
+        }
+        expect(reservedClaims).toEqual([false])
+    })
+
     it("does not cover a validator's request that names no node", async () => {
         const call = JSON.stringify({
             method: "nodeCall",
