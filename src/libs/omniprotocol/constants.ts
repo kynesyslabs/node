@@ -104,6 +104,21 @@ export const OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION = 256
 export const OMNI_MAX_UNSENT_REPLY_BYTES = 8 * 1024 * 1024
 
 /**
+ * How long reads may stay held for unsent replies. A peer that has not read
+ * its replies by then is closed: holding also stops its partial-frame
+ * deadline, so without this a peer could keep both buffers pinned.
+ */
+export const OMNI_MAX_READ_HOLD_MS = 30_000
+
+/**
+ * Unsent reply bytes across all connections, and across the connections of
+ * one IP. A connection that is not a proven validator and takes either past
+ * its budget is closed.
+ */
+export const OMNI_UNSENT_BUDGET_BYTES = 256 * 1024 * 1024
+export const OMNI_UNSENT_BUDGET_PER_IP_BYTES = 32 * 1024 * 1024
+
+/**
  * A frame that has started arriving must finish within this time, or at
  * this rate for a large frame (whichever is longer), or the connection is
  * closed: a partial frame is held in memory until it completes.

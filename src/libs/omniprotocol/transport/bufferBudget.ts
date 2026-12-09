@@ -3,6 +3,8 @@ import {
     OMNI_BUFFER_BUDGET_PER_IP_BYTES,
     OMNI_PARTIAL_FRAME_MIN_BYTES_PER_SECOND,
     OMNI_PARTIAL_FRAME_MIN_MS,
+    OMNI_UNSENT_BUDGET_BYTES,
+    OMNI_UNSENT_BUDGET_PER_IP_BYTES,
 } from "../constants"
 
 /**
@@ -44,6 +46,12 @@ export class BufferBudget {
 export const omniBufferBudget = new BufferBudget(
     OMNI_BUFFER_BUDGET_BYTES,
     OMNI_BUFFER_BUDGET_PER_IP_BYTES,
+)
+
+/** Reply bytes Omni connections have written but the kernel has not sent. */
+export const omniUnsentBudget = new BufferBudget(
+    OMNI_UNSENT_BUDGET_BYTES,
+    OMNI_UNSENT_BUDGET_PER_IP_BYTES,
 )
 
 /** How long a frame of `frameBytes` may take to arrive once it has started. */
