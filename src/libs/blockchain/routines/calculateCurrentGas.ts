@@ -48,21 +48,18 @@ async function dynamicSurgeMultiplier(): Promise<number> {
 /**
  * Calculate per-component fees for a transaction.
  *
- * Reads the per-byte component prices from shared state (mirrored by
+ * Reads the flat component prices from shared state (mirrored by
  * `loadNetworkParameters` from the active NetworkUpgrade row or env-resolved
- * defaults — see `src/utilities/sharedState.ts` for the slots):
- *   - `networkFee`: per-byte network component
- *   - `rpcFee`: per-byte rpc-operator component
+ * defaults, see `src/utilities/sharedState.ts`):
+ *   - `networkFee`: the network component, in DEM per transaction
+ *   - `rpcFee`: the RPC-operator component, in DEM per transaction
+ *   - `additionalFee`: 0 today, reserved for a dApp-paid component
  *
- * Multiplies each by the surge factor and (when surge pricing is
- * re-enabled) by payload size. `additional_fee` is currently 0 —
- * placeholder for the future dApp-paid path described in the DEM-665 spec.
- *
- * Note: the deprecated `burnFee` shared-state scalar is intentionally NOT
- * read here. Post-fork the burned share comes out of the per-component
- * distribution percentages (e.g. `networkFeeBurnPct`), not as a separate
- * line item — P13 finishes the migration of distribution percentages
- * into NetworkParameters and P8 retires the scalar.
+ * Each is multiplied by the surge factor, which is 1 while surge pricing is
+ * off; the payload's size does not enter. Under `gasFeeSeparation` this is
+ * the whole fee of a native send (1 + 1 = 2 DEM at the genesis values). The
+ * deprecated `burnFee` scalar is not charged: the burned share comes out of
+ * the network fee through the distribution percentages.
  */
 export async function calculateFeeBreakdown(
     payload: unknown,
@@ -90,22 +87,15 @@ export async function calculateFeeBreakdown(
 }
 
 /**
- * Compose the per-byte gas price for a transaction.
+ * The pre-fork lump-sum fee: networkFee + rpcFee + burnFee, times the surge
+ * factor (1 while surge pricing is off). It is flat per transaction; the
+ * payload's size does not enter.
  *
- * Today every tx pays a flat fee made of three equal components:
- *   networkFee + rpcFee + burnFee = 1 + 1 + 1 = 3
- *
- * No congestion adjustment is applied — `dynamicSurgeMultiplier()` above
- * is intentionally a stub returning 1. When we re-enable surge pricing
- * we'll plumb a real factor through that seam without touching the
- * call sites.
- *
- * Kept on the legacy three-scalar shape (networkFee + rpcFee + burnFee)
- * so pre-fork callers — `determineGasForOperation`, `txToGCROperation`,
- * the dead-code `defineGas` path in validateTransaction — observe the
- * exact same total as before DEM-665. Post-fork the fee-distribution
- * logic uses {@link calculateFeeBreakdown} instead and the burnFee scalar
- * is retired by P8/P13.
+ * Only chains that have not activated `gasFeeSeparation` charge this total.
+ * Under the fork a native send pays {@link calculateFeeBreakdown} (network
+ * and RPC components, no burn line), so it is kept here for pre-fork callers
+ * (`determineGasForOperation`, `txToGCROperation`) and for replaying blocks
+ * applied before the fork.
  */
 async function calculateComposedGas(): Promise<number> {
     const flatFee =
