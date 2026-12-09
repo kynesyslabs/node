@@ -48,11 +48,13 @@ mock.module("src/config", () => ({
     isLoopbackHost: () => false,
     parseNodeUrl: () => null,
 }))
+let probePeers: { identity: string; connection: { string: string } }[] = []
+let sayHello: () => Promise<string> = async () => "unreachable"
 mock.module("src/libs/peer", () => ({
     Peer: class {},
     PeerManager: {
-        getInstance: () => ({ getAll: () => [], getPeers: () => [] }),
-        sayHelloToPeer: async () => "unreachable",
+        getInstance: () => ({ getAll: () => probePeers, getPeers: () => [] }),
+        sayHelloToPeer: async () => sayHello(),
     },
 }))
 mock.module("src/libs/peer/identityLiveness", () => ({ reportTwin: () => undefined, twinSeenWithin: () => false }))
@@ -64,7 +66,7 @@ mock.module("src/libs/consensus/stakedSet", () => ({
         return false
     },
     onSelfStakeChange: () => () => undefined,
-    getStakedSet: async () => new Set<string>(),
+    getStakedSet: async () => new Set<string>(probePeers.map(p => p.identity)),
 }))
 mock.module("src/libs/network/txSubmission", () => ({
     retryUnpublishedTxs: async () => undefined,
@@ -89,6 +91,7 @@ mock.module("./validators", () => ({
 }))
 const degradedGauge: boolean[] = []
 let relaunchFailures = 0
+let recoveries = 0
 mock.module("./metrics", () => ({
     registerGossipMetrics: () => undefined,
     countHeightsRecord: () => undefined,
@@ -99,6 +102,9 @@ mock.module("./metrics", () => ({
     countSidecarRestart: () => undefined,
     countSidecarRelaunchFailure: () => {
         relaunchFailures++
+    },
+    countSidecarRecovered: () => {
+        recoveries++
     },
     setSidecarDegradedGauge: (d: boolean) => {
         degradedGauge.push(d)
@@ -188,7 +194,10 @@ beforeEach(() => {
     logLines.length = 0
     degradedGauge.length = 0
     relaunchFailures = 0
+    recoveries = 0
     stakeLookupMs = 0
+    probePeers = []
+    sayHello = async () => "unreachable"
     blockValidation = { result: "ignore" }
     heightsValidation = { result: "ignore" }
     confirmedHashes.length = 0
@@ -444,3 +453,80 @@ describe("GossipManager sidecar lifecycle", () => {
         expect(exitCalls).toEqual([])
     })
 })
+
+describe("silence probe", () => {
+    const peer = { identity: "aa".repeat(32), connection: { string: "http://peer.example:53550" } }
+
+    function probe(gm: unknown, now: number): Promise<void> {
+        return (gm as { probeSilence(now: number): Promise<void> }).probeSilence(now)
+    }
+
+    it("does not restart when mesh traffic resumed while the peers were probed", async () => {
+        const gm = manager()
+        const restart = spyOn(gm as any, "restartSidecar").mockResolvedValue(undefined)
+        probePeers = [peer]
+        sayHello = async () => {
+            ;(gm as any).lastInboundAt = Date.now()
+            return "ok"
+        }
+        ;(gm as any).lastInboundAt = Date.now() - 60_000
+        await probe(gm, Date.now())
+        expect(restart).not.toHaveBeenCalled()
+    })
+
+    it("restarts when the mesh is still silent and a probed peer answers", async () => {
+        const gm = manager()
+        const restart = spyOn(gm as any, "restartSidecar").mockResolvedValue(undefined)
+        probePeers = [peer]
+        sayHello = async () => "ok"
+        ;(gm as any).lastInboundAt = Date.now() - 60_000
+        await probe(gm, Date.now())
+        expect(restart).toHaveBeenCalledTimes(1)
+        expect(String(restart.mock.calls[0][0])).toMatch(/^mesh silent for [0-9]+ms/)
+    })
+})
+
+describe("sidecar teardown", () => {
+    // A child that ignores SIGTERM and reports its exit only `closeAfterKillMs`
+    // after SIGKILL (never, when null).
+    function stubbornChild(closeAfterKillMs: number | null) {
+        const { EventEmitter } = require("node:events") as typeof import("node:events")
+        const child = new EventEmitter() as any
+        child.pid = 4242
+        child.exitCode = null
+        child.signalCode = null
+        child.stderr = null
+        child.kill = (signal?: string) => {
+            if (signal !== "SIGKILL" || closeAfterKillMs === null) return true
+            setTimeout(() => {
+                child.signalCode = "SIGKILL"
+                child.emit("close")
+            }, closeAfterKillMs)
+            return true
+        }
+        return child
+    }
+
+    it("waits for the exit that follows SIGKILL before it resolves", async () => {
+        const gm = manager()
+        const child = stubbornChild(500)
+        ;(gm as any).proc = child
+        const confirmed = await (gm as any).teardownSidecar()
+        expect(confirmed).toBe(true)
+        expect(child.signalCode).toBe("SIGKILL")
+    }, 10_000)
+
+    it("reports an unconfirmed exit and holds the next relaunch until the process is gone", async () => {
+        const gm = manager()
+        const child = stubbornChild(null)
+        ;(gm as any).proc = child
+        expect(await (gm as any).teardownSidecar()).toBe(false)
+        expect(logLines.some(l => l.includes("did not exit"))).toBe(true)
+        // Still running: a second teardown (the start of a relaunch) refuses too.
+        expect(await (gm as any).teardownSidecar()).toBe(false)
+        child.signalCode = "SIGKILL"
+        child.emit("close")
+        expect(await (gm as any).teardownSidecar()).toBe(true)
+    }, 20_000)
+})
+

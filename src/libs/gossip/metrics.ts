@@ -51,6 +51,11 @@ export function registerGossipMetrics() {
         "Sidecar launch attempts that failed and were scheduled for retry",
         [],
     )
+    m.createCounter(
+        "gossip_sidecar_recoveries_total",
+        "Sidecar recoveries that ended with a sidecar up again",
+        [],
+    )
     m.createGauge(
         "gossip_sidecar_degraded",
         "1 while the sidecar is down and being relaunched (node runs on HTTP only)",
@@ -171,6 +176,14 @@ export function countSidecarRelaunchFailure() {
             "gossip_sidecar_relaunch_failures_total",
             {},
         )
+    } catch {
+        /* ignore */
+    }
+}
+
+export function countSidecarRecovered() {
+    try {
+        getMetricsService().incrementCounter("gossip_sidecar_recoveries_total", {})
     } catch {
         /* ignore */
     }
