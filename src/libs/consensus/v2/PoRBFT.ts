@@ -705,7 +705,9 @@ export async function consensusRoutine(): Promise<void> {
             // Pushed only once inserted, so a receiver fetching the block's
             // transactions from us finds them, and to every member including
             // the signers, whose own tally may have failed.
-            void BroadcastManager.broadcastNewBlock(block)
+            BroadcastManager.broadcastNewBlock(block).catch(error =>
+                log.error(`[CONSENSUS] block ${block.number} push failed: ${error}`),
+            )
 
             // Keep whitelisted failed txs in mempool for the next consensus round
             const failedTxsToRemove = failedTxs
