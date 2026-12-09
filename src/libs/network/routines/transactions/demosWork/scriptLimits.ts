@@ -11,22 +11,33 @@ function isDistinctNames(list: unknown): list is string[] {
     )
 }
 
+function definesOwn(record: unknown, name: string): boolean {
+    return !!record && typeof record === "object" && Object.hasOwn(record, name)
+}
+
 /**
  * Why `script` must not run, or null when it may. processOperations runs one
  * operation per operationOrder entry and one step per entry of a base
  * operation's id, so both must be arrays of distinct names, a step id may be
  * listed by at most one base operation in operationOrder, and those operations
- * may add up to at most MAX_DEMOSWORK_STEP_RUNS step runs.
+ * may add up to at most MAX_DEMOSWORK_STEP_RUNS step runs. Every name it
+ * runs must be defined by the script itself (an own property), so an
+ * undefined or inherited name such as "__proto__" never reaches a step.
  */
 export function demoScriptRefusal(script: DemoScript): string | null {
     const order: unknown = script?.operationOrder
     if (!isDistinctNames(order)) {
         return "DemosWork script refused: operationOrder must list distinct operation names"
     }
+    const operations: unknown = script.operations
+    const steps: unknown = script.steps
     const listedSteps = new Set<string>()
     let stepRuns = 0
     for (const name of order) {
-        const operation: any = script.operations?.[name]
+        if (!definesOwn(operations, name)) {
+            return "DemosWork script refused: operationOrder names an operation the script does not define"
+        }
+        const operation: any = (operations as Record<string, unknown>)[name]
         if (operation?.operationType !== "base") continue
         const stepIds: unknown = operation.id
         if (!Array.isArray(stepIds)) {
@@ -41,6 +52,9 @@ export function demoScriptRefusal(script: DemoScript): string | null {
             stepIds.some(stepId => listedSteps.has(stepId))
         ) {
             return "DemosWork script refused: operation step list missing or not distinct"
+        }
+        if (stepIds.some(stepId => !definesOwn(steps, stepId))) {
+            return "DemosWork script refused: an operation names a step the script does not define"
         }
         stepIds.forEach(stepId => listedSteps.add(stepId))
         stepRuns += stepIds.length

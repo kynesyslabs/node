@@ -5,50 +5,38 @@
  * connection runs a bounded number of handlers at once.
  */
 
-import { afterEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, describe, expect, it, spyOn } from "bun:test"
 import { EventEmitter } from "events"
 
-mock.module("src/utilities/logger", () => ({
-    __esModule: true,
-    default: {
-        debug: mock(() => {}),
-        info: mock(() => {}),
-        warn: mock(() => {}),
-        warning: mock(() => {}),
-        error: mock(() => {}),
-        only: mock(() => {}),
-        custom: mock(() => {}),
-    },
-}))
-mock.module("src/utilities/sharedState", () => ({
-    getSharedState: {
-        genesisBlockHash: "d5".repeat(32),
-        publicKeyHex: "0x" + "cd".repeat(32),
-        getConnectionString: async () => "",
-        version: "test",
-        getInfo: async () => ({}),
-    },
-}))
+import "./__fixtures__/omniTestMocks"
 
 const { PeerConnection } = await import("./PeerConnection")
 const { ConnectionState } = await import("./types")
-const { BufferBudget, omniBufferBudget, partialFrameDeadlineMs } = await import("./bufferBudget")
+const { BufferBudget, omniBufferBudget, omniUnsentBudget, partialFrameDeadlineMs } = await import("./bufferBudget")
+const { ConnectionPool } = await import("./ConnectionPool")
 const {
     OMNI_BUFFER_BUDGET_PER_IP_BYTES,
     OMNI_MAX_FAILED_AUTH,
     OMNI_MAX_SERVING_PER_CONNECTION,
+    OMNI_MAX_READ_HOLD_MS,
     OMNI_MAX_UNSENT_REPLY_BYTES,
+    OMNI_UNSENT_BUDGET_PER_IP_BYTES,
     PREAUTH_MAX_PAYLOAD_SIZE,
 } = await import("../constants")
 const { SignatureAlgorithm, SignatureMode } = await import("../auth/types")
 
 class FakeSocket extends EventEmitter {
     remotePort = 41000
+    localAddress = "198.51.100.1"
+    localPort = 53551
     writable = true
     destroyed = false
     ended = false
     written: Buffer[] = []
     writableLength = 0
+    // Like Bun: a refused write keeps its bytes queued, and only a refused
+    // write is followed by "drain".
+    backlogged = false
     paused = false
     constructor(public remoteAddress = "203.0.113.70") {
         super()
@@ -57,8 +45,9 @@ class FakeSocket extends EventEmitter {
     setKeepAlive() {}
     write(buf: Buffer, cb?: (e?: Error) => void) {
         this.written.push(buf)
+        if (this.backlogged) this.writableLength += buf.length
         cb?.()
-        return true
+        return !this.backlogged
     }
     end() {
         this.ended = true
@@ -97,6 +86,7 @@ function inbound(ip?: string) {
 
 afterEach(async () => {
     PeerConnection.partialFrameDeadline = partialFrameDeadlineMs
+    PeerConnection.readHoldLimitMs = OMNI_MAX_READ_HOLD_MS
     await Promise.all(open.splice(0).map(conn => conn.close().catch(() => {})))
 })
 
@@ -218,6 +208,16 @@ describe("bad auth blocks and handler concurrency", () => {
 })
 
 describe("replies the peer does not read", () => {
+    function backlog(socket: any, bytes: number) {
+        socket.backlogged = true
+        socket.writableLength = bytes
+    }
+    function drained(socket: any) {
+        socket.backlogged = false
+        socket.writableLength = 0
+        socket.emit("drain")
+    }
+
     it("stop reading its requests until they drain", async () => {
         const { conn, socket } = inbound()
         conn._state = ConnectionState.READY
@@ -225,19 +225,42 @@ describe("replies the peer does not read", () => {
         await conn.sendResponse(1, Buffer.alloc(16))
         expect(socket.paused).toBe(false)
 
-        socket.writableLength = OMNI_MAX_UNSENT_REPLY_BYTES
+        backlog(socket, OMNI_MAX_UNSENT_REPLY_BYTES)
         await conn.sendResponse(2, Buffer.alloc(16))
         await conn.sendResponse(3, Buffer.alloc(16))
         expect(socket.paused).toBe(true)
         expect(socket.listenerCount("drain")).toBe(1)
 
-        socket.writableLength = 0
-        socket.emit("drain")
+        drained(socket)
         expect(socket.paused).toBe(false)
 
-        socket.writableLength = OMNI_MAX_UNSENT_REPLY_BYTES
+        backlog(socket, OMNI_MAX_UNSENT_REPLY_BYTES)
         await conn.sendResponse(4, Buffer.alloc(16))
         expect(socket.paused).toBe(true)
+    })
+
+    it("keep reading when the kernel took the write whole, since no drain would follow", async () => {
+        const { conn, socket } = inbound()
+        conn._state = ConnectionState.READY
+        socket.writableLength = OMNI_MAX_UNSENT_REPLY_BYTES + 1
+
+        await conn.sendResponse(1, Buffer.alloc(16))
+
+        expect(socket.paused).toBe(false)
+        expect(socket.listenerCount("drain")).toBe(0)
+    })
+
+    it("close a peer that leaves its replies unread past the hold limit", async () => {
+        PeerConnection.readHoldLimitMs = 40
+        const { conn, socket } = inbound()
+        conn._state = ConnectionState.READY
+        backlog(socket, OMNI_MAX_UNSENT_REPLY_BYTES)
+
+        await conn.sendResponse(1, Buffer.alloc(16))
+        expect(socket.paused).toBe(true)
+        await sleep(80)
+
+        expect(socket.ended).toBe(true)
     })
 
     it("stop a started frame's deadline while reads are held, and give it the rest after", async () => {
@@ -247,17 +270,68 @@ describe("replies the peer does not read", () => {
         socket.emit("data", Buffer.concat([header(1024 * 1024), Buffer.alloc(4096)]))
         await sleep(20)
 
-        socket.writableLength = OMNI_MAX_UNSENT_REPLY_BYTES
+        backlog(socket, OMNI_MAX_UNSENT_REPLY_BYTES)
         await conn.sendResponse(1, Buffer.alloc(16))
         expect(socket.paused).toBe(true)
         await sleep(150)
         expect(socket.ended).toBe(false)
 
-        socket.writableLength = 0
-        socket.emit("drain")
+        drained(socket)
         await sleep(20)
         expect(socket.ended).toBe(false)
         await sleep(60)
         expect(socket.ended).toBe(true)
+    })
+
+    it("close a connection that is not a proven validator past the per-IP unsent budget", async () => {
+        const { conn, socket } = inbound("203.0.113.81")
+        conn._state = ConnectionState.READY
+        backlog(socket, OMNI_UNSENT_BUDGET_PER_IP_BYTES)
+
+        await conn.sendResponse(1, Buffer.alloc(16))
+
+        expect(socket.ended).toBe(true)
+        await sleep(10)
+        expect(omniUnsentBudget.heldBy("203.0.113.81")).toBe(0)
+    })
+
+    it("keep a proven validator past the unsent budget, and still hold its reads", async () => {
+        const { conn, socket } = inbound("203.0.113.82")
+        conn._state = ConnectionState.READY
+        conn.provenValidator = true
+        backlog(socket, OMNI_UNSENT_BUDGET_PER_IP_BYTES)
+
+        await conn.sendResponse(1, Buffer.alloc(16))
+
+        expect(socket.ended).toBe(false)
+        expect(socket.paused).toBe(true)
+        drained(socket)
+        expect(omniUnsentBudget.heldBy("203.0.113.82")).toBe(0)
+    })
+
+    it("hold reads on the connection that owns the socket a reply went out on", async () => {
+        const primary = inbound("203.0.113.83")
+        const secondarySocket = new FakeSocket("203.0.113.83")
+        secondarySocket.remotePort = 41001
+        const secondary = { conn: new PeerConnection("pending:test", "", secondarySocket as any) as any, socket: secondarySocket }
+        open.push(secondary.conn)
+        primary.conn._state = ConnectionState.READY
+        secondary.conn._state = ConnectionState.READY
+        primary.socket.writable = false
+        const pool = spyOn(ConnectionPool, "getInstance").mockReturnValue({
+            getConnections: () => [primary.conn, secondary.conn],
+        } as any)
+        try {
+            backlog(secondary.socket, OMNI_MAX_UNSENT_REPLY_BYTES)
+            await primary.conn.sendResponse(1, Buffer.alloc(16))
+        } finally {
+            pool.mockRestore()
+        }
+
+        expect(secondary.socket.paused).toBe(true)
+        expect(secondary.conn.readHoldTimer).not.toBeNull()
+        expect(primary.conn.readHoldTimer).toBeNull()
+        drained(secondary.socket)
+        expect(secondary.socket.paused).toBe(false)
     })
 })

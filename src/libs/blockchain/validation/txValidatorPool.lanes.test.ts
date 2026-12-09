@@ -10,7 +10,7 @@ import { mockLogger } from "@/utilities/testSupport/coreMocks"
 mockLogger()
 mock.module("./prefetchIdentities", () => ({ __esModule: true, default: async () => ({}) }))
 
-const { default: TxValidatorPool, GENERAL_LANE_MAX_PENDING } = await import("./txValidatorPool")
+const { default: TxValidatorPool, GENERAL_LANE_MAX_PENDING, GENERAL_LANE_RESERVED } = await import("./txValidatorPool")
 const { PoolBusyError } = await import("./txValidatorPool.errors")
 
 /** Workers that never answer: each posted request stays pending. */
@@ -72,6 +72,18 @@ describe("TxValidatorPool lanes", () => {
         void pool.verify(signed, "consensus")
         expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING + 3)
         expect(posted.at(-1)).toBe(0)
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
+    })
+
+    it("keeps room past a full lane for requests that claim an exempt key, then refuses those too", async () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < GENERAL_LANE_MAX_PENDING; i++) void pool.verifyUnlessBusy(signed)
+        await expect(pool.verifyUnlessBusy(signed)).rejects.toBeInstanceOf(PoolBusyError)
+
+        for (let i = 0; i < GENERAL_LANE_RESERVED; i++) void pool.verifyUnlessBusy(signed, { reserved: true })
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING + GENERAL_LANE_RESERVED)
+        await expect(pool.verifyUnlessBusy(signed, { reserved: true })).rejects.toBeInstanceOf(PoolBusyError)
+        await expect(pool.verifyUnlessBusy(signed)).rejects.toBeInstanceOf(PoolBusyError)
         for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
     })
 })

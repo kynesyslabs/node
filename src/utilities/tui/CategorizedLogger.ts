@@ -112,7 +112,7 @@ const DEFAULT_MAX_TOTAL_SIZE = 128 * 1024 * 1024
  * Bytes a log output (a file stream or stdout) may hold unwritten before
  * new lines are dropped and counted.
  */
-const LOG_PENDING_MAX_BYTES = 8 * 1024 * 1024
+export const LOG_PENDING_MAX_BYTES = 8 * 1024 * 1024
 
 /** How much to keep when truncating a file (keep newest 50%) */
 const TRUNCATE_KEEP_RATIO = 0.5
@@ -266,6 +266,12 @@ export class CategorizedLogger extends EventEmitter {
     // Async terminal output buffer (performance optimization)
     private terminalBuffer: string[] = []
     private droppedTerminalLines = 0
+    /**
+     * Terminal bytes written but not yet flushed. Counted through write
+     * callbacks: Bun reports process.stdout.writableLength as 0 even when
+     * a stalled pipe holds megabytes.
+     */
+    private terminalUnflushedBytes = 0
     /** Lines dropped per log file while its write stream was behind. */
     private droppedLines: Map<string, number> = new Map()
     private terminalFlushScheduled = false
@@ -886,7 +892,7 @@ export class CategorizedLogger extends EventEmitter {
 
         // Same bound as the files: a stdout nobody drains does not grow
         // without limit.
-        if ((process.stdout.writableLength ?? 0) > LOG_PENDING_MAX_BYTES) {
+        if (this.terminalUnflushedBytes > LOG_PENDING_MAX_BYTES) {
             this.droppedTerminalLines += lines.length
             return
         }
@@ -896,7 +902,12 @@ export class CategorizedLogger extends EventEmitter {
         }
 
         // Write all lines at once - more efficient than multiple console.log calls
-        process.stdout.write(lines.join("\n") + "\n")
+        const out = lines.join("\n") + "\n"
+        const bytes = Buffer.byteLength(out)
+        this.terminalUnflushedBytes += bytes
+        process.stdout.write(out, () => {
+            this.terminalUnflushedBytes -= bytes
+        })
     }
 
     // SECTION Buffer Access Methods

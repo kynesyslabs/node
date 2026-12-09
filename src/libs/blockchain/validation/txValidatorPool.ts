@@ -63,6 +63,15 @@ export type PoolLane = "consensus" | "general"
  */
 export const GENERAL_LANE_MAX_PENDING = 4096
 
+/**
+ * Extra general-lane room past GENERAL_LANE_MAX_PENDING for requests that
+ * claim a key exempt from the client limits (a validator, this node, an
+ * operator-whitelisted key), so a client flood that fills the lane does not
+ * also refuse them. A false claim fails verification and is counted in that
+ * key's own failure bucket.
+ */
+export const GENERAL_LANE_RESERVED = 1024
+
 interface WorkerHandle {
     worker: Worker
     pending: Map<string, PendingRequest>
@@ -451,10 +460,17 @@ export default class TxValidatorPool {
     /**
      * verify() on the general lane for work an outside request asks for:
      * refused with PoolBusyError, not queued, once that lane holds
-     * GENERAL_LANE_MAX_PENDING requests.
+     * GENERAL_LANE_MAX_PENDING requests, or GENERAL_LANE_RESERVED more for
+     * a request that claims an exempt key.
      */
-    async verifyUnlessBusy(signed: signedObject): Promise<boolean> {
-        if (this.generalLaneFull()) throw new PoolBusyError()
+    async verifyUnlessBusy(
+        signed: signedObject,
+        options: { reserved?: boolean } = {},
+    ): Promise<boolean> {
+        const cap = options.reserved
+            ? GENERAL_LANE_MAX_PENDING + GENERAL_LANE_RESERVED
+            : GENERAL_LANE_MAX_PENDING
+        if (this.generalLanePending() >= cap) throw new PoolBusyError()
         return this.verify(signed)
     }
 
@@ -598,14 +614,14 @@ export default class TxValidatorPool {
         return this.workers[0] ?? null
     }
 
-    /** Whether the workers the general lane uses hold its cap of requests. */
-    private generalLaneFull(): boolean {
+    /** Requests waiting on the workers the general lane uses. */
+    private generalLanePending(): number {
         const first = this.workers.length > 1 ? 1 : 0
         let pending = 0
         for (let slot = first; slot < this.workers.length; slot++) {
             pending += this.workers[slot]?.pending.size ?? 0
         }
-        return pending >= GENERAL_LANE_MAX_PENDING
+        return pending
     }
 
     /** Fewest pending requests wins; ties go to the lower slot, so slot 0. */

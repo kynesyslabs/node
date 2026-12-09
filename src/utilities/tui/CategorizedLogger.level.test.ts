@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test"
-import { CategorizedLogger, type LogLevel } from "./CategorizedLogger"
+import path from "node:path"
+import fs from "node:fs"
+import os from "node:os"
+import { CategorizedLogger, LOG_PENDING_MAX_BYTES, type LogLevel } from "./CategorizedLogger"
 import { LOG_MESSAGE_MAX_CHARS } from "src/utilities/logSafe"
 
 const LEVELS: LogLevel[] = ["debug", "info", "warning", "error", "critical"]
@@ -49,4 +52,62 @@ describe("a log file that falls behind", () => {
         logger.appendToFile("all.log", "after\n")
         expect(written).toEqual(["[logger] dropped 1000 line(s) while writing fell behind\nafter\n"])
     })
+})
+
+describe("a terminal that falls behind", () => {
+    it("drops lines once its unflushed bytes pass the cap, and says how many after", () => {
+        CategorizedLogger.resetInstance()
+        const logger = CategorizedLogger.getInstance({ minLevel: "debug", terminalOutput: false }) as any
+        const written: string[] = []
+        const flushed: Array<() => void> = []
+        const realWrite = process.stdout.write
+        ;(process.stdout as any).write = (text: string, cb: () => void) => {
+            written.push(text)
+            flushed.push(cb)
+            return false
+        }
+        try {
+            const line = "y".repeat(1024)
+            for (let i = 0; i < 12 * 1024; i++) {
+                logger.terminalBuffer.push(line)
+                logger.flushTerminalBuffer()
+            }
+            expect(logger.terminalUnflushedBytes).toBeLessThanOrEqual(LOG_PENDING_MAX_BYTES + 1025)
+            const kept = written.length
+            expect(logger.droppedTerminalLines).toBe(12 * 1024 - kept)
+
+            for (const cb of flushed.splice(0)) cb()
+            expect(logger.terminalUnflushedBytes).toBe(0)
+            logger.terminalBuffer.push("after")
+            logger.flushTerminalBuffer()
+            expect(written.at(-1)).toBe(`[logger] dropped ${12 * 1024 - kept} line(s) while the terminal fell behind\nafter\n`)
+        } finally {
+            ;(process.stdout as any).write = realWrite
+        }
+    })
+
+    it("stays bounded on a real stdout pipe nobody reads", async () => {
+        // A pipe from Bun.spawn is drained by the parent, so the child's
+        // stdout goes to a FIFO that is held open and never read instead.
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stalled-stdout-"))
+        const fifo = path.join(dir, "stdout")
+        expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0)
+        const reader = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+        let report: string
+        try {
+            const fixture = path.join(import.meta.dir, "__fixtures__/stalledStdoutLogger.ts")
+            const child = Bun.spawn(
+                ["sh", "-c", 'exec "$0" "$1" > "$2"', process.execPath, fixture, fifo],
+                { stdout: "ignore", stderr: "pipe" },
+            )
+            report = await new Response(child.stderr).text()
+            await child.exited
+        } finally {
+            fs.closeSync(reader)
+            fs.rmSync(dir, { recursive: true, force: true })
+        }
+        const { peak, dropped } = JSON.parse(report.trim().split("\n").at(-1)!)
+        expect(peak).toBeLessThanOrEqual(LOG_PENDING_MAX_BYTES + 64 * 1024)
+        expect(dropped).toBeGreaterThan(0)
+    }, 60_000)
 })

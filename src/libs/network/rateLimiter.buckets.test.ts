@@ -44,6 +44,12 @@ mock.module("./verifySignature", () => ({
     },
     isKeyWhitelisted: (key: string | null, list: string[]) =>
         !!key && list.some(k => k.toLowerCase().replace(/^0x/, "") === key.toLowerCase().replace(/^0x/, "")),
+    identityKey: (identity: string) => {
+        const [algorithm, key] = identity.split(":")
+        return ["ed25519", "falcon", "ml-dsa"].includes(algorithm) && key !== undefined
+            ? { algorithm, publicKeyHex: key }
+            : { algorithm: "ed25519", publicKeyHex: identity }
+    },
 }))
 
 mock.module("@/forks", () => ({ isForkActive: () => false }))

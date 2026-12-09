@@ -37,11 +37,12 @@ import {
     OMNI_MAX_FAILED_AUTH,
     OMNI_MAX_SERVING_PER_CONNECTION,
     OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION,
+    OMNI_MAX_READ_HOLD_MS,
     OMNI_MAX_UNSENT_REPLY_BYTES,
     PEER_CLOSE_GRACE_MS,
     PREAUTH_MAX_PAYLOAD_SIZE,
 } from "../constants"
-import { omniBufferBudget, partialFrameDeadlineMs } from "./bufferBudget"
+import { omniBufferBudget, omniUnsentBudget, partialFrameDeadlineMs } from "./bufferBudget"
 import { dispatchOmniMessage } from "../protocol/dispatcher"
 import { OmniOpcode } from "../protocol/opcodes"
 import { RateLimiter } from "../ratelimit"
@@ -148,8 +149,13 @@ export class PeerConnection extends EventEmitter {
     // Peer requests this node is still answering. Closing the socket loses
     // the answer: the peer's pending request waits on this socket only.
     private servingRequests = 0
-    /** Sockets whose reads wait for our unsent replies to drain. */
-    private readonly readsHeld = new WeakSet<Socket>()
+    /** Closes the connection when held reads outlast OMNI_MAX_READ_HOLD_MS. */
+    private readHoldTimer: NodeJS.Timeout | null = null
+    private readHeldAt = 0
+    /** Unsent reply bytes this connection has reported to omniUnsentBudget. */
+    private unsentCounted = 0
+    /** A drain listener is waiting to report the write buffer again. */
+    private drainWatched = false
 
     // Auth blocks from this peer that failed verification (OMNI_MAX_FAILED_AUTH).
     private failedAuth = 0
@@ -170,6 +176,8 @@ export class PeerConnection extends EventEmitter {
     /** Time a started frame of a given size has to finish; replaceable in tests. */
     static partialFrameDeadline: (frameBytes: number) => number =
         partialFrameDeadlineMs
+    /** How long reads may stay held for unsent replies; replaceable in tests. */
+    static readHoldLimitMs = OMNI_MAX_READ_HOLD_MS
 
     // Timing and lifecycle
     private idleTimer: NodeJS.Timeout | null = null
@@ -702,12 +710,10 @@ export class PeerConnection extends EventEmitter {
      * @param payload Response payload
      */
     async sendResponse(sequence: number, payload: Buffer): Promise<void> {
-        let socketId: string | null = null
-        let socket: Socket | null = null
+        let owner: PeerConnection | null = null
 
         if (this.socket?.writable) {
-            socket = this.socket
-            socketId = this.socketId
+            owner = this
         } else {
             // TRY: Find other usable connection to peer
             const pool = ConnectionPool.getInstance()
@@ -718,14 +724,13 @@ export class PeerConnection extends EventEmitter {
                     connection.socketId !== this.socketId &&
                     connection.socket?.writable
                 ) {
-                    socket = connection.socket
-                    socketId = connection.socketId
+                    owner = connection
                     break
                 }
             }
         }
 
-        if (!socket) {
+        if (!owner) {
             // INFO: We can't find a connection to peer,
             // RETURN!
             return
@@ -739,49 +744,97 @@ export class PeerConnection extends EventEmitter {
         }
 
         const messageBuffer = MessageFramer.encodeMessage(header, payload)
+        return owner.writeReply(messageBuffer, owner === this ? "primary" : "secondary")
+    }
+
+    /**
+     * Write a reply on this connection's socket, and apply its backpressure
+     * here, on the connection that owns the socket.
+     */
+    private writeReply(messageBuffer: Buffer, label: "primary" | "secondary"): Promise<void> {
+        const socket = this.socket
         return new Promise<void>(resolve => {
-            this.holdReadsWhileUnsent(socket, messageBuffer.length)
-            socket.write(messageBuffer, error => {
+            const accepted = socket.write(messageBuffer, error => {
                 if (error) {
                     log.warning(
                         `[PeerConnection] Peer: ${this._peerIdentity}, ` +
-                            `response write failed on [${
-                                socketId === this.socketId
-                                    ? "primary"
-                                    : "secondary"
-                            }] socket ${socketId}: ${error.message}`,
+                            `response write failed on [${label}] socket ${this.socketId}: ${error.message}`,
                     )
                 }
                 resolve()
             })
+            this.afterReplyWrite(socket, accepted)
         })
     }
 
     /**
-     * Stops reading the peer's requests while our replies to it sit unsent
-     * past OMNI_MAX_UNSENT_REPLY_BYTES, and reads again once they drain. A
-     * peer that sends requests but never reads the answers then stops at the
-     * TCP window instead of growing our write buffer.
+     * Account for what a reply write left unsent. Past the unsent budget a
+     * connection that is not a proven validator is closed. Past
+     * OMNI_MAX_UNSENT_REPLY_BYTES the node stops reading the peer's requests
+     * until the replies drain, so a peer that never reads its answers stops
+     * at the TCP window instead of growing our write buffer. Reads are held
+     * only after a refused write, which guarantees a later `drain`.
      */
-    private holdReadsWhileUnsent(socket: Socket, adding: number): void {
+    private afterReplyWrite(socket: Socket, accepted: boolean): void {
+        if (this.reportUnsent(socket)) return
+        if (accepted) return
+        this.watchDrain(socket)
         const unsent = socket.writableLength
-        if (typeof unsent !== "number" || unsent + adding <= OMNI_MAX_UNSENT_REPLY_BYTES) return
-        if (this.readsHeld.has(socket)) return
-        this.readsHeld.add(socket)
+        if (typeof unsent === "number" && unsent > OMNI_MAX_UNSENT_REPLY_BYTES) {
+            this.holdReads(socket)
+        }
+    }
+
+    /** Report the write buffer to the budget; true when that closed us. */
+    private reportUnsent(socket: Socket): boolean {
+        const unsent = typeof socket.writableLength === "number" ? socket.writableLength : 0
+        const over = omniUnsentBudget.update(this.remoteIp(), this.unsentCounted, unsent)
+        this.unsentCounted = unsent
+        if (!over || this.provenValidator) return false
+        log.warning(
+            `[PeerConnection] ${this._peerIdentity} closed: unsent replies past the budget`,
+        )
+        this.close().catch(() => {})
+        return true
+    }
+
+    private watchDrain(socket: Socket): void {
+        if (this.drainWatched) return
+        this.drainWatched = true
+        socket.once("drain", () => {
+            this.drainWatched = false
+            if (socket.destroyed) return
+            this.reportUnsent(socket)
+            this.releaseHeldReads(socket)
+        })
+    }
+
+    private holdReads(socket: Socket): void {
+        if (this.readHoldTimer) return
         socket.pause()
         // The peer cannot finish a frame we are not reading, so the frame's
         // deadline stops for the pause and resumes with the time it had left.
-        const heldAt = Date.now()
+        this.readHeldAt = Date.now()
         this.clearPartialFrameTimer(false)
-        socket.once("drain", () => {
-            this.readsHeld.delete(socket)
-            if (socket.destroyed) return
-            if (this.partialFrameBytes > 0) {
-                this.partialFrameStartedAt += Date.now() - heldAt
-                this.armPartialFrameTimer()
-            }
-            socket.resume()
-        })
+        this.readHoldTimer = setTimeout(() => {
+            this.readHoldTimer = null
+            log.warning(
+                `[PeerConnection] ${this._peerIdentity} closed: replies unread for ${PeerConnection.readHoldLimitMs} ms`,
+            )
+            this.close().catch(() => {})
+        }, PeerConnection.readHoldLimitMs)
+        this.readHoldTimer.unref?.()
+    }
+
+    private releaseHeldReads(socket: Socket): void {
+        if (!this.readHoldTimer) return
+        clearTimeout(this.readHoldTimer)
+        this.readHoldTimer = null
+        if (this.partialFrameBytes > 0) {
+            this.partialFrameStartedAt += Date.now() - this.readHeldAt
+            this.armPartialFrameTimer()
+        }
+        socket.resume()
     }
 
     /**
@@ -1004,7 +1057,7 @@ export class PeerConnection extends EventEmitter {
     /** Closes the connection if the started frame is not whole by its deadline. */
     private armPartialFrameTimer(): void {
         // Reads held for our own unsent replies: armed again on drain.
-        if (this.socket && this.readsHeld.has(this.socket)) return
+        if (this.readHoldTimer) return
         const deadline = PeerConnection.partialFrameDeadline(this.partialFrameBytes)
         const left = Math.max(0, this.partialFrameStartedAt + deadline - Date.now())
         this.partialFrameTimer = setTimeout(() => {
@@ -1032,6 +1085,14 @@ export class PeerConnection extends EventEmitter {
         if (this.bufferedCounted > 0) {
             omniBufferBudget.update(this.remoteIp(), this.bufferedCounted, 0)
             this.bufferedCounted = 0
+        }
+        if (this.readHoldTimer) {
+            clearTimeout(this.readHoldTimer)
+            this.readHoldTimer = null
+        }
+        if (this.unsentCounted > 0) {
+            omniUnsentBudget.update(this.remoteIp(), this.unsentCounted, 0)
+            this.unsentCounted = 0
         }
     }
 

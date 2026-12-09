@@ -152,6 +152,7 @@ export async function verifySignature(
     requireTimestampBinding = false,
     bodyHash?: string | null,
     audience?: string | null,
+    options: { reserved?: boolean } = {},
 ): Promise<VerificationResult> {
     if (!identity || !signature) {
         return {
@@ -266,7 +267,7 @@ export async function verifySignature(
                 algorithm === "ed25519" &&
                 isRefusedEd25519(signatureObj.publicKey, signatureObj.signature)
             ) &&
-                (await TxValidatorPool.getInstance().verifyUnlessBusy(signatureObj)))
+                (await TxValidatorPool.getInstance().verifyUnlessBusy(signatureObj, options)))
         if (isValid && headerKey !== null) {
             rememberVerifiedHeader(headerKey, Number(timestamp) + AUTH_TIMESTAMP_MAX_AGE_MS)
         }
@@ -367,7 +368,12 @@ function restartReplayError(ts: number, sudoSigned: boolean, now = Date.now()): 
  * or the bare key hex, which is ed25519. The key is the raw hex, not
  * normalized, and is the sender the RPC route goes by.
  */
-function identityKey(identity: string): { algorithm: string; publicKeyHex: string } {
+/**
+ * The algorithm and key a signed identity is verified with. Anything that
+ * grants a key's privileges before verification must read the key here too,
+ * or a request signed by one key could claim another's.
+ */
+export function identityKey(identity: string): { algorithm: string; publicKeyHex: string } {
     const splits = identity.split(":")
     const prefixed = splits.length > 1 && SUPPORTED_ALGORITHMS.includes(splits[0])
     return prefixed
