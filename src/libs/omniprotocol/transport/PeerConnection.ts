@@ -1248,8 +1248,13 @@ export class PeerConnection extends EventEmitter {
 
             handleError(error, "NETWORK", { source: "PeerConnection.handler" })
             // Send error response
+            // The code tells the caller whether a handler ran: a refusal at
+            // authentication did not act on the request, so it may resend it.
             const errorPayload = Buffer.from(
-                JSON.stringify({ error: error instanceof Error ? error.message : String(error) }),
+                JSON.stringify({
+                    error: error instanceof Error ? error.message : String(error),
+                    ...(error instanceof OmniProtocolError ? { code: error.code } : {}),
+                }),
             )
             await this.sendResponse(header.sequence, errorPayload)
 

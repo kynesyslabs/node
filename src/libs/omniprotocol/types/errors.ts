@@ -98,3 +98,16 @@ export class InvalidAuthBlockFormatError extends OmniProtocolError {
         this.name = "InvalidAuthBlockFormatError"
     }
 }
+
+/**
+ * The peer refused the request before any handler ran (its authentication
+ * check failed, e.g. its replay cache had no slot for us), so it did not act
+ * on it and the call may be sent again over HTTP. A plain Error: the peer's
+ * refusal is no protocol fault of ours, so OMNI_FATAL does not apply.
+ */
+export class PeerRefusedRequestError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = "PeerRefusedRequestError"
+    }
+}

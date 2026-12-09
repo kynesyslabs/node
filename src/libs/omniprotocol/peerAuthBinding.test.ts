@@ -308,6 +308,11 @@ for (const kind of connections) {
 
             expect(socket.written).toHaveLength(before + 1)
             expect(socket.written[before].toString("utf8")).toContain("Authentication required")
+            // The code tells the caller no handler ran, so it may resend
+            const framer = new MessageFramer()
+            framer.addData(socket.written[before])
+            const body = JSON.parse(framer.extractMessage()!.payload.toString("utf8"))
+            expect(body.code).toBe(0xf401)
             expect(socket.ended).toBe(false)
             expect(kind.pending(conn)).toBe(true)
             expect(consensusCalls).toHaveLength(0)

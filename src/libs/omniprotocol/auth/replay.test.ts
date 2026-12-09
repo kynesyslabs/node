@@ -33,6 +33,16 @@ jest.mock("src/utilities/sharedState", () => ({
     getSharedState: sharedState,
 }))
 
+const stakedKeys = new Set<string>()
+jest.mock("src/libs/peer/PeerManager", () => ({
+    __esModule: true,
+    default: {
+        getInstance: () => ({
+            isKnownValidator: (id: string) => stakedKeys.has(id.toLowerCase()),
+        }),
+    },
+}))
+
 const { PeerConnection } = await import("../transport/PeerConnection")
 const { MessageFramer } = await import("../transport/MessageFramer")
 const { SignatureVerifier } = await import("./verifier")
@@ -117,6 +127,30 @@ describe("Omni auth replay", () => {
             const result = await verify(legacy)
             expect(result.valid).toBe(false)
             expect(result.error).toMatch(/timestamp/i)
+        }
+    })
+})
+
+describe("Omni auth replay cache under a flood of free keys", () => {
+    it("still takes a staked validator's frame once every sender slot is held, and only once", async () => {
+        const verifier = SignatureVerifier as any
+        const real = verifier.replayCache
+        verifier.replayCache = new ReplayCache(5 * 60_000, 100, 1)
+        try {
+            expect((await verify(await sentFrame())).valid).toBe(true)
+            const outsider = await verify(await sentFrame())
+            expect(outsider.valid).toBe(false)
+            expect(outsider.error).toMatch(/full/i)
+
+            const m = await sentFrame()
+            stakedKeys.add("0x" + m.auth!.identity.toString("hex"))
+            expect((await verify(m)).valid).toBe(true)
+            const again = await verify(m)
+            expect(again.valid).toBe(false)
+            expect(again.error).toMatch(/replay/i)
+        } finally {
+            verifier.replayCache = real
+            stakedKeys.clear()
         }
     })
 })
@@ -216,6 +250,15 @@ describe("ReplayCache", () => {
         expect(cache.admit("honest", "h1", 1000, 1030)).toBe("replayed")
         // So is every attacker frame that made it in.
         expect(cache.admit("attacker0", "x0", 1001 + WINDOW, 1030)).toBe("replayed")
+    })
+
+    it("never refuses a reserved sender for room, and keeps its records", () => {
+        const cache = new ReplayCache(WINDOW, 10, 1)
+        expect(cache.admit("free", "df", 1000, 1000)).toBe("admitted")
+        expect(cache.admit("validator", "dv", 1001, 1001)).toBe("full")
+        expect(cache.admit("validator", "dv", 1001, 1001, true)).toBe("admitted")
+        expect(cache.admit("validator", "dv", 1001, 1002, true)).toBe("replayed")
+        expect(cache.senders).toBe(2)
     })
 
     it("frees a sender slot once that sender's records leave the window", () => {

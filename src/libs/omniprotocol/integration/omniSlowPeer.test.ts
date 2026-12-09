@@ -14,7 +14,7 @@ const sharedState: Record<string, any> = {
 mockCore(sharedState)
 
 // What the next sendAuthenticated on a stub connection does
-const script: ("timeout" | "slow-ok")[] = []
+const script: ("timeout" | "slow-ok" | "refused" | { error: string; code?: number })[] = []
 const connectOptions: any[] = []
 const sendOptions: any[] = []
 let created = 0
@@ -62,6 +62,9 @@ jest.mock("../transport/PeerConnection", () => {
                         reject(new errors.RequestTimeoutError("Request timeout after 10ms"))
                     } else if (step === "refused") {
                         reject(new errors.ConnectionLostError("Connection closed", true))
+                    } else if (typeof step === "object") {
+                        // The JSON body a peer writes when dispatch throws
+                        resolve(Buffer.from(JSON.stringify(step)))
                     } else {
                         resolve(
                             encodeNodeCallResponse({
@@ -185,6 +188,42 @@ describe("a connection the peer closed before sending a byte", () => {
         expect(response.response).toBe("http")
         expect(peer.httpCall).toHaveBeenCalledTimes(1)
         await pool.shutdown?.()
+    })
+})
+
+describe("an error reply", () => {
+    const call = async (reply: object) => {
+        const pool = new ConnectionPool()
+        const adapter = adapterWithPool(pool)
+        const peer = fakePeer()
+        script.push(reply as { error: string; code?: number })
+        const response = await adapter.adaptCall(peer, { method: "consensus_routine", params: [] })
+        await pool.shutdown?.()
+        return { response, peer }
+    }
+
+    it("is resent over HTTP when the peer refused it at authentication, as a full replay cache does", async () => {
+        const { response, peer } = await call({
+            error: "Authentication failed for opcode NODE_CALL: Replay cache full: no slot for a new sender until one expires",
+            code: 0xf401,
+        })
+        expect(response.response).toBe("http")
+        expect(peer.httpCall).toHaveBeenCalledTimes(1)
+    })
+
+    it("is resent over HTTP when a peer without the code names an authentication refusal", async () => {
+        const { response, peer } = await call({
+            error: "Authentication failed for opcode NODE_CALL: Replay cache full: no slot for a new sender until one expires",
+        })
+        expect(response.response).toBe("http")
+        expect(peer.httpCall).toHaveBeenCalledTimes(1)
+    })
+
+    it("is a failed answer, never a status read from its first bytes, when the handler ran", async () => {
+        const { response, peer } = await call({ error: "handler blew up", code: 0xf000 })
+        expect(response.result).toBe(500)
+        expect(response.response).toBe("handler blew up")
+        expect(peer.httpCall).not.toHaveBeenCalled()
     })
 })
 

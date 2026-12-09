@@ -530,3 +530,26 @@ export function decodePeerlistSyncResponse(
         peers,
     }
 }
+
+export interface OmniErrorReply {
+    error: string
+    code?: number
+}
+
+/**
+ * The JSON error body a peer writes when its handler, or the dispatch before
+ * it, throws. A node-call answer starts with its uint16 status, and no status
+ * reaches 0x7b00 ("{"), so a reply opening with "{" is never one.
+ */
+export function decodeOmniErrorReply(buffer: Buffer): OmniErrorReply | null {
+    if (buffer.length < 2 || buffer[0] !== 0x7b) return null
+    try {
+        const body = JSON.parse(buffer.toString("utf8"))
+        if (!body || typeof body.error !== "string") return null
+        return typeof body.code === "number"
+            ? { error: body.error, code: body.code }
+            : { error: body.error }
+    } catch {
+        return null
+    }
+}

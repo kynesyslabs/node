@@ -15,7 +15,9 @@ export type AdmitResult = "admitted" | "replayed" | "full"
  * senders with live records is capped instead. A live record is never
  * dropped, so a sender that would need a new slot while every slot is live is
  * refused ("full") until one expires; senders that already hold a slot are
- * not affected.
+ * not affected. A reserved sender (a staked validator) is never refused for
+ * room: keys cost nothing, so the sender table can be filled by anyone, and
+ * the validator set bounds how far reserved senders take it past the cap.
  *
  * Records expire by timestamp, not by arrival: the verifier accepts
  * timestamps up to the skew on either side, so arrival order says nothing
@@ -62,6 +64,7 @@ export class ReplayCache {
         digest: string,
         timestamp: number,
         now = Date.now(),
+        reserved = false,
     ): AdmitResult {
         this.prune(now)
 
@@ -70,7 +73,11 @@ export class ReplayCache {
 
         const key = identity + ":" + digest
         if (this.seen.has(key)) return "replayed"
-        if (!this.records.has(identity) && this.records.size >= this.maxSenders) {
+        if (
+            !reserved &&
+            !this.records.has(identity) &&
+            this.records.size >= this.maxSenders
+        ) {
             return "full"
         }
 

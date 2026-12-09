@@ -15,10 +15,15 @@ import { BaseOmniAdapter, BaseAdapterOptions } from "./BaseAdapter"
 import {
     encodeNodeCallRequest,
     decodeNodeCallResponse,
+    decodeOmniErrorReply,
 } from "../serialization/control"
 import { OmniOpcode } from "../protocol/opcodes"
-import { ConnectionLostError, RequestTimeoutError } from "../types/errors"
-import { MIN_HTTP_FALLBACK_MS } from "../constants"
+import {
+    ConnectionLostError,
+    PeerRefusedRequestError,
+    RequestTimeoutError,
+} from "../types/errors"
+import { ERROR_CODE_UNAUTHORIZED, MIN_HTTP_FALLBACK_MS } from "../constants"
 import { getSharedState } from "@/utilities/sharedState"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 
@@ -38,6 +43,17 @@ const omniTimeout = (inconclusive = false): RPCResponse => ({
         ...(inconclusive ? { inconclusive: true } : {}),
     },
 })
+
+/**
+ * Whether the peer refused at authentication, before any handler ran. Peers
+ * that predate the code in error replies are told apart by the dispatcher's
+ * message, which names authentication.
+ */
+function refusedBeforeHandler(reply: { error: string; code?: number }): boolean {
+    if (reply.code !== undefined) return reply.code === ERROR_CODE_UNAUTHORIZED
+    // The TLS path writes "OmniProtocolError: ..." before the message
+    return /^(OmniProtocolError: )?Authentication (failed|required) for opcode /.test(reply.error)
+}
 
 export class PeerOmniAdapter extends BaseOmniAdapter {
     constructor(options: AdapterOptions = {}) {
@@ -81,6 +97,26 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         if (responseBuffer === null) {
             // Use httpCall directly to avoid recursion through call()
             return peer.httpCall(request, isAuthenticated, timeoutMs, onTimeout)
+        }
+        const refusal = decodeOmniErrorReply(responseBuffer)
+        if (refusal && refusedBeforeHandler(refusal)) {
+            return this.omniFailure(
+                peer,
+                request,
+                isAuthenticated,
+                { timeoutMs, deadline },
+                new PeerRefusedRequestError(refusal.error),
+            )
+        }
+        if (refusal) {
+            // The handler ran and failed: an answer, not a transport fault.
+            this.noteOmniAnswer(peer.identity)
+            return {
+                result: 500,
+                response: refusal.error,
+                require_reply: false,
+                extra: { transport: "omni" },
+            }
         }
         return this.toRpcResponse(peer, request, responseBuffer)
     }
