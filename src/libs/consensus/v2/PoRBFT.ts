@@ -113,10 +113,11 @@ import { CommitLockError, type LockInputs } from "./commitLock/lockStore"
 import { FinalityCommitmentError } from "src/libs/blockchain/finality/commitments"
 import {
     gatherRetryCandidates,
+    rebuildSources,
     rebuildTransactions,
     type RebuiltTransactions,
 } from "./commitLock/candidate"
-import { broadcastPrecommit, lockAndPrecommit } from "./commitLock/precommit"
+import { broadcastPrecommit, committeePeers, lockAndPrecommit } from "./commitLock/precommit"
 import { waitForProofOfLock } from "./commitLock/votes"
 import { latestPrevote, withLockMutex } from "./commitLock/roundState"
 import { CosignTimestampError } from "./routines/cosignTimestamp"
@@ -1401,12 +1402,14 @@ export async function forgeLockedCandidate(
         )
     }
 
+    const members = committeePeers(committee)
     for (const option of gathered.options) {
+        const sources = rebuildSources(option.sources, members)
         for (const inputs of option.variants) {
             let txs = await rebuildTransactions(
                 blockRef,
                 inputs,
-                option.sources,
+                sources,
                 option.hash,
             ).catch((e: unknown) => {
                 // Commitments this node cannot derive end the round, as in forgeBlock.

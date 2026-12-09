@@ -13,6 +13,9 @@ let forgeError: (() => Error) | null = null
 const gathered: { variants: { timestamp: number; peerlist: string[] }[] } = {
     variants: [],
 }
+const reporter = { identity: "a" }
+/** The sources each rebuild was asked to fetch missing txs from. */
+const askedSources: string[][] = []
 
 const realCandidate = await import("src/libs/consensus/v2/commitLock/candidate")
 mock.module("src/libs/consensus/v2/commitLock/candidate", () => ({
@@ -26,11 +29,19 @@ mock.module("src/libs/consensus/v2/commitLock/candidate", () => ({
                 hash: LOCKED_HASH,
                 round: 1,
                 variants: gathered.variants,
-                sources: [],
+                sources: [reporter],
             },
         ],
     }),
-    rebuildTransactions: async () => ({ txs: [], failedTxs: [], nonce: {}, held: [] }),
+    rebuildTransactions: async (_h: number, _i: unknown, sources: { identity: string }[]) => {
+        askedSources.push(sources.map(p => p.identity))
+        return { txs: [], failedTxs: [], nonce: {}, held: [] }
+    },
+}))
+const realPrecommit = await import("src/libs/consensus/v2/commitLock/precommit")
+mock.module("src/libs/consensus/v2/commitLock/precommit", () => ({
+    ...realPrecommit,
+    committeePeers: (committee: string[]) => committee.map(identity => ({ identity })),
 }))
 
 const { CosignTimestampError, checkCosignTimestamp } = await import(
@@ -88,7 +99,16 @@ getSharedState.lastBlockNumber = HEIGHT - 1
 afterEach(() => {
     forgeError = null
     tried.length = 0
+    askedSources.length = 0
     gathered.variants = []
+})
+
+describe("fetching the txs of the block to rebuild", () => {
+    it("asks the members that reported it first, then the rest of the committee", async () => {
+        gathered.variants = [{ timestamp: NOW - 2, peerlist: ["a"] }]
+        await forgeLockedCandidate(HEIGHT, true, 2, ["a", "b", "c"])
+        expect(askedSources).toEqual([["a", "b", "c"]])
+    })
 })
 
 describe("rebuilding a proof-of-lock block from reported inputs", () => {
