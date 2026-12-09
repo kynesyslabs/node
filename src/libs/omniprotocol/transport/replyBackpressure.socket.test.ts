@@ -3,30 +3,10 @@
  * fires "drain" only after a refused write, which the fake socket in
  * connectionGuards.test.ts imitates. This file checks the real thing.
  */
-import { afterEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, describe, expect, it } from "bun:test"
 import net from "node:net"
 
-mock.module("src/utilities/logger", () => ({
-    __esModule: true,
-    default: {
-        debug: mock(() => {}),
-        info: mock(() => {}),
-        warn: mock(() => {}),
-        warning: mock(() => {}),
-        error: mock(() => {}),
-        only: mock(() => {}),
-        custom: mock(() => {}),
-    },
-}))
-mock.module("src/utilities/sharedState", () => ({
-    getSharedState: {
-        genesisBlockHash: "d5".repeat(32),
-        publicKeyHex: "0x" + "cd".repeat(32),
-        getConnectionString: async () => "",
-        version: "test",
-        getInfo: async () => ({}),
-    },
-}))
+import "./__fixtures__/omniTestMocks"
 
 const { PeerConnection } = await import("./PeerConnection")
 const { ConnectionState } = await import("./types")
