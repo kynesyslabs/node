@@ -104,6 +104,8 @@ mock.module("src/libs/gossip/GossipManager", () => ({
 }))
 mock.module("src/libs/gossip/metrics", () => ({ observeBlockFirstSeen: () => undefined }))
 mock.module("src/libs/consensus/v2/routines/committedBlock", () => ({
+    ADOPT_LOCK_BUDGET_MS: 9_000,
+    blockTxSource: async (_b: unknown, sender: unknown) => sender,
     adoptCommittedBlock: jest.fn(),
     checkConflictingBlock: jest.fn(),
     scheduleHeightProbe: probe,

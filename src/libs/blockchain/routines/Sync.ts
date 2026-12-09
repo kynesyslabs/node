@@ -229,6 +229,13 @@ const FAST_SYNC_TIMEOUT_MS = 30_000
 
 /** Time to fetch a block's missing transactions from its signers, all asked together. */
 const SIGNER_TX_FETCH_BUDGET_MS = 10_000
+
+/**
+ * Fork recovery runs under syncLock: each source gets the signer fetch's
+ * budget for the block's transactions, and all sources together at most
+ * this long, so one serving a transaction per reply cannot hold the lock.
+ */
+export const FORK_RECOVERY_TX_BUDGET_MS = 3 * SIGNER_TX_FETCH_BUDGET_MS
 /** Signers asked at once for a block's missing transactions. */
 const SIGNER_TX_FETCH_CONCURRENCY = 4
 
@@ -1135,6 +1142,7 @@ async function resolveForkedBlock(
         (a, b) => b.peers.length - a.peers.length,
     )
 
+    const recoveryDeadline = Date.now() + FORK_RECOVERY_TX_BUDGET_MS
     for (const variant of ordered) {
         const verdict = await verifyBlock(variant.block as never)
         if (!verdict.valid) {
@@ -1145,8 +1153,18 @@ async function resolveForkedBlock(
         }
 
         for (const source of variant.peers) {
+            if (Date.now() >= recoveryDeadline) {
+                log.error(
+                    `[forkRecovery] Out of time fetching the transactions of block ${blockNumber}`,
+                )
+                return null
+            }
             try {
-                const txs = await askTxsForBlock(variant.block, source)
+                const txs = await askTxsForBlock(
+                    variant.block,
+                    source,
+                    Math.min(recoveryDeadline, Date.now() + SIGNER_TX_FETCH_BUDGET_MS),
+                )
                 log.info(
                     `[forkRecovery] Recovered block ${blockNumber} (${variant.block.hash}) from ${source.identity}`,
                 )
@@ -2106,6 +2124,7 @@ async function applyBlockEdits(
 async function fetchAllBlockTxs(
     block: Block,
     peer: Peer,
+    deadline?: number,
 ): Promise<Transaction[]> {
     let res = await peer.longCall(
         {
@@ -2157,6 +2176,8 @@ async function fetchAllBlockTxs(
             }
             return served
         },
+        // Past the caller's deadline nobody waits for the rest: stop asking.
+        { deadline },
     )
     return [...byHash.values()]
 }
@@ -2189,7 +2210,7 @@ export async function askTxsForBlock(
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
         return await Promise.race([
-            fetchAllBlockTxs(block, peer),
+            fetchAllBlockTxs(block, peer, deadline),
             new Promise<never>((_, reject) => {
                 timer = setTimeout(
                     () =>

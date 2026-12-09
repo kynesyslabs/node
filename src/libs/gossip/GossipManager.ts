@@ -1472,7 +1472,11 @@ export class GossipManager {
             outcome.message === "Block already exists"
     }
 
-    /** Fetch the block's tx bodies over HTTP from a signer, else any peer past this height. */
+    /**
+     * Fetch the block's tx bodies over HTTP from a signer, else any peer past
+     * this height. handleNewBlock replaces a signer the height does not admit
+     * with an admitted one (blockTxSource).
+     */
     private resolveBlockSender(block: Block): string | null {
         const peerman = PeerManager.getInstance()
         const signers = Object.keys(block.validation_data?.signatures ?? {})

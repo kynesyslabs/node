@@ -10,7 +10,9 @@ import { Mutex } from "async-mutex"
 import GossipManager from "../gossip/GossipManager"
 import { observeBlockFirstSeen } from "../gossip/metrics"
 import {
+    ADOPT_LOCK_BUDGET_MS,
     adoptCommittedBlock,
+    blockTxSource,
     checkConflictingBlock,
     scheduleHeightProbe,
 } from "../consensus/v2/routines/committedBlock"
@@ -218,9 +220,17 @@ export class BroadcastManager {
         )
 
         // The committer may already be marked offline here (it can drop right
-        // after its push), and its transactions are still fetched from it
-        const peer = peerman.getPeer(sender) ?? peerman.getOfflinePeer(sender)
-        const outcome = await adoptCommittedBlock(block, peer)
+        // after its push), and its transactions are still fetched from it.
+        // A sender the block does not admit as a signer is not the source,
+        // and the fetch has the height probe's budget: both paths hold
+        // syncLock, which every apply and our own commit wait on.
+        const pushedBy = peerman.getPeer(sender) ?? peerman.getOfflinePeer(sender)
+        const peer = await blockTxSource(block, pushedBy)
+        const outcome = await adoptCommittedBlock(
+            block,
+            peer,
+            Date.now() + ADOPT_LOCK_BUDGET_MS,
+        )
         const res = outcome === "adopted" || outcome === "already-held"
 
         void this.broadcastOurSyncData()
