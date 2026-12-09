@@ -504,7 +504,7 @@ When running on a VPS or any machine you want peers to connect to, you must allo
 | 53551 | `OMNI_PORT` | TCP | OmniProtocol (peer-to-peer binary RPC; peers dial the port the node advertises, so publish it on the same number) |
 | 9095 | `GOSSIP_PORT` | TCP | Gossip; peers dial `EXPOSED_URL`'s host on this port |
 | 3005 | `RPC_SIGNALING_PORT` | TCP | WebRTC signaling for instant-messaging clients; consensus does not use it. Docker Compose publishes it on `RPC_SIGNALING_BIND` (loopback by default; clients use Caddy's `/signaling/`) |
-| 7047 | `TLSNOTARY_PORT` | TCP | TLSNotary notary, published on every interface whenever the `tlsnotary` profile is on |
+| 7047 | `TLSNOTARY_PORT` | TCP | TLSNotary notary: under Compose published on `TLSNOTARY_BIND` (every interface by default) whenever the `tlsnotary` profile is on; `./run` publishes it on loopback (`--no-tlsnotary` skips it). A validator runs none |
 | 123 | | UDP, outbound | NTP: the host's time service, and the node's clock offset check (see [Clock](#clock)) |
 
 These are published on loopback (or the interface the `*_BIND` variable names), or not at all, and should NOT be exposed publicly:
@@ -530,11 +530,10 @@ sudo ufw allow OpenSSH
 sudo ufw allow 53550/tcp comment "Demos RPC"
 sudo ufw allow 53551/tcp comment "Demos OmniProtocol"
 sudo ufw allow 9095/tcp  comment "Demos gossip"
-sudo ufw allow 7047/tcp  comment "Demos TLSNotary"
 sudo ufw enable
 ```
 
-`ufw` allows outbound traffic by default, so NTP needs no rule unless your provider's firewall blocks it. Docker publishes container ports through its own iptables rules, ahead of `ufw`: a port published on every interface is reachable whatever `ufw` says, so the loopback bindings in `docker-compose.yml` and the profiles you leave off are what keep a port private. To not expose TLSNotary at all, leave the `tlsnotary` profile off and set `TLSNOTARY_ENABLED=false`: `TLSNOTARY_PROXY_PORT` stays published by the node service, but nothing answers on it.
+`ufw` allows outbound traffic by default, so NTP needs no rule unless your provider's firewall blocks it. Docker publishes container ports through its own iptables rules, ahead of `ufw`: a port published on every interface is reachable whatever `ufw` says, so the loopback bindings in `docker-compose.yml` and the profiles you leave off are what keep a port private. To not expose TLSNotary at all, leave the `tlsnotary` profile off and set `TLSNOTARY_ENABLED=false`: `TLSNOTARY_PROXY_PORT` stays published by the node service, but nothing answers on it. A host that serves a notary to clients directly adds `sudo ufw allow 7047/tcp` and, under Compose, keeps `TLSNOTARY_BIND` at `0.0.0.0`; behind the bundled proxy set `TLSNOTARY_BIND=127.0.0.1`.
 
 If you're behind NAT (home server, dev box, etc.), forward the RPC, OmniProtocol and gossip ports from your router to this host. TLSNotary forwarding is optional — only needed if you want peers to use *your* notary container.
 

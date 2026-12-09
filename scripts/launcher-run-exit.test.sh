@@ -77,6 +77,9 @@ EOF
 case " $* " in
 *" psql "*) echo 5 ;;
 esac
+if [[ "$(basename "$PWD")" == tlsnotary && " $* " == *" up "* ]]; then
+    echo "NOTARY up" >>"$STUB_ST/node.log"
+fi
 exit 0
 EOF
     printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/lsof"
@@ -208,6 +211,55 @@ if grep -qE '^\s*- "127\.0\.0\.1:\$\{PG_PORT\}:5432"' "$SRC/../postgres/docker-c
 else
     FAIL=$((FAIL + 1))
     echo "FAIL - a compose file publishes the database beyond loopback"
+fi
+
+# check_notary NAME WANT(up|off) ENV_LINE [LAUNCHER ARGS...]: whether the
+# launcher brings up the local TLSNotary notary. ENV_LINE goes to .env
+# ("" for none); TLSNOTARY_* from the test's own environment never leak in.
+check_notary() {
+    local name="$1" want="$2" env_line="$3" got=off
+    shift 3
+    new_world
+    mkdir -p "$W/tlsnotary"
+    [[ -n "$env_line" ]] && printf '%s\n' "$env_line" >"$W/.env"
+    (cd "$W" && env -u PG_PORT -u PG_HOST -u TLSNOTARY_DISABLED -u TLSNOTARY_ENABLED \
+        PATH="$W/bin:$PATH" STUB_ST="$ST" STUB_NODE=exit:0 GOSSIP_ENABLED=false \
+        timeout 60 "$W/scripts/run" -t -m "$@" >/dev/null 2>&1)
+    grep -q '^NOTARY up' "$ST/node.log" 2>/dev/null && got=up
+    if [[ "$got" == "$want" ]] && grep -q 'NODE started' "$ST/node.log" 2>/dev/null; then
+        PASS=$((PASS + 1))
+        echo "ok   - $name"
+    else
+        FAIL=$((FAIL + 1))
+        echo "FAIL - $name: notary $got (want $want)"
+    fi
+}
+echo "# local TLSNotary notary"
+check_notary "default start brings the development notary up" up ""
+check_notary "--no-tlsnotary leaves it down" off "" --no-tlsnotary
+check_notary "TLSNOTARY_ENABLED=false in .env leaves it down" off "TLSNOTARY_ENABLED=false"
+check_notary "TLSNOTARY_ENABLED=\"false\" (quoted) leaves it down" off 'TLSNOTARY_ENABLED="false"'
+check_notary "TLSNOTARY_ENABLED=true in .env brings it up" up "TLSNOTARY_ENABLED=true"
+new_world
+mkdir -p "$W/tlsnotary"
+(cd "$W" && env -u PG_PORT -u PG_HOST TLSNOTARY_DISABLED=true PATH="$W/bin:$PATH" STUB_ST="$ST" \
+    STUB_NODE=exit:0 GOSSIP_ENABLED=false timeout 60 "$W/scripts/run" -t -m >/dev/null 2>&1)
+if grep -q '^NOTARY up' "$ST/node.log" 2>/dev/null; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - an exported TLSNOTARY_DISABLED=true was overwritten: the notary came up"
+else
+    PASS=$((PASS + 1))
+    echo "ok   - an exported TLSNOTARY_DISABLED=true leaves it down"
+fi
+if grep -qE '^\s*- "\$\{TLSNOTARY_BIND:-127\.0\.0\.1\}:\$\{TLSNOTARY_PORT:-7047\}:7047"' "$SRC/../tlsnotary/docker-compose.yml" \
+    && grep -qE '^\s*mem_limit: ' "$SRC/../tlsnotary/docker-compose.yml" \
+    && grep -qE '^\s*NS_CONCURRENCY: ' "$SRC/../tlsnotary/docker-compose.yml" \
+    && grep -qE 'notary-server:[^ ]*@sha256:[0-9a-f]{64}' "$SRC/../tlsnotary/docker-compose.yml"; then
+    PASS=$((PASS + 1))
+    echo "ok   - the development notary is on loopback, capped and pinned by digest"
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL - tlsnotary/docker-compose.yml publishes beyond loopback, or lacks its limits or digest pin"
 fi
 
 # A first start with -e where Docker does not work (every docker call

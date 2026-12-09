@@ -15,7 +15,11 @@ EXTERNAL_DB=false
 # The launcher starts the checked-out release as is. Pulling is opt-in
 # (-U) so a validator never picks up origin's head by accident.
 GIT_PULL=false
-TLSNOTARY_DISABLED=false
+# The local notary is for development; a mainnet validator runs none. It is
+# not started with --no-tlsnotary or TLSNOTARY_DISABLED=true (the node's own
+# TLSNotary settings stay as they are, e.g. for a remote notary), nor when
+# TLSNOTARY_ENABLED=false in the environment or .env turns TLSNotary off.
+TLSNOTARY_DISABLED="${TLSNOTARY_DISABLED:-false}"
 MONITORING_DISABLED=false
 
 # Detect platform for cross-platform compatibility
@@ -103,6 +107,8 @@ OPTIONS:
     --no-tui                       Disable TUI (same as -t)
     --external-db                  Use external database (same as -e)
     --no-monitoring                Disable monitoring stack (same as -m)
+    --no-tlsnotary                 Do not start the local TLSNotary notary (also TLSNOTARY_DISABLED=true
+                                   or TLSNOTARY_ENABLED=false in the environment or .env)
 
 EXAMPLES:
     ./run                          # Start with default settings
@@ -475,6 +481,7 @@ for arg in "$@"; do
 	--no-tui) NO_TUI=true ;;
 	--external-db) EXTERNAL_DB=true ;;
 	--no-monitoring) MONITORING_DISABLED=true ;;
+	--no-tlsnotary) TLSNOTARY_DISABLED=true ;;
 	*) SHORT_ARGS+=("${arg}") ;;
 	esac
 done
@@ -963,8 +970,16 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 	fi
 fi
 
-# TLSNotary Docker container management (enabled by default)
-# Set TLSNOTARY_DISABLED=true to disable
+# TLSNotary Docker container management (on by default for development).
+# The notary listens on 127.0.0.1 only (TLSNOTARY_BIND to change it), with
+# the memory, concurrency and timeout limits of the production notary.
+TLSNOTARY_ENABLED_SETTING="${TLSNOTARY_ENABLED:-}"
+if [[ -z "${TLSNOTARY_ENABLED_SETTING}" ]] && [[ -f .env ]]; then
+	TLSNOTARY_ENABLED_SETTING=$(sed -n 's/^[[:space:]]*TLSNOTARY_ENABLED[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([A-Za-z]*\).*/\1/p' .env | tail -n 1)
+fi
+if [[ "${TLSNOTARY_ENABLED_SETTING,,}" == "false" ]]; then
+	TLSNOTARY_DISABLED=true
+fi
 if [[ "${TLSNOTARY_DISABLED}" != "true" ]]; then
 	TLSNOTARY_PORT="${TLSNOTARY_PORT:-7047}"
 	echo "🔐 Starting TLSNotary notary container..."
