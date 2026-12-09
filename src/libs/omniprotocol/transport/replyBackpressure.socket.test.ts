@@ -11,7 +11,8 @@ import "./__fixtures__/omniTestMocks"
 const { PeerConnection } = await import("./PeerConnection")
 const { ConnectionState } = await import("./types")
 const { omniUnsentBudget } = await import("./bufferBudget")
-const { OMNI_MAX_READ_HOLD_MS } = await import("../constants")
+const { OMNI_MAX_READ_HOLD_MS, OMNI_MAX_SERVING_PER_CONNECTION, OMNI_UNSENT_BUDGET_PER_IP_BYTES } =
+    await import("../constants")
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 const cleanup: Array<() => void> = []
@@ -87,5 +88,26 @@ describe("replies to a peer that does not read, on a real socket", () => {
         expect(conn.readHoldTimer).toBeNull()
         expect(socket.isPaused()).toBe(false)
         expect(conn.getState()).toBe(ConnectionState.READY)
+    })
+})
+
+describe("a peer that never reads, with every serving slot answering at the reply cap", () => {
+    it("is closed once its unsent replies pass the per-address budget, not left holding them", async () => {
+        const { conn, socket } = await pair()
+        // getTxsByHashes caps a reply at 12 MiB; a full serving window of
+        // them is 384 MiB queued on one connection.
+        const reply = Buffer.alloc(12 * 1024 * 1024)
+        let peak = 0
+        for (let i = 0; i < OMNI_MAX_SERVING_PER_CONNECTION; i++) {
+            if (conn.getState() >= ConnectionState.CLOSING) break
+            void conn.sendResponse(i + 1, reply)
+            peak = Math.max(peak, socket.writableLength ?? 0)
+        }
+
+        expect(conn.getState()).toBeGreaterThanOrEqual(ConnectionState.CLOSING)
+        // The write that crossed the budget is the last one queued
+        expect(peak).toBeLessThanOrEqual(OMNI_UNSENT_BUDGET_PER_IP_BYTES + reply.length + 64)
+        await sleep(50)
+        expect(omniUnsentBudget.heldBy("127.0.0.1")).toBe(0)
     })
 })
