@@ -22,6 +22,7 @@ import type {
     WorkerResponse,
 } from "./types"
 import type { signedObject } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto"
+import { PoolBusyError } from "./txValidatorPool.errors"
 
 // Validate batches of every size go through the pool. The point of the pool
 // is to keep crypto work off the main event loop, not to amortize IPC; a
@@ -54,6 +55,13 @@ interface PendingRequest {
  * requests never queues in front of consensus work on slot 0.
  */
 export type PoolLane = "consensus" | "general"
+
+/**
+ * Requests the general lane may hold waiting before verifyUnlessBusy
+ * refuses with PoolBusyError instead of queueing: outside requests feed it,
+ * and an unbounded queue would delay the node's own checks behind them.
+ */
+export const GENERAL_LANE_MAX_PENDING = 4096
 
 interface WorkerHandle {
     worker: Worker
@@ -441,6 +449,16 @@ export default class TxValidatorPool {
     }
 
     /**
+     * verify() on the general lane for work an outside request asks for:
+     * refused with PoolBusyError, not queued, once that lane holds
+     * GENERAL_LANE_MAX_PENDING requests.
+     */
+    async verifyUnlessBusy(signed: signedObject): Promise<boolean> {
+        if (this.generalLaneFull()) throw new PoolBusyError()
+        return this.verify(signed)
+    }
+
+    /**
      * Generic single-request dispatcher used by sign() and verify(). Wraps
      * the postMessage in the same pending/timeout machinery as dispatchChunk
      * but for one request whose result type is known by the caller.
@@ -578,6 +596,16 @@ export default class TxValidatorPool {
             if (handle) return handle
         }
         return this.workers[0] ?? null
+    }
+
+    /** Whether the workers the general lane uses hold its cap of requests. */
+    private generalLaneFull(): boolean {
+        const first = this.workers.length > 1 ? 1 : 0
+        let pending = 0
+        for (let slot = first; slot < this.workers.length; slot++) {
+            pending += this.workers[slot]?.pending.size ?? 0
+        }
+        return pending >= GENERAL_LANE_MAX_PENDING
     }
 
     /** Fewest pending requests wins; ties go to the lower slot, so slot 0. */

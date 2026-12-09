@@ -11,6 +11,7 @@ import log from "src/utilities/logger"
 import Hashing from "src/libs/crypto/hashing"
 import { isRefusedEd25519 } from "src/libs/crypto/ed25519Refusal"
 import TxValidatorPool from "../blockchain/validation/txValidatorPool"
+import { PoolBusyError } from "../blockchain/validation/txValidatorPool.errors"
 import { audienceKey, httpAuthMessage } from "./peerHttpAuth"
 import { SeenAuthMessages } from "./authReplayCache"
 import { getSharedState } from "src/utilities/sharedState"
@@ -26,6 +27,30 @@ const AUTH_TIMESTAMP_MAX_AGE_MS = 5 * 60 * 1000
  * replay. Sized well above what honest peers send in one window.
  */
 export const seenAuthMessages = new SeenAuthMessages(200_000)
+
+/**
+ * Timestamp-form auth headers that verified, until they expire. That form
+ * is valid for AUTH_TIMESTAMP_MAX_AGE_MS and may be sent again, so a copy is
+ * answered from here instead of being verified once more.
+ */
+const VERIFIED_HEADERS_MAX = 20_000
+const verifiedHeaders = new Map<string, number>()
+
+function headerVerified(key: string, now: number): boolean {
+    const expiry = verifiedHeaders.get(key)
+    if (expiry === undefined) return false
+    if (expiry > now) return true
+    verifiedHeaders.delete(key)
+    return false
+}
+
+function rememberVerifiedHeader(key: string, expiry: number): void {
+    if (verifiedHeaders.size >= VERIFIED_HEADERS_MAX) {
+        const oldest = verifiedHeaders.keys().next().value
+        if (oldest !== undefined) verifiedHeaders.delete(oldest)
+    }
+    verifiedHeaders.set(key, expiry)
+}
 
 /**
  * The replay cache lives in memory, so it starts empty: a request signed
@@ -61,6 +86,9 @@ export interface VerificationResult {
      * Whether the signature is valid
      */
     valid: boolean
+
+    /** Not judged: the worker pool was full. Not a failure of the signer. */
+    busy?: boolean
 
     /**
      * The full identity string (e.g., "ed25519:abc123...")
@@ -228,11 +256,20 @@ export async function verifySignature(
             publicKey: hexToUint8Array(publicKeyHex),
         } as Ed25519SignedObject
 
+        const headerKey =
+            !bodyBound && requireTimestampBinding
+                ? Hashing.sha256(`${identity}|${timestamp}|${signature.toLowerCase()}`)
+                : null
         const isValid =
-            !(
+            (headerKey !== null && headerVerified(headerKey, Date.now())) ||
+            (!(
                 algorithm === "ed25519" &&
                 isRefusedEd25519(signatureObj.publicKey, signatureObj.signature)
-            ) && (await TxValidatorPool.getInstance().verify(signatureObj))
+            ) &&
+                (await TxValidatorPool.getInstance().verifyUnlessBusy(signatureObj)))
+        if (isValid && headerKey !== null) {
+            rememberVerifiedHeader(headerKey, Number(timestamp) + AUTH_TIMESTAMP_MAX_AGE_MS)
+        }
 
         // Never served here, so it takes no place in the replay memory.
         if (isValid && forAnotherNode) {
@@ -285,6 +322,16 @@ export async function verifySignature(
             error: "Invalid signature",
         }
     } catch (error) {
+        if (error instanceof PoolBusyError) {
+            return {
+                valid: false,
+                identity,
+                publicKey: null,
+                algorithm: null,
+                error: "Node busy, retry later",
+                busy: true,
+            }
+        }
         log.error(`[verifySignature] Error verifying signature: ${error}`)
         return {
             valid: false,

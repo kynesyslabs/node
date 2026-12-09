@@ -37,6 +37,7 @@ mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({
     default: {
         getInstance: () => ({
             verify: async () => true,
+            verifyUnlessBusy: async () => true,
             sign: async () => ({ signature: new Uint8Array(64) }),
         }),
     },

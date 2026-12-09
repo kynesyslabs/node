@@ -110,6 +110,18 @@ async function handleGreenlight(
     }
 }
 
+/**
+ * The method and size of a consensus payload, for the log. The payload comes
+ * from any caller that signs with any key, so it is never logged whole.
+ */
+function describePayload(payload: ConsensusMethod): string {
+    // Quoted, so a newline or control character in it cannot start a line.
+    const method =
+        typeof payload?.method === "string" ? JSON.stringify(payload.method.slice(0, 64)) : typeof payload?.method
+    const params = Array.isArray(payload?.params) ? payload.params.length : 0
+    return `method ${method}, ${params} param(s)`
+}
+
 export default async function manageConsensusRoutines(
     sender: string,
     payload: ConsensusMethod,
@@ -123,7 +135,7 @@ export default async function manageConsensusRoutines(
     // catch — see H3). The lookup is only used for this debug line.
     const peer = PeerManager.getInstance().getPeer(sender)
     log.debug("Sender: " + (peer?.connection?.string ?? sender))
-    log.debug("Payload: " + JSON.stringify(payload))
+    log.debug("Payload: " + describePayload(payload))
     log.debug("-----------------------------")
     const response = _.cloneDeep(emptyResponse)
 
@@ -275,7 +287,7 @@ export default async function manageConsensusRoutines(
             "), cannot proceed with the routine"
 
         log.error("🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒")
-        log.error("Payload: " + JSON.stringify(payload))
+        log.error("Payload: " + describePayload(payload))
         log.error(
             "We are not in the shard(" +
                 getSharedState.exposedUrl +

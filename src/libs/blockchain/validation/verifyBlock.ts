@@ -102,12 +102,15 @@ async function carriesOurSignature(
     const message = certificateMessageOf(block)
     if (message === null) return false
     try {
-        return await TxValidatorPool.getInstance().verify({
-            algorithm: getSharedState.signingAlgorithm,
-            message: new TextEncoder().encode(message),
-            signature: hexToUint8Array(ours),
-            publicKey: hexToUint8Array(getSharedState.publicKeyHex),
-        })
+        return await TxValidatorPool.getInstance().verify(
+            {
+                algorithm: getSharedState.signingAlgorithm,
+                message: new TextEncoder().encode(message),
+                signature: hexToUint8Array(ours),
+                publicKey: hexToUint8Array(getSharedState.publicKeyHex),
+            },
+            "consensus",
+        )
     } catch {
         return false
     }
@@ -223,12 +226,17 @@ export async function countedSignatures(
                 return null
             }
             try {
-                const ok = await TxValidatorPool.getInstance().verify({
-                    algorithm: getSharedState.signingAlgorithm,
-                    message,
-                    signature: signatureBytes,
-                    publicKey: hexToUint8Array(identity),
-                })
+                // Block certificates keep the chain moving: they never wait
+                // behind the general lane, which serves outside requests.
+                const ok = await TxValidatorPool.getInstance().verify(
+                    {
+                        algorithm: getSharedState.signingAlgorithm,
+                        message,
+                        signature: signatureBytes,
+                        publicKey: hexToUint8Array(identity),
+                    },
+                    "consensus",
+                )
                 return ok ? identity : null
             } catch (e) {
                 log.error(

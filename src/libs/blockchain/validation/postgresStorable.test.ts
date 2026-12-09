@@ -285,3 +285,15 @@ describe("indexed columns of the transaction row", () => {
         })
     }
 })
+
+describe("admission nesting bound", () => {
+    it("refuses a transaction nested past TX_MAX_NESTING without recursing, and keeps an honest depth", () => {
+        let deep: unknown[] = []
+        for (let i = 0; i < 100_000; i++) deep = [deep]
+        expect(admissionRefusal({ content: { data: deep } })).toMatch(/nests deeper than 256/)
+
+        let honest: Record<string, unknown> = { leaf: 1 }
+        for (let i = 0; i < 64; i++) honest = { next: honest }
+        expect(admissionRefusal({ content: { data: ["storageProgram", { data: honest }] } })).toBeNull()
+    })
+})

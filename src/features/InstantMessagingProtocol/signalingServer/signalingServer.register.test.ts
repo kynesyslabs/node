@@ -37,7 +37,7 @@ mock.module("@/utilities/logger", () => ({ default: { debug() {}, info() {}, err
 mock.module("@/errors", () => ({ handleError() {} }))
 mock.module("@/forks", () => ({ serializeTransactionContent() {}, txSignaturePreimageForPendingBlock() {} }))
 let verifyProof = (proof: signedObject) => ucrypto.verify(proof)
-mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({ default: { getInstance: () => ({ verify: (proof: signedObject) => verifyProof(proof) }) } }))
+mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({ default: { getInstance: () => ({ verify: (proof: signedObject) => verifyProof(proof), verifyUnlessBusy: (proof: signedObject) => verifyProof(proof) }) } }))
 const { SignalingServer } = await import("./signalingServer")
 const signerA = ucrypto.getInstance("im-register-test-a")
 const signerB = ucrypto.getInstance("im-register-test-b")
@@ -296,6 +296,14 @@ describe("signaling registration", () => {
         const result = await attempt(harness("strict"), idA, keyA, await proof(keyA, signerA, idA))
         expect(result.messages[0]?.payload.errorType).toBe(ImErrorType.INVALID_PROOF)
         expect(calls).toBe(0)
+    })
+    it("answers busy, without registering, when the worker pool is full", async () => {
+        const { PoolBusyError } = await import("@/libs/blockchain/validation/txValidatorPool.errors")
+        verifyProof = async () => { throw new PoolBusyError() }
+        const server = harness("strict")
+        const result = await attempt(server, edId, keyA, await proof(keyA, signerEd, edId, "challenge", "ed25519"))
+        expect(result.messages[0]?.payload.errorType).toBe(ImErrorType.INTERNAL_ERROR)
+        expect(server.peers.has(edId)).toBe(false)
     })
     it("refuses an ed25519 proof with a wrong signing key length before verification", async () => {
         let calls = 0
