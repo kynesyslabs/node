@@ -67,6 +67,9 @@
     "committeeEvidence": {
       "activationHeight": 0
     },
+    "storageMetadataCap": {
+      "activationHeight": 0
+    },
     "blockCaps": {
       "activationHeight": 0
     },

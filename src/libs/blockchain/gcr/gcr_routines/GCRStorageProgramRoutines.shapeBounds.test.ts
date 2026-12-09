@@ -151,3 +151,37 @@ describe("storage shape bounds while dormant", () => {
         expect(p.metadata).toEqual({ kept: true, added: { x: 1 } })
     })
 })
+
+describe("storage metadata under storageMetadataCap", () => {
+    const META_MAX = 65536
+    // A JSON object of exactly `bytes` bytes once stringified.
+    const metadataOf = (bytes: number) => ({ b: "x".repeat(bytes - '{"b":""}'.length) })
+
+    function capped(active: boolean): void {
+        bound(true)
+        getSharedState.forkConfig.storageMetadataCap.activationHeight = active ? 0 : null
+    }
+
+    it("creates with metadata up to the cap and refuses one byte more", async () => {
+        capped(true)
+        expect((await create({ data: { a: 1 } }, metadataOf(META_MAX))).success).toBe(true)
+        const over = await create({ data: { a: 1 } }, metadataOf(META_MAX + 1))
+        expect(over.success).toBe(false)
+        expect(over.message).toContain(`${META_MAX + 1} bytes`)
+    })
+
+    it("refuses a write whose merged metadata outgrows the cap, though each part fits", async () => {
+        capped(true)
+        const p = program()
+        p.metadata = { first: "x".repeat(40_000) }
+        const merged = await write(p, { data: { n: 2 } }, { second: "y".repeat(40_000) })
+        expect(merged.success).toBe(false)
+        expect(merged.message).toContain("stored")
+        expect((await write(program(), { data: { n: 2 } }, { second: "y".repeat(40_000) })).success).toBe(true)
+    })
+
+    it("keeps the old rule while dormant: metadata only shares the 1 MiB with the data", async () => {
+        capped(false)
+        expect((await create({ data: { a: 1 } }, metadataOf(500_000))).success).toBe(true)
+    })
+})

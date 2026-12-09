@@ -961,6 +961,16 @@ export type SecretaryPassOverConfig = BaseForkConfig
 export type CommitteeEvidenceConfig = BaseForkConfig
 
 /**
+ * `storageMetadataCap` fork: a Storage Program's metadata, which the fee
+ * does not price, takes at most STORAGE_PROGRAM_METADATA_MAX_BYTES, both as
+ * a create or write sends it and as the stored object after a write merges
+ * it in. Checked at confirm, pool admission and block apply. Dormant by
+ * default: it refuses what a block could apply before. A chain launched
+ * from genesis with this build sets 0.
+ */
+export type StorageMetadataCapConfig = BaseForkConfig
+
+/**
  * `ed25519SmallOrderRefusal` fork: a block's transactions are judged with
  * the ed25519 refusal of src/libs/crypto/ed25519Refusal.ts. A signature by a
  * key of small order, or with S zero or not below L, does not verify, so a
@@ -1100,6 +1110,7 @@ export type ForkName =
     | "feePayerBinding"
     | "txShapeBinding"
     | "committeeEvidence"
+    | "storageMetadataCap"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1157,6 +1168,7 @@ export interface ForkConfigByName {
     feePayerBinding: FeePayerBindingConfig
     txShapeBinding: TxShapeBindingConfig
     committeeEvidence: CommitteeEvidenceConfig
+    storageMetadataCap: StorageMetadataCapConfig
 }
 
 /**
@@ -1671,6 +1683,13 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "The merged peerlist is checked against the signed member reports it was tallied from, " +
             "and the secretary is the attempt's pass-over target with no locally chosen substitute.",
     },
+    storageMetadataCap: {
+        // Dormant by default: it changes what a block may apply. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A Storage Program's metadata, which the fee does not price, fits 64 KiB as sent and as stored.",
+    },
 }
 
 /**
@@ -1732,5 +1751,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         feePayerBinding: { ...DEFAULT_FORK_CONFIG.feePayerBinding },
         txShapeBinding: { ...DEFAULT_FORK_CONFIG.txShapeBinding },
         committeeEvidence: { ...DEFAULT_FORK_CONFIG.committeeEvidence },
+        storageMetadataCap: { ...DEFAULT_FORK_CONFIG.storageMetadataCap },
     }
 }

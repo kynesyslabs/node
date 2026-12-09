@@ -33,6 +33,12 @@ export const STORAGE_PROGRAM_PRICING_CHUNK_BYTES = 10240 // 10KB
 export const STORAGE_PROGRAM_FEE_PER_CHUNK = 1n // 1 DEM per chunk
 /** Deepest JSON data accepted; a top-level object or array is depth 1. */
 export const STORAGE_PROGRAM_MAX_JSON_DEPTH = 64
+/**
+ * Largest metadata a program holds, as JSON.stringify bytes, under
+ * `storageMetadataCap`. The fee prices data only, so metadata gets a cap of
+ * its own, well below the data cap.
+ */
+export const STORAGE_PROGRAM_METADATA_MAX_BYTES = 65536 // 64 KiB
 const MAX_INTERACTION_TXS = 1000
 const STORAGE_NOT_STORABLE = `Storage program payload ${NOT_STORABLE}`
 
@@ -371,6 +377,18 @@ function depthRefusal(value: unknown, what: string): string | null {
  */
 function storageShapeBound(): boolean {
     return isForkActive("txShapeBinding", getSharedState.lastBlockNumber ?? 0)
+}
+
+function metadataCapped(): boolean {
+    return isForkActive("storageMetadataCap", getSharedState.lastBlockNumber ?? 0)
+}
+
+/** Under `storageMetadataCap`, why `metadata` is too large to store, or null. */
+function metadataSizeRefusal(metadata: unknown, what: "sent" | "stored"): string | null {
+    if (!metadataCapped() || metadata === undefined || metadata === null) return null
+    const bytes = Buffer.byteLength(JSON.stringify(metadata) ?? "", "utf8")
+    if (bytes <= STORAGE_PROGRAM_METADATA_MAX_BYTES) return null
+    return `Storage program metadata ${what} takes ${bytes} bytes, more than ${STORAGE_PROGRAM_METADATA_MAX_BYTES}`
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -755,6 +773,8 @@ export class GCRStorageProgramRoutines {
             const refusal = storedShapeRefusal(encoding, variables.data, metadata, sizeBytes)
             if (refusal) return { success: false, message: refusal }
         }
+        const metadataRefusal = metadataSizeRefusal(metadata, "sent")
+        if (metadataRefusal) return { success: false, message: metadataRefusal }
 
         const chunks = Math.ceil(
             sizeBytes / STORAGE_PROGRAM_PRICING_CHUNK_BYTES,
@@ -889,6 +909,8 @@ export class GCRStorageProgramRoutines {
             const sent = storedShapeRefusal(encoding, variables.data, newMetadata, 0)
             if (sent) return { success: false, message: sent }
         }
+        const sentTooLarge = metadataSizeRefusal(newMetadata, "sent")
+        if (sentTooLarge) return { success: false, message: sentTooLarge }
         const metadata = newMetadata
             ? deepMerge(
                   (program.metadata || {}) as Record<string, unknown>,
@@ -904,6 +926,8 @@ export class GCRStorageProgramRoutines {
             )
             if (stored) return { success: false, message: stored }
         }
+        const storedTooLarge = metadataSizeRefusal(metadata, "stored")
+        if (storedTooLarge) return { success: false, message: storedTooLarge }
 
         const chunks = Math.ceil(
             newSizeBytes / STORAGE_PROGRAM_PRICING_CHUNK_BYTES,

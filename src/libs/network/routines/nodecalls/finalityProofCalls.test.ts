@@ -780,6 +780,7 @@ describe("getStorageProgramLimits", () => {
             maxJsonDepth: 64,
             appliesFromBlock: 0,
             maxProgramSizeBytes: 1_048_576,
+            maxMetadataBytes: 65_536,
             pricingChunkBytes: 10_240,
             feePerChunk: "1",
         })
