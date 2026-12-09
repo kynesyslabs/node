@@ -34,6 +34,12 @@ async function startServer() {
         transport: { type: "sse", port, host: "127.0.0.1" },
     })
     mcp.registerTool({
+        name: "ping",
+        description: "no parameters",
+        inputSchema: z.object({}),
+        handler: async () => ({ pong: true }),
+    })
+    mcp.registerTool({
         name: "add",
         description: "adds two numbers",
         inputSchema: z.object({ a: z.number(), b: z.number().optional() }),
@@ -68,6 +74,12 @@ describe("MCP server over SSE", () => {
         const client = await connect(await startServer())
         const res = await client.callTool({ name: "add", arguments: { a: 2, b: 3 } })
         expect(res.content).toEqual([{ type: "text", text: JSON.stringify({ sum: 5 }) }])
+    }, 15_000)
+
+    it("runs a tool without parameters when the call carries no arguments", async () => {
+        const client = await connect(await startServer())
+        const res = await client.callTool({ name: "ping" })
+        expect(res.content).toEqual([{ type: "text", text: JSON.stringify({ pong: true }) }])
     }, 15_000)
 
     it("serves a second client after the first one disconnects", async () => {

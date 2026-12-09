@@ -137,8 +137,8 @@ export class MCPServerManager {
             }
 
             try {
-                // Validate input arguments
-                const validatedArgs = tool.inputSchema.parse(args)
+                // Clients may omit `arguments` for a tool without parameters.
+                const validatedArgs = tool.inputSchema.parse(args ?? {})
 
                 // Execute the tool handler
                 const result = await tool.handler(validatedArgs)
