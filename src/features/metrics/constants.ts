@@ -71,6 +71,9 @@ export const API_REQUEST_DURATION_BUCKETS = [
 // === Collection & Timeout Constants ===
 
 /** Timeout in milliseconds for HTTP health check requests */
+/** TCP connect budget for the service and port health probes */
+export const SERVICE_PROBE_TIMEOUT_MS = 1000
+
 export const HTTP_HEALTH_CHECK_TIMEOUT_MS = 5000
 
 /** Maximum number of individual peers to report in metrics (avoids cardinality explosion) */
