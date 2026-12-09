@@ -44,6 +44,7 @@
  */
 
 import { Server } from "bun"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { Mutex } from "async-mutex"
 import { Config } from "@/config"
 import { ImPeer } from "./ImPeers"
@@ -78,6 +79,7 @@ import { OfflineMessage } from "@/model/entities/OfflineMessages"
 
 import { deserializeUint8Array } from "@kynesyslabs/demosdk/utils" // FIXME Import from the sdk once we can
 import log from "@/utilities/logger"
+import { frameRequestId } from "./requestId"
 import { handleError } from "@/errors"
 import TxValidatorPool from "@/libs/blockchain/validation/txValidatorPool"
 import { PoolBusyError } from "@/libs/blockchain/validation/txValidatorPool.errors"
@@ -95,6 +97,9 @@ const MAX_ADVERTISED_KEY_BYTES = 4096
 /**
  * SignalingServer class that manages peer connections and message routing
  */
+/** The frame being handled, so the errors sent back for it name its request. */
+const currentFrame = new AsyncLocalStorage<{ ws: WebSocket; requestId: string }>()
+
 export class SignalingServer {
     /** Map of connected peers, keyed by their client IDs */
     private peers: Map<string, ImPeer> = new Map()
@@ -147,9 +152,11 @@ export class SignalingServer {
         log.debug(
             `[IM] Sending an error message: ${errorType}${details ? ` - ${details}` : ""}`,
         )
+        const frame = currentFrame.getStore()
         ws.send(
             JSON.stringify({
                 type: "error",
+                ...(frame?.ws === ws ? { requestId: frame.requestId } : {}),
                 payload: {
                     errorType,
                     details,
@@ -214,8 +221,31 @@ export class SignalingServer {
      * @param message - The raw message string
      */
     private async handleMessage(ws: WebSocket, message: string) {
+        let data: ImBaseMessage
         try {
-            const data: ImBaseMessage = JSON.parse(message)
+            data = JSON.parse(message)
+        } catch (error) {
+            log.error("Error handling message:", error)
+            this.sendError(
+                ws,
+                ImErrorType.INTERNAL_ERROR,
+                error instanceof Error ? error.message : "Unknown error",
+            )
+            return
+        }
+        const requestId = frameRequestId(data)
+        if (requestId === undefined) return this.handleFrame(ws, data, message)
+        return currentFrame.run({ ws, requestId }, () =>
+            this.handleFrame(ws, data, message),
+        )
+    }
+
+    /**
+     * Handles one parsed frame. Errors it sends back on `ws` carry the
+     * frame's request id, when it named one.
+     */
+    private async handleFrame(ws: WebSocket, data: ImBaseMessage, message: string) {
+        try {
             //console.log("[IM] Received a message: ", data)
             // Validate message format
             if (!data.type || !data.payload) {

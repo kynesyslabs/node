@@ -252,3 +252,80 @@ describe("SignalingServer public key request", () => {
         expect(await client.next()).toMatchObject({ type: "public_key_response", payload: { peerId: ACCOUNT, publicKey: [1, 2, 3] } })
     })
 })
+
+describe("SignalingServer error frames", () => {
+    const keyRequest = (targetId: unknown, requestId?: unknown) => ({
+        type: "request_public_key",
+        ...(requestId === undefined ? {} : { requestId }),
+        payload: { targetId },
+    })
+
+    it("name the request they refuse", async () => {
+        const client = await registered("alice")
+        client.send(keyRequest("nobody", "r7"))
+        const error = await client.next()
+        expect(error).toMatchObject({ type: "error", requestId: "r7" })
+    })
+
+    it("name no request when the frame named none", async () => {
+        const client = await registered("alice")
+        client.send(keyRequest("nobody"))
+        const error = await client.next()
+        expect(error.type).toBe("error")
+        expect(error).not.toHaveProperty("requestId")
+    })
+
+    it.each([5, "", "x".repeat(65), { id: "r1" }])("do not echo a request id that is not a short string (%p)", async requestId => {
+        const client = await registered("alice")
+        client.send(keyRequest("nobody", requestId))
+        const error = await client.next()
+        expect(error.type).toBe("error")
+        expect(error).not.toHaveProperty("requestId")
+    })
+
+    it("keep each request's id when requests are handled at the same time", async () => {
+        const client = await registered("alice")
+        client.send(keyRequest("nobody", "r1"))
+        client.send(keyRequest(LONG_ID, "r2"))
+        client.send({ type: "message", requestId: "r3", payload: { targetId: "nobody", message: ENCRYPTED } })
+        const errors = [await client.next(), await client.next(), await client.next()]
+        const byId = Object.fromEntries(errors.map(error => [error.requestId, error.payload.errorType]))
+        expect(byId).toEqual({
+            r1: "PEER_NOT_FOUND",
+            r2: "INVALID_MESSAGE",
+            r3: expect.any(String),
+        })
+    })
+
+    it("keep each request's id across the awaits before the refusal", async () => {
+        const sender = await registered("alice")
+        ;(server as any).registerMode = "strict"
+        const held = new Map<string, (error: Error) => void>()
+        ;(server as any).storeOfflineMessage = (_from: string, to: string) =>
+            new Promise((_resolve, reject) => held.set(to, reject))
+        const first = "0x" + "a".repeat(64)
+        const second = "0x" + "b".repeat(64)
+        sender.send({ ...send(first), requestId: "r1" })
+        sender.send({ ...send(second), requestId: "r2" })
+        while (held.size < 2) await new Promise(resolve => setTimeout(resolve, 5))
+        held.get(second)!(new Error("store down"))
+        const secondError = await sender.next()
+        held.get(first)!(new Error("store down"))
+        const firstError = await sender.next()
+        expect([secondError.requestId, firstError.requestId]).toEqual(["r2", "r1"])
+        expect(secondError.payload.errorType).toBe("INTERNAL_ERROR")
+        expect(firstError.payload.errorType).toBe("INTERNAL_ERROR")
+    })
+
+    it("name no request on a frame that is not JSON", async () => {
+        const raw = new WebSocket(url)
+        await new Promise(resolve => (raw.onopen = resolve))
+        sockets.push(raw)
+        const reply = new Promise<any>(resolve => (raw.onmessage = event => resolve(JSON.parse(String(event.data)))))
+        raw.send("{not json")
+        const error = await reply
+        expect(error.type).toBe("error")
+        expect(error).not.toHaveProperty("requestId")
+    })
+})
+
