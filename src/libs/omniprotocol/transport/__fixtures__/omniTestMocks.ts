@@ -2,18 +2,10 @@
 // PeerConnection so the mocks are in place when it loads.
 import { mock } from "bun:test"
 
-mock.module("src/utilities/logger", () => ({
-    __esModule: true,
-    default: {
-        debug: mock(() => {}),
-        info: mock(() => {}),
-        warn: mock(() => {}),
-        warning: mock(() => {}),
-        error: mock(() => {}),
-        only: mock(() => {}),
-        custom: mock(() => {}),
-    },
-}))
+const logMethods = ["debug", "info", "warn", "warning", "error", "only", "custom"]
+const silentLogger = Object.fromEntries(logMethods.map(name => [name, mock(() => {})]))
+
+mock.module("src/utilities/logger", () => ({ __esModule: true, default: silentLogger }))
 mock.module("src/utilities/sharedState", () => ({
     getSharedState: {
         genesisBlockHash: "d5".repeat(32),
