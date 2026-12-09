@@ -135,28 +135,22 @@ async function verifyTelegramProof(
             }
         }
 
-        // Both signatures are checked in this thread, not on the worker pool:
-        // apply re-checks a Telegram link, and a pool that is busy or down
-        // would fail it on one node while the others link it.
-        const userSignatureValid = await ucrypto.verify({
-            algorithm: "ed25519",
-            message: new TextEncoder().encode(attestationPayload.challenge),
-            publicKey: hexToUint8Array(attestationPayload.public_key),
-            signature: hexToUint8Array(attestationPayload.signature),
-        })
-
-        if (!userSignatureValid) {
+        // The bot set is in memory: checked before either signature, so a
+        // link from an unknown bot costs no verify at apply.
+        const botAuthorized = await checkBotAuthorization(botAddress)
+        if (!botAuthorized) {
             return {
                 success: false,
-                message: "User challenge signature verification failed",
+                message: "Unauthorized bot - not found in genesis addresses",
             }
         }
 
         // Prepare the message that was signed (stringify the payload for consistent hashing)
         const messageToVerify = JSON.stringify(attestationPayload)
 
-        // Verify BOT signature against the attestation payload
-        // The bot has already verified the user signature locally
+        // Both signatures are checked in this thread, not on the worker pool:
+        // apply re-checks a Telegram link, and a pool that is busy or down
+        // would fail it on one node while the others link it.
         const botSignatureValid = await ucrypto.verify({
             algorithm: signature.type,
             message: new TextEncoder().encode(messageToVerify),
@@ -171,12 +165,19 @@ async function verifyTelegramProof(
             }
         }
 
-        // Check bot authorization - bot must have balance in genesis block
-        const botAuthorized = await checkBotAuthorization(botAddress)
-        if (!botAuthorized) {
+        // The user's signature is checked after the bot's, which a sender
+        // cannot forge for a genesis bot.
+        const userSignatureValid = await ucrypto.verify({
+            algorithm: "ed25519",
+            message: new TextEncoder().encode(attestationPayload.challenge),
+            publicKey: hexToUint8Array(attestationPayload.public_key),
+            signature: hexToUint8Array(attestationPayload.signature),
+        })
+
+        if (!userSignatureValid) {
             return {
                 success: false,
-                message: "Unauthorized bot - not found in genesis addresses",
+                message: "User challenge signature verification failed",
             }
         }
 
