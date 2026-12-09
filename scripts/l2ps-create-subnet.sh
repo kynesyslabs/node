@@ -15,7 +15,7 @@
 #   ./scripts/l2ps-create-subnet.sh <UID> [options]
 #
 # Required:
-#   <UID>              Subnet identifier (1-64 chars of [a-zA-Z0-9_.-])
+#   <UID>              Subnet identifier (1-128 chars of [A-Za-z0-9_-], the rule loadL2PS applies)
 #
 # Optional:
 #   --rpc <url>        RPC URL to add to known_rpcs. Repeat for multiple.
@@ -73,8 +73,12 @@ if [[ -z "$UID_VAL" ]]; then
     echo "error: <UID> is required (see --help)" >&2
     exit 2
 fi
-if ! [[ "$UID_VAL" =~ ^[a-zA-Z0-9_.-]{1,64}$ ]]; then
-    echo "error: <UID> must be 1-64 chars of [a-zA-Z0-9_.-], got '${UID_VAL}'" >&2
+# Same rule as loadL2PS (src/libs/l2ps/parallelNetworks.ts, L2PS_UID_MAX_LENGTH):
+# a UID this accepts is one the node loads. l2ps-create-subnet.uid.test.ts holds them equal.
+# Matched in the C locale: elsewhere [A-Za-z] can take letters such as "ü".
+uid_loadable() { local LC_ALL=C; [[ "$1" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; }
+if ! uid_loadable "$UID_VAL"; then
+    echo "error: <UID> must be 1-128 chars of [A-Za-z0-9_-], got '${UID_VAL}'" >&2
     exit 2
 fi
 if [[ ${#RPCS[@]} -eq 0 ]]; then

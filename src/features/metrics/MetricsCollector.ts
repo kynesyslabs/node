@@ -8,25 +8,24 @@
  */
 
 import os from "node:os"
-import { exec } from "node:child_process"
-import { promisify } from "node:util"
 import { MetricsService } from "./MetricsService"
 import log from "@/utilities/logger"
 import { diskSpacePath, freeDiskBytes } from "@/utilities/diskSpace"
 import { Config } from "src/config"
 import { DbProbe } from "./dbProbe"
+import { tcpReachable } from "./tcpProbe"
 import { clearCommitteeOfflineAtOrBelow } from "./consensusMetrics"
 import type { MetricsCollectorConfig } from "./types"
 import {
     DEFAULT_COLLECTOR_CONFIG,
     HTTP_HEALTH_CHECK_TIMEOUT_MS,
     MAX_PEERS_TO_REPORT,
+    SERVICE_PROBE_TIMEOUT_MS,
 } from "./constants"
 
 // Re-export for backward compatibility
 export type { MetricsCollectorConfig } from "./types"
 
-const execAsync = promisify(exec)
 
 /**
  * The DbProbe query: SELECT 1 on a query runner of its own from the node's
@@ -256,12 +255,12 @@ export class MetricsCollector {
         // === Service Health Metrics ===
         ms.createGauge(
             "service_docker_container_up",
-            "Docker container health (1=up, 0=down)",
+            "Service reachable over TCP at its configured address (1=up, 0=down)",
             ["container"],
         )
         ms.createGauge(
             "service_port_open",
-            "Port health check (1=open, 0=closed)",
+            "TCP connect to the service port (1=open, 0=closed)",
             ["port", "service"],
         )
 
@@ -852,87 +851,53 @@ export class MetricsCollector {
     }
 
     /**
-     * Check Docker container health
-     * REVIEW: Container names from run script:
-     *   - PostgreSQL: postgres_${PG_PORT} (e.g., postgres_5332)
-     *   - TLSN: tlsn-notary-${TLSNOTARY_PORT} (e.g., tlsn-notary-7047)
+     * Service up/down by a TCP connect to the address the node itself uses
+     * (PG_HOST:PG_PORT, TLSNOTARY_HOST:TLSNOTARY_PORT, the local IPFS API).
+     * The metric keeps its historical name; it no longer asks docker, which
+     * is absent inside the node image and names containers differently under
+     * Compose.
      */
     private async collectDockerHealth(): Promise<void> {
-        // Get ports from env to construct exact container names (matching run script)
-        const pgPort = Config.getInstance().database.port
-        const tlsnPort = Config.getInstance().tlsnotary.port
-
-        // Container names match exactly what the run script creates
-        const containers = [
-            { name: `postgres_${pgPort}`, displayName: "postgres" },
-            { name: `tlsn-notary-${tlsnPort}`, displayName: "tlsn" },
-            { name: "ipfs", displayName: "ipfs" }, // IPFS uses simple name
+        const config = Config.getInstance()
+        const services = [
+            { container: "postgres", host: config.database.host, port: config.database.port },
+            { container: "tlsn", host: config.tlsnotary.host, port: config.tlsnotary.port },
+            { container: "ipfs", host: "127.0.0.1", port: config.ipfs.apiPort },
         ]
-
-        for (const { name, displayName } of containers) {
-            try {
-                const { stdout } = await execAsync(
-                    `docker ps --filter "name=${name}" --format "{{.Status}}" 2>/dev/null || echo ""`,
-                )
-                const isUp = stdout.trim().toLowerCase().includes("up") ? 1 : 0
-                this.metricsService.setGauge(
-                    "service_docker_container_up",
-                    isUp,
-                    {
-                        container: displayName,
-                    },
-                )
-            } catch {
-                // Docker not available or container not found
-                this.metricsService.setGauge("service_docker_container_up", 0, {
-                    container: displayName,
+        await Promise.all(
+            services.map(async ({ container, host, port }) => {
+                const up = await tcpReachable(host, port, SERVICE_PROBE_TIMEOUT_MS)
+                this.metricsService.setGauge("service_docker_container_up", up ? 1 : 0, {
+                    container,
                 })
-            }
-        }
+            }),
+        )
     }
 
     /**
-     * Check port health
-     * REVIEW: Ports are read from environment variables matching the run script:
-     *   - PG_PORT: PostgreSQL port (default 5332)
-     *   - TLSNOTARY_PORT: TLSNotary port (default 7047)
-     *   - OMNI_PORT: OmniProtocol port (default 53551)
+     * Port open/closed by a TCP connect, at the host each service is reached
+     * on (the node's own listeners on loopback). Replaces ss/netstat, which
+     * the node image does not ship and which cannot see ports in another
+     * container's network namespace.
      */
     private async collectPortHealth(): Promise<void> {
-        // Read ports from environment variables (matching run script naming)
         const config = Config.getInstance()
-        const postgresPort = config.database.port
-        const tlsnPort = config.tlsnotary.port
-        const omniPort = config.server.omniPort
-        const ipfsSwarmPort = config.ipfs.swarmPort
-        const ipfsApiPort = config.ipfs.apiPort
-
         const ports = [
-            { port: postgresPort, service: "postgres" },
-            { port: tlsnPort, service: "tlsn" },
-            { port: omniPort, service: "omniprotocol" },
-            { port: ipfsSwarmPort, service: "ipfs_swarm" },
-            { port: ipfsApiPort, service: "ipfs_api" },
+            { service: "postgres", host: config.database.host, port: config.database.port },
+            { service: "tlsn", host: config.tlsnotary.host, port: config.tlsnotary.port },
+            { service: "omniprotocol", host: "127.0.0.1", port: config.server.omniPort },
+            { service: "ipfs_swarm", host: "127.0.0.1", port: config.ipfs.swarmPort },
+            { service: "ipfs_api", host: "127.0.0.1", port: config.ipfs.apiPort },
         ]
-
-        for (const { port, service } of ports) {
-            try {
-                // Use netstat or ss to check if port is listening
-                const { stdout } = await execAsync(
-                    `ss -tlnp 2>/dev/null | grep ":${port} " || netstat -tlnp 2>/dev/null | grep ":${port} " || echo ""`,
-                )
-                const isOpen = stdout.trim().length > 0 ? 1 : 0
-                this.metricsService.setGauge("service_port_open", isOpen, {
+        await Promise.all(
+            ports.map(async ({ service, host, port }) => {
+                const open = await tcpReachable(host, port, SERVICE_PROBE_TIMEOUT_MS)
+                this.metricsService.setGauge("service_port_open", open ? 1 : 0, {
                     port: String(port),
                     service,
                 })
-            } catch {
-                this.metricsService.setGauge("service_port_open", 0, {
-                    port: String(port),
-                    service,
-                })
-            }
-        }
+            }),
+        )
     }
 
     /**

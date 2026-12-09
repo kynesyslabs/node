@@ -493,40 +493,81 @@ describe("precommit exchange", () => {
         expect(sent[0]).toEqual([X, R1, H, pol, { [node.identity]: own.signature }])
     })
 
-    it("returns on a quorum without waiting for a member that never answers", async () => {
+    const precommitReply = (extra: unknown) => ({ result: 200, response: "", require_reply: false, extra })
+    const lockedOwnPrecommit = async () => {
         openPrevote(X, R1)
         const pol = await prevotes(X, R1, others)
         const own = await precommit.lockAndPrecommit({ height: H, round: R1, hash: X, pol })
         if (!("signature" in own)) throw new Error(own.refused)
-
-        const [a, b, c] = others
-        const reply = (extra: unknown) => ({ result: 200, response: "", require_reply: false, extra })
-        for (const s of [a, b]) {
+        return { pol, signature: own.signature }
+    }
+    const answering = (members: typeof others) => {
+        for (const s of members) {
             peers.set(s.identity, {
                 identity: s.identity,
-                longCall: async () => reply({ precommits: await precommitsOf(X, R1, [s]) }),
+                longCall: async () => precommitReply({ precommits: await precommitsOf(X, R1, [s]) }),
             })
         }
-        peers.set(c.identity, { identity: c.identity, longCall: () => new Promise(() => undefined) })
+    }
+    const silent = (s: (typeof others)[number]) =>
+        peers.set(s.identity, { identity: s.identity, longCall: () => new Promise(() => undefined) })
+
+    it("returns on a quorum without waiting for a member that never answers", async () => {
+        const { pol, signature } = await lockedOwnPrecommit()
+        const [a, b, c] = others
+        answering([a, b])
+        silent(c)
 
         const tally = await Promise.race([
-            precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, own.signature, committee),
+            precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, signature, committee),
             new Promise<null>(resolve => setTimeout(() => resolve(null), 2000)),
         ])
         if (!tally) throw new Error("the exchange waited on the silent member")
         expect(Object.keys(tally.certificate).sort()).toEqual([node.identity, a.identity, b.identity].sort())
     })
 
-    it("returns when incoming precommits complete the certificate while every send hangs", async () => {
-        openPrevote(X, R1)
-        const pol = await prevotes(X, R1, others)
-        const own = await precommit.lockAndPrecommit({ height: H, round: R1, hash: X, pol })
-        if (!("signature" in own)) throw new Error(own.refused)
-        for (const s of others) {
-            peers.set(s.identity, { identity: s.identity, longCall: () => new Promise(() => undefined) })
-        }
+    it("keeps a member that precommits just after the quorum in the certificate", async () => {
+        const { pol, signature } = await lockedOwnPrecommit()
+        const [a, b, c] = others
+        answering([a, b])
+        // Answers after the quorum of three is in, well inside the grace
+        peers.set(c.identity, {
+            identity: c.identity,
+            longCall: async () => {
+                await Bun.sleep(60)
+                return precommitReply({ precommits: await precommitsOf(X, R1, [c]) })
+            },
+        })
 
-        const exchange = precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, own.signature, committee)
+        const tally = await precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, signature, committee)
+        expect(tally.quorum).toBe(3)
+        expect(Object.keys(tally.certificate).sort()).toEqual(committee.slice().sort())
+    })
+
+    it("waits for a silent member no longer than the grace after the quorum", async () => {
+        const { pol, signature } = await lockedOwnPrecommit()
+        const [a, b, c] = others
+        answering([a, b])
+        silent(c)
+
+        const started = Date.now()
+        await precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, signature, committee)
+        const took = Date.now() - started
+        expect(took).toBeGreaterThanOrEqual(precommit.PRECOMMIT_GRACE_MIN_MS - 5)
+        expect(took).toBeLessThan(precommit.PRECOMMIT_GRACE_MAX_MS + 500)
+    })
+
+    it("sizes the grace as long again as the quorum took, within its bounds", () => {
+        expect(precommit.precommitGraceMs(0)).toBe(precommit.PRECOMMIT_GRACE_MIN_MS)
+        expect(precommit.precommitGraceMs(400)).toBe(400)
+        expect(precommit.precommitGraceMs(60_000)).toBe(precommit.PRECOMMIT_GRACE_MAX_MS)
+    })
+
+    it("returns when incoming precommits complete the certificate while every send hangs", async () => {
+        const { pol, signature } = await lockedOwnPrecommit()
+        for (const s of others) silent(s)
+
+        const exchange = precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, signature, committee)
         // Two members' own precommit requests reach us meanwhile
         const [a, b] = others
         await votes.admitPrecommits(H, R1, X, await precommitsOf(X, R1, [a]), committee, votes.precommitBook)
@@ -540,11 +581,8 @@ describe("precommit exchange", () => {
         expect(Object.keys(tally.certificate).sort()).toEqual([node.identity, a.identity, b.identity].sort())
     })
 
-    it("returns at once when the book already holds a quorum, still sending its precommit", async () => {
-        openPrevote(X, R1)
-        const pol = await prevotes(X, R1, others)
-        const own = await precommit.lockAndPrecommit({ height: H, round: R1, hash: X, pol })
-        if (!("signature" in own)) throw new Error(own.refused)
+    it("returns within the grace when the book already holds a quorum, still sending its precommit", async () => {
+        const { pol, signature } = await lockedOwnPrecommit()
         await votes.admitPrecommits(H, R1, X, await precommitsOf(X, R1, others.slice(0, 2)), committee, votes.precommitBook)
 
         const asked: string[] = []
@@ -558,7 +596,7 @@ describe("precommit exchange", () => {
             })
         }
         const tally = await Promise.race([
-            precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, own.signature, committee),
+            precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, signature, committee),
             new Promise<null>(resolve => setTimeout(() => resolve(null), 2000)),
         ])
         if (!tally) throw new Error("the exchange waited with a quorum in hand")
@@ -567,10 +605,7 @@ describe("precommit exchange", () => {
     })
 
     it("makes a single attempt at a member marked offline", async () => {
-        openPrevote(X, R1)
-        const pol = await prevotes(X, R1, others)
-        const own = await precommit.lockAndPrecommit({ height: H, round: R1, hash: X, pol })
-        if (!("signature" in own)) throw new Error(own.refused)
+        const { pol, signature } = await lockedOwnPrecommit()
 
         const retries = new Map<string, number>()
         const [a, b, c] = others
@@ -585,7 +620,7 @@ describe("precommit exchange", () => {
             if (s === c) offlinePeers.set(s.identity, peer)
             else peers.set(s.identity, peer)
         }
-        await precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, own.signature, committee)
+        await precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, signature, committee)
         expect(retries.get(c.identity)).toBe(1)
         expect(retries.get(a.identity)).toBe(2)
         expect(retries.get(b.identity)).toBe(2)
@@ -602,10 +637,7 @@ describe("precommit exchange", () => {
     })
 
     it("asks for a fork schedule comparison when a member refuses or fails the precommit", async () => {
-        openPrevote(X, R1)
-        const pol = await prevotes(X, R1, others)
-        const own = await precommit.lockAndPrecommit({ height: H, round: R1, hash: X, pol })
-        if (!("signature" in own)) throw new Error(own.refused)
+        const { pol, signature } = await lockedOwnPrecommit()
 
         const [a, b, c] = others
         const refusing = (s: Signer) => ({
@@ -622,7 +654,7 @@ describe("precommit exchange", () => {
         })
         const spy = spyOn(forkScheduleWatch, "onShardMemberUnresponsive").mockResolvedValue(undefined)
         try {
-            await precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, own.signature, committee)
+            await precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, signature, committee)
             expect(spy).toHaveBeenCalledTimes(3)
         } finally {
             spy.mockRestore()

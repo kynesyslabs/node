@@ -46,6 +46,7 @@ import {
     countTxIngest,
     countSidecarRestart,
     countSidecarRelaunchFailure,
+    countSidecarRecovered,
     setSidecarDegradedGauge,
     countInbound,
     countSilenceProbe,
@@ -73,6 +74,8 @@ const PROTOCOL_VERSION = 3
 const READY_TIMEOUT_MS = 10_000
 const IPC_RETRY_INTERVAL_MS = 100
 const STOP_KILL_ESCALATION_MS = 2000
+/** How long a SIGKILLed sidecar may take to report its exit before a relaunch waits on it. */
+const SIGKILL_CONFIRM_MS = 2000
 /** Restarts in a window beyond which a flapping sidecar is relaunched only after a backoff. */
 const RESTART_MAX = 3
 const RESTART_WINDOW_MS = 5 * 60_000
@@ -160,6 +163,8 @@ export class GossipManager {
         RESTART_WINDOW_MS,
     )
     private silenceProbeInFlight = false
+    /** A sidecar that did not report its exit after SIGKILL; no relaunch until it has. */
+    private lingering: ChildProcess | null = null
     private lastSilenceProbeAt = 0
     private aloneLogged = false
     private sidecarTail: string[] = []
@@ -463,7 +468,9 @@ export class GossipManager {
             }
             if (this.stopping) return
             try {
-                await this.teardownSidecar()
+                if (!(await this.teardownSidecar())) {
+                    throw new Error("the previous sidecar has not exited yet; not starting a second one")
+                }
                 this.readyInfo = null
                 this.lastStats = null
                 if (this.stopping) return
@@ -476,6 +483,7 @@ export class GossipManager {
                     ? Date.now() - this.degraded.since
                     : 0
                 this.markUp()
+                countSidecarRecovered()
                 log.info(
                     `[GOSSIP] sidecar restarted: peerId ${this.readyInfo?.peerId} (gossip was down ${downMs}ms, ${failedAttempts} failed attempt(s))`,
                 )
@@ -599,7 +607,14 @@ export class GossipManager {
         return this.degraded ? { ...this.degraded } : null
     }
 
-    private async teardownSidecar(): Promise<void> {
+    /**
+     * Stops the current sidecar and waits until it has exited: SIGTERM, then
+     * SIGKILL after STOP_KILL_ESCALATION_MS, then up to SIGKILL_CONFIRM_MS
+     * for the exit. Resolves false when the exit was never seen; the process
+     * is kept in `lingering` and waited for again before any relaunch, so two
+     * sidecars never share the IPC socket and gossip port.
+     */
+    private async teardownSidecar(): Promise<boolean> {
         const sock = this.sock
         const proc = this.proc
         this.sock = null
@@ -612,17 +627,39 @@ export class GossipManager {
         }
         // Wait for "close" so the old sidecar's stderr is fully logged.
         if (proc && !this.hasClosed(proc)) {
-            await new Promise<void>(resolve => {
-                const t = setTimeout(() => {
-                    proc.kill("SIGKILL")
-                    resolve()
-                }, STOP_KILL_ESCALATION_MS)
-                proc.once("close", () => {
-                    clearTimeout(t)
-                    resolve()
-                })
-            })
+            if (!(await this.waitClosed(proc, STOP_KILL_ESCALATION_MS))) {
+                proc.kill("SIGKILL")
+                if (!(await this.waitClosed(proc, SIGKILL_CONFIRM_MS))) {
+                    this.lingering = proc
+                    log.error(
+                        `[GOSSIP] sidecar pid ${proc.pid} did not exit ${STOP_KILL_ESCALATION_MS + SIGKILL_CONFIRM_MS}ms after SIGTERM and SIGKILL`,
+                    )
+                    return false
+                }
+            }
         }
+        const lingering = this.lingering
+        if (lingering && !this.hasClosed(lingering)) {
+            if (!(await this.waitClosed(lingering, SIGKILL_CONFIRM_MS))) return false
+        }
+        this.lingering = null
+        return true
+    }
+
+    /** Resolves true once `proc` has closed, false after `ms` without it. */
+    private waitClosed(proc: ChildProcess, ms: number): Promise<boolean> {
+        if (this.hasClosed(proc)) return Promise.resolve(true)
+        return new Promise<boolean>(resolve => {
+            const t = setTimeout(() => {
+                proc.off("close", onClose)
+                resolve(this.hasClosed(proc))
+            }, ms)
+            const onClose = () => {
+                clearTimeout(t)
+                resolve(true)
+            }
+            proc.once("close", onClose)
+        })
     }
 
     private hasClosed(proc: ChildProcess): boolean {
@@ -929,6 +966,7 @@ export class GossipManager {
         if (now - this.lastSilenceProbeAt < INBOUND_SILENCE_MS) return
         this.silenceProbeInFlight = true
         this.lastSilenceProbeAt = now
+        const probedProc = this.proc
         try {
             const staked = await getStakedSet()
             const self = getSharedState.publicKeyHex?.toLowerCase()
@@ -959,9 +997,18 @@ export class GossipManager {
                 v => v !== "unreachable" && v !== "skipped",
             )
             if (alive) {
+                // The staked-set lookup and the hellos take time: mesh traffic
+                // may have resumed, or another recovery replaced the sidecar,
+                // while they ran. Only the state as it is now may restart it.
+                const checkedAt = Date.now()
+                const silentMs = checkedAt - this.lastInboundAt
+                if (silentMs < INBOUND_SILENCE_MS || this.proc !== probedProc || this.restarting || this.stopping) {
+                    countSilenceProbe("resumed")
+                    return
+                }
                 countSilenceProbe("peers_alive")
                 void this.restartSidecar(
-                    `mesh silent for ${now - this.lastInboundAt}ms while ${verdicts.filter(v => v !== "unreachable" && v !== "skipped").length}/${candidates.length} probed peer(s) answer over HTTP`,
+                    `mesh silent for ${silentMs}ms while ${verdicts.filter(v => v !== "unreachable" && v !== "skipped").length}/${candidates.length} probed peer(s) answer over HTTP`,
                     { kind: "mesh_silent" },
                 )
                 return

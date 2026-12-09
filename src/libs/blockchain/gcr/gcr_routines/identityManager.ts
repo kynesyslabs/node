@@ -2,7 +2,6 @@ import { DefaultChain } from "node_modules/@kynesyslabs/demosdk/build/multichain
 import readGCRForUser from "./readGCRForUser"
 import log from "src/utilities/logger"
 import {
-    InferFromWritePayload,
     InferFromSignatureTargetIdentityPayload,
     InferFromSignaturePayload,
 } from "@kynesyslabs/demosdk/abstraction"
@@ -91,14 +90,6 @@ const chains: { [key: string]: typeof DefaultChain } = {
 
 export default class IdentityManager {
     constructor() {}
-
-    // Infer identity from a valid write transaction
-    static async inferIdentityFromWrite(
-        payload: InferFromWritePayload,
-    ): Promise<string | false> {
-        // TODO Implement: check if the transaction is valid and assign the identity to the target address
-        return false
-    }
 
     /**
      * Filter the connections of a user

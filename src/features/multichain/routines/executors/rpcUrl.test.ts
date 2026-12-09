@@ -27,7 +27,7 @@ const { evmProviders } = await import(
 )
 const { default: handlePayOperation } = await import("./pay")
 const { default: handleContractWrite } = await import("./contract_write")
-const { pickRpcUrl } = await import("./rpcUrl")
+const { configuredEvmUrl, pickRpcUrl } = await import("./rpcUrl")
 const { Config: appConfig } = await import("src/config")
 
 const METADATA = "http://169.254.169.254/latest/meta-data/"
@@ -249,5 +249,37 @@ describe("an allow-listed RPC host must be public", () => {
 
     it("uses a listed public literal", async () => {
         expect(await pickRpcUrl("https://8.8.8.8/", configured, ["8.8.8.8"])).toBe("https://8.8.8.8/")
+    })
+})
+
+describe("a numeric EVM subchain finds the configured RPC", () => {
+    it("reads a chain id as the subchain it names", () => {
+        expect(configuredEvmUrl("eth", "11155111")).toBe(evmProviders.eth.sepolia)
+        expect(configuredEvmUrl("eth", "1")).toBe(evmProviders.eth.mainnet)
+        expect(configuredEvmUrl("eth", "sepolia")).toBe(evmProviders.eth.sepolia)
+    })
+
+    it.each([
+        ["eth", "999999"],
+        ["eth", "011155111"],
+        ["eth", "1e3"],
+        ["eth", "-1"],
+        ["constructor", "1"],
+        ["toString", "1"],
+    ])("finds nothing for %s.%s", (chain, subchain) => {
+        expect(configuredEvmUrl(chain, subchain)).toBeUndefined()
+    })
+
+    it("pay on a numeric subchain reaches the configured RPC", async () => {
+        spyOn(multichain.EVM, "getInstance").mockReturnValue(null as any)
+        const create = spyOn(multichain.EVM, "createInstance").mockImplementation(() => {
+            throw new Error("stop after the lookup")
+        })
+        await handlePayOperation(
+            { ...op("eth", "11155111", true), rpc: undefined },
+            11155111,
+        ).catch(() => null)
+        expect(create).toHaveBeenCalledTimes(1)
+        expect(create.mock.calls[0]?.[1]).toBe(evmProviders.eth.sepolia)
     })
 })

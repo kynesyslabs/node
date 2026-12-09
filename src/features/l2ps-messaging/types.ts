@@ -244,14 +244,16 @@ export interface StoredMessage {
     status: MessageStatus
 }
 
+/**
+ * Delivery state of a message to its recipient. The L2PS transaction that
+ * carries it moves on its own (mempool, batch, L1): read that by
+ * `l2psTxHash` from the L2PS transaction calls, not from this field.
+ */
 export type MessageStatus =
     | "delivered"   // Sent to recipient via WS
     | "queued"      // Recipient offline, stored for later delivery
     | "sent"        // Delivered from offline queue
     | "failed"      // L2PS submission or persistence failed
-    | "l2ps_pending" // In L2PS mempool, not yet batched
-    | "l2ps_batched" // Included in L2PS batch
-    | "l2ps_confirmed" // Confirmed on L1
 
 // ─── Error Codes ─────────────────────────────────────────────────
 

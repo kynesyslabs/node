@@ -233,7 +233,8 @@ let client = null
 let clientGoneTimer = null
 
 function send(obj) {
-    if (!client || client.destroyed) return
+    // Callbacks such as peer disconnects may fire while the node closes IPC.
+    if (!client || client.destroyed || !client.writable) return
     client.write(JSON.stringify({ v: PROTOCOL_VERSION, ...obj }) + "\n")
 }
 
@@ -405,6 +406,9 @@ const server = net.createServer((socket) => {
     client = socket
     if (clientGoneTimer) clearTimeout(clientGoneTimer)
     const rl = readline.createInterface({ input: socket })
+    // readline re-emits the socket's errors (EPIPE when the node goes away
+    // mid-write); unhandled, one would crash the sidecar during teardown.
+    rl.on("error", (e) => slog(`IPC read error: ${e.code ?? e.message}`))
     rl.on("line", (line) => {
         let cmd
         try {
