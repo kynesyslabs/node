@@ -11,7 +11,7 @@
  * reached through a peer list this node is given.
  */
 
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 import { mockCore } from "src/utilities/testSupport/coreMocks"
 import { mockHelloDeps } from "./testSupport/helloMocks"
 import { HELLO_PEERLIST_SAMPLE_SIZE, helloResponseMessage } from "./helloAuth"
@@ -66,6 +66,12 @@ mock.module("src/libs/blockchain/gcr/gcr", () => ({
 }))
 
 const { default: peerManager } = await import("src/libs/peer/PeerManager")
+// The test hosts do not resolve; under PROD a hello resolves its host first
+let resolves: ReturnType<typeof spyOn> | null = null
+beforeEach(() => {
+    resolves = spyOn(peerManager, "urlReachesPublicAddress").mockResolvedValue(true)
+})
+afterEach(() => resolves?.mockRestore())
 const peerModule = await import("src/libs/peer")
 const { default: log } = await import("src/utilities/logger")
 const sayHelloToPeer = peerManager.sayHelloToPeer

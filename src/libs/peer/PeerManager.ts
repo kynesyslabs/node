@@ -16,6 +16,8 @@ import log from "src/utilities/logger"
 import { getSharedState } from "src/utilities/sharedState"
 import { isLoopbackHost, parseNodeUrl } from "src/config"
 import { canonicalIpv6 } from "src/config/nodeUrl"
+import { isPublicAddress, resolvePublicAddress } from "src/utilities/outboundAddress"
+import net from "node:net"
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
 import type { HelloPeerRequest } from "../network/manageHelloPeer"
 import {
@@ -45,6 +47,8 @@ import {
     offlineExpired,
     offlineOverflow,
 } from "./peerTableLimits"
+
+export const NON_PUBLIC_PEER_URL = "Connection string does not name a public address"
 
 export type HelloVerdict =
     | "verified"
@@ -422,6 +426,13 @@ export default class PeerManager {
                 "Invalid connection string: " + peer.connection.string,
             ]
         }
+        if (
+            peer.identity !== getSharedState.publicKeyHex &&
+            PeerManager.urlNamesNonPublicAddress(parsedUrl)
+        ) {
+            log.warning(`[PEERMANAGER] ${NON_PUBLIC_PEER_URL}: ${peer.connection.string}`)
+            return [false, NON_PUBLIC_PEER_URL]
+        }
 
         const sameUrlOtherKey = this.findPeersByUrl(
             parsedUrl.origin,
@@ -724,6 +735,12 @@ export default class PeerManager {
         ) {
             return [false, "Connection string points at us"]
         }
+        if (
+            peer.identity !== getSharedState.publicKeyHex &&
+            PeerManager.urlNamesNonPublicAddress(parsedUrl)
+        ) {
+            return [false, NON_PUBLIC_PEER_URL]
+        }
         const bindings = urlMayBeHeldOffline
             ? [this.peerList]
             : [this.peerList, this.offlinePeers]
@@ -759,6 +776,30 @@ export default class PeerManager {
         const origin = parseNodeUrl(connection)?.origin ?? null
         this.origins.set(peer, { connection, origin })
         return origin
+    }
+
+    /**
+     * Under prod, a peer URL naming a private, loopback, link-local or other
+     * non-public IP: any caller could make the node send requests into its
+     * own network by announcing one. Names are resolved at the hello.
+     */
+    static urlNamesNonPublicAddress(url: URL): boolean {
+        if (!getSharedState.prod) return false
+        const host = url.hostname.replace(/^\[(.*)\]$/, "$1")
+        return net.isIP(host) !== 0 && !isPublicAddress(host)
+    }
+
+    /** Under prod, whether every address the URL's host resolves to is public. */
+    static async urlReachesPublicAddress(connection: string): Promise<boolean> {
+        if (!getSharedState.prod) return true
+        const url = parseNodeUrl(connection)
+        if (!url) return false
+        try {
+            await resolvePublicAddress(url.hostname)
+            return true
+        } catch {
+            return false
+        }
     }
 
     // REVIEW This method should be tested and finalized with the new peer structure
@@ -873,6 +914,10 @@ export default class PeerManager {
         waitForDiscovery = false,
         followReplyList = true,
     ): Promise<HelloVerdict> {
+        if (!(await PeerManager.urlReachesPublicAddress(peer.connection.string))) {
+            log.info(`[PEERMANAGER] Not saying hello to ${peer.identity}: ${NON_PUBLIC_PEER_URL}`)
+            return "unreachable"
+        }
         const { request: helloRequest, nonce } =
             await PeerManager.buildHelloRequest()
 

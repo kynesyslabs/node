@@ -10,7 +10,6 @@ import { Config, isLoopbackHost, parseNodeUrl } from "src/config"
 import { getSharedState } from "@/utilities/sharedState"
 import { Peer, PeerManager } from "src/libs/peer"
 import { reportTwin, twinSeenWithin } from "src/libs/peer/identityLiveness"
-import { URL_BOUND_TO_OTHER } from "src/libs/peer/helloAuth"
 import {
     signedAnyBlockThisProcess,
     signingStopState,
@@ -1400,21 +1399,15 @@ export class GossipManager {
             }
             peerman.updatePeerLastSeen(record.pubkey)
 
+            // A signed record is not proof that its key serves the URL it
+            // names, a hello reply from there is: the entry moves only then,
+            // or any validator could point every node's calls for its key at
+            // a host of its choosing.
             if (record.url && record.url !== peer.connection.string) {
-                const updated = new Peer(record.url, record.pubkey)
-                updated.sync = peer.sync
-                updated.gossip = peer.gossip
-                updated.status = peer.status
-                updated.verification = peer.verification
-                const [ok, message] = peerman.addPeer(updated, true)
                 log.info(
-                    `[GOSSIP] ${record.pubkey} announced new URL ${record.url}: ${ok ? "updated" : `rejected (${message})`}`,
+                    `[GOSSIP] ${record.pubkey} announced new URL ${record.url}: verifying with a hello`,
                 )
-                // Another identity holds that URL: a signed record is not
-                // proof of serving it, a hello reply from there is.
-                if (!ok && message.startsWith(URL_BOUND_TO_OTHER)) {
-                    this.helloUnknownPeer(record.pubkey, record.url)
-                }
+                this.helloUnknownPeer(record.pubkey, record.url)
             }
 
             if (
