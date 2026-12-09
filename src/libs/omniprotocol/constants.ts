@@ -90,6 +90,16 @@ export const PREAUTH_MAX_PAYLOAD_SIZE = 4 * 1024 * 1024
 export const OMNI_MAX_FAILED_AUTH = 8
 
 /**
+ * Failed auth blocks one source IP may send across all its connections in
+ * OMNI_FAILED_AUTH_WINDOW_MS. Past it each further failure closes the
+ * connection it came on, so a reconnect buys one verify, not eight.
+ */
+export const OMNI_FAILED_AUTH_PER_IP = 32
+export const OMNI_FAILED_AUTH_WINDOW_MS = 10_000
+/** Source IPs the failed-auth counts track at once; the oldest are dropped. */
+export const OMNI_FAILED_AUTH_TRACKED_IPS = 10_000
+
+/**
  * Requests one connection may have in its handlers at once. Past it a
  * request is answered "too many requests" without being dispatched. A
  * proven validator gets more room for consensus bursts.

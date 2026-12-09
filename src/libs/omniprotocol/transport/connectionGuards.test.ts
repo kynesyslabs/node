@@ -191,6 +191,35 @@ describe("bad auth blocks and handler concurrency", () => {
         expect(socket.ended).toBe(true)
     })
 
+    it("closes at the first bad block a reconnecting address sends once it is past its budget", async () => {
+        const { OMNI_FAILED_AUTH_PER_IP } = await import("../constants")
+        const ip = "198.51.100.91"
+        const failOn = async (c: { conn: any }, seq: number) =>
+            c.conn.handleIncomingRequest({ version: 1, opcode: 0x10, sequence: seq, payloadLength: 0 }, Buffer.alloc(0), badAuth())
+
+        // Fresh connections each stay under the per-connection close
+        let sent = 0
+        while (sent < OMNI_FAILED_AUTH_PER_IP) {
+            const c = inbound(ip)
+            c.conn._state = ConnectionState.READY
+            for (let i = 1; i < OMNI_MAX_FAILED_AUTH && sent < OMNI_FAILED_AUTH_PER_IP; i++, sent++) {
+                await failOn(c, i)
+            }
+            expect(c.socket.ended).toBe(false)
+        }
+
+        const next = inbound(ip)
+        next.conn._state = ConnectionState.READY
+        await failOn(next, 1)
+        expect(next.socket.ended).toBe(true)
+
+        // Another address is not affected
+        const other = inbound("198.51.100.92")
+        other.conn._state = ConnectionState.READY
+        await failOn(other, 1)
+        expect(other.socket.ended).toBe(false)
+    })
+
     it("answers past the in-flight cap without running a handler", async () => {
         const { conn } = inbound()
         conn._state = ConnectionState.READY
@@ -333,5 +362,18 @@ describe("replies the peer does not read", () => {
         expect(primary.conn.readHoldTimer).toBeNull()
         drained(secondary.socket)
         expect(secondary.socket.paused).toBe(false)
+    })
+})
+
+describe("failed auth counts per address", () => {
+    it("start over once the window passes, and track a bounded number of addresses", async () => {
+        const { AuthFailureCounter } = await import("./authFailures")
+        const counter = new AuthFailureCounter(2, 1_000, 3)
+        expect(counter.note("a", 0)).toBe(false)
+        expect(counter.note("a", 10)).toBe(false)
+        expect(counter.note("a", 20)).toBe(true)
+        expect(counter.note("a", 1_000)).toBe(false)
+        for (const ip of ["b", "c", "d", "e"]) counter.note(ip, 1_100)
+        expect(counter.tracked()).toBe(3)
     })
 })

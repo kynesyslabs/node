@@ -43,6 +43,7 @@ import {
     PREAUTH_MAX_PAYLOAD_SIZE,
 } from "../constants"
 import { omniBufferBudget, omniUnsentBudget, partialFrameDeadlineMs } from "./bufferBudget"
+import { omniAuthFailures } from "./authFailures"
 import { dispatchOmniMessage } from "../protocol/dispatcher"
 import { OmniOpcode } from "../protocol/opcodes"
 import { RateLimiter } from "../ratelimit"
@@ -1260,16 +1261,22 @@ export class PeerConnection extends EventEmitter {
 
             // A block that fails verification on a connection that has not
             // proven who it is ends the connection, and so do repeated
-            // failures on any connection. A missing block only gets the
-            // error, so a peer with a skewed clock can retry.
+            // failures on any connection, or any failure once its address
+            // is past its budget across connections. A missing block only
+            // gets the error, so a peer with a skewed clock can retry.
             if (
                 auth &&
                 error instanceof OmniProtocolError &&
-                error.code === ERROR_CODE_UNAUTHORIZED &&
-                (this._state === ConnectionState.PENDING_AUTH ||
-                    ++this.failedAuth >= OMNI_MAX_FAILED_AUTH)
+                error.code === ERROR_CODE_UNAUTHORIZED
             ) {
-                await this.close()
+                const addressOver = omniAuthFailures.note(this.remoteIp())
+                if (
+                    this._state === ConnectionState.PENDING_AUTH ||
+                    ++this.failedAuth >= OMNI_MAX_FAILED_AUTH ||
+                    addressOver
+                ) {
+                    await this.close()
+                }
             }
         } finally {
             this.servingRequests--
