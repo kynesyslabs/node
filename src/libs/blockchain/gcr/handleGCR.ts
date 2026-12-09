@@ -623,6 +623,17 @@ function deriveFeeEditsForApply(tx: Transaction): GCREdit[] {
     }) as GCREdit[]
 }
 
+/** How many of `tx`'s edits, from the first, are the fee edits apply derives for it. */
+function carriedFeeEditCount(tx: Transaction): number {
+    const derived = deriveFeeEditsForApply(tx)
+    const edits = tx.content.gcr_edits ?? []
+    const carried =
+        derived.length > 0 &&
+        edits.length >= derived.length &&
+        derived.every((fee, i) => sameFeeEdit(fee, edits[i]))
+    return carried ? derived.length : 0
+}
+
 function sameFeeEdit(a: GCREdit, b: GCREdit): boolean {
     if (a.type !== "balance" || b.type !== "balance") return false
     return (
@@ -644,7 +655,8 @@ function sameFeeEdit(a: GCREdit, b: GCREdit): boolean {
  * debit has its credit. Where the gas is a non-native transaction's whole
  * fee (`legacyGasCredited`), the copy keeps it and credits it right after,
  * and so it does for the burn of a TLSNotary operation (`tlsnBurnCredited`)
- * and the storage fee of a Storage Program write (`storageFeeCredited`).
+ * and the storage fee of a Storage Program write (`storageFeeCredited`),
+ * also where the fee edits replace the gas (`uniformTxFee`).
  */
 export function withDerivedFeeEdits(tx: Transaction): Transaction {
     if (legacyGasCredited(tx)) {
@@ -675,7 +687,9 @@ export function withDerivedFeeEdits(tx: Transaction): Transaction {
     const withoutGas = retireGas ? withoutLegacyGas(signed) : signed
     const kept = tlsnBurnCredited(tx)
         ? withTrailingDebitCredit(withoutGas, tx.hash ?? "")
-        : withoutGas
+        : storageFeeCredited(tx)
+          ? withStorageFeeCredit(withoutGas, tx.hash ?? "", retireGas)
+          : withoutGas
     if (kept === signed && (alreadyCarried || feeEdits.length === 0)) return tx
 
     // The edits are copied too, not just the array: apply writes into each
@@ -1374,13 +1388,7 @@ export default class HandleGCR {
         const edits = tx.content.gcr_edits ?? []
         if (isWorkReplay(edits)) return []
 
-        const fee: GCREdit[] = []
-        const derived = deriveFeeEditsForApply(tx)
-        const carriesDerived =
-            derived.length > 0 &&
-            edits.length >= derived.length &&
-            derived.every((d, i) => sameFeeEdit(d, edits[i]))
-        if (carriesDerived) fee.push(...edits.slice(0, derived.length))
+        const fee: GCREdit[] = [...edits.slice(0, carriedFeeEditCount(tx))]
         if (legacyGasRetired(tx)) return fee.map(e => structuredClone(e))
 
         const gas = await derivedGasEdit(
@@ -1668,11 +1676,18 @@ export default class HandleGCR {
             let seal: ((caches: GCREntityCaches) => GCRResult) | undefined
             const payload = (tx.content.data as unknown as [string, AtomicWorkPayloadView] | undefined)?.[1]
             // In signed order: rollback reverses its own copy of the edits.
-            const parts = splitSettlement(
-                tx.content.gcr_edits,
+            // Fee edits derived in front (uniformTxFee) are the Work's fee,
+            // charged as its gas was.
+            const feeLead = carriedFeeEditCount(tx)
+            const split = splitSettlement(
+                tx.content.gcr_edits.slice(feeLead),
                 ATOMIC_ONLY_EDIT_TYPES,
                 payload?.transfers?.length ?? 0,
             )
+            const parts = {
+                ...split,
+                fee: [...tx.content.gcr_edits.slice(0, feeLead), ...split.fee],
+            }
             const attempt = tx.content.gcr_edits.find(
                 e => (e.type as string) === "work-attempt",
             ) as unknown as WorkAttemptEdit | undefined

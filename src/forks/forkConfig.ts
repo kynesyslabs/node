@@ -961,6 +961,21 @@ export type SecretaryPassOverConfig = BaseForkConfig
 export type CommitteeEvidenceConfig = BaseForkConfig
 
 /**
+ * `uniformTxFee` fork: every transaction that pays gas pays its bound
+ * `transaction_fee` (network fee + RPC fee), as a native send does under
+ * `gasFeeSeparation` and `feeBinding`, instead of the SDK's flat 1 DEM gas
+ * edit. The gas edit is left out where the fee edits replace it, and a
+ * Storage Program fee is still credited. Gasless transactions (identity, d402
+ * before `txShapeBinding`, validator seats under `nftValidatorGating`, a Work
+ * replay) pay nothing, as before. Applies only where `gasFeeSeparation` and
+ * `feeBinding` are both active. Activation at H binds from block H + 1 (on
+ * tip H). Dormant by default (`activationHeight: null`): it changes what a
+ * block debits, and a missing genesis entry hydrates from here. A mainnet
+ * genesis sets 0. No payload.
+ */
+export type UniformTxFeeConfig = BaseForkConfig
+
+/**
  * `ed25519SmallOrderRefusal` fork: a block's transactions are judged with
  * the ed25519 refusal of src/libs/crypto/ed25519Refusal.ts. A signature by a
  * key of small order, or with S zero or not below L, does not verify, so a
@@ -1100,6 +1115,7 @@ export type ForkName =
     | "feePayerBinding"
     | "txShapeBinding"
     | "committeeEvidence"
+    | "uniformTxFee"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1157,6 +1173,7 @@ export interface ForkConfigByName {
     feePayerBinding: FeePayerBindingConfig
     txShapeBinding: TxShapeBindingConfig
     committeeEvidence: CommitteeEvidenceConfig
+    uniformTxFee: UniformTxFeeConfig
 }
 
 /**
@@ -1671,6 +1688,14 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "The merged peerlist is checked against the signed member reports it was tallied from, " +
             "and the secretary is the attempt's pass-over target with no locally chosen substitute.",
     },
+    uniformTxFee: {
+        // Dormant by default: it changes what a block debits for every
+        // transaction that pays gas. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "Every transaction that pays gas pays its bound transaction_fee (network fee + RPC fee) " +
+            "instead of the flat gas edit, as a native send does.",
+    },
 }
 
 /**
@@ -1732,5 +1757,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         feePayerBinding: { ...DEFAULT_FORK_CONFIG.feePayerBinding },
         txShapeBinding: { ...DEFAULT_FORK_CONFIG.txShapeBinding },
         committeeEvidence: { ...DEFAULT_FORK_CONFIG.committeeEvidence },
+        uniformTxFee: { ...DEFAULT_FORK_CONFIG.uniformTxFee },
     }
 }

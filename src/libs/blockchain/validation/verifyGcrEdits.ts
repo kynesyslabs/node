@@ -162,10 +162,16 @@ export async function verifyGcrEditsMatch(
     // went through withDerivedFeeEdits, which leaves out the SDK gas edit
     // once the fee edits replace it; the regen does the same.
     const generated = await generateGcrEdits(tx)
-    const regen =
-        expectFeeEdits && legacyGasRetired(tx)
-            ? withoutLegacyGas(generated)
-            : generated
+    const normalise = wireShapeNormaliser(tx, await osDenominationActive())
+    const retired = expectFeeEdits && legacyGasRetired(tx)
+    // Under uniformTxFee a Storage Program fee is credited on the signed edits
+    // without their gas, before the fee edits go in front, as apply does; the
+    // credits come from the wire amounts, so the regen gets that shape first.
+    const regen = !retired
+        ? generated
+        : storageFeeCredited(tx)
+          ? normalise(withStorageFeeCredit(normalise(withoutLegacyGas(generated)), "", true))
+          : withoutLegacyGas(generated)
 
     // When gasFeeSeparation is active, confirmTransaction PREPENDS
     // node-computed fee-distribution edits onto tx.content.gcr_edits before the
@@ -249,8 +255,6 @@ export async function verifyGcrEditsMatch(
     regen.forEach((gcredit: GCREdit) => {
         gcredit.txhash = ""
     })
-
-    const normalise = wireShapeNormaliser(tx, await osDenominationActive())
 
     // withDerivedFeeEdits credits a non-native gas edit, a TLSNotary burn or
     // a Storage Program fee from its shipped wire amount, so the regen

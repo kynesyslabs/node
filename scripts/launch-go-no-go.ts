@@ -230,6 +230,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "feePayerBinding",
     "txShapeBinding",
     "committeeEvidence",
+    "uniformTxFee",
 ]
 
 /**
