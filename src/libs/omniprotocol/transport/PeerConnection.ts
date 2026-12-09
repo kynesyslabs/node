@@ -141,6 +141,8 @@ export class PeerConnection extends EventEmitter {
      * 'inbound': Peer connected to us
      */
     public readonly origin: ConnectionOrigin
+    /** Whether the peer has sent any byte on this socket. */
+    private receivedAnyBytes = false
 
     // Request tracking for outbound requests we send
     // Public for cross-connection response routing (fallback lookup)
@@ -420,6 +422,7 @@ export class PeerConnection extends EventEmitter {
         if (!this.socket) return
 
         this.socket.on("data", (chunk: Buffer) => {
+            this.receivedAnyBytes = true
             this.handleIncomingData(chunk)
         })
 
@@ -1318,7 +1321,7 @@ export class PeerConnection extends EventEmitter {
         // Reject all pending requests
         for (const [, pending] of this.inFlightRequests) {
             clearTimeout(pending.timer)
-            pending.reject(new ConnectionLostError("Connection closed"))
+            pending.reject(new ConnectionLostError("Connection closed", !this.receivedAnyBytes))
         }
         this.inFlightRequests.clear()
         this.framer.clear()

@@ -187,7 +187,8 @@ export class OmniProtocolServer extends EventEmitter {
         // pending (unauthenticated) sockets; getTotalConnectionCount() does not.
         if (
             this.connectionPool.getConnectionCount() >=
-            this.config.maxConnections
+                this.config.maxConnections &&
+            !this.connectionPool.evictForNewcomer()
         ) {
             log.error(
                 `[OmniProtocolServer] Connection limit reached, rejecting ${remoteAddress}`,

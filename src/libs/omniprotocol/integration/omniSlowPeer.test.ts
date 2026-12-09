@@ -60,6 +60,8 @@ jest.mock("../transport/PeerConnection", () => {
                     if (!this.pending.delete(reject)) return
                     if (step === "timeout") {
                         reject(new errors.RequestTimeoutError("Request timeout after 10ms"))
+                    } else if (step === "refused") {
+                        reject(new errors.ConnectionLostError("Connection closed", true))
                     } else {
                         resolve(
                             encodeNodeCallResponse({
@@ -167,6 +169,21 @@ describe("a lost connection", () => {
         expect(response.result).toBe(503)
         expect(peer.httpCall).not.toHaveBeenCalled()
         expect(adapter.shouldUseOmni(PEER, URL_A)).toBe(true)
+        await pool.shutdown?.()
+    })
+})
+
+describe("a connection the peer closed before sending a byte", () => {
+    it("is resent over HTTP: a peer at its connection cap never read the request", async () => {
+        const pool = new ConnectionPool()
+        const adapter = adapterWithPool(pool)
+        const peer = fakePeer()
+        script.push("refused")
+
+        const response = await adapter.adaptCall(peer, { method: "consensus_routine", params: [] })
+
+        expect(response.response).toBe("http")
+        expect(peer.httpCall).toHaveBeenCalledTimes(1)
         await pool.shutdown?.()
     })
 })

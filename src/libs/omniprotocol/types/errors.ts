@@ -64,7 +64,15 @@ export class RequestTimeoutError extends ConnectionTimeoutError {
 // An established connection went away with the request on it. The peer may
 // already have acted on the request, so it must not be resent elsewhere.
 export class ConnectionLostError extends ConnectionError {
-    constructor(message: string) {
+    /**
+     * @param nothingReceived the connection closed before the peer sent a
+     *   single byte on it, as a server at its connection cap does at accept:
+     *   the peer cannot have acted on the request.
+     */
+    constructor(
+        message: string,
+        readonly nothingReceived = false,
+    ) {
         super(message)
         this.name = "ConnectionLostError"
     }

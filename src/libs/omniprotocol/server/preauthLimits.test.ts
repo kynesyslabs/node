@@ -117,6 +117,13 @@ class FakePeerConnection extends EventEmitter {
     getInfo() {
         return { peerIdentity: this.id, lastActivity: this.createdAt, inFlightCount: 0 }
     }
+    lastActivity = this.createdAt
+    getLastActivity() {
+        return this.lastActivity
+    }
+    hasPendingWork() {
+        return false
+    }
     async close() {
         this.simulateClose()
     }
@@ -200,10 +207,38 @@ describe("OmniProtocolServer pre-auth limits", () => {
         expect(current.open("10.0.0.3").destroyed).toBe(false)
         expect(current.pending().length).toBe(3)
 
-        // A fourth unauthenticated socket must be refused for capacity.
+        // A fourth takes the place of the least recently active one: the
+        // count stays at the cap, and a flood cannot keep a validator out.
+        current.pending()[0].lastActivity -= 1_000
+        const oldest = current.pending()[0]
         const fourth = current.open("10.0.0.4")
-        expect(fourth.destroyed).toBe(true)
+        expect(fourth.destroyed).toBe(false)
+        expect(oldest.socket.destroyed).toBe(true)
         expect(current.pending().length).toBe(3)
+        expect(current.server.connectionPool.getConnectionCount()).toBe(3)
+    })
+
+    it("never evicts a proven validator, and refuses once only validators hold the cap", async () => {
+        current = makeServer(2)
+        const a = current.open("10.0.1.1")
+        const b = current.open("10.0.1.2")
+        for (const [conn, id] of [[a, "val-a"], [b, "val-b"]] as const) {
+            const c = current.pending().find((p: FakePeerConnection) => p.socket === conn)
+            c.simulateAuth(id)
+            c.markProvenValidator()
+        }
+        await new Promise(r => setTimeout(r, 0))
+        const third = current.open("10.0.1.3")
+        expect(third.destroyed).toBe(true)
+        expect(a.destroyed).toBe(false)
+        expect(b.destroyed).toBe(false)
+    })
+
+    it("keeps the count at the cap through a burst of newcomers", () => {
+        current = makeServer(3)
+        for (let i = 1; i <= 3; i++) current.open(`10.0.2.${i}`)
+        for (let i = 4; i <= 20; i++) current.open(`10.0.2.${i}`)
+        expect(current.server.connectionPool.getConnectionCount()).toBe(3)
     })
 
     it("keeps one IP at maxConnectionsPerIP pending sockets across closes", () => {
