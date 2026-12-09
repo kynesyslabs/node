@@ -29,6 +29,18 @@ async function readIdentities(
     return key ? identities[key] : identities
 }
 
+/**
+ * The account an identity list is read for: the address the caller names, as
+ * every other identity getter reads it, or the signer when none is named.
+ * Identities are public chain state, so naming another account is allowed.
+ */
+function identityTarget(params: unknown[], sender: string): string {
+    const named = params?.[0]
+    if (typeof named === "string" && named.length > 0) return named
+    if (sender) return sender
+    throw new Error("No address given and the request is not signed")
+}
+
 interface GCRRoutinePayload {
     method: string
     params: any[] // ? Define the params type or nah
@@ -99,12 +111,6 @@ export default async function manageGCRRoutines(
 
     switch (method) {
         // SECTION XM Identity Management
-
-        case "identity_assign_from_write":
-            response.response = await IdentityManager.inferIdentityFromWrite(
-                params[0],
-            )
-            break
 
         case "getIdentities":
             response.response = await readIdentities(params[0])
@@ -200,7 +206,7 @@ export default async function manageGCRRoutines(
         case "getNomisIdentities": {
             try {
                 response.response =
-                    await NomisIdentityProvider.listIdentities(sender)
+                    await NomisIdentityProvider.listIdentities(identityTarget(params, sender))
             } catch (error) {
                 response.result = 400
                 response.response = null
@@ -224,7 +230,7 @@ export default async function manageGCRRoutines(
         case "getHumanPassportIdentities": {
             try {
                 response.response =
-                    await IdentityManager.getHumanPassportIdentities(sender)
+                    await IdentityManager.getHumanPassportIdentities(identityTarget(params, sender))
             } catch (error) {
                 response.result = 400
                 response.response = null
@@ -282,7 +288,7 @@ export default async function manageGCRRoutines(
         case "getEthosIdentities": {
             try {
                 response.response =
-                    await EthosIdentityProvider.listIdentities(sender)
+                    await EthosIdentityProvider.listIdentities(identityTarget(params, sender))
             } catch (error) {
                 response.result = 400
                 response.response = null
@@ -519,8 +525,10 @@ export default async function manageGCRRoutines(
         }
 
         default:
+            response.result = 400
             response.response = false
-            break
+            response.extra = `Unknown message: ${String(method).slice(0, 64)}`
+            return response
     }
 
     // Check if the response is valid
