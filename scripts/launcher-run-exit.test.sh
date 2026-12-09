@@ -56,6 +56,7 @@ case " $* " in
 esac
 echo "NODE started" >>"$STUB_ST/node.log"
 if [[ -v EXPOSED_URL ]]; then echo "URL=[$EXPOSED_URL]"; else echo "URL=unset"; fi >>"$STUB_ST/node.log"
+echo "PG=[${PG_USER-}:${PG_PASSWORD-}]" >>"$STUB_ST/node.log"
 case "$STUB_NODE" in
 exit:*) exit "${STUB_NODE#exit:}" ;;
 int-handled:*)
@@ -104,6 +105,8 @@ new_world() {
     cp "$SRC/../run" "$W/run" || { echo "missing $SRC/../run" >&2; exit 99; }
     chmod +x "$W/scripts/run" "$W/run"
     : >"$W/postgres/docker-compose.yml"
+    # the launcher copies the folder's scripts with the compose file
+    cp "$SRC/../postgres/"*.sh "$W/postgres/" 2>/dev/null || true
     printf 'MIN_RAM=0\nSUGGESTED_RAM=0\n' >"$W/.requirements"
     make_stubs "$W/bin"
 }
@@ -177,6 +180,35 @@ check_url() {
 echo "# EXPOSED_URL handed to the node"
 check_url "no -u -> unset, so .env decides" "URL=unset"
 check_url "-u <url> -> the flag" "URL=[http://node.example:53550]" -u http://node.example:53550
+
+# The database: published on loopback only, and the node connects with this
+# install's own password (postgres_5332/.env), whatever PG_PASSWORD .env holds.
+new_world
+printf 'PG_PASSWORD=demospassword\n' >"$W/.env"
+(cd "$W" && env -u PG_PORT -u PG_HOST -u PG_PASSWORD -u PG_USER PATH="$W/bin:$PATH" STUB_ST="$ST" \
+    STUB_NODE=exit:0 GOSSIP_ENABLED=false timeout 60 "$W/scripts/run" -t -m >/dev/null 2>&1)
+pw="$(sed -n 's/^PG_PASSWORD=//p' "$W/postgres_5332/.env" 2>/dev/null)"
+if [[ ! "$pw" =~ ^[0-9a-f]{48}$ ]]; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - no per-install password in postgres_5332/.env"
+elif [[ "$(stat -c %a "$W/postgres_5332/.env")" != 600 ]]; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - postgres_5332/.env is readable by others"
+elif ! grep -qxF "PG=[demosuser:$pw]" "$ST/node.log"; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - node did not get the install's password: $(grep '^PG=' "$ST/node.log" | sed 's/:.*/:.../')"
+else
+    PASS=$((PASS + 1))
+    echo "ok   - the node connects with the install's own database password"
+fi
+if grep -qE '^\s*- "127\.0\.0\.1:\$\{PG_PORT\}:5432"' "$SRC/../postgres/docker-compose.yml" \
+    && grep -qE '^\s*- "127\.0\.0\.1:\$\{PG_HOST_PORT:-5332\}:5432"' "$SRC/../docker-compose.db-port.yml"; then
+    PASS=$((PASS + 1))
+    echo "ok   - the database is published on loopback only"
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL - a compose file publishes the database beyond loopback"
+fi
 
 # A first start with -e where Docker does not work (every docker call
 # fails): --external-db means the node needs no Docker, so the launcher must

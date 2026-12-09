@@ -765,17 +765,18 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 	if [ ! -d "$PG_FOLDER" ]; then
 		cp -r postgres "$PG_FOLDER"
 	fi
-	# The folder may exist but lack the template (manual mkdir, partial cleanup,
-	# root-owned leftovers). Without docker-compose.yml here, Compose walks up to
-	# the repo root and tries to build the full node stack instead.
-	if [ ! -f "$PG_FOLDER/docker-compose.yml" ]; then
-		echo "⚠️  ${PG_FOLDER}/docker-compose.yml missing; restoring from postgres/ template"
-		cp postgres/docker-compose.yml postgres/*.sh "$PG_FOLDER/" || {
-			echo "❌ Could not restore ${PG_FOLDER}/docker-compose.yml (check ownership: ls -la ${PG_FOLDER})"
-			exit 1
-		}
-	fi
+	# The template is copied on every start, so a folder made by an older
+	# launcher (database on every interface, fixed password) gets the current
+	# one; without docker-compose.yml here, Compose would also walk up to the
+	# repo root and try to build the full node stack instead.
+	cp postgres/docker-compose.yml postgres/*.sh "$PG_FOLDER/" || {
+		echo "❌ Could not copy the postgres/ template into ${PG_FOLDER} (check ownership: ls -la ${PG_FOLDER})"
+		exit 1
+	}
 	cd "$PG_FOLDER" || exit
+	# This install's database password (made once, kept in ${PG_FOLDER}/.env)
+	# shellcheck source=/dev/null
+	source ./password.sh || exit 1
 
 	# Suppressing errors if the database is not running
 	if ! docker compose -f docker-compose.yml down >/dev/null 2>&1 && [[ "${CLEAN}" == "true" ]]; then
@@ -864,6 +865,15 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 		echo "💡 Try restarting Docker or check system resources"
 		exit 1
 	fi
+	# A database created by an older launcher still has the shared default
+	# password: give it this install's, on every start, so the two never differ.
+	if ! wait_for_database_ready "$PG_PORT" || ! set_pg_password; then
+		echo "❌ Could not set this install's database password (postgres_${PG_PORT}/.env)"
+		exit 1
+	fi
+	# The node connects with it; exported, it wins over a PG_PASSWORD in .env
+	export PG_USER=demosuser
+	export PG_PASSWORD="${PG_DB_PASSWORD}"
 
 	# The node no longer migrates at boot, so a database we just emptied (--clean,
 	# or the wipe after the restore export below) gets its schema here, once
@@ -895,7 +905,7 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 		# The command behind `bun run migration:run`, spelled out so the step after
 		# the wipe does not depend on how package.json defines it: it must work on
 		# a host with Bun only (GOSSIP_ENABLED=false).
-		if ! PG_HOST=localhost PG_PORT="${PG_PORT}" PG_USER=demosuser PG_PASSWORD=demospassword PG_DATABASE=demos bun -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:run -d ./src/model/datasource.ts; then
+		if ! PG_HOST=localhost PG_PORT="${PG_PORT}" PG_USER=demosuser PG_PASSWORD="${PG_DB_PASSWORD}" PG_DATABASE=demos bun -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:run -d ./src/model/datasource.ts; then
 			echo "❌ Error: migration:run failed on the empty database"
 			exit 1
 		fi

@@ -160,6 +160,11 @@ exec)
     case "$cmd" in
     pg_isready) exit 0 ;;
     psql)
+        # setting the install's password at start is not the probe under test
+        if [[ "$*" == *"ALTER USER demosuser WITH PASSWORD"* ]]; then
+            echo "SET PASSWORD" >>"$STUB_ST/calls.log"
+            exit 0
+        fi
         psql_hang "$*"
         [[ "${STUB_FAIL_PSQL:-0}" == 1 ]] && exit 1
         if [[ -n "${STUB_PSQL_TABLES:-}" ]]; then echo "$STUB_PSQL_TABLES"; exit 0; fi
@@ -241,6 +246,8 @@ new_world() {
     done
     : >"$W/docker-compose.yml"
     : >"$W/postgres/docker-compose.yml"
+    # the launcher copies the folder's scripts with the compose file
+    cp "$SRC/../postgres/"*.sh "$W/postgres/" 2>/dev/null || true
     printf 'MIN_RAM=0\nSUGGESTED_RAM=0\n' >"$W/.requirements"
     make_stubs "$W/bin"
 }
@@ -292,7 +299,8 @@ start_case() { N=$((N + 1)); unset STUB_FAIL_DOWN STUB_FAIL_VOLRM STUB_FAIL_RM S
 
 # the migration must have been given the launcher's own container as its database
 expect_pinned_connection() {
-    grep -qx 'MIGRATE host=localhost port=5332 user=demosuser password=demospassword db=demos' "$ST/migrate.log" 2>/dev/null \
+    # the install's own password, from postgres_5332/.env, never the old shared one
+    grep -Eqx 'MIGRATE host=localhost port=5332 user=demosuser password=[0-9a-f]{48} db=demos' "$ST/migrate.log" 2>/dev/null \
         || { FAIL=$((FAIL + 1)); echo "FAIL - the migration did not connect to the probed container (got: $(cat "$ST/migrate.log" 2>/dev/null | tr '\n' ';'))"; }
 }
 
