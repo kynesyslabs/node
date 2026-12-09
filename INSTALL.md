@@ -1132,13 +1132,14 @@ newgrp docker
 # Restart Docker
 sudo systemctl restart docker
 
-# Clean and restart the postgres sidecar
+# Wipe and restart the postgres sidecar (the folder is postgres_<PG_PORT>)
 cd postgres_5332
 ./clean.sh
-./start.sh
 ```
 
-`clean.sh` empties the database and the node does not create the schema at boot: run `bun run migration:run` from the node checkout before starting the node (`./run -c true` does it for you; see [docs/runbooks/database-migrations.md](docs/runbooks/database-migrations.md)).
+`clean.sh` stops the database, deletes `data_<PG_PORT>/` and starts it again
+empty (`./stop.sh` and `./start.sh` stop and start it without touching the
+data). It empties the database and the node does not create the schema at boot: run `bun run migration:run` from the node checkout before starting the node (`./run -c true` does it for you; see [docs/runbooks/database-migrations.md](docs/runbooks/database-migrations.md)).
 
 **Missing dependencies**
 
