@@ -47,6 +47,10 @@ import { TxRateLimiter } from "./rateLimit"
 import type { ValidityData } from "@kynesyslabs/demosdk/types"
 import { verifyValidityDataSignature } from "src/libs/blockchain/validation/validityData"
 import {
+    TX_MAX_NESTING,
+    nestsDeeperThan,
+} from "src/libs/blockchain/validation/postgresStorable"
+import {
     deepWindowCutoff,
     signedReferenceBlock,
 } from "src/libs/blockchain/referenceBlockWindow"
@@ -529,6 +533,16 @@ export async function validateTxMessage(
     }
     const validityData = parsed
     const publisher = validityData.rpc_public_key.data
+
+    // The signature digest serializes the envelope recursively, and one
+    // nested past the stack costs most of a second to throw on: refuse it
+    // first, walked without recursion. The envelope wraps its tx two levels
+    // down, so a tx the mempool admits always fits.
+    if (nestsDeeperThan(validityData, TX_MAX_NESTING + 2)) {
+        log.debug(`[GOSSIP] tx reject: envelope from ${publisher} nests past ${TX_MAX_NESTING} levels`)
+        recordVerdict("txs", "reject")
+        return { result: "reject" }
+    }
 
     // A publisher signs its refusals too; only an approval goes on the topic.
     if (validityData.data.valid !== true) {

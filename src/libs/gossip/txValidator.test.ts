@@ -134,6 +134,33 @@ describe("validateTxMessage admission", () => {
         expect(verify).not.toHaveBeenCalled()
     })
 
+    it("rejects an envelope nested past the transaction bound before any signature check, and takes one at it", async () => {
+        const { TX_MAX_NESTING } = await import("src/libs/blockchain/validation/postgresStorable")
+        // A tx whose content.data nests `levels` arrays, as raw JSON text: a
+        // value this deep cannot be built and stringified in the test.
+        const nested = (levels: number, n: number) =>
+            new TextEncoder().encode(
+                '{"data":{"valid":true,"reference_block":100,"transaction":{"hash":"' +
+                    hashOf(n) +
+                    '","content":{"reference_block":100,"data":' +
+                    "[".repeat(levels) +
+                    '"x"' +
+                    "]".repeat(levels) +
+                    '}}},"signature":{"type":"ed25519","data":"0x' +
+                    "d3".repeat(64) +
+                    '"},"rpc_public_key":{"type":"ed25519","data":"' +
+                    PUBLISHER +
+                    '"}}',
+            )
+        const started = performance.now()
+        expect((await validateTxMessage(nested(100_000, 30), "e")).result).toBe("reject")
+        expect(performance.now() - started).toBeLessThan(200)
+        expect(verify).not.toHaveBeenCalled()
+        // tx (1) > content (2) > data arrays: the deepest tx admission takes
+        expect((await validateTxMessage(nested(TX_MAX_NESTING - 2, 31), "e")).result).toBe("accept")
+        expect(verify).toHaveBeenCalledTimes(1)
+    })
+
     it("rejects signature text that is not 0x and lowercase hex", async () => {
         const hex = "d2".repeat(64)
         for (const sig of [hex, "0X" + hex, "0x" + hex.toUpperCase(), "0x" + hex + " "]) {
