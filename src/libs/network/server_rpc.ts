@@ -34,7 +34,11 @@ import {
 } from "src/utilities/constants"
 import { nftGatingScheduled } from "@/forks/nftValidatorGatingGate"
 
+/** How long /health reuses one mempool count. */
+const HEALTH_MEMPOOL_COUNT_TTL_MS = 1_000
+
 // Re-export for backward compatibility
+
 export { emptyResponse }
 
 /**
@@ -133,6 +137,25 @@ export async function serverRpcBun() {
         })
     })
 
+    // The probe routes skip the rate limiter, so the one database read
+    // behind them runs at most once a second, shared by every probe.
+    let mempoolCount: { at: number; size: Promise<number | null> } | null = null
+    const recentMempoolSize = (): Promise<number | null> => {
+        const now = Date.now()
+        if (mempoolCount && now - mempoolCount.at < HEALTH_MEMPOOL_COUNT_TTL_MS) {
+            return mempoolCount.size
+        }
+        const size = Mempool.count().then(
+            count => count,
+            err => {
+                log.error("[/health] Mempool.count() failed: " + (err instanceof Error ? err.message : String(err)))
+                return null
+            },
+        )
+        mempoolCount = { at: now, size }
+        return size
+    }
+
     // Shared body for /health (readiness) and /health/live (liveness); only
     // the HTTP status differs.
     const healthReport = async () => {
@@ -152,12 +175,7 @@ export async function serverRpcBun() {
         const accepting =
             getSharedState.syncStatus && !getSharedState.inSyncLoop
 
-        let mempoolSize: number | null = null
-        try {
-            mempoolSize = await Mempool.count()
-        } catch (err) {
-            log.error("[/health] Mempool.count() failed: " + (err instanceof Error ? err.message : String(err)))
-        }
+        const mempoolSize = await recentMempoolSize()
 
         const subsystems = snapshotSubsystems(getSharedState.subsystems)
         const bootSummary = getSharedState.bootTracker.summary()
