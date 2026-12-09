@@ -74,7 +74,12 @@ import { quorumThreshold } from "src/libs/consensus/v2/quorum"
 import { TRANSACTION_STATUS } from "@/utilities/constants"
 import { orderDeterministically } from "@/libs/consensus/v2/routines/deterministicOrder"
 import Hashing from "@/libs/crypto/hashing"
-import { fetchTxsInBatches } from "./txBatchFetch"
+import {
+    ABORTED_TX_FETCH_GRACE_MS,
+    contiguousBatch,
+    fetchTxsInBatches,
+    txFetchBudgetMs,
+} from "./txBatchFetch"
 import {
     CommittedBlockFollowUpError,
     stopAfterCommittedBlockFailure,
@@ -977,7 +982,11 @@ export async function askTxsForBlocksBatch(
     // Fetch transactions in batches; a reply cut by its byte cap is asked
     // again for the rest, so no block of the batch goes without its txs.
     const txMap: Record<string, Transaction> = {}
-    await fetchTxsInBatches(
+    // Bounded: a source serving one hash per reply held the sync lock for
+    // hours; a fast sync that timed out or a stopping node ends it too.
+    const started = Date.now()
+    const deadline = started + txFetchBudgetMs(uniqueTxHashes.length)
+    const complete = await fetchTxsInBatches(
         uniqueTxHashes,
         getSharedState.batchSyncTxSize,
         async batch => {
@@ -1012,7 +1021,19 @@ export async function askTxsForBlocksBatch(
             }
             return served
         },
+        {
+            deadline,
+            stop: () =>
+                batchDownloadIsStopping() ||
+                (getSharedState.fastSyncAborted &&
+                    Date.now() - started >= ABORTED_TX_FETCH_GRACE_MS),
+        },
     )
+    if (!complete) {
+        log.warning(
+            `[askTxsForBlocksBatch] stopped asking ${peer.identity} with ${uniqueTxHashes.length - Object.keys(txMap).length} of ${uniqueTxHashes.length} transactions missing`,
+        )
+    }
 
     return txMap
 }
@@ -1755,16 +1776,31 @@ async function batchDownloadBlocks(
         return false
     }
 
-    const blocks = blocksResponse.response as Block[]
-    if (!blocks || blocks.length === 0) {
+    const received = blocksResponse.response as Block[]
+    if (!Array.isArray(received) || received.length === 0) {
         log.error("[batchDownloadBlocks] No blocks received")
         return false
+    }
+    // Only the first block is verified before the transactions are fetched,
+    // so the rest must be the run asked for: extra or unlinked blocks would
+    // make the node fetch whatever transaction lists they name.
+    const blocks = contiguousBatch(received, startBlock, limit)
+    if (blocks.length === 0) {
+        log.error(
+            `[batchDownloadBlocks] ${peer.identity} did not serve block ${startBlock} first`,
+        )
+        return false
+    }
+    if (blocks.length < received.length) {
+        log.warning(
+            `[batchDownloadBlocks] kept ${blocks.length} of ${received.length} blocks from ${peer.identity}: the rest were outside ${startBlock}..${startBlock + limit - 1} or not linked`,
+        )
     }
 
     // Process each block in order. Order matters for the height-stable
     // verify: each block's validator set (valid_at <= number-1) is already
     // persisted by the time the next block is checked.
-    const sorted = blocks.toSorted((a, b) => a.number - b.number)
+    const sorted = blocks
 
     // The first block's parent and validator set are stored already, so it
     // is verified before any of the batch's transactions are fetched

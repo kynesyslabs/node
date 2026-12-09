@@ -85,6 +85,7 @@ const {
     waitForInFlightBlockApply,
     assertNoUnreconciledGcrState,
     syncLock,
+    askTxsForBlocksBatch,
 } = await import("./Sync")
 
 const HEIGHT = 12
@@ -1122,6 +1123,50 @@ describe("a peer that serves data the block does not add up to", () => {
         expect(insertBlock).toHaveBeenCalledTimes(1)
         expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
     })
+
+    it("has blocks past the batch it was asked for dropped before any transaction is fetched", async () => {
+        const tx = makeTx(alice)
+        const block = makeBlock([tx])
+        // Linked to the real block, but one past the batch the node asked for
+        const appended = {
+            ...block,
+            number: HEIGHT + 1,
+            hash: "appended",
+            content: { ...block.content, previousHash: block.hash, ordered_transactions: ["0xmadeup"] },
+        }
+        const asked: string[] = []
+        const handle = async (request: any) => {
+            const call = request.params[0]
+            if (call.message === "getBlocks") {
+                return { result: 200, response: [clone(block), clone(appended)] }
+            }
+            asked.push(...(call.data?.hashes ?? []))
+            return { result: 200, response: clone([tx]) }
+        }
+        const peer = {
+            identity: "appends-blocks",
+            connection: { string: "http://appends-blocks" },
+            status: { online: true },
+            sync: { block: HEIGHT },
+            longCall: jest.fn(handle),
+            call: jest.fn(handle),
+        } as any
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+        spyOn(Math, "random").mockReturnValue(0)
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        applyResult({ successfulTxs: [tx.hash] })
+        insertBlock.mockImplementation((async (inserted: any) => {
+            getSharedState.lastBlockNumber = inserted.number
+            return {}
+        }) as any)
+        getSharedState.fastSyncCount = 1
+
+        await fastSync([], "test")
+
+        expect(asked).toContain(tx.hash)
+        expect(asked).not.toContain("0xmadeup")
+        expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
+    })
 })
 
 describe("the tip check on the first sync after a restart", () => {
@@ -1444,11 +1489,16 @@ describe("fast sync from a peer whose catch-up is live", () => {
     it("keeps the catch-up live through a batch that takes longer than CATCH_UP_IDLE_MS, as each block applies", async () => {
         const head = HEIGHT - 1
         const claim = head + 10
-        const batch = [0, 1, 2].map(i => ({
-            ...makeBlock([]),
-            number: HEIGHT + i,
-            hash: `batch-hash-${i}`,
-        }))
+        const batch = [0, 1, 2].map(i => {
+            const base = makeBlock([])
+            return {
+                ...base,
+                number: HEIGHT + i,
+                hash: `batch-hash-${i}`,
+                // A served batch is one linked run of blocks
+                content: { ...base.content, previousHash: i === 0 ? "parent-hash" : `batch-hash-${i - 1}` },
+            }
+        })
         const peer = {
             identity: "slow-batch-peer",
             connection: { string: "http://slow-batch-peer" },
@@ -1504,5 +1554,53 @@ describe("fast sync from a peer whose catch-up is live", () => {
             getSharedState.batchSyncBlockSize = batchSizeAtStart
             setSystemTime()
         }
+    })
+})
+
+describe("a sync source that serves one transaction per reply", () => {
+    const hashes = Array.from({ length: 40 }, (_, i) => `0x${i.toString(16).padStart(64, "0")}`)
+    const blocks = [{ ...makeBlock([]), content: { ...makeBlock([]).content, ordered_transactions: hashes } }]
+
+    function trickling(clock: { now: number }) {
+        let replies = 0
+        const peer = {
+            identity: "trickle-peer",
+            call: jest.fn(async (request: any) => {
+                replies++
+                clock.now += 3_000
+                const [first] = request.params[0].data.hashes
+                return { result: 200, response: [{ hash: first }] }
+            }),
+        } as any
+        return { peer, replies: () => replies }
+    }
+
+    it("is no longer asked once the fast sync it serves was aborted and the grace is over", async () => {
+        const clock = { now: 1_000_000 }
+        const now = spyOn(Date, "now").mockImplementation(() => clock.now)
+        const { peer, replies } = trickling(clock)
+        getSharedState.fastSyncAborted = true
+        try {
+            const txs = await askTxsForBlocksBatch(blocks as any, peer)
+            // 10 s of grace at 3 s a reply
+            expect(replies()).toBe(4)
+            expect(Object.keys(txs).length).toBe(4)
+        } finally {
+            getSharedState.fastSyncAborted = false
+            now.mockRestore()
+        }
+    })
+
+    it("is no longer asked once the batch's fetch budget is spent", async () => {
+        const clock = { now: 1_000_000 }
+        const now = spyOn(Date, "now").mockImplementation(() => clock.now)
+        const { peer, replies } = trickling(clock)
+        try {
+            await askTxsForBlocksBatch(blocks as any, peer)
+        } finally {
+            now.mockRestore()
+        }
+        // a minute plus 2 ms a hash, at 3 s a reply: 21 replies, not 40
+        expect(replies()).toBe(21)
     })
 })
