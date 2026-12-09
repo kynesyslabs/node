@@ -517,6 +517,63 @@ describe("precommit exchange", () => {
         expect(Object.keys(tally.certificate).sort()).toEqual([node.identity, a.identity, b.identity].sort())
     })
 
+    it("keeps a member that precommits just after the quorum in the certificate", async () => {
+        openPrevote(X, R1)
+        const pol = await prevotes(X, R1, others)
+        const own = await precommit.lockAndPrecommit({ height: H, round: R1, hash: X, pol })
+        if (!("signature" in own)) throw new Error(own.refused)
+
+        const [a, b, c] = others
+        const reply = (extra: unknown) => ({ result: 200, response: "", require_reply: false, extra })
+        for (const s of [a, b]) {
+            peers.set(s.identity, {
+                identity: s.identity,
+                longCall: async () => reply({ precommits: await precommitsOf(X, R1, [s]) }),
+            })
+        }
+        // Answers after the quorum of three is in, well inside the grace
+        peers.set(c.identity, {
+            identity: c.identity,
+            longCall: async () => {
+                await Bun.sleep(60)
+                return reply({ precommits: await precommitsOf(X, R1, [c]) })
+            },
+        })
+
+        const tally = await precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, own.signature, committee)
+        expect(tally.quorum).toBe(3)
+        expect(Object.keys(tally.certificate).sort()).toEqual(committee.slice().sort())
+    })
+
+    it("waits for a silent member no longer than the grace after the quorum", async () => {
+        openPrevote(X, R1)
+        const pol = await prevotes(X, R1, others)
+        const own = await precommit.lockAndPrecommit({ height: H, round: R1, hash: X, pol })
+        if (!("signature" in own)) throw new Error(own.refused)
+
+        const [a, b, c] = others
+        const reply = (extra: unknown) => ({ result: 200, response: "", require_reply: false, extra })
+        for (const s of [a, b]) {
+            peers.set(s.identity, {
+                identity: s.identity,
+                longCall: async () => reply({ precommits: await precommitsOf(X, R1, [s]) }),
+            })
+        }
+        peers.set(c.identity, { identity: c.identity, longCall: () => new Promise(() => undefined) })
+
+        const started = Date.now()
+        await precommit.broadcastPrecommit({ height: H, round: R1, hash: X, pol }, own.signature, committee)
+        const took = Date.now() - started
+        expect(took).toBeGreaterThanOrEqual(precommit.PRECOMMIT_GRACE_MIN_MS - 5)
+        expect(took).toBeLessThan(precommit.PRECOMMIT_GRACE_MAX_MS + 500)
+    })
+
+    it("sizes the grace as long again as the quorum took, within its bounds", () => {
+        expect(precommit.precommitGraceMs(0)).toBe(precommit.PRECOMMIT_GRACE_MIN_MS)
+        expect(precommit.precommitGraceMs(400)).toBe(400)
+        expect(precommit.precommitGraceMs(60_000)).toBe(precommit.PRECOMMIT_GRACE_MAX_MS)
+    })
+
     it("returns when incoming precommits complete the certificate while every send hangs", async () => {
         openPrevote(X, R1)
         const pol = await prevotes(X, R1, others)
@@ -540,7 +597,7 @@ describe("precommit exchange", () => {
         expect(Object.keys(tally.certificate).sort()).toEqual([node.identity, a.identity, b.identity].sort())
     })
 
-    it("returns at once when the book already holds a quorum, still sending its precommit", async () => {
+    it("returns within the grace when the book already holds a quorum, still sending its precommit", async () => {
         openPrevote(X, R1)
         const pol = await prevotes(X, R1, others)
         const own = await precommit.lockAndPrecommit({ height: H, round: R1, hash: X, pol })
