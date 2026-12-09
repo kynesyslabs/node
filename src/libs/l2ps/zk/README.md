@@ -100,7 +100,7 @@ zk/
 │   ├── l2ps_batch_5.circom     # 1-5 transactions (12,133 PLONK constraints)
 │   └── l2ps_batch_10.circom    # 6-10 transactions (24,263 PLONK constraints)
 ├── scripts/
-│   └── setup_all_batches.sh    # Compiles circuits & generates keys
+│   └── generate-settlement-fixture.ts  # Test fixture for the settlement circuit
 ├── tests/
 │   └── batch_prover_test.ts    # Integration test
 ├── snarkjs.d.ts                # TypeScript declarations
@@ -135,7 +135,8 @@ it runs.
 If ZK keys are not generated, the system continues without proofs:
 - `L2PSBatchAggregator` logs a warning at startup
 - Batches are submitted without `zk_proof` field
-- Run `setup_all_batches.sh` to enable proofs
+- Run `bun run setup --only zk --zk --zk-generate` (or `bun run l2ps:zk:setup`)
+  to build the batch and settlement keys and enable proofs
 
 ## Circuit Design
 
