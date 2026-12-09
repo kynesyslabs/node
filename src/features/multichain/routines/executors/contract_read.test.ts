@@ -114,7 +114,7 @@ describe("EVM contract_read", () => {
 
     it.each([
         ["a named subchain", "eth", "polygon"],
-        ["a numeric subchain", "polygon", "137"],
+        ["an unknown chain id", "polygon", "999999"],
     ])(
         "returns an error when no RPC is configured for the chain (%s)",
         async (_label, chain, subchain) => {
@@ -124,6 +124,13 @@ describe("EVM contract_read", () => {
             expect(cache.has(137)).toBe(false)
         },
     )
+
+    it("reads a numeric subchain through the RPC configured for its name", async () => {
+        const res = await xmParser.executeOperation(read("polygon", "137"))
+        expect(res).toEqual({ result: 7n, status: true })
+        expect(readVia).toEqual([evmProviders.polygon.mainnet])
+        expect(cache.size).toBe(0)
+    })
 
     // Called directly: XMParser's chain id lookup is a separate check.
     it.each([
