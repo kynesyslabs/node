@@ -106,28 +106,35 @@ export class TxRateLimiter {
     private entryFor(publisher: string, now: number) {
         const key = publisher.toLowerCase()
         let entry = this.publishers.get(key)
-        if (!entry) {
+        if (entry) {
+            // Moved to the end, so the map stays in last-seen order and the
+            // oldest entry is always its first
+            this.publishers.delete(key)
+        } else {
             if (this.publishers.size >= this.maxPublishers) this.evict(now)
             entry = {
                 messages: new TokenBucket(this.spec.publisherMessages, now),
                 bytes: new TokenBucket(this.spec.publisherBytes, now),
                 lastSeen: now,
             }
-            this.publishers.set(key, entry)
         }
         entry.lastSeen = now
+        this.publishers.set(key, entry)
         return entry
     }
 
+    /**
+     * Drops expired entries from the front, then the oldest if still full:
+     * constant work per new publisher, however full the table is.
+     */
     private evict(now: number): void {
         for (const [key, entry] of this.publishers) {
-            if (now - entry.lastSeen > this.ttlMs) this.publishers.delete(key)
+            if (now - entry.lastSeen <= this.ttlMs) break
+            this.publishers.delete(key)
         }
         if (this.publishers.size >= this.maxPublishers) {
-            const oldest = [...this.publishers.entries()].sort(
-                (a, b) => a[1].lastSeen - b[1].lastSeen,
-            )[0]
-            if (oldest) this.publishers.delete(oldest[0])
+            const oldest = this.publishers.keys().next()
+            if (!oldest.done) this.publishers.delete(oldest.value)
         }
     }
 

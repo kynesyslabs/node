@@ -76,4 +76,34 @@ describe("TxRateLimiter", () => {
         rl.admit("C", 1)
         expect(rl.size()).toBe(1)
     })
+
+    it("evicts the least recently seen publisher once full, keeping one still sending", () => {
+        const now = { t: 0 }
+        const rl = make(now, { maxPublishers: 3 })
+        rl.admit("A", 1)
+        now.t = 1
+        rl.admit("B", 1)
+        now.t = 2
+        rl.admit("C", 1)
+        now.t = 3
+        // A sends again, so B is now the least recently seen
+        for (let i = 0; i < 19; i++) rl.admit("A", 1)
+        expect(rl.admit("A", 1)).toBe("publisher_rate")
+        now.t = 4
+        rl.admit("D", 1)
+        expect(rl.size()).toBe(3)
+        // A kept its spent budget: its entry was not the one evicted
+        expect(rl.peek("A", 1)).toBe("publisher_rate")
+    })
+
+    it("admits a new publisher at a full table without scanning it", () => {
+        const now = { t: 0 }
+        const rl = make(now, { globalMessages: { ratePerSec: 1e9, burst: 1e9 } })
+        for (let i = 0; i < 4096; i++) rl.admit(`p${i}`, 1)
+        const started = performance.now()
+        for (let i = 0; i < 20_000; i++) rl.admit(`new${i}`, 1)
+        // A sort of the table per new publisher took about 10 s here
+        expect(performance.now() - started).toBeLessThan(1_000)
+        expect(rl.size()).toBe(4096)
+    })
 })
