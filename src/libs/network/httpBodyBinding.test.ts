@@ -56,6 +56,8 @@ jest.mock("src/model/datasource", () => ({
         },
     },
 }))
+// Whether each outside verify asked for the room kept for exempt keys.
+const reservedClaims: boolean[] = []
 jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
     __esModule: true,
     default: {
@@ -74,7 +76,8 @@ jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
                     signature: Buffer.from(signed.signature) as any,
                     publicKey: Buffer.from(signed.publicKey) as any,
                 }),
-            verifyUnlessBusy(signed: any) {
+            verifyUnlessBusy(signed: any, options: { reserved?: boolean } = {}) {
+                reservedClaims.push(options.reserved === true)
                 return (this as any).verify(signed)
             },
         }),
@@ -356,6 +359,14 @@ describe("the larger body limit for validators", () => {
         const res = await deliver(merge, await headersFor(merge, OUR_NODE))
         expect(res.status).toBe(200)
         expect(dispatched.map(d => [d.method, d.sender])).toEqual([["mempool", SENDER]])
+    })
+
+    it("verifies a validator's request in the room a client flood cannot take", async () => {
+        reservedClaims.length = 0
+        await deliver(merge, await headersFor(merge, OUR_NODE))
+        staked.delete(SENDER)
+        await deliver(merge, await headersFor(merge, OUR_NODE))
+        expect(reservedClaims).toEqual([true, false])
     })
 
     it("does not cover a validator's request that names no node", async () => {

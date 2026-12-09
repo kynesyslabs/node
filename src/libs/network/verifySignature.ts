@@ -152,6 +152,7 @@ export async function verifySignature(
     requireTimestampBinding = false,
     bodyHash?: string | null,
     audience?: string | null,
+    options: { reserved?: boolean } = {},
 ): Promise<VerificationResult> {
     if (!identity || !signature) {
         return {
@@ -266,7 +267,7 @@ export async function verifySignature(
                 algorithm === "ed25519" &&
                 isRefusedEd25519(signatureObj.publicKey, signatureObj.signature)
             ) &&
-                (await TxValidatorPool.getInstance().verifyUnlessBusy(signatureObj)))
+                (await TxValidatorPool.getInstance().verifyUnlessBusy(signatureObj, options)))
         if (isValid && headerKey !== null) {
             rememberVerifiedHeader(headerKey, Number(timestamp) + AUTH_TIMESTAMP_MAX_AGE_MS)
         }

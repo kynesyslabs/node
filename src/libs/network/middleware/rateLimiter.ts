@@ -456,17 +456,24 @@ export class RateLimiter {
      */
     private overRequestBudget(req: Request, clientIP: string, identity: string): Response | null {
         if (this.isTrustedInternalRequest(req, clientIP)) return null
-        const claimedKey = identity.includes(":") ? identity.slice(identity.lastIndexOf(":") + 1) : identity
         // A key exempt once verified (whitelisted, or a validator) is let
         // through to prove itself; a false claim fails verification and is
         // counted in that key's own failure bucket.
-        if (isKeyWhitelisted(claimedKey, this.config.whitelistedKeys)) return null
-        if (this.isTrustedPeerKey(claimedKey)) return null
+        if (this.claimsExemptKey(identity)) return null
         const data = this.ipRequests.get(bucketKey(this.bucketFor(this.getMethodFromRequest(req)), clientIP))
         const now = Date.now()
         if (!data?.blocked || !(data.blockExpiry > now)) return null
         data.refusedWhileBlocked = (data.refusedWhileBlocked ?? 0) + 1
         return this.blockedResponse(Math.ceil((data.blockExpiry - now) / 1000), "IP blocked due to rate limiting")
+    }
+
+    /** Whether a signed request's identity names a key exempt once verified. */
+    private claimsExemptKey(identity: string): boolean {
+        const claimedKey = identity.includes(":") ? identity.slice(identity.lastIndexOf(":") + 1) : identity
+        return (
+            isKeyWhitelisted(claimedKey, this.config.whitelistedKeys) ||
+            this.isTrustedPeerKey(claimedKey)
+        )
     }
 
     /** Logs how many requests a block refused, once it is over. */
@@ -984,6 +991,7 @@ export class RateLimiter {
                     requireTimestampBinding,
                     bodyHash,
                     audience,
+                    { reserved: this.claimsExemptKey(identity) },
                 )
 
                 if (verifyResult.busy) {
