@@ -178,6 +178,21 @@ echo "# EXPOSED_URL handed to the node"
 check_url "no -u -> unset, so .env decides" "URL=unset"
 check_url "-u <url> -> the flag" "URL=[http://node.example:53550]" -u http://node.example:53550
 
+# A first start with -e where Docker does not work (every docker call
+# fails): --external-db means the node needs no Docker, so the launcher must
+# not refuse to start it.
+new_world
+printf '#!/usr/bin/env bash\nexit 1\n' >"$W/bin/docker"
+(cd "$W" && env -u PG_PORT -u PG_HOST PATH="$W/bin:$PATH" STUB_ST="$ST" \
+    STUB_NODE=exit:0 GOSSIP_ENABLED=false timeout 60 "$W/scripts/run" -t -m -e >/dev/null 2>&1)
+if [[ ! -e "$W/.RUN" ]] || ! grep -q 'NODE started' "$ST/node.log" 2>/dev/null; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - first run with -e and no docker: the node did not start"
+else
+    PASS=$((PASS + 1))
+    echo "ok   - first run with -e and no docker starts the node"
+fi
+
 echo
 echo "passed $PASS, failed $FAIL"
 exit "$FAIL"
