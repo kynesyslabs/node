@@ -23,6 +23,8 @@
 #   - Ctrl-C during setup, then the node exits 1 -> a crash, exit 1 (the
 #     setup Ctrl-C does not turn a later crash into a stop)
 #   - ./run (the wrapper) -> the node's status too
+#   - EXPOSED_URL: unset for the node without -u (the .env value applies),
+#     the flag's value with -u
 #
 # Usage:
 #   scripts/launcher-run-exit.test.sh                 # the scripts next to this file
@@ -53,6 +55,7 @@ case " $* " in
 *) [[ "${1:-}" == --version ]] && echo 1.0.0; exit 0 ;;
 esac
 echo "NODE started" >>"$STUB_ST/node.log"
+if [[ -v EXPOSED_URL ]]; then echo "URL=[$EXPOSED_URL]"; else echo "URL=unset"; fi >>"$STUB_ST/node.log"
 case "$STUB_NODE" in
 exit:*) exit "${STUB_NODE#exit:}" ;;
 int-handled:*)
@@ -154,6 +157,26 @@ check "Ctrl-C during setup, then node exits 1 -> crash, exit 1" exit:1 1 "$CRASH
 echo "# ./run (execs scripts/run)"
 check "./run, node exits 1 -> exits 1" exit:1 1 "$CRASH" run
 check "./run, node exits 0 -> exits 0" exit:0 0 'node exited successfully' run
+
+# check_url NAME WANT_LINE [LAUNCHER ARGS...]: the EXPOSED_URL the node starts
+# with. Without -u it must stay unset, so the node reads the one in .env.
+check_url() {
+    local name="$1" want="$2"
+    shift 2
+    new_world
+    (cd "$W" && env -u PG_PORT -u PG_HOST -u EXPOSED_URL PATH="$W/bin:$PATH" STUB_ST="$ST" \
+        STUB_NODE=exit:0 GOSSIP_ENABLED=false timeout 60 "$W/scripts/run" -t -m "$@" >/dev/null 2>&1)
+    if grep -qxF -- "$want" "$ST/node.log" 2>/dev/null; then
+        PASS=$((PASS + 1))
+        echo "ok   - $name"
+    else
+        FAIL=$((FAIL + 1))
+        echo "FAIL - $name: node saw $(grep '^URL=' "$ST/node.log" 2>/dev/null || echo 'no start')"
+    fi
+}
+echo "# EXPOSED_URL handed to the node"
+check_url "no -u -> unset, so .env decides" "URL=unset"
+check_url "-u <url> -> the flag" "URL=[http://node.example:53550]" -u http://node.example:53550
 
 echo
 echo "passed $PASS, failed $FAIL"

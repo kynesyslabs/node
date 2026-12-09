@@ -721,7 +721,11 @@ if [[ -n "${PG_PORT:-}" ]]; then
 	export PG_PORT
 fi
 export IDENTITY_FILE=$IDENTITY_FILE
-export EXPOSED_URL=$EXPOSED_URL
+# Exported only when -u set it: an empty exported variable would hide the
+# EXPOSED_URL in .env, which neither Bun nor dotenv overrides.
+if [ -n "${EXPOSED_URL:-}" ]; then
+	export EXPOSED_URL
+fi
 export PEER_LIST_FILE=$PEER_LIST_FILE
 export RESTORE=${RESTORE}
 if [[ ! -z "${GOSSIP_PORT}" ]]; then
