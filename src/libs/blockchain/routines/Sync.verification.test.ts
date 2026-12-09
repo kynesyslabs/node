@@ -1338,6 +1338,46 @@ describe("a served batch", () => {
     })
 })
 
+describe("a batch over the peer reply cap", () => {
+    it("asks the same peer for fewer blocks instead of dropping it", async () => {
+        const tx = makeTx(alice)
+        const block = makeBlock([tx])
+        const following = { ...makeBlock([]), number: HEIGHT + 1, hash: "following-hash" }
+        const asked: number[] = []
+        const peer = {
+            identity: "oversized-batch-peer",
+            connection: { string: "http://oversized-batch-peer" },
+            status: { online: true },
+            sync: { block: HEIGHT + 1 },
+            longCall: jest.fn(async (request: any) => {
+                const { start, limit } = request.params[0].data
+                asked.push(limit)
+                if (limit > 1) return { result: 413, response: "reply too large" }
+                // One batch shows the outcome
+                if (start === HEIGHT + 1) getSharedState.fastSyncAborted = true
+                return { result: 200, response: [clone(start === HEIGHT ? block : following)] }
+            }),
+            call: jest.fn(async () => ({ result: 200, response: [clone(tx)] })),
+        } as any
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+        spyOn(Math, "random").mockReturnValue(0)
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        applyResult({ successfulTxs: [tx.hash] })
+        insertBlock.mockImplementation((async (inserted: any) => {
+            getSharedState.lastBlockNumber = inserted.number
+            return {}
+        }) as any)
+        getSharedState.fastSyncCount = 1
+
+        await fastSync([], "test")
+
+        expect(asked[0]).toBe(2)
+        expect(asked.slice(1).every(limit => limit === 1)).toBe(true)
+        expect((insertBlock.mock.calls[0][0] as any).number).toBe(HEIGHT)
+        expect(getSharedState.lastBlockNumber).toBeGreaterThanOrEqual(HEIGHT)
+    })
+})
+
 describe("a fast sync that timed out", () => {
     it("keeps its abort while it holds the lock, when the next fast sync starts", async () => {
         const level = {

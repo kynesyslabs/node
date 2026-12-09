@@ -1738,12 +1738,28 @@ async function processBatchBlock(
  * @param endBlock - The last block number to download (inclusive)
  * @returns True if all blocks were downloaded and processed successfully
  */
+/**
+ * Batch size per peer after a reply over the peer reply cap (413): blocks a
+ * peer stores carry unsigned fields, so a full batch from it can be too large
+ * to read while a smaller one is not.
+ */
+const shrunkBatchSize = new Map<string, number>()
+const SHRUNK_BATCH_PEERS_MAX = 1024
+
+function rememberShrunkBatch(peer: Peer, size: number): void {
+    if (shrunkBatchSize.size >= SHRUNK_BATCH_PEERS_MAX) shrunkBatchSize.clear()
+    shrunkBatchSize.set(peer.identity, size)
+}
+
 async function batchDownloadBlocks(
     peer: Peer,
     startBlock: number,
     endBlock: number,
 ): Promise<boolean> {
-    const batchSize = getSharedState.batchSyncBlockSize
+    const batchSize = Math.min(
+        getSharedState.batchSyncBlockSize,
+        shrunkBatchSize.get(peer.identity) ?? Number.POSITIVE_INFINITY,
+    )
     const knownPeerHeight = peerHeight(peer)
     const cappedEnd =
         knownPeerHeight >= startBlock
@@ -1785,6 +1801,15 @@ async function batchDownloadBlocks(
     if (blocksResponse.result === 404) {
         log.error("[batchDownloadBlocks] Blocks not found")
         throw new BlockNotFoundError("Blocks not found")
+    }
+
+    if (blocksResponse.result === 413 && limit > 1) {
+        const smaller = Math.floor(limit / 2)
+        log.warning(
+            `[batchDownloadBlocks] ${limit} blocks from ${peer.identity} exceed the reply cap; asking for ${smaller}`,
+        )
+        rememberShrunkBatch(peer, smaller)
+        return batchDownloadBlocks(peer, startBlock, endBlock)
     }
 
     if (blocksResponse.result !== 200) {

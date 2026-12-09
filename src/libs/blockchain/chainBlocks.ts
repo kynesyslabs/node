@@ -1,4 +1,8 @@
 import { Between, LessThan, MoreThan } from "typeorm"
+import {
+    boundedBlockAttrs,
+    boundedValidationData,
+} from "src/libs/blockchain/validation/unhashedFields"
 import log from "src/utilities/logger"
 import Block from "./block"
 import Mempool from "./mempool"
@@ -282,14 +286,18 @@ export async function insertBlock(
     newBlock.proposer = block.proposer
     newBlock.next_proposer = block.next_proposer
     newBlock.status = block.status
-    newBlock.validation_data = block.validation_data
+    // Only the signatures and the round: other keys are signed by nobody
+    newBlock.validation_data = boundedValidationData(block.validation_data)
     newBlock.content = block.content
     newBlock.status = "confirmed"
     newBlock.content.ordered_transactions = orderedTransactionsHashes
-    // attrs are not hashed and a peer serves them as it likes; jsonb refuses
+    // attrs are not hashed and a peer serves them as it likes: only the keys
+    // a forger writes, held to the block's size, are kept. jsonb refuses
     // U+0000 and unpaired surrogates, so they are cleaned as transaction
     // attrs are.
-    newBlock.attrs = withStorableText(block.attrs)
+    newBlock.attrs = withStorableText(
+        boundedBlockAttrs(block.attrs, orderedTransactionsHashes ?? []),
+    )
 
     let existingBlock = null
 
