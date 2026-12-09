@@ -297,6 +297,26 @@ describe("SignalingServer error frames", () => {
         })
     })
 
+    it("keep each request's id across the awaits before the refusal", async () => {
+        const sender = await registered("alice")
+        ;(server as any).registerMode = "strict"
+        const held = new Map<string, (error: Error) => void>()
+        ;(server as any).storeOfflineMessage = (_from: string, to: string) =>
+            new Promise((_resolve, reject) => held.set(to, reject))
+        const first = "0x" + "a".repeat(64)
+        const second = "0x" + "b".repeat(64)
+        sender.send({ ...send(first), requestId: "r1" })
+        sender.send({ ...send(second), requestId: "r2" })
+        while (held.size < 2) await new Promise(resolve => setTimeout(resolve, 5))
+        held.get(second)!(new Error("store down"))
+        const secondError = await sender.next()
+        held.get(first)!(new Error("store down"))
+        const firstError = await sender.next()
+        expect([secondError.requestId, firstError.requestId]).toEqual(["r2", "r1"])
+        expect(secondError.payload.errorType).toBe("INTERNAL_ERROR")
+        expect(firstError.payload.errorType).toBe("INTERNAL_ERROR")
+    })
+
     it("name no request on a frame that is not JSON", async () => {
         const raw = new WebSocket(url)
         await new Promise(resolve => (raw.onopen = resolve))
