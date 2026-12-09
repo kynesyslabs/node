@@ -6,7 +6,7 @@
  * (genesis hash), so a frame from another network does not verify.
  */
 
-import { describe, expect, it, jest } from "bun:test"
+import { describe, expect, it, jest, mock } from "bun:test"
 import { EventEmitter } from "events"
 import forge from "node-forge"
 
@@ -34,7 +34,7 @@ jest.mock("src/utilities/sharedState", () => ({
 }))
 
 const stakedKeys = new Set<string>()
-jest.mock("src/libs/peer/PeerManager", () => ({
+mock.module("src/libs/peer/PeerManager", () => ({
     __esModule: true,
     default: {
         getInstance: () => ({

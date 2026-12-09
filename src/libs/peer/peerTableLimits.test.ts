@@ -5,9 +5,9 @@
  * room, and an offline entry of theirs expires.
  */
 
-import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
 
-jest.mock("src/utilities/logger", () => ({
+mock.module("src/utilities/logger", () => ({
     __esModule: true,
     default: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), only: jest.fn(), custom: jest.fn() },
 }))
@@ -16,7 +16,7 @@ const sharedState: Record<string, any> = {
     publicKeyHex: "0x" + "00".repeat(32),
     getConsensusTime: () => 1,
 }
-jest.mock("src/utilities/sharedState", () => ({ getSharedState: sharedState }))
+mock.module("src/utilities/sharedState", () => ({ getSharedState: sharedState }))
 
 const { default: PeerManager } = await import("./PeerManager")
 const { default: Peer } = await import("./Peer")

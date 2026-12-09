@@ -311,7 +311,7 @@ for (const kind of connections) {
             // The code tells the caller no handler ran, so it may resend
             const framer = new MessageFramer()
             framer.addData(socket.written[before])
-            const body = JSON.parse(framer.extractMessage()!.payload.toString("utf8"))
+            const body = JSON.parse(Buffer.from(framer.extractMessage()!.payload as Uint8Array).toString("utf8"))
             expect(body.code).toBe(0xf401)
             expect(socket.ended).toBe(false)
             expect(kind.pending(conn)).toBe(true)

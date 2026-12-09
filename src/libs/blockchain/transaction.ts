@@ -436,7 +436,8 @@ export default class Transaction implements ITransaction {
             // runs (P6). The DB column is nullable.
             rpcAddress: tx.content.transaction_fee.rpc_address ?? null,
             id: 0, // ? What is this?
-            attrs: withStorableText(boundedTxAttrs(tx.attrs)),
+            // Oversized attrs keep only the keys honest nodes write.
+            attrs: withStorableText(boundedTxAttrs(tx.attrs)) as RawTransaction["attrs"],
         }
 
         return rawTx

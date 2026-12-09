@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, jest, setSystemTime } from "bun:test"
+import { afterAll, describe, expect, it, jest, mock, setSystemTime } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -19,19 +19,19 @@ mockCore(sharedState)
 const committeeReads = jest.fn(async () => ["a", "b", "me"])
 const lockReads = jest.fn(() => null)
 
-jest.mock("src/libs/network/server_rpc", () => ({
+mock.module("src/libs/network/server_rpc", () => ({
     emptyResponse: { result: 200, response: null, require_reply: false, extra: null },
     serverRpcBun: jest.fn(),
 }))
 const realShard = await import("../routines/getShard")
-jest.mock("../routines/getShard", () => ({ ...realShard, getBoundCommittee: committeeReads }))
+mock.module("../routines/getShard", () => ({ ...realShard, getBoundCommittee: committeeReads }))
 const realCommitted = await import("../routines/committedBlock")
-jest.mock("../routines/committedBlock", () => ({ ...realCommitted, committedHeightRefusal: async () => null }))
-jest.mock("src/libs/utils/calibrateTime", () => ({ getNetworkTimestamp: () => 0 }))
+mock.module("../routines/committedBlock", () => ({ ...realCommitted, committedHeightRefusal: async () => null }))
+mock.module("src/libs/utils/calibrateTime", () => ({ getNetworkTimestamp: () => 0 }))
 const realDomain = await import("./domain")
-jest.mock("./domain", () => ({ ...realDomain, commitLockActive: () => true }))
+mock.module("./domain", () => ({ ...realDomain, commitLockActive: () => true }))
 const realLockStore = await import("./lockStore")
-jest.mock("./lockStore", () => ({ ...realLockStore, lockAt: lockReads }))
+mock.module("./lockStore", () => ({ ...realLockStore, lockAt: lockReads }))
 
 const { manageGetLock, GETLOCK_BURST } = await import("./getLock")
 
