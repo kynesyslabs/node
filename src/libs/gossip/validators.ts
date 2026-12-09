@@ -452,8 +452,15 @@ export function isValidityDataShape(x: unknown): x is ValidityData {
 // signed reference block. The key does not depend on how the message spells
 // its signature, padding or extra fields, so a respelled copy is the same
 // envelope here. An entry is kept while its reference block is inside the
-// deep window; older envelopes are refused before this lookup.
+// deep window; older envelopes are refused before this lookup. Past
+// TXS_ACCEPTED_ENVELOPES_MAX the reference block with the fewest blocks left
+// in the window is forgotten whole and every envelope at or below it is
+// ignored from then on, as the Omni replay cache does with its floors: a
+// forgotten envelope is never accepted (and charged to its publisher) again.
 const acceptedTxEnvelopes = new Map<string, number>()
+const envelopesByReference = new Map<number, Set<string>>()
+let forgottenReferenceFloor = Number.NEGATIVE_INFINITY
+let envelopeMemoryCap = TXS_ACCEPTED_ENVELOPES_MAX
 // Envelopes under validation now, by key and signature: a copy that arrives
 // meanwhile is ignored, so one envelope is accepted at most once. The
 // signature is part of this key so a forged copy in flight cannot shut out
@@ -468,24 +475,47 @@ function txEnvelopeKey(validityData: ValidityData): string {
     return `${publisher}:${validityData.data.transaction.hash.toLowerCase()}`
 }
 
-function rememberTxEnvelope(key: string, referenceBlock: number, head: number): void {
-    acceptedTxEnvelopes.delete(key)
-    acceptedTxEnvelopes.set(key, referenceBlock)
-    const cutoff = deepWindowCutoff(head)
-    for (const [oldKey, oldReference] of acceptedTxEnvelopes) {
-        if (
-            oldReference >= cutoff &&
-            acceptedTxEnvelopes.size <= TXS_ACCEPTED_ENVELOPES_MAX
-        ) {
-            break
-        }
-        acceptedTxEnvelopes.delete(oldKey)
+function forgetReference(reference: number): void {
+    for (const key of envelopesByReference.get(reference) ?? []) {
+        acceptedTxEnvelopes.delete(key)
     }
+    envelopesByReference.delete(reference)
+}
+
+function rememberTxEnvelope(key: string, referenceBlock: number, head: number): void {
+    acceptedTxEnvelopes.set(key, referenceBlock)
+    let bucket = envelopesByReference.get(referenceBlock)
+    if (!bucket) envelopesByReference.set(referenceBlock, (bucket = new Set()))
+    bucket.add(key)
+
+    // The window refuses these before the lookup; at most a few dozen
+    // reference blocks are live, so walking them is cheap.
+    const cutoff = deepWindowCutoff(head)
+    for (const reference of [...envelopesByReference.keys()]) {
+        if (reference < cutoff) forgetReference(reference)
+    }
+    while (acceptedTxEnvelopes.size > envelopeMemoryCap) {
+        const earliest = Math.min(...envelopesByReference.keys())
+        forgetReference(earliest)
+        forgottenReferenceFloor = Math.max(forgottenReferenceFloor, earliest)
+    }
+}
+
+/** Whether an envelope at this reference block may have been forgotten while live. */
+function underForgottenFloor(referenceBlock: number): boolean {
+    return referenceBlock <= forgottenReferenceFloor
+}
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export function __setTxEnvelopeMemoryCap(cap: number = TXS_ACCEPTED_ENVELOPES_MAX): void {
+    envelopeMemoryCap = cap
 }
 
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export function __resetTxEnvelopes(): void {
     acceptedTxEnvelopes.clear()
+    envelopesByReference.clear()
+    forgottenReferenceFloor = Number.NEGATIVE_INFINITY
     pendingTxEnvelopes.clear()
 }
 
@@ -575,7 +605,11 @@ export async function validateTxMessage(
     // first, so a second copy is no proof against the peer that sent it.
     const key = txEnvelopeKey(validityData)
     const pendingKey = `${key}:${validityData.signature.data}`
-    if (acceptedTxEnvelopes.has(key) || pendingTxEnvelopes.has(pendingKey)) {
+    if (
+        acceptedTxEnvelopes.has(key) ||
+        pendingTxEnvelopes.has(pendingKey) ||
+        underForgottenFloor(referenceBlock)
+    ) {
         log.debug(`[GOSSIP] tx ignore: envelope from ${publisher} already seen`)
         recordVerdict("txs", "ignore")
         return { result: "ignore" }

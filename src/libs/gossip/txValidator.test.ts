@@ -25,7 +25,9 @@ jest.mock("src/libs/crypto/hashing", () => ({ __esModule: true, default: { sha25
 jest.mock("./records", () => ({ isHeightsRecordShape: () => false, verifyHeightsRecord: async () => false }))
 jest.mock("./metrics", () => ({ countTxRateLimited: jest.fn(), recordVerdict: jest.fn() }))
 
-const { validateTxMessage } = await import("./validators?tx-validator-test" as "./validators")
+const { validateTxMessage, __resetTxEnvelopes, __setTxEnvelopeMemoryCap } = await import(
+    "./validators?tx-validator-test" as "./validators"
+)
 const { TXS_ORIGIN_BURST } = await import("./topics")
 
 function envelope(n: number): Uint8Array {
@@ -220,5 +222,39 @@ describe("validateTxMessage admission", () => {
         release()
         expect((await forged).result).toBe("reject")
         expect((await real).result).toBe("accept")
+    })
+})
+
+describe("validateTxMessage envelope memory at its cap", () => {
+    beforeEach(() => {
+        verify.mockImplementation(async () => true)
+        __resetTxEnvelopes()
+        __setTxEnvelopeMemoryCap(2)
+    })
+    afterEach(() => {
+        __setTxEnvelopeMemoryCap()
+        __resetTxEnvelopes()
+    })
+
+    const at = (n: number, reference: number) =>
+        signedEnvelope("0x" + n.toString(16).padStart(2, "0").repeat(64), {}, undefined, {
+            hash: hashOf(500 + n),
+            reference,
+        })
+
+    it("never accepts again an envelope it forgot while its reference block was still in the window", async () => {
+        const first = at(1, 99)
+        expect((await validateTxMessage(first, "e")).result).toBe("accept")
+        expect((await validateTxMessage(at(2, 100), "e")).result).toBe("accept")
+        // A third pushes the memory past its cap: block 99 is forgotten whole
+        expect((await validateTxMessage(at(3, 100), "e")).result).toBe("accept")
+
+        const checks = verify.mock.calls.length
+        expect((await validateTxMessage(first, "e2")).result).toBe("ignore")
+        // Nor is a new envelope at the forgotten block taken, which could be one forgotten earlier
+        expect((await validateTxMessage(at(4, 99), "e2")).result).toBe("ignore")
+        expect(verify.mock.calls.length).toBe(checks)
+        // Envelopes at later blocks still pass
+        expect((await validateTxMessage(at(5, 101), "e")).result).toBe("accept")
     })
 })

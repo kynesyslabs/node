@@ -15,7 +15,8 @@ export const TXS_MAX_BYTES = 256 * 1024
 /**
  * Accepted tx envelopes remembered for duplicate detection. Entries leave
  * once their reference block falls out of the deep window, which the gate
- * refuses anyway; this is the hard bound under a flood.
+ * refuses anyway; this is the hard bound under a flood. Past it the oldest
+ * reference block is forgotten and envelopes at or below it are ignored.
  */
 export const TXS_ACCEPTED_ENVELOPES_MAX = 65_536
 /**
