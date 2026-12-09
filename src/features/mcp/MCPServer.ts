@@ -25,6 +25,12 @@ import http from "http"
 
 export type MCPTransportType = "stdio" | "sse"
 
+// The SDK's converter, typed loosely: checking our zod types against its
+// zod v3/v4 union overflows the compiler (TS2589).
+const zodToJsonSchema = toJsonSchemaCompat as (
+    schema: unknown,
+) => Record<string, unknown>
+
 /** Concurrent SSE sessions; each holds a Server and an open response. */
 const MAX_SSE_SESSIONS = 16
 
@@ -43,7 +49,8 @@ export interface MCPServerConfig {
 export interface MCPTool {
     name: string
     description: string
-    inputSchema: z.ZodSchema<any>
+    /** An object schema: MCP tool arguments are a JSON object. */
+    inputSchema: z.AnyZodObject
     handler: (args: any) => Promise<any>
 }
 
@@ -111,8 +118,8 @@ export class MCPServerManager {
                 tool => ({
                     name: tool.name,
                     description: tool.description,
-                    inputSchema: toJsonSchemaCompat(
-                        tool.inputSchema as Parameters<typeof toJsonSchemaCompat>[0],
+                    inputSchema: zodToJsonSchema(
+                        tool.inputSchema,
                     ) as Tool["inputSchema"],
                 }),
             )
