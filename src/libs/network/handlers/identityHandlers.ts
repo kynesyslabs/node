@@ -164,7 +164,7 @@ export const identityHandlers: Record<string, NodeCallHandler> = {
         return response
     },
 
-    getDomainProof: async (data, response) => {
+    getDomainProof: async (data, response, _sender, clientIP) => {
         if (!data.url) {
             response.result = 400
             response.response = { success: false, error: "No url specified" }
@@ -208,6 +208,22 @@ export const identityHandlers: Record<string, NodeCallHandler> = {
             return response
         }
 
+        // An unsigned call that makes the node resolve and dial a host the
+        // caller names: it takes a slot of the node's outbound fetch budget,
+        // per caller and node-wide, like a web2 proxy fetch. Loaded on call
+        // to keep the handler registry's imports light.
+        const [{ Web2FetchLimiter, WEB2_FETCH_LIMITED }, { web2CallerForClient }] = await Promise.all([
+            import("@/features/web2/web2FetchLimiter"),
+            import("../middleware/web2Caller"),
+        ])
+        const admission = Web2FetchLimiter.instance.acquire(web2CallerForClient(clientIP))
+        if (!admission.lease) {
+            const { reason, retryAfterSeconds, message } = admission.refusal
+            response.result = 429
+            response.response = { success: false, error: WEB2_FETCH_LIMITED, reason, retryAfterSeconds }
+            response.extra = message
+            return response
+        }
         try {
             const { hostname, body } = await fetchDomainProof(data.url)
             response.result = 200
@@ -219,6 +235,8 @@ export const identityHandlers: Record<string, NodeCallHandler> = {
                 success: false,
                 error: "Failed to fetch domain proof",
             }
+        } finally {
+            admission.lease.release()
         }
         return response
     },
