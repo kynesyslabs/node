@@ -1,4 +1,4 @@
-import axios from "axios"
+import axios, { type AxiosResponse } from "axios"
 import https from "https"
 import dns from "dns"
 import ipaddr from "ipaddr.js"
@@ -13,6 +13,8 @@ export { DOMAIN_PROOF_PATH }
 
 /** Max bytes we read from a well-known file — the proof payload is tiny. */
 const MAX_PROOF_BYTES = 4096
+/** A host the caller names must resolve within this, or the fetch fails. */
+const DNS_LOOKUP_DEADLINE_MS = 5_000
 
 /** Non-public ranges tolerated only outside production (for local testing). */
 const DEV_ALLOWED_RANGES = new Set(["loopback", "private", "uniqueLocal"])
@@ -37,10 +39,18 @@ async function resolveAndValidateHost(
     allowLocal: boolean,
 ): Promise<{ address: string; family: number }> {
     let resolved: { address: string; family: number }[]
+    let deadline: ReturnType<typeof setTimeout> | undefined
     try {
-        resolved = await dns.promises.lookup(hostname, { all: true })
+        resolved = await Promise.race([
+            dns.promises.lookup(hostname, { all: true }),
+            new Promise<never>((_, reject) => {
+                deadline = setTimeout(() => reject(new Error("lookup deadline")), DNS_LOOKUP_DEADLINE_MS)
+            }),
+        ])
     } catch {
         throw new Error(`Could not resolve host: ${hostname}`)
+    } finally {
+        clearTimeout(deadline)
     }
     if (resolved.length === 0) {
         throw new Error(`Could not resolve host: ${hostname}`)
@@ -117,16 +127,22 @@ export async function fetchDomainProof(
         },
     } as https.AgentOptions)
 
-    const response = await axios.get(url, {
-        httpsAgent: agent,
-        responseType: "text",
-        maxContentLength: MAX_PROOF_BYTES,
-        maxRedirects: 0,
-        timeout: 10_000,
-        // The proof file is plain text; never follow it as JSON.
-        transformResponse: r => r,
-        headers: { Accept: "text/plain" },
-    })
+    let response: AxiosResponse<string>
+    try {
+        response = await axios.get<string>(url, {
+            httpsAgent: agent,
+            responseType: "text",
+            maxContentLength: MAX_PROOF_BYTES,
+            maxRedirects: 0,
+            timeout: 10_000,
+            // The proof file is plain text; never follow it as JSON.
+            transformResponse: r => r,
+            headers: { Accept: "text/plain" },
+        })
+    } finally {
+        // One agent per fetch: close its sockets rather than wait for idle GC
+        agent.destroy()
+    }
 
     const body =
         typeof response.data === "string"

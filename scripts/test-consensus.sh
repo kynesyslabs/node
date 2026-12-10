@@ -40,6 +40,7 @@ SUITE_FILES=(
     src/features/web2/proxy/Proxy.contentType.test.ts
     src/features/metrics/dbProbe.test.ts
     src/features/metrics/MetricsCollector.dbProbe.test.ts
+    src/features/InstantMessagingProtocol/signalingServer/chainWriteBudget.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.limits.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.register.test.ts
@@ -138,6 +139,7 @@ SUITE_FILES=(
     src/libs/network/handlers/getMempool.test.ts
     src/libs/network/handlers/getTxByHash.test.ts
     src/libs/network/handlers/tlsnotaryGetInfo.test.ts
+    src/libs/network/handlers/getDomainProof.test.ts
     src/libs/network/handlers/requestTlsnProxy.test.ts
     src/libs/network/helloGenesisGate.test.ts
     src/libs/network/manageConsensusRoutines.commitLock.test.ts
@@ -221,6 +223,7 @@ SUITE_FILES=(
     tests/staking/stakeProofAgreement.test.ts
     tests/web2/proxy.test.ts
     tests/web2/dahrSessionCap.test.ts
+    src/libs/abstraction/web2/domainLookup.test.ts
     src/libs/abstraction/web2/githubToken.test.ts
     scripts/test-consensus.registration.test.ts
     # Apply determinism, identity admission and sudo auth (launch rows 3, 7, 8)

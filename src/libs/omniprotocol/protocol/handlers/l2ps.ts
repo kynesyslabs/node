@@ -67,7 +67,8 @@ export const handleL2PSGeneric: OmniHandler<Buffer> = async ({ message, context 
             muid: null,
         }
 
-        const httpResponse = await manageNodeCall(nodeCallPayload)
+        // Counted by the connection's address, as the control route does
+        const httpResponse = await manageNodeCall(nodeCallPayload, "", context.remoteAddress)
 
         if (httpResponse.result === 200) {
             return encodeResponse(successResponse(httpResponse.response))

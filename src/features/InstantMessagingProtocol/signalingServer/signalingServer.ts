@@ -48,6 +48,8 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import { Mutex } from "async-mutex"
 import { Config } from "@/config"
 import { ImPeer } from "./ImPeers"
+import { CHAIN_WRITE_BUSY, ChainWriteBudget } from "./chainWriteBudget"
+import { rateLimitSubject } from "@/libs/network/middleware/rateLimitSubject"
 import { ImErrorType } from "./types/Errors"
 import {
     ImBaseMessage,
@@ -112,6 +114,8 @@ export class SignalingServer {
     // REVIEW: PR Fix #2 - Add mutex for thread-safe count management
     private readonly countMutex: Mutex = new Mutex()
     private readonly MAX_OFFLINE_MESSAGES_PER_SENDER = 100
+    /** Paces the node-signed transactions relayed messages become. */
+    private readonly chainWrites = new ChainWriteBudget()
     /**
      * UTF-8 bytes a target ID may hold. It becomes the `to` of the message's
      * transaction and keys an `offline_messages` row, both b-tree indexed.
@@ -121,12 +125,23 @@ export class SignalingServer {
     /**
      * Creates a new signaling server instance
      * @param port - Port number to listen on (default: 3000)
+     * @param clientAddress - The client's address for a connection request.
+     *   The node passes the RPC rate limiter's resolver, which reads forwarded
+     *   headers only from trusted proxies, so clients behind its Caddy are told
+     *   apart. Defaults to the socket's peer address.
      */
-    constructor(port = 3005) {
+    constructor(
+        port = 3005,
+        clientAddress: (req: Request, server: Server) => string = (req, server) =>
+            server.requestIP(req)?.address ?? "unknown",
+    ) {
         this.server = Bun.serve({
             port,
             fetch: (req, server) => {
-                if (server.upgrade(req)) {
+                // The client's address, grouped as the RPC rate limiter
+                // groups it, paces the chain writes its messages cause.
+                const ip = clientAddress(req, server)
+                if (server.upgrade(req, { data: { address: rateLimitSubject(ip) } })) {
                     return undefined
                 }
                 return new Response("Upgrade failed", { status: 500 })
@@ -590,59 +605,29 @@ export class SignalingServer {
                 // Store as offline message if target is not online
                 // REVIEW: PR Fix #3 #5 - Store to database first (easier to rollback), then blockchain (best-effort)
                 // REVIEW: PR Fix #2 - Removed redundant rate limit check; storeOfflineMessage has authoritative check with mutex
-                let messageId: string
+                // Admitted before the row, so a refused message writes nothing
+                const lease = this.admitChainWrite(ws, senderId)
+                if (!lease) return
                 try {
-                    // @ts-ignore - We know this returns a string ID now
-                    messageId = await this.storeOfflineMessage(senderId, payload.targetId, payload.message) as unknown as string
-                } catch (error) {
-                    handleError(error, "NETWORK", { source: "signaling server" })
-                    // REVIEW: PR Fix #2 - Provide specific error message for rate limit
-                    const errorMsg = error instanceof Error ? error.message : String(error)
-                    if (errorMsg?.includes("exceeded offline message limit")) {
-                        this.sendError(
-                            ws,
-                            ImErrorType.INTERNAL_ERROR,
-                            `Offline message limit reached (${this.MAX_OFFLINE_MESSAGES_PER_SENDER} messages). Please wait for recipient to come online.`,
-                        )
-                    } else {
-                        this.sendError(ws, ImErrorType.INTERNAL_ERROR, "Failed to store offline message")
-                    }
-                    return
+                    await this.queueOfflineMessage(ws, senderId, payload)
+                } finally {
+                    lease.release()
                 }
-
-                // REVIEW: PR Fix - CodeRabbit Issue #1 - Make blockchain storage mandatory for audit trail consistency
-                // Then store to blockchain (mandatory for audit trail consistency with online path)
-                try {
-                    await this.storeMessageOnBlockchain(senderId, payload.targetId, payload.message)
-                } catch (error) {
-                    handleError(error, "NETWORK", { source: "signaling server" })
-                    // Rollback DB storage
-                    if (messageId) {
-                        await this.rollbackOfflineMessage(messageId, senderId)
-                    }
-                    this.sendError(ws, ImErrorType.INTERNAL_ERROR, "Failed to store offline message")
-                    return  // Abort on blockchain failure for audit trail consistency
-                }
-                // REVIEW: PR Fix #11 - Use proper success message instead of error for offline storage
-                ws.send(JSON.stringify({
-                    type: "message_queued",
-                    payload: {
-                        targetId: payload.targetId,
-                        status: "offline",
-                        message: "Message stored for offline delivery",
-                    },
-                }))
                 return
             }
 
             // REVIEW: PR Fix #5 - Make blockchain storage mandatory for online path consistency
             // Create blockchain transaction for online message
+            const lease = this.admitChainWrite(ws, senderId)
+            if (!lease) return
             try {
                 await this.storeMessageOnBlockchain(senderId, payload.targetId, payload.message)
             } catch (error) {
                 handleError(error, "NETWORK", { source: "signaling server" })
                 this.sendError(ws, ImErrorType.INTERNAL_ERROR, "Failed to store message")
                 return  // Abort on blockchain failure for audit trail consistency
+            } finally {
+                lease.release()
             }
 
             // Forward the message to the target peer
@@ -784,6 +769,70 @@ export class SignalingServer {
             log.error("Broadcast error:", error)
             // Don't send error here as the peer is already disconnected
         }
+    }
+
+    /**
+     * Keeps a message to an offline account: an `offline_messages` row, then
+     * its chain transaction; the row is rolled back if the write fails.
+     */
+    private async queueOfflineMessage(
+        ws: WebSocket,
+        senderId: string,
+        payload: { targetId: string; message: SerializedEncryptedObject },
+    ) {
+        let messageId: string
+        try {
+            // @ts-ignore - We know this returns a string ID now
+            messageId = await this.storeOfflineMessage(senderId, payload.targetId, payload.message) as unknown as string
+        } catch (error) {
+            handleError(error, "NETWORK", { source: "signaling server" })
+            // REVIEW: PR Fix #2 - Provide specific error message for rate limit
+            const errorMsg = error instanceof Error ? error.message : String(error)
+            if (errorMsg?.includes("exceeded offline message limit")) {
+                this.sendError(
+                    ws,
+                    ImErrorType.INTERNAL_ERROR,
+                    `Offline message limit reached (${this.MAX_OFFLINE_MESSAGES_PER_SENDER} messages). Please wait for recipient to come online.`,
+                )
+            } else {
+                this.sendError(ws, ImErrorType.INTERNAL_ERROR, "Failed to store offline message")
+            }
+            return
+        }
+
+        // REVIEW: PR Fix - CodeRabbit Issue #1 - Make blockchain storage mandatory for audit trail consistency
+        // Then store to blockchain (mandatory for audit trail consistency with online path)
+        try {
+            await this.storeMessageOnBlockchain(senderId, payload.targetId, payload.message)
+        } catch (error) {
+            handleError(error, "NETWORK", { source: "signaling server" })
+            // Rollback DB storage
+            if (messageId) {
+                await this.rollbackOfflineMessage(messageId, senderId)
+            }
+            this.sendError(ws, ImErrorType.INTERNAL_ERROR, "Failed to store offline message")
+            return  // Abort on blockchain failure for audit trail consistency
+        }
+        // REVIEW: PR Fix #11 - Use proper success message instead of error for offline storage
+        ws.send(JSON.stringify({
+            type: "message_queued",
+            payload: {
+                targetId: payload.targetId,
+                status: "offline",
+                message: "Message stored for offline delivery",
+            },
+        }))
+    }
+
+    /**
+     * A lease for one chain write by this sender over this connection, or
+     * null after telling the sender the node is busy.
+     */
+    private admitChainWrite(ws: WebSocket, senderId: string) {
+        const address = (ws as unknown as { data?: { address?: string } }).data?.address ?? "unknown"
+        const lease = this.chainWrites.admit(senderId, address)
+        if (!lease) this.sendError(ws, ImErrorType.INTERNAL_ERROR, CHAIN_WRITE_BUSY)
+        return lease
     }
 
     /**
