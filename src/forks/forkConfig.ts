@@ -396,6 +396,18 @@ export type NftValidatorGatingConfig = BaseForkConfig
 export type SeatHolderChallengeConfig = BaseForkConfig
 
 /**
+ * `l2psSubnetCap` fork: an account holds L2PS nonces in at most
+ * L2PS_SUBNETS_PER_ACCOUNT subnets. A settlement batch whose signer would
+ * start a nonce past that fails with no edits; transfer intake and the
+ * aggregator refuse such a transfer before it is batched.
+ *
+ * Activation at H binds from the block applied on tip H (block H + 1).
+ * Dormant by default: it fails batches a running chain applies, and a
+ * missing genesis entry hydrates from here. A mainnet genesis sets 0.
+ */
+export type L2psSubnetCapConfig = BaseForkConfig
+
+/**
  * `nativeSendBinding` fork: a native send pays the recipient and the amount
  * its signed body names. The payment is applied from the native payload's
  * args, while explorers, receipts and the RPC balance check read
@@ -1157,6 +1169,7 @@ export type ForkName =
     | "uniformTxFee"
     | "mempoolBalanceCheck"
     | "seatHolderChallenge"
+    | "l2psSubnetCap"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1218,6 +1231,7 @@ export interface ForkConfigByName {
     uniformTxFee: UniformTxFeeConfig
     mempoolBalanceCheck: MempoolBalanceCheckConfig
     seatHolderChallenge: SeatHolderChallengeConfig
+    l2psSubnetCap: L2psSubnetCapConfig
 }
 
 /**
@@ -1762,6 +1776,10 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         description:
             "Accepts 32-byte current-holder and burn challenge evidence and verifies cross-owner seat rebinds against current Solana state.",
     },
+    l2psSubnetCap: {
+        activationHeight: null,
+        description: "An account holds L2PS nonces in at most 32 subnets; a settlement batch that would start one past that fails.",
+    },
 }
 
 /**
@@ -1827,5 +1845,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         uniformTxFee: { ...DEFAULT_FORK_CONFIG.uniformTxFee },
         mempoolBalanceCheck: { ...DEFAULT_FORK_CONFIG.mempoolBalanceCheck },
         seatHolderChallenge: { ...DEFAULT_FORK_CONFIG.seatHolderChallenge },
+        l2psSubnetCap: { ...DEFAULT_FORK_CONFIG.l2psSubnetCap },
     }
 }

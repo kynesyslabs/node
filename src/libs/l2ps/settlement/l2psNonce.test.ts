@@ -10,7 +10,15 @@ mock.module("src/utilities/logger", () => ({
     default: { debug: () => {}, info: () => {}, warning: () => {}, warn: () => {}, error: () => {}, only: () => {} },
 }))
 
-import { hasL2PSNonces, isL2PSNonceEdit, l2psNonceOf, withL2PSNonce, type GCREditL2PSNonce } from "./l2psNonce"
+import {
+    L2PS_SUBNETS_PER_ACCOUNT,
+    hasL2PSNonces,
+    isL2PSNonceEdit,
+    l2psNonceOf,
+    subnetCapRefusal,
+    withL2PSNonce,
+    type GCREditL2PSNonce,
+} from "./l2psNonce"
 
 const { default: GCRL2PSNonceRoutines } = await import(
     "@/libs/blockchain/gcr/gcr_routines/GCRL2PSNonceRoutines"
@@ -138,3 +146,27 @@ describe("GCRL2PSNonceRoutines.apply", () => {
         expect(isL2PSNonceEdit(null)).toBe(false)
     })
 })
+
+describe("subnetCapRefusal", () => {
+    const subnets = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`subnet_${i}`, 1]))
+
+    it("lets an account start nonces until it holds the cap, then only in subnets it already has", () => {
+        expect(subnetCapRefusal({ l2psNonces: subnets(L2PS_SUBNETS_PER_ACCOUNT - 1) }, "fresh")).toBeNull()
+        const full = { l2psNonces: subnets(L2PS_SUBNETS_PER_ACCOUNT) }
+        expect(subnetCapRefusal(full, "fresh")).toContain(`(${L2PS_SUBNETS_PER_ACCOUNT})`)
+        expect(subnetCapRefusal(full, "subnet_0")).toBeNull()
+        expect(subnetCapRefusal(full, `subnet_${L2PS_SUBNETS_PER_ACCOUNT - 1}`)).toBeNull()
+    })
+
+    it("refuses nothing for an account without a row or without nonces", () => {
+        expect(subnetCapRefusal(null, "fresh")).toBeNull()
+        expect(subnetCapRefusal(undefined, "fresh")).toBeNull()
+        expect(subnetCapRefusal({}, "fresh")).toBeNull()
+    })
+
+    it("never reads a prototype member as a subnet the account holds", () => {
+        const full = { l2psNonces: subnets(L2PS_SUBNETS_PER_ACCOUNT) }
+        for (const name of PROTOTYPE_NAMES) expect(subnetCapRefusal(full, name)).not.toBeNull()
+    })
+})
+

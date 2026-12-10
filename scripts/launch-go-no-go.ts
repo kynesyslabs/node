@@ -234,6 +234,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "uniformTxFee",
     "mempoolBalanceCheck",
     "seatHolderChallenge",
+    "l2psSubnetCap",
 ]
 
 /**

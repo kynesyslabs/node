@@ -3,7 +3,7 @@
  * chain replaced by in-memory fakes. Transfers are real: commitments come
  * from encoding.ts and signatures from fixed-seed keys.
  */
-import { beforeEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
 
 /** Everything logged above debug. */
 const loud: string[] = []
@@ -22,6 +22,8 @@ import { SettlementAggregator, type HistoryStatus, type SettlementDeps } from ".
 import { openSettlementTransfer } from "./transfer"
 import type { DecryptedTransfer, SettlementPlan } from "./types"
 import type { TipAccount } from "./tipState"
+import { L2PS_SUBNETS_PER_ACCOUNT } from "./l2psNonce"
+import { getSharedState } from "@/utilities/sharedState"
 import type { SettlementRecord } from "./validation"
 import { UID, innerTx, key, netChanges, signedTransfer } from "./__fixtures__/settlementKit"
 
@@ -41,7 +43,7 @@ interface Row {
 }
 
 let rows: Map<string, Row>
-let tip: Map<string, { balance: bigint; nonce: bigint }>
+let tip: Map<string, { balance: bigint; nonce: bigint; l2psNonces?: Record<string, number> }>
 let statuses: Map<string, TxStatus>
 let submitted: { l1: string; record: SettlementRecord; rows: string[] }[]
 let history: { hash: string; status: HistoryStatus; message: string; l1?: string }[]
@@ -1301,3 +1303,76 @@ describe("SettlementAggregator with L2PS messages in the queue", () => {
         expect(rows.get(edited)!.status).toBe(L2PS_STATUS.FAILED)
     })
 })
+
+describe("the per-account subnet cap", () => {
+    const sink = (b: string) => "0x" + b.repeat(32)
+    const forks = getSharedState.forkConfig as any
+    let saved: { height: number | null; tip: number }
+    const full = (extra: Record<string, number> = {}) => ({
+        ...Object.fromEntries(Array.from({ length: L2PS_SUBNETS_PER_ACCOUNT }, (_, i) => [`other_${i}`, 1])),
+        ...extra,
+    })
+
+    beforeEach(() => {
+        saved = { height: forks.l2psSubnetCap.activationHeight, tip: getSharedState.lastBlockNumber }
+        forks.l2psSubnetCap.activationHeight = 0
+        getSharedState.lastBlockNumber = 100
+    })
+    afterEach(() => {
+        forks.l2psSubnetCap.activationHeight = saved.height
+        getSharedState.lastBlockNumber = saved.tip
+    })
+
+    it("drops a capped signer's transfer before planning, so it does not fail the batch of the others", async () => {
+        const capped = pay(ALICE, BOB.account, 10n, 5n)
+        const other = pay(BOB, CAROL.account, 1n, 1n)
+        tip.set(ALICE.account, { balance: 100n, nonce: 4n, l2psNonces: full() })
+        for (const t of [capped, other]) queue(t)
+
+        await new SettlementAggregator(deps(), LIMITS).cycle()
+
+        expect(statusOf(capped)).toBe(L2PS_STATUS.FAILED)
+        expect(history.find(h => h.hash === capped.txHash)!.message).toContain(`(${L2PS_SUBNETS_PER_ACCOUNT})`)
+        expect(submitted.map(s => s.rows)).toEqual([[other.txHash]])
+    })
+
+    it("keeps a signer at the cap settling in a subnet it already holds", async () => {
+        const t = pay(ALICE, BOB.account, 10n, 5n)
+        tip.set(ALICE.account, { balance: 100n, nonce: 4n, l2psNonces: full({ [UID]: 4 }) })
+        queue(t)
+
+        await new SettlementAggregator(deps(), LIMITS).cycle()
+
+        expect(submitted.map(s => s.rows)).toEqual([[t.txHash]])
+    })
+
+    it("plans as before while the fork is dormant", async () => {
+        forks.l2psSubnetCap.activationHeight = null
+        const t = pay(ALICE, BOB.account, 10n, 5n)
+        tip.set(ALICE.account, { balance: 100n, nonce: 4n, l2psNonces: full() })
+        queue(t)
+
+        await new SettlementAggregator(deps(), LIMITS).cycle()
+
+        expect(submitted.map(s => s.rows)).toEqual([[t.txHash]])
+    })
+
+    it("drops the transfers of a signer capped while its batch was in flight, with the cap as the reason, and settles the rest", async () => {
+        const capped = pay(ALICE, sink("c2"), 10n, 5n)
+        const other = pay(BOB, sink("c3"), 1n, 1n)
+        for (const t of [capped, other]) queue(t)
+        const agg = new SettlementAggregator(deps(), LIMITS)
+        await agg.cycle()
+        expect(submitted[0].rows).toEqual([capped, other].map(t => t.txHash))
+        statuses.set(submitted[0].l1, { state: "failed", blockNumber: head + 1, code: "TX_EXECUTE_FAILED" })
+        tip.set(ALICE.account, { ...tip.get(ALICE.account)!, l2psNonces: full() })
+        head += 1
+        await agg.cycle()
+
+        expect(statusOf(capped)).toBe(L2PS_STATUS.FAILED)
+        expect(history.filter(h => h.hash === capped.txHash).at(-1)!.message).toContain(`(${L2PS_SUBNETS_PER_ACCOUNT})`)
+        expect([capped, other].map(t => agg.failuresOf(t.txHash))).toEqual([undefined, undefined])
+        expect(submitted.map(s => s.rows)).toEqual([[capped, other].map(t => t.txHash), [other.txHash]])
+    })
+})
+

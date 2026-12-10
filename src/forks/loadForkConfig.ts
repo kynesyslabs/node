@@ -34,6 +34,7 @@ import type {
     TokenStakingConfig,
     NftValidatorGatingConfig,
     SeatHolderChallengeConfig,
+    L2psSubnetCapConfig,
     TelegramSenderBindingConfig,
     XmRemoveCanonicalConfig,
     L2psSettlementConfig,
@@ -613,6 +614,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "seatHolderChallenge":
             getSharedState.forkConfig.seatHolderChallenge = config as SeatHolderChallengeConfig
             return
+        case "l2psSubnetCap":
+            getSharedState.forkConfig.l2psSubnetCap = config as L2psSubnetCapConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -830,6 +834,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as MempoolBalanceCheckConfig
         case "seatHolderChallenge":
             return base as SeatHolderChallengeConfig
+        case "l2psSubnetCap":
+            return base as L2psSubnetCapConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive
