@@ -2094,6 +2094,9 @@ export default class Mempool {
             ed25519SmallOrderRefusal:
                 !options.rebuild ||
                 isForkActive("ed25519SmallOrderRefusal", (getSharedState.lastBlockNumber ?? 0) + 1),
+            canonicalAmounts:
+                !options.rebuild ||
+                isForkActive("canonicalTxAmounts", (getSharedState.lastBlockNumber ?? 0) + 1),
         }
         // A relay tx is hashed and signed by its producer's rule, which the
         // standard check never accepts. Judged here by the rule block and

@@ -371,6 +371,7 @@ describe("syncBlock verification", () => {
         expect(domain).toEqual({
             ...txSignatureContext(HEIGHT),
             ed25519SmallOrderRefusal: isForkActive("ed25519SmallOrderRefusal", HEIGHT),
+            canonicalAmounts: isForkActive("canonicalTxAmounts", HEIGHT),
         })
     })
 })

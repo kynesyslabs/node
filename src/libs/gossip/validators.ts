@@ -97,9 +97,10 @@ function heightsLimiter(ratePerSec: number, burst: number, globalRate: number, g
 const heightsKeyLimiter = heightsLimiter(
     HEIGHTS_PUBKEY_RATE_PER_SEC,
     HEIGHTS_PUBKEY_BURST,
-    // Verified records are bounded per key; the global bucket only caps the sum.
-    HEIGHTS_UNVERIFIED_RATE_PER_SEC,
-    HEIGHTS_UNVERIFIED_BURST,
+    // Keys are staked and each is bounded on its own: a shared cap would
+    // only turn away honest validators once there are enough of them.
+    Number.MAX_SAFE_INTEGER,
+    Number.MAX_SAFE_INTEGER,
 )
 const heightsOriginLimiter = heightsLimiter(
     HEIGHTS_ORIGIN_RATE_PER_SEC,
@@ -107,6 +108,26 @@ const heightsOriginLimiter = heightsLimiter(
     HEIGHTS_UNVERIFIED_RATE_PER_SEC,
     HEIGHTS_UNVERIFIED_BURST,
 )
+// Only a staked key's own libp2p identity can send from its known origin
+// (gossipsub signs `from`), and the key budget bounds that; no shared cap.
+const heightsKnownOriginLimiter = heightsLimiter(
+    HEIGHTS_ORIGIN_RATE_PER_SEC,
+    HEIGHTS_ORIGIN_BURST,
+    Number.MAX_SAFE_INTEGER,
+    Number.MAX_SAFE_INTEGER,
+)
+
+// The origin each staked key's last verified record came from, when that
+// origin was the record's own signed peerId: the key's publisher itself.
+const knownOrigin = new Map<string, string>()
+
+function rememberOrigin(pubkey: string, origin: string): void {
+    knownOrigin.delete(pubkey)
+    knownOrigin.set(pubkey, origin)
+    if (knownOrigin.size > SEQ_LRU_MAX) {
+        knownOrigin.delete(knownOrigin.keys().next().value)
+    }
+}
 
 // Records whose signature already failed: a replay of one is dropped
 // without another check, whatever its sequence number.
@@ -186,7 +207,11 @@ export async function validateHeightsMessage(
         recordVerdict("heights", "ignore")
         return { result: "ignore" }
     }
-    const originBudget = heightsOriginLimiter.admit(origin || "unknown", data.length)
+    const known = origin !== "" && knownOrigin.get(record.pubkey) === origin
+    const originBudget = (known ? heightsKnownOriginLimiter : heightsOriginLimiter).admit(
+        origin || "unknown",
+        data.length,
+    )
     if (originBudget !== "ok") {
         log.debug(
             `[GOSSIP] heights ignore: origin_${originBudget} for origin ${origin || "unknown"} claiming ${record.pubkey}`,
@@ -221,6 +246,8 @@ export async function validateHeightsMessage(
         return { result: "ignore" }
     }
     rememberSeq(record.pubkey, record.seq)
+    // A relay keeps `from`, so a record sent from its own peerId came from its publisher
+    if (origin !== "" && origin === record.peerId) rememberOrigin(record.pubkey, origin)
 
     log.debug(
         `[GOSSIP] heights accept: ${record.pubkey} at height ${record.height} (seq ${record.seq})`,

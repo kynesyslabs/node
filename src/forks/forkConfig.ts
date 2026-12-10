@@ -408,6 +408,19 @@ export type SeatHolderChallengeConfig = BaseForkConfig
 export type L2psSubnetCapConfig = BaseForkConfig
 
 /**
+ * `canonicalTxAmounts` fork: once `osDenomination` applies, every amount the
+ * hash serializer converts (`amount`, the three fees, balance and
+ * validatorStake edit amounts, an escrow edit's `data.amount`) must already
+ * be a canonical OS decimal string, or the number 0. A DEM number hashes
+ * like its OS string but applies as written, so without this one hash and
+ * signature cover two bodies that apply different amounts.
+ *
+ * Activation at H binds from block H. Dormant by default: blocks already
+ * stored may hold the number form. A mainnet genesis sets 0.
+ */
+export type CanonicalTxAmountsConfig = BaseForkConfig
+
+/**
  * `nativeSendBinding` fork: a native send pays the recipient and the amount
  * its signed body names. The payment is applied from the native payload's
  * args, while explorers, receipts and the RPC balance check read
@@ -1170,6 +1183,7 @@ export type ForkName =
     | "mempoolBalanceCheck"
     | "seatHolderChallenge"
     | "l2psSubnetCap"
+    | "canonicalTxAmounts"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1232,6 +1246,7 @@ export interface ForkConfigByName {
     mempoolBalanceCheck: MempoolBalanceCheckConfig
     seatHolderChallenge: SeatHolderChallengeConfig
     l2psSubnetCap: L2psSubnetCapConfig
+    canonicalTxAmounts: CanonicalTxAmountsConfig
 }
 
 /**
@@ -1780,6 +1795,11 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         activationHeight: null,
         description: "An account holds L2PS nonces in at most 32 subnets; a settlement batch that would start one past that fails.",
     },
+    canonicalTxAmounts: {
+        activationHeight: null,
+        description:
+            "After osDenomination, a transaction's amounts and fees must already be canonical OS decimal strings (or 0), so one hash maps to one applied amount.",
+    },
 }
 
 /**
@@ -1846,5 +1866,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         mempoolBalanceCheck: { ...DEFAULT_FORK_CONFIG.mempoolBalanceCheck },
         seatHolderChallenge: { ...DEFAULT_FORK_CONFIG.seatHolderChallenge },
         l2psSubnetCap: { ...DEFAULT_FORK_CONFIG.l2psSubnetCap },
+        canonicalTxAmounts: { ...DEFAULT_FORK_CONFIG.canonicalTxAmounts },
     }
 }

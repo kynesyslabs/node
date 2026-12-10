@@ -37,9 +37,11 @@ import prefetchIdentities from "./validation/prefetchIdentities"
 import { validateTxSignature, type TxSignatureDomain } from "./validation/txValidator"
 import TxValidatorPool from "./validation/txValidatorPool"
 import {
+    isForkActive,
     serializeTransactionContent,
     pendingTxSignatureContext,
 } from "@/forks"
+import { nonCanonicalAmountRefusal } from "../crypto/txContentSerializer"
 import { Transactions } from "@/model/entities/Transactions"
 import {
     admissionRefusal,
@@ -283,9 +285,15 @@ export default class Transaction implements ITransaction {
                 reason: `Transaction content cannot be serialized: ${detail}`,
             }
         }
-        return derivedHash === tx.hash
-            ? { coherent: true }
-            : { coherent: false, reason: "Transaction hash mismatch" }
+        if (derivedHash !== tx.hash) {
+            return { coherent: false, reason: "Transaction hash mismatch" }
+        }
+        // Admission holds every body to the amounts its hash covers
+        if (isForkActive("osDenomination", height)) {
+            const refusal = nonCanonicalAmountRefusal(tx.content)
+            if (refusal !== null) return { coherent: false, reason: refusal }
+        }
+        return { coherent: true }
     }
 
     /**

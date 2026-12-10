@@ -80,9 +80,11 @@ export const TOPIC_MAX_INFLIGHT: Readonly<Record<string, number>> = {
  * `heightsIntervalMs` (1 s by default), so a key gets five times that. The
  * transport origin pays for each signature check before the record's key
  * does, as on the tx topic; with gossipsub's strict signing the origin is
- * the publishing node itself, so it gets the same budget. The pool-wide
- * cap on unverified checks covers a network of up to 40 validators at that
- * rate.
+ * the publishing node itself, so it gets the same budget. A record from the
+ * origin a key's last verified record came from pays only those two
+ * budgets. Any other origin, free to make, also draws on the pool-wide cap
+ * on unverified checks, so a flood under fresh origins never crowds out the
+ * validators already heard from.
  */
 export const HEIGHTS_PUBKEY_RATE_PER_SEC = 5
 export const HEIGHTS_PUBKEY_BURST = 20

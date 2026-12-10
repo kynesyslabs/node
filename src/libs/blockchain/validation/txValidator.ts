@@ -14,7 +14,7 @@ import {
 import Hashing from "../../crypto/hashing"
 import { isRefusedEd25519 } from "../../crypto/ed25519Refusal"
 import { l2psTxSignaturePreimage, txSignaturePreimage } from "../../crypto/txSignaturePreimage"
-import { serializeTxContent } from "../../crypto/txContentSerializer"
+import { nonCanonicalAmountRefusal, serializeTxContent } from "../../crypto/txContentSerializer"
 import type { PqcIdentityHint, TxValidationResult } from "./types"
 import { transactionRowRefusal } from "./postgresStorable"
 
@@ -34,6 +34,13 @@ export interface TxSignatureDomain {
      * transaction.
      */
     l2psUid?: string
+    /**
+     * Refuse a post-osDenomination body whose amounts are not already the
+     * canonical OS strings its hash covers (nonCanonicalAmountRefusal).
+     * Always set at admission; for a block, set where `canonicalTxAmounts`
+     * is active.
+     */
+    canonicalAmounts?: boolean
     /**
      * Refuse an ed25519 key of small order and an S that is zero or not
      * below L (isRefusedEd25519). Always set at admission; for a block, set
@@ -221,6 +228,10 @@ export async function validateTx(
         }
         const coherence = validateTxCoherence(tx, isPostFork)
         if (!coherence.valid) return coherence
+        if (isPostFork && domain.canonicalAmounts) {
+            const refusal = nonCanonicalAmountRefusal(tx.content)
+            if (refusal !== null) return { hash: tx.hash, valid: false, reason: refusal }
+        }
         return await validateTxSignature(tx, hint, domain)
     } catch (e) {
         return {

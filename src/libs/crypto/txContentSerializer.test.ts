@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "bun:test"
-import { AMOUNT_TEXT_MAX, amountTextRefusal, serializeTxContent, wireAmount } from "./txContentSerializer"
+import { AMOUNT_TEXT_MAX, amountTextRefusal, nonCanonicalAmountRefusal, serializeTxContent, wireAmount } from "./txContentSerializer"
 
 const longText = "1".repeat(AMOUNT_TEXT_MAX + 1)
 const base = () => ({
@@ -68,5 +68,51 @@ describe("amountTextRefusal", () => {
         const start = performance.now()
         expect(() => serializeTxContent(content as never, true)).toThrow()
         expect(performance.now() - start).toBeLessThan(200)
+    })
+})
+
+describe("nonCanonicalAmountRefusal", () => {
+    it("passes a body already in the form its hash covers", () => {
+        const content = base()
+        expect(nonCanonicalAmountRefusal(content)).toBeNull()
+        expect(JSON.stringify(content)).toBe(serializeTxContent(content as never, true))
+    })
+
+    it("names each converted amount written any other way", () => {
+        const carriers: Array<[(c: any, v: unknown) => void, string]> = [
+            [(c, v) => (c.amount = v), "amount"],
+            [(c, v) => (c.transaction_fee.network_fee = v), "transaction_fee.network_fee"],
+            [(c, v) => (c.transaction_fee.rpc_fee = v), "transaction_fee.rpc_fee"],
+            [(c, v) => (c.transaction_fee.additional_fee = v), "transaction_fee.additional_fee"],
+            [(c, v) => (c.gcr_edits[0].amount = v), "gcr_edits[0].amount"],
+            [(c, v) => c.gcr_edits.push({ type: "validatorStake", operation: "add", account: "0xaa", amount: v }), "gcr_edits[1].amount"],
+            [(c, v) => c.gcr_edits.push({ type: "escrow", operation: "deposit", account: "0xaa", data: { amount: v } }), "gcr_edits[1].data.amount"],
+        ]
+        for (const value of [1, 2.5, "00100", " 1", "1.0", "-1", "1e9", "+1", "0x10", "", true, {}]) {
+            for (const [change, name] of carriers) {
+                const content = base()
+                change(content, value)
+                expect([JSON.stringify(value), nonCanonicalAmountRefusal(content)]).toEqual([
+                    JSON.stringify(value),
+                    `${name} is not a canonical OS decimal string`,
+                ])
+            }
+        }
+    })
+
+    it("allows the number 0, which reads the same either way, and an absent optional amount", () => {
+        const content: any = base()
+        content.amount = 0
+        content.transaction_fee = { network_fee: 0, rpc_fee: 0, additional_fee: 0 }
+        content.gcr_edits.push({ type: "escrow", operation: "deposit", account: "0xaa", data: {} })
+        expect(nonCanonicalAmountRefusal(content)).toBeNull()
+        delete content.amount
+        expect(nonCanonicalAmountRefusal(content)).toBeNull()
+    })
+
+    it("leaves edits the serializer does not convert alone", () => {
+        const content: any = base()
+        content.gcr_edits.push({ type: "nonce", operation: "add", account: "0xaa", amount: 1 })
+        expect(nonCanonicalAmountRefusal(content)).toBeNull()
     })
 })
