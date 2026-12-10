@@ -59,7 +59,6 @@ import {
     signedObject,
     SerializedSignedObject,
     ucrypto,
-    Cryptography,
 } from "@kynesyslabs/demosdk/encryption"
 import Mempool from "@/libs/blockchain/mempool_v2"
 
@@ -652,17 +651,21 @@ export class SignalingServer {
             }
 
             // NOTE: Future improvement - will be replaced with sender signature verification once client-side signing is implemented
-            // Current: Sign with node's private key for integrity (not authentication)
-            // REVIEW: PR Fix #14 - Add null safety check for private key access (location 1/3)
-            if (!getSharedState.identity?.ed25519?.privateKey) {
-                throw new Error("[Signaling Server] Private key not available for message signing")
-            }
-
-            const signature = Cryptography.sign(
-                JSON.stringify(transaction.content),
-                getSharedState.identity.ed25519.privateKey,
+            // Current: Sign with the node's loaded identity for integrity (not authentication),
+            // using UnifiedCrypto — the same path Transaction.sign and block signing use.
+            // loadIdentity() never populates the legacy identity.ed25519 field, so signing
+            // against it always failed and messaging never worked (#1179).
+            const signed = await ucrypto.sign(
+                getSharedState.signingAlgorithm,
+                new TextEncoder().encode(JSON.stringify(transaction.content)),
             )
-            transaction.signature = signature as any
+            if (!signed) {
+                throw new Error("[Signaling Server] Failed to sign message transaction")
+            }
+            transaction.signature = {
+                type: getSharedState.signingAlgorithm,
+                data: Buffer.from(signed.signature).toString("hex"),
+            } as any
             transaction.hash = Hashing.sha256(JSON.stringify(transaction.content))
 
             // Add to mempool
@@ -716,13 +719,17 @@ export class SignalingServer {
             const messageHash = Hashing.sha256(messageContent)
 
             // NOTE: Future improvement - will be replaced with sender signature verification once client-side signing is implemented
-            // Current: Sign with node's private key for integrity (not authentication)
-            // REVIEW: PR Fix #14 - Add null safety check for private key access (location 2/3)
-            if (!getSharedState.identity?.ed25519?.privateKey) {
-                throw new Error("[Signaling Server] Private key not available for offline message signing")
+            // Current: Sign with the node's loaded identity (UnifiedCrypto) for integrity.
+            // loadIdentity() never populates the legacy identity.ed25519 field, so the old
+            // forge-key signing always threw and offline delivery never worked (#1179).
+            const signed = await ucrypto.sign(
+                getSharedState.signingAlgorithm,
+                new TextEncoder().encode(messageHash),
+            )
+            if (!signed) {
+                throw new Error("[Signaling Server] Failed to sign offline message")
             }
-
-            const signature = Cryptography.sign(messageHash, getSharedState.identity.ed25519.privateKey)
+            const signature = Buffer.from(signed.signature)
 
             const offlineMessage = offlineMessageRepository.create({
                 recipientPublicKey: targetId,
