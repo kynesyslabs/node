@@ -267,7 +267,7 @@ bun run validator:challenge --validator <0x...> --transfer <evidence>
 
 Without the `seatHolderChallenge` fork, only a 64-byte transfer signature counts as evidence. Under `seatHolderChallenge`, `evidenceTx` accepts three base58 forms:
 
-- **Current-holder token account (32 bytes):** the Solana token account currently holding the seat's NFT for another wallet. The node verifies current account and mint state across configured endpoints; valid when endpoints on at least two distinct host names agree that the account holds `mint` with `amount = 1`, `owner != recorded.owner`, `supply = 1` and `decimals = 0`, with no transaction history read.
+- **Current-holder token account (32 bytes):** the Solana token account currently holding the seat's NFT for another wallet. The node verifies current account and mint state across configured endpoints; valid when endpoints on at least two distinct host names agree that the account holds `mint` with `amount = 1`, `owner != recorded.owner`, `supply = 1` and `decimals = 0`. Only answers from the slot of the seat's proof on count, so a host that lags behind the proof abstains; that slot is read from the proof transaction, as for a rebind, so endpoints must keep full history.
 - **Burned mint (32 bytes, equal to the recorded mint):** valid when endpoints on at least two distinct host names agree that the mint's current `supply` is `0`, with no transaction history read.
 - **Transfer signature (64 bytes):** a finalized Solana transaction that moved the NFT out of the recorded wallet after the seat's recorded proof, verified when endpoints on at least two distinct host names return the same slot, outcome and balances of the recorded mint and owner.
 

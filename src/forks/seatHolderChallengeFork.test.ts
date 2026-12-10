@@ -315,6 +315,8 @@ describe("seatHolderChallenge dormant and activation-height gates", () => {
     })
 
     it("admission and gossip gate on live tip H, not H - 1", async () => {
+        // The seat rests on a proof older than the holder state the hosts return
+        txData[SEAT_PROOF_SIG] = proofTxObj(OWNER, HOLDER_ATA)
         loadForkConfigFromGenesis({
             forks: {
                 nftValidatorGating: { activationHeight: 0 },
@@ -344,6 +346,8 @@ describe("seatHolderChallenge dormant and activation-height gates", () => {
     })
 
     it("released-list judgement gates on blockNumber - 1", async () => {
+        // The seat rests on a proof older than the holder state the hosts return
+        txData[SEAT_PROOF_SIG] = proofTxObj(OWNER, HOLDER_ATA)
         loadForkConfigFromGenesis({
             forks: {
                 nftValidatorGating: { activationHeight: 0 },

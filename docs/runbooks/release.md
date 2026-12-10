@@ -1505,11 +1505,13 @@ this restart is a fallback there.
     mainnet.
   - Under `seatHolderChallenge`, `validatorChallenge` accepts two 32-byte
     base58 `evidenceTx` forms verified from finalized `getParsedAccountInfo`
-    state agreed across endpoints on at least two distinct host names, with
-    no transaction history read: a token account currently holding the seat's
-    NFT for another wallet (`mint` matches, `amount = 1`,
-    `owner != recorded.owner`, `supply = 1`, `decimals = 0`), or the
-    recorded mint address when its current `supply` is `0`. 64-byte transfer
+    state agreed across endpoints on at least two distinct host names: a
+    token account currently holding the seat's NFT for another wallet
+    (`mint` matches, `amount = 1`, `owner != recorded.owner`, `supply = 1`,
+    `decimals = 0`), where only answers from the slot of the seat's proof on
+    count (that slot is read from history, as for a rebind, so endpoints
+    must keep full history), or the recorded mint address when its current
+    `supply` is `0` (no history read). 64-byte transfer
     signatures keep the existing transfer verification rule. The steps are
     in [validator-staking.md](validator-staking.md).
   - Under `seatHolderChallenge`, a cross-owner NFT seat rebind verifies

@@ -218,8 +218,8 @@ afterAll(() => {
 
 /** Both hosts return the seat's proof at `slot`. */
 function seatProofAt(slot: number): void {
-    const txs = { [PROOF_SIG]: proofTxObj({ slot, owner: OWNER }) }
-    txStubs = { "a.example": txs, "b.example": txs }
+    // Every host, the local RPC servers of the size-cap tests included
+    txStubs = { "*": { [PROOF_SIG]: proofTxObj({ slot, owner: OWNER }) } }
 }
 
 beforeEach(() => {
@@ -264,7 +264,7 @@ describe("D1 current-holder challenge evidence", () => {
         acctStubs = { "a.example": stale, "b.example": stale }
         const res = await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)
         expect(res.status).toBe("unreachable")
-        expect(res).toMatchObject({ reason: expect.stringContaining("predates the seat's proof at slot 400") })
+        expect(res).toMatchObject({ reason: expect.stringContaining("answered from before slot 400") })
 
         resetSolanaProofCacheForTesting()
         resetSolanaConnectionsForTesting()
@@ -276,7 +276,7 @@ describe("D1 current-holder challenge evidence", () => {
         expect(await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).toEqual({ status: "valid", slot: 410 })
     })
 
-    it("needs every host that agrees on the holder to have seen the seat's proof", async () => {
+    it("does not count a host that answers from before the seat's proof", async () => {
         seatProofAt(400)
         acctStubs = {
             "a.example": { [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 410), [MINT]: mintAccountResp("1", 0, 410) },
@@ -284,6 +284,19 @@ describe("D1 current-holder challenge evidence", () => {
         }
         expect((await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).status).toBe("unreachable")
     })
+
+    it("lets two fresh hosts decide while a third lags behind the seat's proof", async () => {
+        configureHosts(["a.example", "b.example", "c.example"])
+        seatProofAt(400)
+        const fresh = { [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 410), [MINT]: mintAccountResp("1", 0, 410) }
+        acctStubs = {
+            "a.example": fresh,
+            "b.example": fresh,
+            "c.example": { [HOLDER_ATA]: tokenAccountResp(MINT, OWNER, "1", 300), [MINT]: mintAccountResp("1", 0, 300) },
+        }
+        expect(await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).toEqual({ status: "valid", slot: 410 })
+    })
+
 
     it("rejects the recorded owner's own token account", async () => {
         const state = {
@@ -293,7 +306,7 @@ describe("D1 current-holder challenge evidence", () => {
         acctStubs = { "a.example": state, "b.example": state }
         const res = await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)
         expect(res.status).toBe("invalid")
-        expect(txReads).toEqual([])
+        expect(new Set(txReads)).toEqual(new Set([PROOF_SIG]))
     })
 
     it("rejects a token account holding another mint", async () => {
@@ -1313,8 +1326,6 @@ describe("account-state response size cap", () => {
             req.params[0] === MINT
                 ? rpcJsonResponse(req.id, parsedRpcMintResult("1", 0, slot))
                 : rpcJsonResponse(req.id, parsedRpcTokenResult(MINT, BUYER, "1", slot))
-        // The local servers answer account reads; the seat's proof comes from the stub on any host
-        txStubs = { "*": { [PROOF_SIG]: proofTxObj({ slot: 200, owner: OWNER }) } }
 
         await withLocalRpcServers(
             [
