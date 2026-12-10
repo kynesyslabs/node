@@ -6,18 +6,37 @@
 # - POST /session - Create session, returns sessionId
 # - WS /notarize?sessionId=xxx - WebSocket MPC-TLS session
 #
+# For development (./run starts it; --no-tlsnotary skips it). A mainnet
+# validator runs no notary: production notaries run from
+# notary-service/ (docs/runbooks/tlsn-notary.md).
+#
 # Environment variables:
 # - TLSNOTARY_PORT: Port to expose (default: 7047)
+# - TLSNOTARY_BIND: Host address to publish on (default: 127.0.0.1). A
+#   reverse proxy on this host reaches it there; set 0.0.0.0 only for
+#   clients that must reach the notary directly.
+# - TLSNOTARY_CONCURRENCY: Sessions served at once (default: 2)
 
 services:
     notary:
         container_name: tlsn-notary-${TLSNOTARY_PORT:-7047}
-        image: ghcr.io/tlsnotary/tlsn/notary-server:v0.1.0-alpha.12
+        image: ghcr.io/tlsnotary/tlsn/notary-server:v0.1.0-alpha.12@sha256:a0c3b6196a39b0fecb0b0296fe4359bf6a1e95cd9fff617cabe4009ed749d378
         environment:
+            # The SDK prover asks for 16 KiB sent / 16 KiB received.
             NS_NOTARIZATION__MAX_SENT_DATA: 32768
+            NS_NOTARIZATION__MAX_RECV_DATA: 65536
+            # A relay session lives at most 5 minutes; a longer
+            # notarization can only be one whose prover is gone.
+            NS_NOTARIZATION__TIMEOUT: "300"
+            NS_CONCURRENCY: ${TLSNOTARY_CONCURRENCY:-2}
         platform: linux/amd64
+        # A 16 KiB session peaks near 1 GiB (notary-service/docker-compose.yml):
+        # the cap keeps sessions from taking the host's memory from the node.
+        mem_limit: 3g
+        memswap_limit: 3g
+        pids_limit: 512
         ports:
-            - "${TLSNOTARY_PORT:-7047}:7047"
+            - "${TLSNOTARY_BIND:-127.0.0.1}:${TLSNOTARY_PORT:-7047}:7047"
         restart: unless-stopped
         # The stock image (ubuntu with the notary-server binary) has bash, head
         # and grep but no curl or wget: ask /info over bash's /dev/tcp.

@@ -2,6 +2,7 @@
 import log from "src/utilities/logger"
 import { OmniHandler, type ReceiveContext } from "../../types/message"
 import {
+    isConfirm,
     isIdentityConfirm,
     normaliseClientIP,
 } from "../../../network/rpcRateLimit"
@@ -34,13 +35,15 @@ interface ConfirmRequest {
 }
 
 /**
- * The 429 answer for an identity confirmTx over this port once the client's
- * address used up its per-block count, which HTTP shares; null to go on.
- * Loopback, whitelisted addresses and authenticated validators are exempt,
+ * The 429 answer for a confirmTx over this port once the client's address
+ * used up its per-block count for the type, which HTTP shares; null to go on.
+ * Loopback, whitelisted addresses and keys, and authenticated validators are
+ * exempt,
  * as on HTTP.
  */
-async function refuseIdentityConfirm(
+async function refuseConfirm(
     context: ReceiveContext,
+    identity: boolean,
 ): Promise<Buffer | null> {
     const { RateLimiter } = await import("../../../network/middleware/rateLimiter")
     const limiter = RateLimiter.getInstance()
@@ -49,8 +52,9 @@ async function refuseIdentityConfirm(
     if (context.isAuthenticated && context.peerIdentity) {
         await limiter.refreshValidatorKeys()
         if (limiter.isTrustedPeerKey(context.peerIdentity)) return null
+        if (limiter.isWhitelistedKey(context.peerIdentity)) return null
     }
-    if (limiter.admitIdentityConfirm(ip)) return null
+    if (limiter.admitConfirm(ip, identity)) return null
     return encodeResponse(errorResponse(429, "Rate limit exceeded"))
 }
 
@@ -79,8 +83,11 @@ export const handleExecute: OmniHandler<Buffer> = async ({
             return encodeResponse(errorResponse(400, "content is required"))
         }
 
-        if (isIdentityConfirm(request.content)) {
-            const refused = await refuseIdentityConfirm(context)
+        if (isConfirm(request.content)) {
+            const refused = await refuseConfirm(
+                context,
+                isIdentityConfirm(request.content),
+            )
             if (refused) return refused
         }
 
@@ -333,12 +340,11 @@ export const handleConfirm: OmniHandler<Buffer> = async ({
             return encodeResponse(errorResponse(400, "transaction is required"))
         }
 
-        if (
-            isIdentityConfirm({ extra: "confirmTx", data: request.transaction })
-        ) {
-            const refused = await refuseIdentityConfirm(context)
-            if (refused) return refused
-        }
+        const refused = await refuseConfirm(
+            context,
+            isIdentityConfirm({ extra: "confirmTx", data: request.transaction }),
+        )
+        if (refused) return refused
 
         const { default: serverHandlers } =
             await import("../../../network/endpointHandlers")

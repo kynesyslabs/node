@@ -353,6 +353,7 @@ export default class TxValidatorPool {
         txs: Transaction[],
         isPostFork: boolean,
         signatureDomain: TxSignatureDomain = LEGACY_SIGNATURE_DOMAIN,
+        lane: PoolLane = "general",
     ): Promise<TxValidationResult[]> {
         log.only("[TxValidatorPool] validate() called")
         log.only(`[TxValidatorPool] txs length: ${txs.length}`)
@@ -379,7 +380,7 @@ export default class TxValidatorPool {
         const dispatched = chunks.map(c =>
             c.length === 0
                 ? Promise.resolve([] as TxValidationResult[])
-                : this.dispatchChunk(c, hints, isPostFork, signatureDomain),
+                : this.dispatchChunk(c, hints, isPostFork, signatureDomain, lane),
         )
         const settled = await Promise.allSettled(dispatched)
 
@@ -550,11 +551,13 @@ export default class TxValidatorPool {
         hints: IdentityHintMap,
         isPostFork: boolean,
         signatureDomain: TxSignatureDomain,
+        lane: PoolLane,
     ): Promise<TxValidationResult[]> {
-        // Round-robin worker selection. We allow each worker to hold multiple
-        // in-flight requests because validation throughput per worker is
-        // bounded by ucrypto.verify, not by request count.
-        const handle = this.pickWorker()
+        // Round-robin worker selection on the general lane, least loaded on
+        // the consensus lane. We allow each worker to hold multiple in-flight
+        // requests because validation throughput per worker is bounded by
+        // ucrypto.verify, not by request count.
+        const handle = this.pickWorker(lane)
         if (!handle) {
             return Promise.reject(new Error("no workers available"))
         }

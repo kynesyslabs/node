@@ -2,6 +2,7 @@ import Chain from "../../blockchain/chain"
 import getTransactions from "../routines/nodecalls/getTransactions"
 import getTransactionStatus from "../routines/nodecalls/getTransactionStatus"
 import getTransactionProof from "../routines/nodecalls/getTransactionProof"
+import { transactionProofBuilds } from "../routines/nodecalls/inFlightCap"
 import getTxsByHashes from "../routines/nodecalls/getTxsByHashes"
 import Mempool from "../../blockchain/mempool"
 import log from "src/utilities/logger"
@@ -27,7 +28,7 @@ export const transactionHandlers: Record<string, NodeCallHandler> = {
     },
 
     getTransactionProof: async (data, _response) => {
-        return await getTransactionProof(data)
+        return await transactionProofBuilds.run(() => getTransactionProof(data))
     },
 
     getTxByHash: async (data, response) => {

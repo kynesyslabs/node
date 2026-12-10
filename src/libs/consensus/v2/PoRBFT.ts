@@ -113,10 +113,11 @@ import { CommitLockError, type LockInputs } from "./commitLock/lockStore"
 import { FinalityCommitmentError } from "src/libs/blockchain/finality/commitments"
 import {
     gatherRetryCandidates,
+    rebuildSources,
     rebuildTransactions,
     type RebuiltTransactions,
 } from "./commitLock/candidate"
-import { broadcastPrecommit, lockAndPrecommit } from "./commitLock/precommit"
+import { broadcastPrecommit, committeePeers, lockAndPrecommit } from "./commitLock/precommit"
 import { waitForProofOfLock } from "./commitLock/votes"
 import { latestPrevote, withLockMutex } from "./commitLock/roundState"
 import { CosignTimestampError } from "./routines/cosignTimestamp"
@@ -704,7 +705,9 @@ export async function consensusRoutine(): Promise<void> {
             // Pushed only once inserted, so a receiver fetching the block's
             // transactions from us finds them, and to every member including
             // the signers, whose own tally may have failed.
-            void BroadcastManager.broadcastNewBlock(block)
+            BroadcastManager.broadcastNewBlock(block).catch(error =>
+                log.error(`[CONSENSUS] block ${block.number} push failed: ${error}`),
+            )
 
             // Keep whitelisted failed txs in mempool for the next consensus round
             const failedTxsToRemove = failedTxs
@@ -1401,12 +1404,14 @@ export async function forgeLockedCandidate(
         )
     }
 
+    const members = committeePeers(committee)
     for (const option of gathered.options) {
+        const sources = rebuildSources(option.sources, members)
         for (const inputs of option.variants) {
             let txs = await rebuildTransactions(
                 blockRef,
                 inputs,
-                option.sources,
+                sources,
                 option.hash,
             ).catch((e: unknown) => {
                 // Commitments this node cannot derive end the round, as in forgeBlock.

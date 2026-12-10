@@ -15,10 +15,16 @@ import { BaseOmniAdapter, BaseAdapterOptions } from "./BaseAdapter"
 import {
     encodeNodeCallRequest,
     decodeNodeCallResponse,
+    decodeOmniErrorReply,
 } from "../serialization/control"
 import { OmniOpcode } from "../protocol/opcodes"
-import { ConnectionLostError, RequestTimeoutError } from "../types/errors"
-import { MIN_HTTP_FALLBACK_MS } from "../constants"
+import {
+    ConnectionLostError,
+    PeerRefusedRequestError,
+    PoolCapacityError,
+    RequestTimeoutError,
+} from "../types/errors"
+import { ERROR_CODE_UNAUTHORIZED, MIN_HTTP_FALLBACK_MS } from "../constants"
 import { getSharedState } from "@/utilities/sharedState"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 
@@ -38,6 +44,17 @@ const omniTimeout = (inconclusive = false): RPCResponse => ({
         ...(inconclusive ? { inconclusive: true } : {}),
     },
 })
+
+/**
+ * Whether the peer refused at authentication, before any handler ran. Peers
+ * that predate the code in error replies are told apart by the dispatcher's
+ * message, which names authentication.
+ */
+function refusedBeforeHandler(reply: { error: string; code?: number }): boolean {
+    if (reply.code !== undefined) return reply.code === ERROR_CODE_UNAUTHORIZED
+    // The TLS path writes "OmniProtocolError: ..." before the message
+    return /^(OmniProtocolError: )?Authentication (failed|required) for opcode /.test(reply.error)
+}
 
 export class PeerOmniAdapter extends BaseOmniAdapter {
     constructor(options: AdapterOptions = {}) {
@@ -81,6 +98,26 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         if (responseBuffer === null) {
             // Use httpCall directly to avoid recursion through call()
             return peer.httpCall(request, isAuthenticated, timeoutMs, onTimeout)
+        }
+        const refusal = decodeOmniErrorReply(responseBuffer)
+        if (refusal && refusedBeforeHandler(refusal)) {
+            return this.omniFailure(
+                peer,
+                request,
+                isAuthenticated,
+                { timeoutMs, deadline },
+                new PeerRefusedRequestError(refusal.error),
+            )
+        }
+        if (refusal) {
+            // The handler ran and failed: an answer, not a transport fault.
+            this.noteOmniAnswer(peer.identity)
+            return {
+                result: 500,
+                response: refusal.error,
+                require_reply: false,
+                extra: { transport: "omni" },
+            }
         }
         return this.toRpcResponse(peer, request, responseBuffer)
     }
@@ -192,8 +229,10 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         }
         // The connection was up, so Omni works for this peer; the peer may
         // already have acted on the request, and resending it over HTTP
-        // could deliver it twice. The caller's retry reconnects.
-        if (error instanceof ConnectionLostError) {
+        // could deliver it twice. The caller's retry reconnects. Only a peer
+        // that said it refused the connection at its cap, before reading it,
+        // did not act on the request, so that one falls back to HTTP below.
+        if (error instanceof ConnectionLostError && !error.refusedAtCapacity) {
             log.warning(
                 `[PeerOmniAdapter] [${request.method}] connection to ${peer.identity} lost: ${error.message}`,
             )
@@ -219,8 +258,12 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
                 error,
         )
 
-        // Mark peer as HTTP-only to avoid repeated TCP failures
-        this.markHttpPeer(peer.identity)
+        // Mark peer as HTTP-only to avoid repeated TCP failures. A full
+        // pool is this node's state, not the peer's: the next call tries
+        // Omni again.
+        if (!(error instanceof PoolCapacityError)) {
+            this.markHttpPeer(peer.identity)
+        }
 
         // The fallback gets what the failed connect left of the call's
         // budget: a full fresh timeout would outlive callers that stop

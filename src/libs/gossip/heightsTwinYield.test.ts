@@ -74,6 +74,24 @@ describe("heights publishing with a second copy of the key", () => {
     })
 })
 
+describe("which heights records announce a moved URL", () => {
+    it("treats a trailing slash, case or an explicit default port as the same origin", async () => {
+        const { announcesNewUrl } = await import("./GossipManager")
+        const stored = "https://node.example.org"
+        expect(announcesNewUrl("https://node.example.org/", stored)).toBe(false)
+        expect(announcesNewUrl("https://NODE.example.org", stored)).toBe(false)
+        expect(announcesNewUrl("https://node.example.org:443/", stored)).toBe(false)
+        expect(announcesNewUrl(undefined, stored)).toBe(false)
+    })
+
+    it("reports another host or port", async () => {
+        const { announcesNewUrl } = await import("./GossipManager")
+        const stored = "https://node.example.org"
+        expect(announcesNewUrl("https://other.example.org", stored)).toBe(true)
+        expect(announcesNewUrl("https://node.example.org:8443", stored)).toBe(true)
+    })
+})
+
 describe("which own-key heights records show a second copy", () => {
     const STARTED = 1_000_000
 

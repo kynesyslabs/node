@@ -21,17 +21,18 @@ mock.module("src/utilities/logger", () => ({
     __esModule: true,
     default: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), only: jest.fn() },
 }))
-// The count itself is RateLimiter.admitIdentityConfirm (rateLimiter.buckets
-// test); this stub keeps its contract: per address, per block, 4 admitted.
+// The count itself is RateLimiter.admitConfirm (rateLimiter.buckets test);
+// this stub keeps its contract: per address and kind, per block, 4 identity
+// confirms admitted and (here) 6 of other types.
 const counts = new Map<string, { block: number; count: number }>()
 const limiter = {
     isWhitelistedIP: (ip: string) => ip === "127.0.0.1",
     refreshValidatorKeys: async () => {},
     isTrustedPeerKey: (key: string) => trusted.has(key),
-    admitIdentityConfirm: (ip: string) => {
-        const key = ip.replace(/^::ffff:/, "")
+    admitConfirm: (ip: string, identity: boolean) => {
+        const key = `${identity ? "identity" : "other"}|${ip.replace(/^::ffff:/, "")}`
         const entry = counts.get(key)
-        if (entry && entry.block === sharedState.lastBlockNumber) return ++entry.count <= 4
+        if (entry && entry.block === sharedState.lastBlockNumber) return ++entry.count <= (identity ? 4 : 6)
         counts.set(key, { block: sharedState.lastBlockNumber, count: 1 })
         return true
     },
@@ -109,11 +110,15 @@ describe("identity confirmTx limit over OmniProtocol", () => {
         expect(handleValidateTransaction).toHaveBeenCalledTimes(2)
     })
 
-    it("leaves other transactions, loopback and validators alone", async () => {
+    it("counts other types under their own limit, and leaves loopback and validators alone", async () => {
         for (let i = 0; i < 6; i++) {
             expect(status(await execute(nativeTx, "198.51.100.4"))).toBe(200)
             expect(status(await execute(identityTx, "127.0.0.1"))).toBe(200)
         }
+        // Identity confirms from the same address keep their own count.
+        expect(status(await execute(identityTx, "198.51.100.4"))).toBe(200)
+        expect(status(await execute(nativeTx, "198.51.100.4"))).toBe(429)
+        expect(status(await confirm(nativeTx, "198.51.100.4"))).toBe(429)
         trusted.add("0xvalidator")
         for (let i = 0; i < 6; i++) {
             expect(status(await execute(identityTx, "198.51.100.5", "0xvalidator", true))).toBe(200)

@@ -16,4 +16,5 @@
 services:
   postgres:
     ports:
-      - "${PG_HOST_PORT:-5332}:5432"
+      # Loopback only: Docker publishes past the host firewall (ufw)
+      - "127.0.0.1:${PG_HOST_PORT:-5332}:5432"

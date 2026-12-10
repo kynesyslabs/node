@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, jest } from "@jest/globals"
 import { Keypair } from "@solana/web3.js"
 import bs58 from "bs58"
 
-import { HourlyBudget } from "@/features/staking/pageBudget"
+import { HourlyBudget, MAX_RELAY_REPLY_BYTES } from "@/features/staking/pageBudget"
 import { associatedTokenAddress, buildProofTransaction } from "@/features/staking/proofBytes"
 import {
     AnchorUnreachableError,
@@ -168,6 +168,26 @@ describe("Solana relay", () => {
         expect(failing.fetch).toHaveBeenCalledTimes(2)
         res = await createValidationHandlers(deps({ solanaRpcUrl: () => null })).relay(post(STAKING_RELAY_PATH, call))
         expect(res.status).toBe(503)
+    })
+
+    it("stops reading an upstream reply past the cap and answers 502", async () => {
+        let pulled = 0
+        const endless = () =>
+            new Response(
+                new ReadableStream({
+                    pull(controller) {
+                        pulled += 64 * 1024
+                        controller.enqueue(new Uint8Array(64 * 1024))
+                    },
+                }),
+                { status: 200 },
+            )
+        const flooding = deps({ fetch: jest.fn(async () => endless()) as never })
+        const call = { jsonrpc: "2.0", id: 1, method: "getTokenAccountsByOwner" }
+        const res = await createValidationHandlers(flooding).relay(post(STAKING_RELAY_PATH, call))
+        expect(res.status).toBe(502)
+        expect((await body(res)).error).toMatch(/exceeds/)
+        expect(pulled).toBeLessThan(2 * (MAX_RELAY_REPLY_BYTES + 256 * 1024))
     })
 })
 

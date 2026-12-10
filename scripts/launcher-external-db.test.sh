@@ -77,6 +77,8 @@ new_world() {
     cp "$SRC/run" "$W/scripts/run" || { echo "missing $SRC/run" >&2; exit 99; }
     chmod +x "$W/scripts/run"
     : >"$W/postgres/docker-compose.yml"
+    # the launcher copies the folder's scripts with the compose file
+    cp "$SRC/../postgres/"*.sh "$W/postgres/" 2>/dev/null || true
     printf 'MIN_RAM=0\nSUGGESTED_RAM=0\n' >"$W/.requirements"
     make_stubs "$W/bin"
 }

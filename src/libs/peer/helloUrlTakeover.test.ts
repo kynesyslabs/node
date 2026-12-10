@@ -219,3 +219,39 @@ describe("a copy of a key that stopped signing", () => {
         }
     })
 })
+
+describe("a peer URL that names a non-public address", () => {
+    const PRIVATE_URLS = ["http://10.0.0.5:53550", "http://169.254.169.254:80", "http://[fd00::1]:53550", "http://192.168.1.10:53550"]
+    const CAROL = "0x" + "c0".repeat(32)
+
+    it("gets no hello back from a stranger's hello when the node runs with PROD", async () => {
+        sharedState.prod = true
+        try {
+            for (const url of PRIVATE_URLS) {
+                const reply = await manageHelloPeer(helloFrom(CAROL, url), CAROL)
+                expect(reply.result).toBe(400)
+            }
+        } finally {
+            delete sharedState.prod
+        }
+        expect(hellos).toEqual([])
+        expect(PeerManager.getInstance().canAddPeer(new Peer("http://8.8.8.8:53550", CAROL))[0]).toBe(true)
+    })
+
+    it("is still dialled without PROD, as on a devnet", async () => {
+        await manageHelloPeer(helloFrom(CAROL, PRIVATE_URLS[0]), CAROL)
+        expect(hellos).toEqual([{ identity: CAROL, url: PRIVATE_URLS[0] }])
+    })
+
+    it("is not reached by a hello when its name resolves to one, with PROD", async () => {
+        sharedState.prod = true
+        try {
+            expect(await PeerManager.urlReachesPublicAddress("http://localhost:53550")).toBe(false)
+            expect(await PeerManager.urlReachesPublicAddress("http://127.0.0.1:53550")).toBe(false)
+            expect(await PeerManager.urlReachesPublicAddress("http://8.8.8.8:53550")).toBe(true)
+        } finally {
+            delete sharedState.prod
+        }
+        expect(await PeerManager.urlReachesPublicAddress("http://localhost:53550")).toBe(true)
+    })
+})

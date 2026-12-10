@@ -287,6 +287,16 @@ export interface RebuiltTransactions {
  * whether the committee voted for the tx is known only once the block
  * rebuilt with it has the proven hash.
  */
+/**
+ * Where to fetch a block's missing txs from: the members that reported it
+ * first, then the rest of the committee. A tx the holders lost may still
+ * sit with a member that never locked, or with the secretary.
+ */
+export function rebuildSources(reporters: Peer[], committee: Peer[]): Peer[] {
+    const asked = new Set(reporters.map(p => p.identity))
+    return [...reporters, ...committee.filter(p => !asked.has(p.identity))]
+}
+
 export async function rebuildTransactions(
     height: number,
     inputs: LockInputs,

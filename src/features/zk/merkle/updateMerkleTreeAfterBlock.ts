@@ -42,6 +42,35 @@ export async function updateMerkleTreeAfterBlock(
 }
 
 /**
+ * The tree as the last block commit on this node left it. Rebuilding it from
+ * every stored leaf costs seconds at tens of thousands of leaves, so a block
+ * reuses it while the stored state still has its root and leaf count; any
+ * other state (a rolled-back commit, a rollback, another writer) rebuilds it.
+ */
+let committedTree: { manager: MerkleTreeManager; rootHash: string; leafCount: number } | null = null
+
+/** Drops the kept tree; the next block rebuilds it from the stored leaves. */
+export function forgetCommittedMerkleTree(): void {
+    committedTree = null
+}
+
+async function treeForBlock(manager: EntityManager, dataSource: DataSource): Promise<MerkleTreeManager> {
+    const kept = committedTree
+    // Taken while it is extended: a commit that fails leaves nothing behind
+    committedTree = null
+    const stored = await manager.getRepository(MerkleTreeState).findOne({
+        where: { treeId: GLOBAL_TREE_ID },
+        select: { treeId: true, rootHash: true, leafCount: true },
+    })
+    if (kept && stored && kept.rootHash === stored.rootHash && kept.leafCount === stored.leafCount) {
+        return kept.manager
+    }
+    const rebuilt = new MerkleTreeManager(dataSource, GLOBAL_TREE_DEPTH, GLOBAL_TREE_ID)
+    await rebuilt.initialize()
+    return rebuilt
+}
+
+/**
  * Internal implementation that uses a specific EntityManager
  * This ensures all database operations are part of the same transaction
  */
@@ -78,9 +107,7 @@ async function updateMerkleTreeWithManager(
             `Adding ${newCommitments.length} ZK commitment(s) to Merkle tree for block ${blockNumber}`,
         )
 
-        // Initialize Merkle tree manager
-        const merkleManager = new MerkleTreeManager(dataSource, GLOBAL_TREE_DEPTH, GLOBAL_TREE_ID)
-        await merkleManager.initialize()
+        const merkleManager = await treeForBlock(manager, dataSource)
 
         // Add each commitment to the tree and update the leaf index
         for (const commitment of newCommitments) {
@@ -102,6 +129,13 @@ async function updateMerkleTreeWithManager(
         // REVIEW: HIGH FIX - Pass EntityManager to ensure Merkle tree save is within transaction
         // saveToDatabase() will use the transactional manager, ensuring atomicity
         await merkleManager.saveToDatabase(blockNumber, manager)
+        // Kept for the next block; if this database transaction rolls back,
+        // the stored root differs and the next block rebuilds the tree
+        committedTree = {
+            manager: merkleManager,
+            rootHash: merkleManager.getRoot(),
+            leafCount: merkleManager.getLeafCount(),
+        }
 
         const stats = merkleManager.getStats()
         log.info(

@@ -238,6 +238,7 @@ export class InboundConnection extends EventEmitter {
             const errorPayload = Buffer.from(
                 JSON.stringify({
                     error: String(error),
+                    ...(error instanceof OmniProtocolError ? { code: error.code } : {}),
                 }),
             )
             await this.sendResponse(message.header.sequence, errorPayload)

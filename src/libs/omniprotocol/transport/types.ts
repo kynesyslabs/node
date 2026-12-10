@@ -129,6 +129,12 @@ export const SequenceIdRange = {
 } as const
 
 /**
+ * Sequence of a reply about the connection itself, not a request: outside
+ * both request ranges, so it never matches one.
+ */
+export const CONNECTION_REPLY_SEQUENCE = 0
+
+/**
  * Options for connection acquisition and operations
  */
 export interface ConnectionOptions {

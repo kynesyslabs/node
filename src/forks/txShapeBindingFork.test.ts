@@ -223,6 +223,17 @@ describe("RPC confirm and the identity check", () => {
             message: "identity method xm_identity_assign stores under context \"xm\", not \"humanpassport\"",
         })
     })
+
+    it("refuse a cross-chain remove naming a field longer than any link holds", async () => {
+        forks(null)
+        const remove = (targetAddress: string) =>
+            identity("xm", "xm_identity_remove", { chain: "near", subchain: "mainnet", isEVM: false, targetAddress })
+        expect(await handleIdentityRequest((await remove("ed25519:" + "2".repeat(80_000))) as never, SENDER)).toEqual({
+            success: false,
+            message: "targetAddress is longer than 256 characters",
+        })
+        expect((await handleIdentityRequest((await remove("a".repeat(64))) as never, SENDER)).success).toBe(true)
+    })
 })
 
 describe("pool admission and the consensus merge", () => {

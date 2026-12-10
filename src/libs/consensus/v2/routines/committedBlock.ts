@@ -2,6 +2,7 @@ import type { RPCRequest, RPCResponse } from "@kynesyslabs/demosdk/types"
 import type Block from "src/libs/blockchain/block"
 import Chain from "src/libs/blockchain/chain"
 import {
+    signerFetchList,
     syncBlockIfRunning,
     syncLock,
     unreconciledGcrBlockNumber,
@@ -32,6 +33,25 @@ export const COMMITTED_HEIGHT_MESSAGE = "Height already committed"
  * sits in front of a retry, so a dead member may only cost this much.
  */
 export const COMMIT_POLL_TIMEOUT_MS = 3_000
+
+/**
+ * The peer to fetch a pushed or gossiped block's transactions from: the
+ * sender when the block's height admits it as a signer, else the first
+ * online admitted signer, else the sender. Any known peer can push a block
+ * or place its key in a gossip copy's (unhashed) signature map, and the
+ * source's fetch runs under syncLock.
+ */
+export async function blockTxSource(
+    block: Block,
+    sender: Peer | undefined,
+): Promise<Peer | undefined> {
+    const admitted = await signerFetchList(block)
+    const senderId = sender?.identity?.toLowerCase()
+    if (senderId && admitted.some(p => p.identity?.toLowerCase() === senderId)) {
+        return sender
+    }
+    return admitted.find(p => p.status?.online) ?? sender
+}
 
 /**
  * Bound on adopting while syncLock is held: every insert path and our own

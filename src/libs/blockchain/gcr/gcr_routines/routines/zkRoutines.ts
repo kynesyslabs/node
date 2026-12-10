@@ -242,7 +242,11 @@ export async function applyZkCommitmentAdd(
     // Every zk edit of a block applies in one group, in block order, so each
     // node counts the same claims.
     const tree = await readState("identity commitment tree", () =>
-        dataSource.getRepository(MerkleTreeState).findOne({ where: { treeId: GLOBAL_TREE_ID } }),
+        // Only the count: the row also holds every leaf
+        dataSource.getRepository(MerkleTreeState).findOne({
+            where: { treeId: GLOBAL_TREE_ID },
+            select: { treeId: true, leafCount: true },
+        }),
     )
     const pending = entities?.zkCommitments?.size ?? 0
     if ((tree?.leafCount ?? 0) + pending >= GLOBAL_TREE_CAPACITY) {

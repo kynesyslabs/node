@@ -11,11 +11,13 @@ import type { AuthBlock } from "../auth/types"
 import { SignatureAlgorithm, SignatureMode } from "../auth/types"
 import { timestampedSignedData } from "../auth/signedData"
 import { getSharedState } from "src/utilities/sharedState"
+import { peerSocketLookup } from "src/libs/peer/peerTransport"
 import {
     ConnectionState,
     ConnectionStateValue,
     ConnectionStateUtils,
     SequenceIdRange,
+    CONNECTION_REPLY_SEQUENCE,
     type ConnectionOrigin,
     type ConnectionOptions,
     type PendingRequest,
@@ -33,6 +35,7 @@ import {
     OmniProtocolError,
 } from "../types/errors"
 import {
+    ERROR_CODE_POOL_CAPACITY,
     ERROR_CODE_UNAUTHORIZED,
     OMNI_MAX_FAILED_AUTH,
     OMNI_MAX_SERVING_PER_CONNECTION,
@@ -43,6 +46,7 @@ import {
     PREAUTH_MAX_PAYLOAD_SIZE,
 } from "../constants"
 import { omniBufferBudget, omniUnsentBudget, partialFrameDeadlineMs } from "./bufferBudget"
+import { omniAuthFailures } from "./authFailures"
 import { dispatchOmniMessage } from "../protocol/dispatcher"
 import { OmniOpcode } from "../protocol/opcodes"
 import { RateLimiter } from "../ratelimit"
@@ -141,6 +145,8 @@ export class PeerConnection extends EventEmitter {
      * 'inbound': Peer connected to us
      */
     public readonly origin: ConnectionOrigin
+    /** Whether the peer refused this connection at its cap before reading it. */
+    private refusedAtCapacity = false
 
     // Request tracking for outbound requests we send
     // Public for cross-connection response routing (fallback lookup)
@@ -406,10 +412,12 @@ export class PeerConnection extends EventEmitter {
             })
 
             // Initiate connection
-            this.socket.connect(
-                this.parsedConnection.port,
-                this.parsedConnection.host,
-            )
+            const lookup = peerSocketLookup()
+            this.socket.connect({
+                port: this.parsedConnection.port,
+                host: this.parsedConnection.host,
+                ...(lookup ? { lookup } : {}),
+            })
         })
     }
 
@@ -1110,6 +1118,11 @@ export class PeerConnection extends EventEmitter {
     private async handleMessage(message: ParsedOmniMessage): Promise<void> {
         const { header, payload, auth } = message
 
+        if (header.opcode === 0xff && header.sequence === CONNECTION_REPLY_SEQUENCE) {
+            this.noteConnectionReply(payload as Buffer)
+            return
+        }
+
         if (header.opcode === 0xff) {
             // Check if this is a RESPONSE to our outbound request
             const pending = this.inFlightRequests.get(header.sequence)
@@ -1145,6 +1158,16 @@ export class PeerConnection extends EventEmitter {
 
         // Otherwise, it's an incoming REQUEST - dispatch to handler
         await this.handleIncomingRequest(header, payload as Buffer, auth)
+    }
+
+    /** A reply about the connection itself: so far only a refusal at the peer's cap. */
+    private noteConnectionReply(payload: Buffer): void {
+        try {
+            const reply = JSON.parse(payload.toString("utf8"))
+            if (reply?.code === ERROR_CODE_POOL_CAPACITY) this.refusedAtCapacity = true
+        } catch {
+            // Not a reply this node sends; the close that follows stays inconclusive
+        }
     }
 
     /**
@@ -1245,23 +1268,34 @@ export class PeerConnection extends EventEmitter {
 
             handleError(error, "NETWORK", { source: "PeerConnection.handler" })
             // Send error response
+            // The code tells the caller whether a handler ran: a refusal at
+            // authentication did not act on the request, so it may resend it.
             const errorPayload = Buffer.from(
-                JSON.stringify({ error: error instanceof Error ? error.message : String(error) }),
+                JSON.stringify({
+                    error: error instanceof Error ? error.message : String(error),
+                    ...(error instanceof OmniProtocolError ? { code: error.code } : {}),
+                }),
             )
             await this.sendResponse(header.sequence, errorPayload)
 
             // A block that fails verification on a connection that has not
             // proven who it is ends the connection, and so do repeated
-            // failures on any connection. A missing block only gets the
-            // error, so a peer with a skewed clock can retry.
+            // failures on any connection, or any failure once its address
+            // is past its budget across connections. A missing block only
+            // gets the error, so a peer with a skewed clock can retry.
             if (
                 auth &&
                 error instanceof OmniProtocolError &&
-                error.code === ERROR_CODE_UNAUTHORIZED &&
-                (this._state === ConnectionState.PENDING_AUTH ||
-                    ++this.failedAuth >= OMNI_MAX_FAILED_AUTH)
+                error.code === ERROR_CODE_UNAUTHORIZED
             ) {
-                await this.close()
+                const addressOver = omniAuthFailures.note(this.remoteIp())
+                if (
+                    this._state === ConnectionState.PENDING_AUTH ||
+                    ++this.failedAuth >= OMNI_MAX_FAILED_AUTH ||
+                    addressOver
+                ) {
+                    await this.close()
+                }
             }
         } finally {
             this.servingRequests--
@@ -1318,7 +1352,7 @@ export class PeerConnection extends EventEmitter {
         // Reject all pending requests
         for (const [, pending] of this.inFlightRequests) {
             clearTimeout(pending.timer)
-            pending.reject(new ConnectionLostError("Connection closed"))
+            pending.reject(new ConnectionLostError("Connection closed", this.refusedAtCapacity))
         }
         this.inFlightRequests.clear()
         this.framer.clear()

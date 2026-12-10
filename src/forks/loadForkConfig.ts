@@ -25,6 +25,7 @@ import type {
     FeePayerBindingConfig,
     TxShapeBindingConfig,
     CommitteeEvidenceConfig,
+    StorageMetadataCapConfig,
     UniformTxFeeConfig,
     BlockCapsConfig,
     CanonicalSignersConfig,
@@ -597,6 +598,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "committeeEvidence":
             getSharedState.forkConfig.committeeEvidence = config as CommitteeEvidenceConfig
             return
+        case "storageMetadataCap":
+            getSharedState.forkConfig.storageMetadataCap = config as StorageMetadataCapConfig
+            return
         case "uniformTxFee":
             getSharedState.forkConfig.uniformTxFee = config as UniformTxFeeConfig
             return
@@ -809,6 +813,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as TxShapeBindingConfig
         case "committeeEvidence":
             return base as CommitteeEvidenceConfig
+        case "storageMetadataCap":
+            return base as StorageMetadataCapConfig
         case "uniformTxFee":
             return base as UniformTxFeeConfig
         default: {

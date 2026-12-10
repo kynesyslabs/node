@@ -1064,6 +1064,32 @@ check_identity_file_mode() {
 	fi
 }
 
+# A mainnet validator runs no notary. A TLSNotary notary container published
+# on an address other than loopback takes sessions from anyone, each holding
+# up to a GiB of the host's memory next to the node.
+check_published_notary() {
+	local out name image ports public=()
+	if ! command -v docker &>/dev/null; then
+		prod_line PASS "TLSNotary notary" "docker is not installed, so no notary container runs here"
+		return
+	fi
+	if ! out=$(docker ps --format '{{.Names}}	{{.Image}}	{{.Ports}}' 2>/dev/null); then
+		prod_line WARN "TLSNotary notary" "could not list containers (docker ps failed): check that no notary-server is published"
+		return
+	fi
+	while IFS=$'\t' read -r name image ports; do
+		[[ "${image}" == *notary-server* ]] || continue
+		if printf '%s' "${ports}" | tr ',' '\n' | grep -E -- '->' | grep -qvE '^ *(127\.[0-9.]+|\[?::1\]?):'; then
+			public+=("${name} (${ports})")
+		fi
+	done <<<"${out}"
+	if [[ ${#public[@]} -gt 0 ]]; then
+		prod_line FAIL "TLSNotary notary" "published beyond loopback: ${public[*]}. A validator runs no notary: start with ./run --no-tlsnotary, or drop 'tlsnotary' from COMPOSE_PROFILES"
+	else
+		prod_line PASS "TLSNotary notary" "no notary-server container is published beyond loopback"
+	fi
+}
+
 run_production_checks() {
 	load_node_env || return 1
 	echo "Mainnet validator host checks (node settings from ${NODE_ENV_SOURCE}, parameter sheet ${PARAMETER_SHEET}):"
@@ -1080,6 +1106,7 @@ run_production_checks() {
 	check_github_token
 	check_identity_file_mode
 	check_proxy_trust
+	check_published_notary
 	check_unset DEMOS_ALLOW_UNPINNED_GENESIS "mainnet validators always pin the genesis"
 	check_unset DEMOS_DISABLE_FORK_MACHINERY "rehearsal-only, it ignores the genesis fork schedule"
 	check_unset DEMOS_IDENTITY_TAKEOVER "set it for the one takeover start only (docs/runbooks/validator-key.md)"

@@ -328,7 +328,9 @@ export class ConnectionPool extends EventEmitter {
         options: ConnectionOptions = {},
     ): Promise<PeerConnection | null> {
         // Try to reuse existing usable connection (prefers newest)
-        const totalConnections = this.getTotalConnectionCount()
+        // Only the sockets this node opened: inbound ones are the peers' to
+        // spend, and counting them let outsiders exhaust our own dialing.
+        const totalConnections = this.getOutboundConnectionCount()
         const existing = this.findUsableConnection(
             peerIdentity,
             connectionString,
@@ -865,6 +867,48 @@ export class ConnectionPool extends EventEmitter {
                 ? conn
                 : oldest,
         )
+    }
+
+    /** Connections this node opened, across all peers. */
+    public getOutboundConnectionCount(): number {
+        let count = 0
+        for (const peerConnections of this.connections.values()) {
+            for (const c of peerConnections) if (c.origin === "outbound") count++
+        }
+        return count
+    }
+
+    /**
+     * At the server's connection cap, closes the least recently active
+     * inbound connection that is not a proven validator's (pending ones
+     * included, idle ones first), so the newcomer, which may be a validator,
+     * gets its place. Free keys cannot then hold every slot. Returns whether
+     * one was closed.
+     */
+    evictForNewcomer(): boolean {
+        const candidates: PeerConnection[] = [...this.pendingConnections.values()]
+        for (const peerConnections of this.connections.values()) {
+            for (const c of peerConnections) {
+                if (c.origin === "inbound" && !c.isProvenValidator()) candidates.push(c)
+            }
+        }
+        const victim = candidates.sort(
+            (a, b) =>
+                Number(a.hasPendingWork()) - Number(b.hasPendingWork()) ||
+                a.getLastActivity() - b.getLastActivity(),
+        )[0]
+        if (!victim) return false
+        log.warning(
+            `[ConnectionPool] Connection cap reached: closing ${victim.socketId} (${victim.peerIdentity}), the least recently active non-validator inbound connection`,
+        )
+        // Out of the count now, not when its socket finishes closing: a burst
+        // of newcomers would otherwise all pick this one and pass the cap.
+        for (const [tempId, pending] of this.pendingConnections) {
+            if (pending === victim) this.pendingConnections.delete(tempId)
+        }
+        this.closeConnection(victim).catch(() => {})
+        this.emit("connection_evicted", victim.peerIdentity, victim.socketId)
+        return true
     }
 
     /**

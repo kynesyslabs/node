@@ -10,7 +10,9 @@ import { Mutex } from "async-mutex"
 import GossipManager from "../gossip/GossipManager"
 import { observeBlockFirstSeen } from "../gossip/metrics"
 import {
+    ADOPT_LOCK_BUDGET_MS,
     adoptCommittedBlock,
+    blockTxSource,
     checkConflictingBlock,
     scheduleHeightProbe,
 } from "../consensus/v2/routines/committedBlock"
@@ -26,6 +28,16 @@ function isSyncDataAccepted(reply: RPCResponse): boolean {
         reply?.result === 200 &&
         (reply.response as { result?: unknown } | null)?.result === 200
     )
+}
+
+/**
+ * The sync data a peer sent back in a 200 reply, or null. The reply is the
+ * peer's own: an honest one may answer a string, and any peer can answer
+ * null, so nothing is read from it unchecked.
+ */
+function replySyncData(reply: RPCResponse): string | null {
+    const data = (reply?.response as { syncData?: unknown } | null | undefined)?.syncData
+    return typeof data === "string" ? data : null
 }
 
 /**
@@ -101,14 +113,11 @@ export class BroadcastManager {
                     r.status === "fulfilled",
             )
             .map(r => r.value)
-        const successful = responses.filter(res => res.result.result === 200)
+        const successful = responses.filter(res => res.result?.result === 200)
 
         for (const res of responses) {
-            if (res.result.result !== 200) continue
-            await this.handleUpdatePeerSyncData(
-                res.pubkey,
-                res.result.response.syncData,
-            )
+            if (res.result?.result !== 200) continue
+            await this.takePeerSyncData(res.pubkey, res.result)
         }
 
         await this.broadcastOurSyncData()
@@ -211,9 +220,17 @@ export class BroadcastManager {
         )
 
         // The committer may already be marked offline here (it can drop right
-        // after its push), and its transactions are still fetched from it
-        const peer = peerman.getPeer(sender) ?? peerman.getOfflinePeer(sender)
-        const outcome = await adoptCommittedBlock(block, peer)
+        // after its push), and its transactions are still fetched from it.
+        // A sender the block does not admit as a signer is not the source,
+        // and the fetch has the height probe's budget: both paths hold
+        // syncLock, which every apply and our own commit wait on.
+        const pushedBy = peerman.getPeer(sender) ?? peerman.getOfflinePeer(sender)
+        const peer = await blockTxSource(block, pushedBy)
+        const outcome = await adoptCommittedBlock(
+            block,
+            peer,
+            Date.now() + ADOPT_LOCK_BUDGET_MS,
+        )
         const res = outcome === "adopted" || outcome === "already-held"
 
         void this.broadcastOurSyncData()
@@ -244,6 +261,20 @@ export class BroadcastManager {
     /**
      * Broadcasts our sync data to the network
      */
+    /**
+     * Records the sync data a peer's reply carries. One peer's reply must
+     * not end a broadcast to the others, so a failure is logged and skipped.
+     */
+    private static async takePeerSyncData(pubkey: string, reply: RPCResponse): Promise<void> {
+        const syncData = replySyncData(reply)
+        if (syncData === null) return
+        try {
+            await this.handleUpdatePeerSyncData(pubkey, syncData)
+        } catch (error) {
+            log.warning(`[BROADCAST] sync data from ${pubkey} not recorded: ${error}`)
+        }
+    }
+
     static async broadcastOurSyncData() {
         if (BroadcastManager.syncDataBroadcastInFlight) {
             BroadcastManager.syncDataBroadcastPending = true
@@ -292,6 +323,11 @@ export class BroadcastManager {
             } while (BroadcastManager.syncDataBroadcastPending)
 
             return anySuccessful
+        } catch (error) {
+            // Started without await from several places; a rejection there
+            // would go unhandled.
+            log.error(`[BROADCAST] sync data broadcast failed: ${error}`)
+            return false
         } finally {
             BroadcastManager.syncDataBroadcastInFlight = false
         }
@@ -344,7 +380,7 @@ export class BroadcastManager {
                     r.status === "fulfilled",
             )
             .map(r => r.value)
-        const successful = responses.filter(res => res.result.result === 200)
+        const successful = responses.filter(res => res.result?.result === 200)
 
         for (const res of responses) {
             if (isSyncDataAccepted(res.result)) {
@@ -355,14 +391,8 @@ export class BroadcastManager {
         }
 
         for (const res of responses) {
-            if (res.result.result !== 200) {
-                continue
-            }
-
-            await this.handleUpdatePeerSyncData(
-                res.pubkey,
-                res.result.response.syncData,
-            )
+            if (res.result?.result !== 200) continue
+            await this.takePeerSyncData(res.pubkey, res.result)
         }
 
         return successful.length > 0

@@ -14,7 +14,7 @@ const sharedState: Record<string, any> = {
 mockCore(sharedState)
 
 // What the next sendAuthenticated on a stub connection does
-const script: ("timeout" | "slow-ok")[] = []
+const script: ("timeout" | "slow-ok" | "refused" | "silent-close" | { error: string; code?: number })[] = []
 const connectOptions: any[] = []
 const sendOptions: any[] = []
 let created = 0
@@ -60,6 +60,13 @@ jest.mock("../transport/PeerConnection", () => {
                     if (!this.pending.delete(reject)) return
                     if (step === "timeout") {
                         reject(new errors.RequestTimeoutError("Request timeout after 10ms"))
+                    } else if (step === "refused") {
+                        reject(new errors.ConnectionLostError("Connection closed", true))
+                    } else if (step === "silent-close") {
+                        reject(new errors.ConnectionLostError("Connection closed"))
+                    } else if (typeof step === "object") {
+                        // The JSON body a peer writes when dispatch throws
+                        resolve(Buffer.from(JSON.stringify(step)))
                     } else {
                         resolve(
                             encodeNodeCallResponse({
@@ -87,7 +94,7 @@ jest.mock("../transport/PeerConnection", () => {
 const { PeerOmniAdapter } = await import("./peerAdapter")
 const { ConnectionPool } = await import("../transport/ConnectionPool")
 const { DEFAULT_OMNIPROTOCOL_CONFIG } = await import("../types/config")
-const { RequestTimeoutError } = await import("../types/errors")
+const { PoolCapacityError, RequestTimeoutError } = await import("../types/errors")
 
 const PEER = "0x" + "ab".repeat(32)
 const URL_A = "http://10.0.0.9:53550"
@@ -168,6 +175,89 @@ describe("a lost connection", () => {
         expect(peer.httpCall).not.toHaveBeenCalled()
         expect(adapter.shouldUseOmni(PEER, URL_A)).toBe(true)
         await pool.shutdown?.()
+    })
+})
+
+describe("a connection the peer refused at its cap", () => {
+    it("is resent over HTTP: the peer said it never read the request", async () => {
+        const pool = new ConnectionPool()
+        const adapter = adapterWithPool(pool)
+        const peer = fakePeer()
+        script.push("refused")
+
+        const response = await adapter.adaptCall(peer, { method: "consensus_routine", params: [] })
+
+        expect(response.response).toBe("http")
+        expect(peer.httpCall).toHaveBeenCalledTimes(1)
+        await pool.shutdown?.()
+    })
+})
+
+describe("a connection that closed before any reply, without a refusal", () => {
+    it("is not resent: the peer may have run the request before it went away", async () => {
+        const pool = new ConnectionPool()
+        const adapter = adapterWithPool(pool)
+        const peer = fakePeer()
+        script.push("silent-close")
+
+        const response = await adapter.adaptCall(peer, { method: "consensus_routine", params: [] })
+
+        expect(response.result).toBe(503)
+        expect(peer.httpCall).not.toHaveBeenCalled()
+        await pool.shutdown?.()
+    })
+})
+
+describe("a pool with no room for a new connection", () => {
+    it("sends the call over HTTP without taking the peer off Omni", async () => {
+        const pool = new ConnectionPool()
+        const adapter = adapterWithPool(pool)
+        const peer = fakePeer()
+        ;(pool as any).acquire = async () => {
+            throw new PoolCapacityError("Pool at capacity: 100/100 connections")
+        }
+
+        const response = await adapter.adaptCall(peer, { method: "consensus_routine", params: [] })
+
+        expect(response.response).toBe("http")
+        expect(adapter.shouldUseOmni(PEER, URL_A)).toBe(true)
+        await pool.shutdown?.()
+    })
+})
+
+describe("an error reply", () => {
+    const call = async (reply: object) => {
+        const pool = new ConnectionPool()
+        const adapter = adapterWithPool(pool)
+        const peer = fakePeer()
+        script.push(reply as { error: string; code?: number })
+        const response = await adapter.adaptCall(peer, { method: "consensus_routine", params: [] })
+        await pool.shutdown?.()
+        return { response, peer }
+    }
+
+    it("is resent over HTTP when the peer refused it at authentication, as a full replay cache does", async () => {
+        const { response, peer } = await call({
+            error: "Authentication failed for opcode NODE_CALL: Replay cache full: no slot for a new sender until one expires",
+            code: 0xf401,
+        })
+        expect(response.response).toBe("http")
+        expect(peer.httpCall).toHaveBeenCalledTimes(1)
+    })
+
+    it("is resent over HTTP when a peer without the code names an authentication refusal", async () => {
+        const { response, peer } = await call({
+            error: "Authentication failed for opcode NODE_CALL: Replay cache full: no slot for a new sender until one expires",
+        })
+        expect(response.response).toBe("http")
+        expect(peer.httpCall).toHaveBeenCalledTimes(1)
+    })
+
+    it("is a failed answer, never a status read from its first bytes, when the handler ran", async () => {
+        const { response, peer } = await call({ error: "handler blew up", code: 0xf000 })
+        expect(response.result).toBe(500)
+        expect(response.response).toBe("handler blew up")
+        expect(peer.httpCall).not.toHaveBeenCalled()
     })
 })
 

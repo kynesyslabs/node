@@ -54,6 +54,18 @@ describe("TxValidatorPool lanes", () => {
         expect(posted).toEqual([0, 1, 2])
     })
 
+    it("validates consensus batches on the least-loaded worker, not behind an outside burst", async () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < 30; i++) void pool.verifyUnlessBusy(signed)
+        posted.length = 0
+        const txs = Array.from({ length: 8 }, (_, i) => ({ hash: `0x${i}` }))
+        void pool.validate(txs, true, undefined, "consensus")
+        await new Promise(r => setTimeout(r, 0))
+        expect(posted.length).toBeGreaterThan(0)
+        expect(new Set(posted)).toEqual(new Set([0]))
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
+    })
+
     it("uses the only worker for both lanes in a one-worker pool", () => {
         const { pool, posted } = poolWith(1)
         void pool.verify(signed)

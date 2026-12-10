@@ -37,6 +37,11 @@ export interface Web2FetchMeter {
  * This allows intercepting and forwarding requests to target URLs while managing sessions
  * and handling various protocols and authentication.
  */
+/** A status Node's writeHead accepts: an integer from 100 to 999. */
+function isRelayableStatus(status: number | undefined): status is number {
+    return Number.isInteger(status) && (status as number) >= 100 && (status as number) <= 999
+}
+
 export class Proxy {
     private _server: http.Server | https.Server | null = null
     private _proxyPort = 0
@@ -415,8 +420,30 @@ export class Proxy {
             proxyServer.on("proxyRes", (proxyRes, _req, res) => {
                 // The origin must not be able to forge the proxy's own marker.
                 delete proxyRes.headers[DAHR_PROXY_ERROR_HEADER]
-                // Set the status code and headers from the target API
-                res.writeHead(proxyRes.statusCode || 500, proxyRes.headers)
+                // This runs in an event listener, outside any caller's
+                // try/catch: a status or header writeHead refuses would
+                // otherwise throw out of the process.
+                const status = proxyRes.statusCode
+                try {
+                    if (!isRelayableStatus(status)) {
+                        throw new Error(`the origin answered HTTP status ${String(status)}`)
+                    }
+                    res.writeHead(status, proxyRes.headers)
+                } catch (error) {
+                    proxyRes.destroy()
+                    if (!res.headersSent) {
+                        res.writeHead(502, {
+                            "Content-Type": "application/json",
+                            [DAHR_PROXY_ERROR_HEADER]: "upstream",
+                        })
+                    }
+                    res.end(
+                        JSON.stringify({
+                            error: "Proxy error",
+                            message: error instanceof Error ? error.message : String(error),
+                        }),
+                    )
+                }
             })
 
             // Create the main HTTP server

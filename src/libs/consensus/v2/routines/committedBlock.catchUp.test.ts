@@ -55,6 +55,7 @@ jest.mock("src/libs/blockchain/validation/verifyBlock", () => ({
     },
 }))
 jest.mock("src/libs/blockchain/routines/Sync", () => ({
+    signerFetchList: async () => [],
     syncLock: {
         acquire: async () => {
             whileProbeWaitsForLock()

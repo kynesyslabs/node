@@ -214,6 +214,37 @@ describe("RateLimiter trusted internal requests", () => {
         expect(trusted).toBe(true)
     })
 
+    it("trusts an authenticated key the operator whitelisted, so its confirms are not counted", () => {
+        const listed = new rateLimiterModule.RateLimiter({
+            enabled: true,
+            defaultLimit: { maxRequests: 10, windowMs: 1000 },
+            blockDurationMs: 1000,
+            whitelistedIPs: [],
+            whitelistedKeys: ["0xF00D"],
+            methodLimits: {},
+            txPerBlock: 4,
+        })
+        try {
+            const req = new Request("http://localhost/")
+            mockGetAuthContext.mockImplementation(() => ({
+                verified: true,
+                identity: "ed25519:f00d",
+                publicKey: "f00d",
+                algorithm: "ed25519",
+            }))
+            expect(listed.isTrustedInternalRequest(req, "172.25.0.4")).toBe(true)
+            mockGetAuthContext.mockImplementation(() => ({
+                verified: false,
+                identity: "ed25519:f00d",
+                publicKey: "f00d",
+                algorithm: "ed25519",
+            }))
+            expect(listed.isTrustedInternalRequest(req, "172.25.0.4")).toBe(false)
+        } finally {
+            listed.destroy()
+        }
+    })
+
     it("does not trust a key only because it is in the peer table", async () => {
         // hello_peer puts any node that asks into the peer table.
         stakedKeys = new Set(["0xbeef"])

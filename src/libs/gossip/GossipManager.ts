@@ -10,7 +10,6 @@ import { Config, isLoopbackHost, parseNodeUrl } from "src/config"
 import { getSharedState } from "@/utilities/sharedState"
 import { Peer, PeerManager } from "src/libs/peer"
 import { reportTwin, twinSeenWithin } from "src/libs/peer/identityLiveness"
-import { URL_BOUND_TO_OTHER } from "src/libs/peer/helloAuth"
 import {
     signedAnyBlockThisProcess,
     signingStopState,
@@ -93,6 +92,20 @@ function isYieldingToTwin(): boolean {
 
 /** Heights records carry seq = Date.now() at signing. */
 const PROCESS_STARTED_AT = Date.now()
+
+/**
+ * Whether a record's URL names another origin than the one a peer is stored
+ * under (stored URLs are normalised to their origin, so a trailing slash or
+ * an explicit default port is not a move).
+ */
+export function announcesNewUrl(
+    recordUrl: string | undefined,
+    current: string,
+): boolean {
+    if (!recordUrl) return false
+    const announced = parseNodeUrl(recordUrl)?.origin ?? recordUrl
+    return announced !== (parseNodeUrl(current)?.origin ?? current)
+}
 
 /**
  * Whether a heights record signed by our own key shows another live process
@@ -1400,21 +1413,15 @@ export class GossipManager {
             }
             peerman.updatePeerLastSeen(record.pubkey)
 
-            if (record.url && record.url !== peer.connection.string) {
-                const updated = new Peer(record.url, record.pubkey)
-                updated.sync = peer.sync
-                updated.gossip = peer.gossip
-                updated.status = peer.status
-                updated.verification = peer.verification
-                const [ok, message] = peerman.addPeer(updated, true)
+            // A signed record is not proof that its key serves the URL it
+            // names, a hello reply from there is: the entry moves only then,
+            // or any validator could point every node's calls for its key at
+            // a host of its choosing.
+            if (announcesNewUrl(record.url, peer.connection.string)) {
                 log.info(
-                    `[GOSSIP] ${record.pubkey} announced new URL ${record.url}: ${ok ? "updated" : `rejected (${message})`}`,
+                    `[GOSSIP] ${record.pubkey} announced new URL ${record.url}: verifying with a hello`,
                 )
-                // Another identity holds that URL: a signed record is not
-                // proof of serving it, a hello reply from there is.
-                if (!ok && message.startsWith(URL_BOUND_TO_OTHER)) {
-                    this.helloUnknownPeer(record.pubkey, record.url)
-                }
+                this.helloUnknownPeer(record.pubkey, record.url)
             }
 
             if (
@@ -1472,7 +1479,11 @@ export class GossipManager {
             outcome.message === "Block already exists"
     }
 
-    /** Fetch the block's tx bodies over HTTP from a signer, else any peer past this height. */
+    /**
+     * Fetch the block's tx bodies over HTTP from a signer, else any peer past
+     * this height. handleNewBlock replaces a signer the height does not admit
+     * with an admitted one (blockTxSource).
+     */
     private resolveBlockSender(block: Block): string | null {
         const peerman = PeerManager.getInstance()
         const signers = Object.keys(block.validation_data?.signatures ?? {})

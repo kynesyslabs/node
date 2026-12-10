@@ -56,6 +56,7 @@ case " $* " in
 esac
 echo "NODE started" >>"$STUB_ST/node.log"
 if [[ -v EXPOSED_URL ]]; then echo "URL=[$EXPOSED_URL]"; else echo "URL=unset"; fi >>"$STUB_ST/node.log"
+echo "PG=[${PG_USER-}:${PG_PASSWORD-}]" >>"$STUB_ST/node.log"
 case "$STUB_NODE" in
 exit:*) exit "${STUB_NODE#exit:}" ;;
 int-handled:*)
@@ -76,6 +77,9 @@ EOF
 case " $* " in
 *" psql "*) echo 5 ;;
 esac
+if [[ "$(basename "$PWD")" == tlsnotary && " $* " == *" up "* ]]; then
+    echo "NOTARY up" >>"$STUB_ST/node.log"
+fi
 exit 0
 EOF
     printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/lsof"
@@ -104,6 +108,8 @@ new_world() {
     cp "$SRC/../run" "$W/run" || { echo "missing $SRC/../run" >&2; exit 99; }
     chmod +x "$W/scripts/run" "$W/run"
     : >"$W/postgres/docker-compose.yml"
+    # the launcher copies the folder's scripts with the compose file
+    cp "$SRC/../postgres/"*.sh "$W/postgres/" 2>/dev/null || true
     printf 'MIN_RAM=0\nSUGGESTED_RAM=0\n' >"$W/.requirements"
     make_stubs "$W/bin"
 }
@@ -177,6 +183,103 @@ check_url() {
 echo "# EXPOSED_URL handed to the node"
 check_url "no -u -> unset, so .env decides" "URL=unset"
 check_url "-u <url> -> the flag" "URL=[http://node.example:53550]" -u http://node.example:53550
+
+# The database: published on loopback only, and the node connects with this
+# install's own password (postgres_5332/.env), whatever PG_PASSWORD .env holds.
+new_world
+printf 'PG_PASSWORD=demospassword\n' >"$W/.env"
+(cd "$W" && env -u PG_PORT -u PG_HOST -u PG_PASSWORD -u PG_USER PATH="$W/bin:$PATH" STUB_ST="$ST" \
+    STUB_NODE=exit:0 GOSSIP_ENABLED=false timeout 60 "$W/scripts/run" -t -m >/dev/null 2>&1)
+pw="$(sed -n 's/^PG_PASSWORD=//p' "$W/postgres_5332/.env" 2>/dev/null)"
+if [[ ! "$pw" =~ ^[0-9a-f]{48}$ ]]; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - no per-install password in postgres_5332/.env"
+elif [[ "$(stat -c %a "$W/postgres_5332/.env")" != 600 ]]; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - postgres_5332/.env is readable by others"
+elif ! grep -qxF "PG=[demosuser:$pw]" "$ST/node.log"; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - node did not get the install's password: $(grep '^PG=' "$ST/node.log" | sed 's/:.*/:.../')"
+else
+    PASS=$((PASS + 1))
+    echo "ok   - the node connects with the install's own database password"
+fi
+# A password file from an earlier install is reused but closed to others
+new_world
+mkdir -p "$W/postgres_5332"
+kept="$(printf '%048d' 7)"
+printf 'PG_PASSWORD=%s\n' "$kept" >"$W/postgres_5332/.env"
+chmod 644 "$W/postgres_5332/.env"
+(cd "$W" && env -u PG_PORT -u PG_HOST -u PG_PASSWORD -u PG_USER PATH="$W/bin:$PATH" STUB_ST="$ST" \
+    STUB_NODE=exit:0 GOSSIP_ENABLED=false timeout 60 "$W/scripts/run" -t -m >/dev/null 2>&1)
+if [[ "$(sed -n 's/^PG_PASSWORD=//p' "$W/postgres_5332/.env")" != "$kept" ]]; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - an earlier install's password was replaced"
+elif [[ "$(stat -c %a "$W/postgres_5332/.env")" != 600 ]]; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - an earlier install's postgres_5332/.env stays readable by others"
+else
+    PASS=$((PASS + 1))
+    echo "ok   - an earlier install's password file is kept and closed to others"
+fi
+if grep -qE '^\s*- "127\.0\.0\.1:\$\{PG_PORT\}:5432"' "$SRC/../postgres/docker-compose.yml" \
+    && grep -qE '^\s*- "127\.0\.0\.1:\$\{PG_HOST_PORT:-5332\}:5432"' "$SRC/../docker-compose.db-port.yml"; then
+    PASS=$((PASS + 1))
+    echo "ok   - the database is published on loopback only"
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL - a compose file publishes the database beyond loopback"
+fi
+
+# check_notary NAME WANT(up|off) ENV_LINE [LAUNCHER ARGS...]: whether the
+# launcher brings up the local TLSNotary notary. ENV_LINE goes to .env
+# ("" for none); TLSNOTARY_* from the test's own environment never leak in.
+check_notary() {
+    local name="$1" want="$2" env_line="$3" got=off
+    shift 3
+    new_world
+    mkdir -p "$W/tlsnotary"
+    [[ -n "$env_line" ]] && printf '%s\n' "$env_line" >"$W/.env"
+    (cd "$W" && env -u PG_PORT -u PG_HOST -u TLSNOTARY_DISABLED -u TLSNOTARY_ENABLED \
+        PATH="$W/bin:$PATH" STUB_ST="$ST" STUB_NODE=exit:0 GOSSIP_ENABLED=false \
+        timeout 60 "$W/scripts/run" -t -m "$@" >/dev/null 2>&1)
+    grep -q '^NOTARY up' "$ST/node.log" 2>/dev/null && got=up
+    if [[ "$got" == "$want" ]] && grep -q 'NODE started' "$ST/node.log" 2>/dev/null; then
+        PASS=$((PASS + 1))
+        echo "ok   - $name"
+    else
+        FAIL=$((FAIL + 1))
+        echo "FAIL - $name: notary $got (want $want)"
+    fi
+}
+echo "# local TLSNotary notary"
+check_notary "default start brings the development notary up" up ""
+check_notary "--no-tlsnotary leaves it down" off "" --no-tlsnotary
+check_notary "TLSNOTARY_ENABLED=false in .env leaves it down" off "TLSNOTARY_ENABLED=false"
+check_notary "TLSNOTARY_ENABLED=\"false\" (quoted) leaves it down" off 'TLSNOTARY_ENABLED="false"'
+check_notary "TLSNOTARY_ENABLED=true in .env brings it up" up "TLSNOTARY_ENABLED=true"
+check_notary "TLSNOTARY_ENABLED=False (any case) leaves it down" off "TLSNOTARY_ENABLED=False"
+new_world
+mkdir -p "$W/tlsnotary"
+(cd "$W" && env -u PG_PORT -u PG_HOST TLSNOTARY_DISABLED=true PATH="$W/bin:$PATH" STUB_ST="$ST" \
+    STUB_NODE=exit:0 GOSSIP_ENABLED=false timeout 60 "$W/scripts/run" -t -m >/dev/null 2>&1)
+if grep -q '^NOTARY up' "$ST/node.log" 2>/dev/null; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - an exported TLSNOTARY_DISABLED=true was overwritten: the notary came up"
+else
+    PASS=$((PASS + 1))
+    echo "ok   - an exported TLSNOTARY_DISABLED=true leaves it down"
+fi
+if grep -qE '^\s*- "\$\{TLSNOTARY_BIND:-127\.0\.0\.1\}:\$\{TLSNOTARY_PORT:-7047\}:7047"' "$SRC/../tlsnotary/docker-compose.yml" \
+    && grep -qE '^\s*mem_limit: ' "$SRC/../tlsnotary/docker-compose.yml" \
+    && grep -qE '^\s*NS_CONCURRENCY: ' "$SRC/../tlsnotary/docker-compose.yml" \
+    && grep -qE 'notary-server:[^ ]*@sha256:[0-9a-f]{64}' "$SRC/../tlsnotary/docker-compose.yml"; then
+    PASS=$((PASS + 1))
+    echo "ok   - the development notary is on loopback, capped and pinned by digest"
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL - tlsnotary/docker-compose.yml publishes beyond loopback, or lacks its limits or digest pin"
+fi
 
 # A first start with -e where Docker does not work (every docker call
 # fails): --external-db means the node needs no Docker, so the launcher must

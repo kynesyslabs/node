@@ -117,6 +117,7 @@ describe("telegramSenderBinding", () => {
         getSharedState.lastBlockNumber = 5
         const badUser = claim(owner)
         badUser.proof.payload.signature = other.sign("demos-telegram-challenge")
+        badUser.proof.signature.data = bot.sign(JSON.stringify(badUser.proof.payload))
         const r1 = await verifyWeb2Proof(badUser, OWNER)
         expect(r1.success).toBe(false)
         expect(r1.message).toContain("User challenge signature")
@@ -125,5 +126,19 @@ describe("telegramSenderBinding", () => {
         const r2 = await verifyWeb2Proof(badBot, OWNER)
         expect(r2.success).toBe(false)
         expect(r2.message).toContain("Bot signature")
+    })
+
+    it("refuses a link from a bot outside the genesis set before verifying any signature", async () => {
+        loadForkConfigFromGenesis({ forks: { telegramSenderBinding: { activationHeight: 0 } } })
+        getSharedState.lastBlockNumber = 5
+        getSharedState.genesisIdentities = new Set()
+        // Both signatures are junk: the verdict names the bot, so neither
+        // signature was verified first
+        const junk = claim(owner)
+        junk.proof.payload.signature = "ab".repeat(64)
+        junk.proof.signature.data = "cd".repeat(64)
+        const r = await verifyWeb2Proof(junk, OWNER)
+        expect(r.success).toBe(false)
+        expect(r.message).toContain("Unauthorized bot")
     })
 })

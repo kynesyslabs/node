@@ -1,5 +1,6 @@
 import { Connection } from "@solana/web3.js"
 import { Config } from "src/config"
+import { boundedFetch } from "src/libs/abstraction/web2/boundedFetch"
 import log from "src/utilities/logger"
 
 /**
@@ -19,6 +20,13 @@ export const DEFAULT_PUBLIC_SOLANA_RPCS: readonly string[] = [
 
 /** Per-endpoint timeout for one Solana read. */
 export const SOLANA_RPC_TIMEOUT_MS = 5000
+
+/**
+ * Largest Solana reply read, in bytes. The reads here (a parsed transaction,
+ * the token accounts of one owner for one mint, a slot) are kilobytes; an
+ * endpoint streaming more is not answering them.
+ */
+export const SOLANA_MAX_REPLY_BYTES = 4 * 1024 * 1024
 
 /** A read that could not be answered by any endpoint. */
 export class SolanaUnreachableError extends Error {
@@ -287,7 +295,19 @@ const connections = new Map<string, Connection>()
 function connectionFor(url: string): Connection {
     let connection = connections.get(url)
     if (connection === undefined) {
-        connection = new Connection(url, { commitment: "finalized" })
+        // The reply is capped and the download aborted at the read's own
+        // timeout: racing the read against a timer alone left the body
+        // streaming into memory after the read had given up. No retry on a
+        // 429 either, which would start new downloads after that point.
+        connection = new Connection(url, {
+            commitment: "finalized",
+            fetch: boundedFetch({
+                timeoutMs: SOLANA_RPC_TIMEOUT_MS,
+                maxBytes: SOLANA_MAX_REPLY_BYTES,
+                label: "Solana",
+            }) as never,
+            disableRetryOnRateLimit: true,
+        })
         connections.set(url, connection)
     }
     return connection

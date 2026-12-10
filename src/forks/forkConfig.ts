@@ -961,6 +961,16 @@ export type SecretaryPassOverConfig = BaseForkConfig
 export type CommitteeEvidenceConfig = BaseForkConfig
 
 /**
+ * `storageMetadataCap` fork: a Storage Program's metadata, which the fee
+ * does not price, takes at most STORAGE_PROGRAM_METADATA_MAX_BYTES, both as
+ * a create or write sends it and as the stored object after a write merges
+ * it in. Checked at confirm, pool admission and block apply. Dormant by
+ * default: it refuses what a block could apply before. A chain launched
+ * from genesis with this build sets 0.
+ */
+export type StorageMetadataCapConfig = BaseForkConfig
+
+/**
  * `uniformTxFee` fork: every transaction that pays gas pays its bound
  * `transaction_fee` (network fee + RPC fee), as a native send does under
  * `gasFeeSeparation` and `feeBinding`, instead of the SDK's flat 1 DEM gas
@@ -1115,6 +1125,7 @@ export type ForkName =
     | "feePayerBinding"
     | "txShapeBinding"
     | "committeeEvidence"
+    | "storageMetadataCap"
     | "uniformTxFee"
 
 /**
@@ -1173,6 +1184,7 @@ export interface ForkConfigByName {
     feePayerBinding: FeePayerBindingConfig
     txShapeBinding: TxShapeBindingConfig
     committeeEvidence: CommitteeEvidenceConfig
+    storageMetadataCap: StorageMetadataCapConfig
     uniformTxFee: UniformTxFeeConfig
 }
 
@@ -1688,6 +1700,13 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "The merged peerlist is checked against the signed member reports it was tallied from, " +
             "and the secretary is the attempt's pass-over target with no locally chosen substitute.",
     },
+    storageMetadataCap: {
+        // Dormant by default: it changes what a block may apply. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A Storage Program's metadata, which the fee does not price, fits 64 KiB as sent and as stored.",
+    },
     uniformTxFee: {
         // Dormant by default: it changes what a block debits for every
         // transaction that pays gas. A mainnet genesis sets 0.
@@ -1757,6 +1776,7 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         feePayerBinding: { ...DEFAULT_FORK_CONFIG.feePayerBinding },
         txShapeBinding: { ...DEFAULT_FORK_CONFIG.txShapeBinding },
         committeeEvidence: { ...DEFAULT_FORK_CONFIG.committeeEvidence },
+        storageMetadataCap: { ...DEFAULT_FORK_CONFIG.storageMetadataCap },
         uniformTxFee: { ...DEFAULT_FORK_CONFIG.uniformTxFee },
     }
 }

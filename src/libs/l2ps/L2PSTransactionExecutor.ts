@@ -96,23 +96,19 @@ export default class L2PSTransactionExecutor {
     }
 
     /**
-     * Get or create account in L1 state
-     * Uses the same GCR_Main table as regular L1 transactions
+     * The account's L1 state, or a fresh account's when it has no row yet.
+     * Only read here: gcr_main is written at block apply alone, and a row
+     * saved here could overwrite a block's first credit to the account on
+     * this node only.
      */
     private static async getOrCreateL1Account(pubkey: string): Promise<GCRMain> {
         const repo = await this.getL1Repo()
 
-        let account = await repo.findOne({
+        const account = await repo.findOne({
             where: { pubkey },
         })
 
-        if (!account) {
-            // Use HandleGCR to create account (same as L1)
-            account = await HandleGCR.createAccount(pubkey)
-            log.info(`[L2PS Executor] Created L1 account ${pubkey.slice(0, 16)}... for L2PS tx`)
-        }
-
-        return account
+        return account ?? (await HandleGCR.createAccount(pubkey, {}, true))
     }
 
     /**

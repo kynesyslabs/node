@@ -270,6 +270,42 @@ describe("node-doctor checks against fake commands", () => {
         fs.rmSync(bin, { recursive: true, force: true })
     })
 
+    describe("node-doctor --production published notary", () => {
+        const TR = Bun.which("tr") as string
+        /** A docker whose `ps` lists these name/image/ports rows. */
+        function fakeDocker(rows: string[][]): void {
+            const file = path.join(bin, "docker")
+            const body = rows.map(r => r.join("\t")).join("\n")
+            fs.writeFileSync(file, `#!${BASH}\nwhile IFS= read -r row; do printf '%s\\n' "$row"; done <<'ROWS'\n${body}\nROWS\n`)
+            fs.chmodSync(file, 0o755)
+            fs.symlinkSync(TR, path.join(bin, "tr"))
+        }
+        const NOTARY = "ghcr.io/tlsnotary/tlsn/notary-server:v0.1.0-alpha.12"
+
+        it("fails a notary published on every interface", () => {
+            fakeDocker([
+                ["demos-node", "demos:rc", "0.0.0.0:53550->53550/tcp"],
+                ["tlsn-notary-7047", NOTARY, "0.0.0.0:7047->7047/tcp, :::7047->7047/tcp"],
+            ])
+            const result = runCheck("check_published_notary")
+            expect(result.line).toStartWith("FAIL TLSNotary notary: published beyond loopback: tlsn-notary-7047")
+            expect(result.fails).toBe(1)
+        })
+
+        it("passes a notary on loopback only, and hosts without one", () => {
+            fakeDocker([["tlsn-notary-7047", NOTARY, "127.0.0.1:7047->7047/tcp"]])
+            expect(runCheck("check_published_notary")).toEqual({
+                line: "PASS TLSNotary notary: no notary-server container is published beyond loopback",
+                fails: 0,
+                warns: 0,
+            })
+            fs.rmSync(path.join(bin, "docker"))
+            fs.rmSync(path.join(bin, "tr"))
+            fakeDocker([["demos-node", "demos:rc", "0.0.0.0:53550->53550/tcp"]])
+            expect(runCheck("check_published_notary").fails).toBe(0)
+        })
+    })
+
     describe("node-doctor --production clock sync", () => {
         it("passes when timedatectl reports NTPSynchronized=yes", () => {
             fakeCommand("timedatectl", "yes")

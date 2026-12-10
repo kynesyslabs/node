@@ -185,7 +185,9 @@ async function consensusTriggerTask() {
         getSharedState.startingConsensus = true
         log.debug("[MAIN LOOP] Consensus time reached and sync status is true")
         // ANCHOR Calling the consensus routine if is time for it
-        consensusRoutine()
+        consensusRoutine().catch(error =>
+            log.error(`[MAIN LOOP] consensus routine failed: ${error}`),
+        )
     }
 }
 

@@ -74,7 +74,12 @@ import { quorumThreshold } from "src/libs/consensus/v2/quorum"
 import { TRANSACTION_STATUS } from "@/utilities/constants"
 import { orderDeterministically } from "@/libs/consensus/v2/routines/deterministicOrder"
 import Hashing from "@/libs/crypto/hashing"
-import { fetchTxsInBatches } from "./txBatchFetch"
+import {
+    ABORTED_TX_FETCH_GRACE_MS,
+    contiguousBatch,
+    fetchTxsInBatches,
+    txFetchBudgetMs,
+} from "./txBatchFetch"
 import {
     CommittedBlockFollowUpError,
     stopAfterCommittedBlockFailure,
@@ -224,6 +229,13 @@ const FAST_SYNC_TIMEOUT_MS = 30_000
 
 /** Time to fetch a block's missing transactions from its signers, all asked together. */
 const SIGNER_TX_FETCH_BUDGET_MS = 10_000
+
+/**
+ * Fork recovery runs under syncLock: each source gets the signer fetch's
+ * budget for the block's transactions, and all sources together at most
+ * this long, so one serving a transaction per reply cannot hold the lock.
+ */
+export const FORK_RECOVERY_TX_BUDGET_MS = 3 * SIGNER_TX_FETCH_BUDGET_MS
 /** Signers asked at once for a block's missing transactions. */
 const SIGNER_TX_FETCH_CONCURRENCY = 4
 
@@ -977,7 +989,11 @@ export async function askTxsForBlocksBatch(
     // Fetch transactions in batches; a reply cut by its byte cap is asked
     // again for the rest, so no block of the batch goes without its txs.
     const txMap: Record<string, Transaction> = {}
-    await fetchTxsInBatches(
+    // Bounded: a source serving one hash per reply held the sync lock for
+    // hours; a fast sync that timed out or a stopping node ends it too.
+    const started = Date.now()
+    const deadline = started + txFetchBudgetMs(uniqueTxHashes.length)
+    const complete = await fetchTxsInBatches(
         uniqueTxHashes,
         getSharedState.batchSyncTxSize,
         async batch => {
@@ -1012,7 +1028,19 @@ export async function askTxsForBlocksBatch(
             }
             return served
         },
+        {
+            deadline,
+            stop: () =>
+                batchDownloadIsStopping() ||
+                (getSharedState.fastSyncAborted &&
+                    Date.now() - started >= ABORTED_TX_FETCH_GRACE_MS),
+        },
     )
+    if (!complete) {
+        log.warning(
+            `[askTxsForBlocksBatch] stopped asking ${peer.identity} with ${uniqueTxHashes.length - Object.keys(txMap).length} of ${uniqueTxHashes.length} transactions missing`,
+        )
+    }
 
     return txMap
 }
@@ -1114,6 +1142,7 @@ async function resolveForkedBlock(
         (a, b) => b.peers.length - a.peers.length,
     )
 
+    const recoveryDeadline = Date.now() + FORK_RECOVERY_TX_BUDGET_MS
     for (const variant of ordered) {
         const verdict = await verifyBlock(variant.block as never)
         if (!verdict.valid) {
@@ -1124,8 +1153,18 @@ async function resolveForkedBlock(
         }
 
         for (const source of variant.peers) {
+            if (Date.now() >= recoveryDeadline) {
+                log.error(
+                    `[forkRecovery] Out of time fetching the transactions of block ${blockNumber}`,
+                )
+                return null
+            }
             try {
-                const txs = await askTxsForBlock(variant.block, source)
+                const txs = await askTxsForBlock(
+                    variant.block,
+                    source,
+                    Math.min(recoveryDeadline, Date.now() + SIGNER_TX_FETCH_BUDGET_MS),
+                )
                 log.info(
                     `[forkRecovery] Recovered block ${blockNumber} (${variant.block.hash}) from ${source.identity}`,
                 )
@@ -1699,12 +1738,28 @@ async function processBatchBlock(
  * @param endBlock - The last block number to download (inclusive)
  * @returns True if all blocks were downloaded and processed successfully
  */
+/**
+ * Batch size per peer after a reply over the peer reply cap (413): blocks a
+ * peer stores carry unsigned fields, so a full batch from it can be too large
+ * to read while a smaller one is not.
+ */
+const shrunkBatchSize = new Map<string, number>()
+const SHRUNK_BATCH_PEERS_MAX = 1024
+
+function rememberShrunkBatch(peer: Peer, size: number): void {
+    if (shrunkBatchSize.size >= SHRUNK_BATCH_PEERS_MAX) shrunkBatchSize.clear()
+    shrunkBatchSize.set(peer.identity, size)
+}
+
 async function batchDownloadBlocks(
     peer: Peer,
     startBlock: number,
     endBlock: number,
 ): Promise<boolean> {
-    const batchSize = getSharedState.batchSyncBlockSize
+    const batchSize = Math.min(
+        getSharedState.batchSyncBlockSize,
+        shrunkBatchSize.get(peer.identity) ?? Number.POSITIVE_INFINITY,
+    )
     const knownPeerHeight = peerHeight(peer)
     const cappedEnd =
         knownPeerHeight >= startBlock
@@ -1731,10 +1786,12 @@ async function batchDownloadBlocks(
         ],
     }
 
+    // 413 comes back at once: the batch is shrunk below, not resent as is
     const blocksResponse = await peer.longCall(blocksRequest, true, {
         protocol: "http",
         sleepTime: 1000,
         retries: 3,
+        allowedCodes: [413],
     })
 
     // Handle errors
@@ -1748,6 +1805,15 @@ async function batchDownloadBlocks(
         throw new BlockNotFoundError("Blocks not found")
     }
 
+    if (blocksResponse.result === 413 && limit > 1) {
+        const smaller = Math.floor(limit / 2)
+        log.warning(
+            `[batchDownloadBlocks] ${limit} blocks from ${peer.identity} exceed the reply cap; asking for ${smaller}`,
+        )
+        rememberShrunkBatch(peer, smaller)
+        return batchDownloadBlocks(peer, startBlock, endBlock)
+    }
+
     if (blocksResponse.result !== 200) {
         log.error(
             `[batchDownloadBlocks] Unexpected response: ${blocksResponse.result}`,
@@ -1755,16 +1821,31 @@ async function batchDownloadBlocks(
         return false
     }
 
-    const blocks = blocksResponse.response as Block[]
-    if (!blocks || blocks.length === 0) {
+    const received = blocksResponse.response as Block[]
+    if (!Array.isArray(received) || received.length === 0) {
         log.error("[batchDownloadBlocks] No blocks received")
         return false
+    }
+    // Only the first block is verified before the transactions are fetched,
+    // so the rest must be the run asked for: extra or unlinked blocks would
+    // make the node fetch whatever transaction lists they name.
+    const blocks = contiguousBatch(received, startBlock, limit)
+    if (blocks.length === 0) {
+        log.error(
+            `[batchDownloadBlocks] ${peer.identity} did not serve block ${startBlock} first`,
+        )
+        return false
+    }
+    if (blocks.length < received.length) {
+        log.warning(
+            `[batchDownloadBlocks] kept ${blocks.length} of ${received.length} blocks from ${peer.identity}: the rest were outside ${startBlock}..${startBlock + limit - 1} or not linked`,
+        )
     }
 
     // Process each block in order. Order matters for the height-stable
     // verify: each block's validator set (valid_at <= number-1) is already
     // persisted by the time the next block is checked.
-    const sorted = blocks.toSorted((a, b) => a.number - b.number)
+    const sorted = blocks
 
     // The first block's parent and validator set are stored already, so it
     // is verified before any of the batch's transactions are fetched
@@ -2070,6 +2151,7 @@ async function applyBlockEdits(
 async function fetchAllBlockTxs(
     block: Block,
     peer: Peer,
+    deadline?: number,
 ): Promise<Transaction[]> {
     let res = await peer.longCall(
         {
@@ -2121,6 +2203,8 @@ async function fetchAllBlockTxs(
             }
             return served
         },
+        // Past the caller's deadline nobody waits for the rest: stop asking.
+        { deadline },
     )
     return [...byHash.values()]
 }
@@ -2153,7 +2237,7 @@ export async function askTxsForBlock(
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
         return await Promise.race([
-            fetchAllBlockTxs(block, peer),
+            fetchAllBlockTxs(block, peer, deadline),
             new Promise<never>((_, reject) => {
                 timer = setTimeout(
                     () =>

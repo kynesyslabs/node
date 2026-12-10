@@ -35,9 +35,11 @@ mock.module("@/libs/blockchain/gcr/gcr", () => ({
 
 let verifyCalls = 0
 let signer: string | null = null
+let verifyGate: Promise<void> | null = null
 mock.module("./verifySignature", () => ({
     verifySignature: async () => {
         verifyCalls++
+        if (verifyGate) await verifyGate
         return signer
             ? { valid: true, identity: `ed25519:${signer}`, publicKey: signer, algorithm: "ed25519" }
             : { valid: false, error: "bad signature" }
@@ -297,6 +299,22 @@ describe("RateLimiter identity confirm count", () => {
         expect(limiter.admitIdentityConfirm("2001:db8:1:2::ffff")).toBe(false)
         expect(limiter.admitIdentityConfirm("2001:db8:1:3::1")).toBe(true)
     })
+    it("limits confirms of every other type per block too, apart from identity ones", async () => {
+        const limiter = makeLimiter({ confirmsPerBlock: 3 })
+        await hit(limiter, "/", "POST")
+        const req = new Request("http://node/", { method: "POST" })
+        const confirmOf = (type: string) => ({
+            method: "execute",
+            params: [{ extra: "confirmTx", data: { content: { type, data: [type, {}] } } }],
+        })
+        for (let i = 0; i < 3; i++) {
+            expect(handleIdentityTxRateLimit(req, IP, confirmOf("native") as never, limiter)).toBeNull()
+        }
+        expect(handleIdentityTxRateLimit(req, IP, confirmOf("storageProgram") as never, limiter)?.status).toBe(429)
+        expect(handleIdentityTxRateLimit(req, IP, confirmOf("identity") as never, limiter)).toBeNull()
+        const broadcast = { method: "execute", params: [{ extra: "broadcastTx", data: {} }] }
+        expect(handleIdentityTxRateLimit(req, IP, broadcast as never, limiter)).toBeNull()
+    })
 })
 
 describe("RateLimiter long-window cap through a block", () => {
@@ -402,6 +420,15 @@ describe("RateLimiter tracked counter cap", () => {
         expect(limiter.ipRequests.size).toBeLessThanOrEqual(10)
         expect(limiter.ipRequests.has("default|198.51.100.25")).toBe(true)
         expect(limiter.ipRequests.has("default|198.51.100.1")).toBe(false)
+    })
+
+    it("keeps the confirm counts at the cap when every source counts in this block", () => {
+        for (let i = 1; i <= 25; i++) {
+            expect(limiter.admitConfirm(`198.51.100.${i}`, false)).toBe(true)
+        }
+        expect((limiter as any).confirmsThisBlock.size).toBeLessThanOrEqual(10)
+        // The newest source keeps its count
+        expect((limiter as any).confirmsThisBlock.has("other|198.51.100.25")).toBe(true)
     })
 
     it("drops live blocks last, so a flood cannot wash its own block away", async () => {
@@ -650,6 +677,48 @@ describe("RateLimiter public log routes", () => {
             expect((await hit(limiter, "/public_logs")).status).toBe(200)
             expect((await hit(limiter, "/public_logs")).status).toBe(429)
             expect(limiter.ipRequests.has(`public_logs|${IP}`)).toBe(true)
+        } finally {
+            limiter.destroy()
+        }
+    })
+})
+
+describe("RateLimiter signature checks in flight", () => {
+    afterEach(() => {
+        verifyGate = null
+        signer = null
+        mock.restore()
+    })
+
+    it("lets one source run only a few at once, whatever its budget, and frees them as they end", async () => {
+        now = 1_000_000
+        spyOn(Date, "now").mockImplementation(() => now)
+        const limiter = makeLimiter({ methodLimits: { POST: { maxRequests: 1_000, windowMs: DAY } } })
+        const mw = limiter.createMiddleware()
+        const send = () =>
+            mw(
+                new Request("http://node/", {
+                    method: "POST",
+                    headers: { identity: "ed25519:0xfeed", signature: "0xsig", timestamp: "1" },
+                }),
+                ok,
+                server,
+            )
+        signer = "0xfeed"
+        verifyCalls = 0
+        let open = () => {}
+        verifyGate = new Promise<void>(resolve => (open = resolve))
+        try {
+            const burst = Array.from({ length: 50 }, send)
+            await Promise.resolve()
+            open()
+            const statuses = (await Promise.all(burst)).map(r => r.status)
+            expect(verifyCalls).toBe(16)
+            expect(statuses.filter(s => s === 200)).toHaveLength(16)
+            expect(statuses.filter(s => s === 429)).toHaveLength(34)
+
+            verifyGate = null
+            expect((await send()).status).toBe(200)
         } finally {
             limiter.destroy()
         }

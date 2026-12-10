@@ -64,7 +64,9 @@ jest.mock("src/libs/blockchain/chain", () => ({
 jest.mock("src/libs/blockchain/validation/verifyBlock", () => ({
     verifyBlock: async (b: any) => verdicts[b.hash] ?? { valid: false, reason: "unknown" },
 }))
+let admittedSigners: any[] = []
 jest.mock("src/libs/blockchain/routines/Sync", () => ({
+    signerFetchList: async () => admittedSigners,
     syncLock: { acquire: async () => () => onLockRelease() },
     unreconciledGcrBlockNumber: () => latchedDrift,
     // Like the real one: verify, then insert
@@ -107,6 +109,7 @@ jest.mock("src/libs/peer/PeerManager", () => ({
 }))
 
 const {
+    blockTxSource,
     ADOPT_LOCK_BUDGET_MS,
     COMMITTED_HEIGHT_RESULT,
     HEIGHT_PROBE_INTERVAL_MS,
@@ -685,5 +688,33 @@ describe("a round short of its bound committee", () => {
         }
         await new Promise(r => setTimeout(r, 10))
         expect(behind.calls).toBe(1)
+    })
+})
+
+describe("blockTxSource", () => {
+    const blk = (signers: string[]): any => ({
+        number: 6,
+        hash: "x6",
+        validation_data: { signatures: Object.fromEntries(signers.map(s => [s, "sig"])) },
+    })
+    const peer = (identity: string, online = true): any => ({ identity, status: { online } })
+
+    it("keeps a sender the height admits as a signer", async () => {
+        const sender = peer("0xAA")
+        admittedSigners = [peer("0xbb"), peer("0xaa")]
+        expect(await blockTxSource(blk(["0xaa", "0xbb"]), sender)).toBe(sender)
+    })
+
+    it("replaces a sender the height does not admit with the first online admitted signer", async () => {
+        const offline = peer("0xbb", false)
+        const online = peer("0xcc")
+        admittedSigners = [offline, online]
+        expect(await blockTxSource(blk(["0xfree", "0xbb", "0xcc"]), peer("0xfree"))).toBe(online)
+    })
+
+    it("falls back to the sender when no admitted signer is known", async () => {
+        const sender = peer("0xfree")
+        admittedSigners = []
+        expect(await blockTxSource(blk(["0xfree"]), sender)).toBe(sender)
     })
 })

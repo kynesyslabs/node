@@ -352,7 +352,7 @@ It must print `parameters match`. Any other output is a key the container lacks 
 | `CONSENSUS_TIME`, `BLOCK_TIMESTAMP_MIN_DELTA`, `BLOCK_TIMESTAMP_TOLERANCE`, `NETWORK_FEE`, `RPC_FEE`, `BURN_FEE`, `RPC_FEE_PERCENT`, `MIN_VALIDATOR_STAKE`, `ZK_ATTESTATION_POINTS` | _(empty: built-in values)_ | Chain-wide: every validator runs the same values. Mainnet validators copy them from [docs/mainnet/parameters.env](docs/mainnet/parameters.env); `./scripts/node-doctor --production` fails on any other value. |
 | `FORK_SCHEDULE_MISMATCH_POLICY` | `abstain` | What a validator does when its fork schedule differs from most validators' before a fork. Mainnet runs `abstain` only; `warn` is for devnets and testnets, and the node refuses it together with `DEMOS_REQUIRE_VALIDATORS=true`. See [docs/runbooks/fork-schedule-policy.md](docs/runbooks/fork-schedule-policy.md). |
 | `IMAGE_NAME` / `IMAGE_TAG` | `demos-node` / `local` | The node image. Validators set the released image and `tag@sha256:digest`; the defaults name a local build. |
-| `PG_USER` / `PG_PASSWORD` / `PG_DATABASE` | `demosuser` / `demospassword` / `demos` | Postgres credentials. Change `PG_PASSWORD` if you're paranoid; it never leaves the compose network. |
+| `PG_USER` / `PG_PASSWORD` / `PG_DATABASE` | `demosuser` / `demospassword` / `demos` | Postgres credentials of the Docker stack. Set your own `PG_PASSWORD`; the database stays on the compose network unless `./run --docker --db <port>` publishes it, and then on 127.0.0.1 only. The bare-metal launcher (`./run`) ignores these: it makes a password per install in `postgres_<port>/.env`, gives it to the node, and publishes the database on 127.0.0.1 only. |
 | `METRICS_ENABLED` / `METRICS_PORT` | `true` / `9090` | Prometheus scrape endpoint on the node. |
 | `GRAFANA_ADMIN_PASSWORD` | _(none, required)_ | Grafana admin password. The monitoring profile refuses to start while it is empty or `demos`. |
 | `L2PS_MEMPOOL_MAX_EXECUTED_PER_SUBNET` | `50000` | Most executed L2PS transactions one subnet may have waiting for a batch. At the cap new ones are refused with `L2PS_BACKLOG_FULL` (HTTP 429, or a retry-later error on the messaging socket) until the aggregator catches up. `0` turns the limit off; the hash cycle then sorts the whole queue every few seconds, with no bound and without the primary-key index, so only do that on a node with a small subnet. A positive value must be at least `L2PS_MIN_BATCH_SIZE`, and a negative one is refused, or the node does not start. |
@@ -504,7 +504,7 @@ When running on a VPS or any machine you want peers to connect to, you must allo
 | 53551 | `OMNI_PORT` | TCP | OmniProtocol (peer-to-peer binary RPC; peers dial the port the node advertises, so publish it on the same number) |
 | 9095 | `GOSSIP_PORT` | TCP | Gossip; peers dial `EXPOSED_URL`'s host on this port |
 | 3005 | `RPC_SIGNALING_PORT` | TCP | WebRTC signaling for instant-messaging clients; consensus does not use it. Docker Compose publishes it on `RPC_SIGNALING_BIND` (loopback by default; clients use Caddy's `/signaling/`) |
-| 7047 | `TLSNOTARY_PORT` | TCP | TLSNotary notary, published on every interface whenever the `tlsnotary` profile is on |
+| 7047 | `TLSNOTARY_PORT` | TCP | TLSNotary notary: under Compose published on `TLSNOTARY_BIND` (every interface by default) whenever the `tlsnotary` profile is on; `./run` publishes it on loopback (`--no-tlsnotary` skips it). A validator runs none |
 | 123 | | UDP, outbound | NTP: the host's time service, and the node's clock offset check (see [Clock](#clock)) |
 
 These are published on loopback (or the interface the `*_BIND` variable names), or not at all, and should NOT be exposed publicly:
@@ -530,11 +530,10 @@ sudo ufw allow OpenSSH
 sudo ufw allow 53550/tcp comment "Demos RPC"
 sudo ufw allow 53551/tcp comment "Demos OmniProtocol"
 sudo ufw allow 9095/tcp  comment "Demos gossip"
-sudo ufw allow 7047/tcp  comment "Demos TLSNotary"
 sudo ufw enable
 ```
 
-`ufw` allows outbound traffic by default, so NTP needs no rule unless your provider's firewall blocks it. Docker publishes container ports through its own iptables rules, ahead of `ufw`: a port published on every interface is reachable whatever `ufw` says, so the loopback bindings in `docker-compose.yml` and the profiles you leave off are what keep a port private. To not expose TLSNotary at all, leave the `tlsnotary` profile off and set `TLSNOTARY_ENABLED=false`: `TLSNOTARY_PROXY_PORT` stays published by the node service, but nothing answers on it.
+`ufw` allows outbound traffic by default, so NTP needs no rule unless your provider's firewall blocks it. Docker publishes container ports through its own iptables rules, ahead of `ufw`: a port published on every interface is reachable whatever `ufw` says, so the loopback bindings in `docker-compose.yml` and the profiles you leave off are what keep a port private. To not expose TLSNotary at all, leave the `tlsnotary` profile off and set `TLSNOTARY_ENABLED=false`: `TLSNOTARY_PROXY_PORT` stays published by the node service, but nothing answers on it. A host that serves a notary to clients directly adds `sudo ufw allow 7047/tcp` and, under Compose, keeps `TLSNOTARY_BIND` at `0.0.0.0`; behind the bundled proxy set `TLSNOTARY_BIND=127.0.0.1`.
 
 If you're behind NAT (home server, dev box, etc.), forward the RPC, OmniProtocol and gossip ports from your router to this host. TLSNotary forwarding is optional — only needed if you want peers to use *your* notary container.
 

@@ -175,10 +175,24 @@ export const RATE_LIMIT_AUTH_FAILURE_WINDOW_MS = 60_000
 export const RATE_LIMIT_PUBLIC_LOGS_MAX_REQUESTS = 6
 export const RATE_LIMIT_PUBLIC_LOGS_WINDOW_MS = 60_000
 export const RATE_LIMIT_TX_PER_BLOCK = 4
+/**
+ * confirmTx calls of any other type one /64 may make per block. A confirm
+ * costs the same validation whether or not the tx is ever sent, so each
+ * type is limited; identity confirms keep RATE_LIMIT_TX_PER_BLOCK.
+ */
+export const RATE_LIMIT_CONFIRMS_PER_BLOCK = 200
 /** How long an IP stays blocked after it exceeds a rate limit. */
 export const RATE_LIMIT_DEFAULT_BLOCK_DURATION_MS = 60_000
 /** Most per-source rate-limit counters held at once. */
 export const RATE_LIMIT_MAX_TRACKED_COUNTERS = 50_000
+/**
+ * Signature checks one source may have running at once. A request is
+ * charged only after its check, so without this one source sending
+ * together could fill the shared verify lane past its budget.
+ */
+export const RATE_LIMIT_VERIFIES_IN_FLIGHT = 16
+/** The same for requests that claim a validator or whitelisted key. */
+export const RATE_LIMIT_EXEMPT_VERIFIES_IN_FLIGHT = 64
 
 // /identities is an expensive full-table read; throttle it far below the
 // default GET allowance (per-IP) and cap how many can run at once (global).

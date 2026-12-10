@@ -1,0 +1,118 @@
+/**
+ * The identity tree is extended per block from the tree the last commit left,
+ * not rebuilt from every stored leaf; a state the kept tree does not match
+ * (a commit that rolled back) rebuilds it, and the root is the same either way.
+ */
+
+import { describe, expect, it, spyOn } from "bun:test"
+import { mockLogger } from "@/utilities/testSupport/coreMocks"
+
+mockLogger()
+
+const { MerkleTreeManager } = await import("./MerkleTreeManager")
+const { forgetCommittedMerkleTree, updateMerkleTreeAfterBlock } = await import("./updateMerkleTreeAfterBlock")
+const { IdentityCommitment } = await import("@/model/entities/GCRv2/IdentityCommitment")
+
+interface Commitment { commitmentHash: string; blockNumber: number; leafIndex: number; timestamp: number }
+
+/** gcr state in memory: the commitments table and the one tree row. */
+function fakeDatabase() {
+    const db = { commitments: [] as Commitment[], state: null as any }
+    const repo = (entity: unknown) =>
+        entity === IdentityCommitment
+            ? {
+                  find: async ({ where }: any) =>
+                      db.commitments
+                          .filter(c => c.blockNumber === where.blockNumber && c.leafIndex === -1)
+                          .map(c => ({ ...c })),
+                  save: async (rows: Commitment[]) => {
+                      for (const row of rows) {
+                          const stored = db.commitments.find(c => c.commitmentHash === row.commitmentHash)!
+                          stored.leafIndex = row.leafIndex
+                      }
+                  },
+              }
+            : {
+                  findOne: async () => (db.state ? structuredClone(db.state) : null),
+                  save: async (row: any) => {
+                      db.state = structuredClone(row)
+                  },
+              }
+    const manager = { getRepository: repo } as any
+    const dataSource = {
+        getRepository: repo,
+        transaction: async (work: (m: unknown) => Promise<unknown>) => {
+            const before = structuredClone(db)
+            try {
+                return await work(manager)
+            } catch (error) {
+                Object.assign(db, before)
+                throw error
+            }
+        },
+    } as any
+    return { db, dataSource, manager }
+}
+
+const leaf = (n: number) => "0x" + n.toString(16).padStart(64, "0")
+
+function enroll(db: ReturnType<typeof fakeDatabase>["db"], blockNumber: number, count: number) {
+    for (let i = 0; i < count; i++) {
+        db.commitments.push({ commitmentHash: leaf(blockNumber * 100 + i), blockNumber, leafIndex: -1, timestamp: i })
+    }
+}
+
+async function freshRoot(dataSource: unknown): Promise<string> {
+    const rebuilt = new MerkleTreeManager(dataSource as any, 20, "global")
+    await rebuilt.initialize()
+    return rebuilt.getRoot()
+}
+
+describe("the identity tree across block commits", () => {
+    it("is rebuilt once, then extended block by block with the root a rebuild gives", async () => {
+        forgetCommittedMerkleTree()
+        const { db, dataSource } = fakeDatabase()
+        const rebuilds = spyOn(MerkleTreeManager.prototype, "initialize")
+        try {
+            for (let block = 1; block <= 4; block++) {
+                enroll(db, block, 3)
+                expect(await updateMerkleTreeAfterBlock(dataSource, block)).toBe(3)
+            }
+            expect(rebuilds).toHaveBeenCalledTimes(1)
+            expect(db.state.leafCount).toBe(12)
+            expect(db.commitments.map(c => c.leafIndex)).toEqual([...Array(12).keys()])
+            expect(db.state.rootHash).toBe(await freshRoot(dataSource))
+        } finally {
+            rebuilds.mockRestore()
+        }
+    })
+
+    it("is rebuilt after a commit that rolled back, from the stored leaves", async () => {
+        forgetCommittedMerkleTree()
+        const { db, dataSource } = fakeDatabase()
+        enroll(db, 1, 2)
+        await updateMerkleTreeAfterBlock(dataSource, 1)
+
+        // The block's database transaction fails after the tree was extended
+        enroll(db, 2, 2)
+        await expect(
+            dataSource.transaction(async (manager: any) => {
+                await updateMerkleTreeAfterBlock(dataSource, 2, manager)
+                throw new Error("block insert failed")
+            }),
+        ).rejects.toThrow("block insert failed")
+        expect(db.state.leafCount).toBe(2)
+
+        const rebuilds = spyOn(MerkleTreeManager.prototype, "initialize")
+        try {
+            enroll(db, 3, 1)
+            await updateMerkleTreeAfterBlock(dataSource, 2)
+            await updateMerkleTreeAfterBlock(dataSource, 3)
+            expect(rebuilds).toHaveBeenCalledTimes(1)
+            expect(db.state.leafCount).toBe(5)
+            expect(db.state.rootHash).toBe(await freshRoot(dataSource))
+        } finally {
+            rebuilds.mockRestore()
+        }
+    })
+})

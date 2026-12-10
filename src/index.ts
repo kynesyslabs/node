@@ -104,10 +104,11 @@ dotenv.config()
 // Global error handlers — prevent crashes on unhandled errors.
 // Uses the unified error module for consistent logging and classification.
 import { handleError, ErrorSource } from "src/errors"
+import { keepOnlyOwnErrorHandlers } from "src/errors/processHandlers"
 import { Config } from "src/config"
 import { registerAtomicWorkRuntime } from "@/libs/atomic-work/dacs/runtime"
 
-process.on("uncaughtException", (error: Error) => {
+function onUncaughtException(error: Error): void {
     handleError(error, "CORE", { source: ErrorSource.UNCAUGHT_EXCEPTION })
     // Record for /health + Prometheus observability (Epic 13 T8).
     // Swallow + continue behaviour preserved — observability only.
@@ -141,9 +142,9 @@ process.on("uncaughtException", (error: Error) => {
         // never let bookkeeping mask the original error.
     }
     // Don't exit — let the node try to continue serving RPC
-})
+}
 
-process.on("unhandledRejection", (reason: unknown) => {
+function onUnhandledRejection(reason: unknown): void {
     handleError(reason, "CORE", { source: ErrorSource.UNHANDLED_REJECTION })
     try {
         getSharedState.unhandledRejectionTotal++
@@ -171,7 +172,11 @@ process.on("unhandledRejection", (reason: unknown) => {
         // Same caveat as above.
     }
     // Don't exit — let the node try to continue serving RPC
-})
+}
+
+process.on("uncaughtException", onUncaughtException)
+process.on("unhandledRejection", onUnhandledRejection)
+keepOnlyOwnErrorHandlers(new Set([onUncaughtException, onUnhandledRejection]))
 
 // NOTE This is a global variable that will be used to store the warmup routine and the index needed variables
 const indexState: {

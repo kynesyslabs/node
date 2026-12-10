@@ -77,7 +77,7 @@ services:
   # Healthcheck uses localhost INSIDE the container (correct — it's its own loopback).
   # ---------------------------------------------------------------------------
   tlsnotary:
-    image: ghcr.io/tlsnotary/tlsn/notary-server:v0.1.0-alpha.12
+    image: ghcr.io/tlsnotary/tlsn/notary-server:v0.1.0-alpha.12@sha256:a0c3b6196a39b0fecb0b0296fe4359bf6a1e95cd9fff617cabe4009ed749d378
     container_name: demos-tlsnotary${INSTANCE_SUFFIX:-}
     restart: unless-stopped
     platform: linux/amd64
@@ -94,8 +94,20 @@ services:
       # the host — a container-internal 7047 behind a remapped host port
       # would make the node advertise a port nothing listens on.
       NS_PORT: ${TLSNOTARY_PORT:-7047}
+      NS_NOTARIZATION__MAX_RECV_DATA: ${TLSNOTARY_MAX_RECV_DATA:-65536}
+      # A relay session lives at most 5 minutes; a longer notarization can
+      # only be one whose prover is gone.
+      NS_NOTARIZATION__TIMEOUT: "300"
+      NS_CONCURRENCY: ${TLSNOTARY_CONCURRENCY:-2}
+    # A 16 KiB session peaks near 1 GiB (tlsnotary/notary-service): the cap
+    # keeps sessions from taking the host's memory from the node.
+    mem_limit: 3g
+    memswap_limit: 3g
+    pids_limit: 512
+    # Clients in `direct` proxy mode dial this port on the host. Behind the
+    # bundled proxy, TLSNOTARY_BIND=127.0.0.1 keeps it off the internet.
     ports:
-      - "${TLSNOTARY_PORT:-7047}:${TLSNOTARY_PORT:-7047}"
+      - "${TLSNOTARY_BIND:-0.0.0.0}:${TLSNOTARY_PORT:-7047}:${TLSNOTARY_PORT:-7047}"
     # The upstream image has no curl/wget so its packaged HTTP healthcheck
     # always fails. Use bash's /dev/tcp pseudo-device to verify the notary
     # is listening — bash IS in the image, the default sh (dash) is not enough.

@@ -10,6 +10,7 @@ import getBlockByHash from "../routines/nodecalls/getBlockByHash"
 import getBlocks from "../routines/nodecalls/getBlocks"
 import getFinalizedHead from "../routines/nodecalls/getFinalizedHead"
 import getBlockSegment from "../routines/nodecalls/getBlockSegment"
+import { segmentBuilds } from "../routines/nodecalls/inFlightCap"
 import getValidatorSet from "../routines/nodecalls/getValidatorSet"
 import getChainIdentity from "../routines/nodecalls/getChainIdentity"
 import log from "src/utilities/logger"
@@ -122,7 +123,7 @@ export const blockHandlers: Record<string, NodeCallHandler> = {
     },
 
     getBlockSegment: async (data, _response) => {
-        return await getBlockSegment(data)
+        return await segmentBuilds.run(() => getBlockSegment(data))
     },
 
     getValidatorSet: async (data, _response) => {

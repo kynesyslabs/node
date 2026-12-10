@@ -135,7 +135,16 @@ export class SignatureVerifier {
         // re-dated, so the cache would not stop it.
         if (auth.signatureMode === SignatureMode.SIGN_TIMESTAMPED_PAYLOAD_HASH) {
             const digest = Buffer.from(keccak_256(dataToVerify)).toString("hex")
-            const admitted = this.replayCache.admit(peerIdentity, digest, auth.timestamp)
+            let admitted = this.replayCache.admit(peerIdentity, digest, auth.timestamp)
+            if (admitted === "full" && (await this.isStakedValidator(peerIdentity))) {
+                admitted = this.replayCache.admit(
+                    peerIdentity,
+                    digest,
+                    auth.timestamp,
+                    Date.now(),
+                    true,
+                )
+            }
             if (admitted === "replayed") {
                 return {
                     valid: false,
@@ -301,6 +310,20 @@ export class SignatureVerifier {
      * Derive peer identity from public key
      * Uses same format as existing HTTP authentication
      */
+    /**
+     * Whether the sender is a staked validator, which the replay cache never
+     * refuses for room. Loaded lazily so the protocol layer does not pull the
+     * peer stack in at import time; asked only once the cache is full.
+     */
+    private static async isStakedValidator(identity: string): Promise<boolean> {
+        try {
+            const { default: PeerManager } = await import("src/libs/peer/PeerManager")
+            return PeerManager.getInstance().isKnownValidator(identity)
+        } catch {
+            return false
+        }
+    }
+
     private static derivePeerIdentity(publicKey: Buffer): string {
         // REVIEW: For ed25519: identity is 0x-prefixed hex-encoded public key
         // This matches existing Peer.identity format and PeerManager lookup

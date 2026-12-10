@@ -2,6 +2,7 @@ import log from "src/utilities/logger"
 import * as tls from "tls"
 import * as fs from "fs"
 import { PeerConnection } from "./PeerConnection"
+import { peerSocketLookup } from "src/libs/peer/peerTransport"
 import { ConnectionState, ConnectionStateUtils, type ConnectionOptions, parseConnectionString } from "./types"
 import type { TLSConfig } from "../tls/types"
 import { loadCertificate } from "../tls/certificates"
@@ -77,9 +78,11 @@ export class TLSConnection extends PeerConnection {
                 reject(new Error(`TLS connection timeout after ${timeout}ms`))
             }, timeout)
 
+            const lookup = peerSocketLookup()
             const tlsOptions: tls.ConnectionOptions = {
                 host: parsed.host,
                 port: parsed.port,
+                ...(lookup ? { lookup } : {}),
                 key: keyPem,
                 cert: certPem,
                 ca,

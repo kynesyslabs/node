@@ -34,9 +34,10 @@ function resetState() {
 }
 
 mockCore(sharedState, { asInstance: true })
+const mempoolCount = jest.fn(async () => 0)
 jest.mock("src/libs/blockchain/mempool", () => ({
     __esModule: true,
-    default: { count: async () => 0 },
+    default: { count: mempoolCount },
 }))
 
 const { BootTracker, buildInitialSubsystemRegistry } = await import(
@@ -122,6 +123,26 @@ describe("/health readiness", () => {
     it("does not flap while a synced node runs a sync pass", async () => {
         sharedState.inSyncLoop = true
         expect((await probe("/health")).code).toBe(200)
+    })
+})
+
+describe("/health under a stream of probes", () => {
+    it("counts the mempool at most once a second, however many probes arrive", async () => {
+        await new Promise(resolve => setTimeout(resolve, 1_050))
+        mempoolCount.mockClear()
+        await Promise.all(Array.from({ length: 50 }, () => probe("/health")))
+        for (let i = 0; i < 50; i++) await probe("/health/live")
+        expect(mempoolCount).toHaveBeenCalledTimes(1)
+    })
+})
+
+describe("/public_logs and /diagnostics", () => {
+    it("are refused to a caller that is neither loopback nor the operator key", async () => {
+        for (const path of ["/public_logs", "/diagnostics"]) {
+            const { code, body } = await probe(path)
+            expect(code).toBe(401)
+            expect(body.error).toBe("Unauthorized")
+        }
     })
 })
 

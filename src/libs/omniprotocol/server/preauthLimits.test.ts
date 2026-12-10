@@ -117,6 +117,13 @@ class FakePeerConnection extends EventEmitter {
     getInfo() {
         return { peerIdentity: this.id, lastActivity: this.createdAt, inFlightCount: 0 }
     }
+    lastActivity = this.createdAt
+    getLastActivity() {
+        return this.lastActivity
+    }
+    hasPendingWork() {
+        return false
+    }
     async close() {
         this.simulateClose()
     }
@@ -156,7 +163,11 @@ function fakeSocket(ip: string) {
     }
     s.setKeepAlive = () => {}
     s.setNoDelay = () => {}
-    s.end = () => {}
+    s.pause = () => {}
+    // Ending is how a refusal closes the socket: the peer reads why, then it is gone
+    s.end = () => {
+        s.destroyed = true
+    }
     return s
 }
 
@@ -200,10 +211,38 @@ describe("OmniProtocolServer pre-auth limits", () => {
         expect(current.open("10.0.0.3").destroyed).toBe(false)
         expect(current.pending().length).toBe(3)
 
-        // A fourth unauthenticated socket must be refused for capacity.
+        // A fourth takes the place of the least recently active one: the
+        // count stays at the cap, and a flood cannot keep a validator out.
+        current.pending()[0].lastActivity -= 1_000
+        const oldest = current.pending()[0]
         const fourth = current.open("10.0.0.4")
-        expect(fourth.destroyed).toBe(true)
+        expect(fourth.destroyed).toBe(false)
+        expect(oldest.socket.destroyed).toBe(true)
         expect(current.pending().length).toBe(3)
+        expect(current.server.connectionPool.getConnectionCount()).toBe(3)
+    })
+
+    it("never evicts a proven validator, and refuses once only validators hold the cap", async () => {
+        current = makeServer(2)
+        const a = current.open("10.0.1.1")
+        const b = current.open("10.0.1.2")
+        for (const [conn, id] of [[a, "val-a"], [b, "val-b"]] as const) {
+            const c = current.pending().find((p: FakePeerConnection) => p.socket === conn)
+            c.simulateAuth(id)
+            c.markProvenValidator()
+        }
+        await new Promise(r => setTimeout(r, 0))
+        const third = current.open("10.0.1.3")
+        expect(third.destroyed).toBe(true)
+        expect(a.destroyed).toBe(false)
+        expect(b.destroyed).toBe(false)
+    })
+
+    it("keeps the count at the cap through a burst of newcomers", () => {
+        current = makeServer(3)
+        for (let i = 1; i <= 3; i++) current.open(`10.0.2.${i}`)
+        for (let i = 4; i <= 20; i++) current.open(`10.0.2.${i}`)
+        expect(current.server.connectionPool.getConnectionCount()).toBe(3)
     })
 
     it("keeps one IP at maxConnectionsPerIP pending sockets across closes", () => {
@@ -361,5 +400,79 @@ describe("OmniProtocolServer pre-auth limits", () => {
         expect(current.pending().length).toBe(0)
         // ... but the block must still apply to the next (now "first") socket.
         expect(current.open(ip).destroyed).toBe(true)
+    })
+})
+
+describe("a listening server at its connection cap", () => {
+    async function listening(maxConnections: number) {
+        validators.clear()
+        lookupGate = null
+        ConnectionPool.instance = null
+        RateLimiter.instance = null
+        const server = new OmniProtocolServer({ port: 0, host: "127.0.0.1", maxConnections })
+        await server.start()
+        // Every socket here comes from loopback; the per-address limit is not under test
+        ;(server as any).rateLimiter.checkConnection = () => ({ allowed: true })
+        const port = (server as any).server.address().port
+        const serverSide: any[] = []
+        ;(server as any).server.on("connection", (socket: any) => serverSide.push(socket))
+        const counter = { evictions: 0 }
+        const evict = server.connectionPool.evictForNewcomer.bind(server.connectionPool)
+        server.connectionPool.evictForNewcomer = () => {
+            counter.evictions++
+            return evict()
+        }
+        const sockets: any[] = []
+        const open = async () => {
+            const net = await import("node:net")
+            const socket = net.connect(port, "127.0.0.1")
+            socket.on("error", () => {})
+            sockets.push(socket)
+            await new Promise(r => socket.once("connect", r))
+        }
+        const stop = async () => {
+            for (const socket of sockets) socket.destroy()
+            // The fake connections leave the server's side open; close it so stop() returns
+            for (const socket of serverSide) socket.destroy()
+            // Bun's close() callback waits on sockets the fake pool never released
+            ;(server as any).server.close()
+            await server.connectionPool.shutdown()
+            server.getRateLimiter().stop()
+        }
+        return { counter, open, stop }
+    }
+
+    const settleAccepts = () => new Promise(r => setTimeout(r, 50))
+
+    it("still hands a newcomer to the pool, which may make room for it", async () => {
+        const { counter, open, stop } = await listening(2)
+        try {
+            for (let i = 0; i < 3; i++) {
+                await open()
+                await settleAccepts()
+            }
+            expect(counter.evictions).toBe(1)
+        } finally {
+            await stop()
+        }
+    })
+
+    it("still hands a newcomer to the pool while many refused sockets are closing", async () => {
+        const { counter, open, stop } = await listening(2)
+        try {
+            await open()
+            await open()
+            await settleAccepts()
+            // Refused sockets whose owner never reads or closes them
+            for (let i = 0; i < 100; i++) await open()
+            await settleAccepts()
+            const before = counter.evictions
+            await open()
+            await settleAccepts()
+            expect(before).toBe(100)
+            expect(counter.evictions).toBe(101)
+        } finally {
+            await stop()
+        }
     })
 })

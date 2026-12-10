@@ -85,7 +85,10 @@ jest.mock("src/libs/gossip/GossipManager", () => ({
     default: { isEnabled: () => false },
 }))
 jest.mock("src/libs/gossip/metrics", () => ({ observeBlockFirstSeen: () => undefined }))
+let txSource: any = null
 jest.mock("src/libs/consensus/v2/routines/committedBlock", () => ({
+    ADOPT_LOCK_BUDGET_MS: 9_000,
+    blockTxSource: async (_b: any, sender: any) => txSource ?? sender,
     adoptCommittedBlock: adopt,
     checkConflictingBlock: conflictCheck,
     scheduleHeightProbe: probe,
@@ -111,6 +114,7 @@ beforeEach(() => {
     conflictCheck.mockClear()
     probe.mockClear()
     pushed.length = 0
+    txSource = null
 })
 
 describe("pushing a committed block", () => {
@@ -147,6 +151,16 @@ describe("receiving a committed block", () => {
             await BroadcastManager.handleNewBlock(sender, block(6, "x6", [sender]))
             expect(adopt.mock.calls[0][1]?.identity).toBe(OFFLINE_KEY)
         }
+    })
+
+    it("fetches the transactions from the admitted signer the height names, within the adopt budget", async () => {
+        txSource = { identity: "signer-b" }
+        const before = Date.now()
+        await BroadcastManager.handleNewBlock("not-a-signer", block(6, "x6", ["not-a-signer", "signer-b"]))
+        expect(adopt.mock.calls[0][1].identity).toBe("signer-b")
+        const deadline = (adopt.mock.calls[0] as any[])[2]
+        expect(deadline).toBeGreaterThanOrEqual(before + 9_000)
+        expect(deadline).toBeLessThanOrEqual(Date.now() + 9_000)
     })
 
     it("reports a failed adoption", async () => {

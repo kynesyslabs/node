@@ -239,6 +239,13 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
     return a.length === b.length && a.every((v, i) => v === b[i])
 }
 
+/**
+ * Longest base58 text of a 32-byte key (44 characters) with room to spare.
+ * Base58 decoding is quadratic, and a longer body cannot decode to 32 bytes
+ * anyway, so it is refused before the decode.
+ */
+const NEAR_KEY_BASE58_MAX = 64
+
 export function nearKeyBytes(publicKey: string): Uint8Array | null {
     const body = publicKey.startsWith("ed25519:")
         ? publicKey.slice("ed25519:".length)
@@ -246,6 +253,7 @@ export function nearKeyBytes(publicKey: string): Uint8Array | null {
     if (publicKey.includes(":") && !publicKey.startsWith("ed25519:")) {
         return null
     }
+    if (body.length > NEAR_KEY_BASE58_MAX) return null
     const bytes = bs58.decode(body)
     return bytes.length === 32 ? bytes : null
 }
