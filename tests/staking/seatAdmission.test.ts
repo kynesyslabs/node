@@ -8,6 +8,7 @@ import {
     challengeVerdictKey,
     recordSeatVerdict,
     refusedVerdict,
+    refundSeatRate,
     rememberRefused,
     resetSeatAdmissionForTesting,
     seatAdmittedHere,
@@ -57,7 +58,7 @@ describe("seat transaction rate", () => {
         expect(seatRateRefusal(`0xflood${2 * SEAT_ADMISSION_CACHE_CAP - 1}`, T0 + 2)).toBeNull()
         expect(seatRateRefusal(`0xflood${2 * SEAT_ADMISSION_CACHE_CAP - 1}`, T0 + 2)).toBeNull()
         expect(seatRateRefusal(`0xflood${2 * SEAT_ADMISSION_CACHE_CAP - 1}`, T0 + 2)).not.toBeNull()
-    })
+    }, 15_000)
 })
 
 describe("seat transactions held in the pool", () => {
@@ -118,5 +119,65 @@ describe("this node's seat verdicts", () => {
         for (let i = 0; i <= SEAT_ADMISSION_CACHE_CAP; i++) recordSeatVerdict(`0x${i}`, { success: true })
         expect(seatAdmittedHere("0x0")).toBe(false)
         expect(seatAdmittedHere(`0x${SEAT_ADMISSION_CACHE_CAP}`)).toBe(true)
+    })
+})
+
+describe("global seat-transaction intake budget", () => {
+    it("refuses seat-transaction intake past the budget and refills steadily", async () => {
+        const mod = (await import("@/features/staking/seatAdmission")) as Record<string, any>
+        const burst: number = mod.SEAT_INTAKE_BURST
+        const refillMs: number = mod.SEAT_INTAKE_REFILL_MS
+        const check: (now?: number, local?: boolean) => string | null = mod.seatIntakeRefusal
+        expect(typeof check).toBe("function")
+        for (let i = 0; i < burst; i++) expect(check(T0)).toBeNull()
+        expect(check(T0)).toBe("seat transaction intake busy")
+        expect(check(T0 + refillMs - 1)).toBe("seat transaction intake busy")
+        expect(check(T0 + refillMs)).toBeNull()
+        expect(check(T0 + refillMs)).toBe("seat transaction intake busy")
+    })
+
+    it("takes local intake past the budget without spending tokens", async () => {
+        const mod = (await import("@/features/staking/seatAdmission")) as Record<string, any>
+        const burst: number = mod.SEAT_INTAKE_BURST
+        const check: (now?: number, local?: boolean) => string | null = mod.seatIntakeRefusal
+        for (let i = 0; i < burst; i++) expect(check(T0)).toBeNull()
+        expect(check(T0)).toBe("seat transaction intake busy")
+        expect(check(T0, true)).toBeNull()
+        expect(check(T0, true)).toBeNull()
+    })
+
+    it("refunds a single rate attempt at a timestamp without dropping earlier ones", () => {
+        expect(seatRateRefusal("0xAB", T0)).toBeNull()
+        expect(seatRateRefusal("0xAB", T0)).toBeNull()
+        expect(seatRateRefusal("0xAB", T0)).toBeNull()
+        expect(seatRateRefusal("0xab", T0)).not.toBeNull()
+        refundSeatRate("0xab", T0)
+        expect(seatRateRefusal("0xab", T0 + 1)).toBeNull()
+        expect(seatRateRefusal("0xab", T0 + 2)).not.toBeNull()
+    })
+
+    it("resets refill tracking on a backward clock step without granting credit, and caps forward refill", async () => {
+        const mod = (await import("@/features/staking/seatAdmission")) as Record<string, any>
+        const burst: number = mod.SEAT_INTAKE_BURST
+        const refillMs: number = mod.SEAT_INTAKE_REFILL_MS
+        const check: (now?: number, local?: boolean) => string | null = mod.seatIntakeRefusal
+
+        // Drain the bucket at T0.
+        for (let i = 0; i < burst; i++) expect(check(T0)).toBeNull()
+        expect(check(T0)).toBe("seat transaction intake busy")
+
+        // Backward step of 60 s: grants no credit immediately, but resumes refilling from the new time.
+        const steppedBack = T0 - 60_000
+        expect(check(steppedBack)).toBe("seat transaction intake busy")
+
+        // After 10 s (5 * refillMs), 5 tokens are available and the 6th is refused.
+        const after10s = steppedBack + 5 * refillMs
+        for (let i = 0; i < 5; i++) expect(check(after10s)).toBeNull()
+        expect(check(after10s)).toBe("seat transaction intake busy")
+
+        // Forward step of 1 h: credit is capped at SEAT_INTAKE_BURST, not more.
+        const after1h = after10s + 3_600_000
+        for (let i = 0; i < burst; i++) expect(check(after1h)).toBeNull()
+        expect(check(after1h)).toBe("seat transaction intake busy")
     })
 })

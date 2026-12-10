@@ -18,6 +18,7 @@ const withSolana = jest.fn(async (_what: string, read: (c: unknown) => Promise<u
     return read(connection)
 })
 class SolanaUnreachableError extends Error {}
+class SolanaReadBusyError extends SolanaUnreachableError {}
 class SolanaAbsentError extends Error {}
 // verifyCurrentOwner and challenge evidence ask every endpoint; by default the one `connection`.
 let ownerEndpoints: () => unknown[] = () => [connection]
@@ -46,6 +47,7 @@ jest.mock("@/features/staking/solanaRpc", () => ({
     askEverySolana,
     sharedSolanaRead: (_key: string, read: () => Promise<unknown>) => read(),
     SolanaAbsentError,
+    SolanaReadBusyError,
     SolanaUnreachableError,
 }))
 
@@ -502,5 +504,40 @@ describe("evidence and superseding proofs from a partial answer", () => {
     it("reads a recorded proof answered without a slot as unreachable, not refused", async () => {
         connection.getParsedTransaction.mockResolvedValue({ ...parsedTx({ slot: 100 }), slot: undefined })
         expect((await verifyProofSupersedes(101, SIG)).status).toBe("unreachable")
+    })
+
+    it("does not cache SolanaReadBusyError as an outage on any check or through keepOutage", async () => {
+        const busy = new SolanaReadBusyError("Solana read limit reached (2 running, 4 queued)")
+        const proof = { mint: MINT, owner: OWNER, proofTx: SIG }
+
+        connection.getParsedTransaction.mockImplementation(async (sig: string) =>
+            sig === SIG
+                ? parsedTx({ slot: 100 })
+                : parsedTx({ slot: 200, pre: [[MINT, OWNER, "1"]], post: [[MINT, OWNER, "0"]] }),
+        )
+        connection.getParsedTokenAccountsByOwner.mockResolvedValue({
+            context: { slot: 9 },
+            value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }],
+        })
+
+        askEverySolana.mockRejectedValueOnce(busy)
+        expect(await verifyNftProof(proof, VALIDATOR, STAKE_TS)).toMatchObject({ status: "unreachable", busy: true })
+        expect(await verifyNftProof(proof, VALIDATOR, STAKE_TS)).toEqual({ status: "valid", slot: 100 })
+
+        askEverySolana.mockRejectedValueOnce(busy)
+        const ownerRes = await verifyCurrentOwner(MINT, OWNER, { unmarked: true })
+        expect(ownerRes).toMatchObject({ status: "unreachable", busy: true })
+        keepOutage(ownerRes)
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 9 })
+
+        askEverySolana.mockRejectedValueOnce(busy)
+        const recRes = await readRecordedProofSlot(SIG, { unmarked: true })
+        expect(recRes).toMatchObject({ status: "unreachable", busy: true })
+        keepOutage(recRes)
+        expect(await readRecordedProofSlot(SIG)).toEqual({ status: "valid", slot: 100 })
+
+        askEverySolana.mockRejectedValueOnce(busy)
+        expect(await verifyChallengeEvidence(SIG2, proof)).toMatchObject({ status: "unreachable", busy: true })
+        expect(await verifyChallengeEvidence(SIG2, proof)).toEqual({ status: "valid", slot: 200 })
     })
 })

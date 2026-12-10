@@ -143,13 +143,12 @@ describe("ensureNftGatingReady", () => {
         expect(warning).toHaveBeenCalledTimes(1)
     })
 
-    it("warns, naming the pruned host, when one pruned endpoint sits beside two full-history hosts", async () => {
+    it("does not warn about history when one pruned endpoint sits beside two full-history hosts (it abstains)", async () => {
         endpoints("https://rpc-one.example", "https://rpc-two.example", "https://rpc-three.example")
         firstBlock["https://rpc-three.example"] = () => Promise.resolve(380_000_000)
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(warned()).toContain("[BOOT] stakes that rebind an older seat's NFT and challenges against older seats may not be admitted")
-        expect(warned()).toContain(NAMED + "rpc-three.example")
-        expect(warning).toHaveBeenCalledTimes(1)
+        expect(Connection.prototype.getFirstAvailableBlock).toHaveBeenCalledTimes(3)
+        expect(warning).not.toHaveBeenCalled()
     })
 
     it("does not warn about history when every endpoint keeps it, on two hosts", async () => {
@@ -166,14 +165,13 @@ describe("ensureNftGatingReady", () => {
         expect(warned()).toContain("the endpoints that keep it are on fewer than two hosts")
     })
 
-    it("starts within one read timeout and only warns when any one history probe fails or hangs", async () => {
+    it("starts within one read timeout and warns, naming each history probe that fails or hangs, beside one full-history host", async () => {
         jest.useFakeTimers()
         try {
             endpoints(
                 "https://rpc-one.example",
                 "https://rpc-two.example",
                 "https://rpc-three.example",
-                "https://rpc-four.example",
             )
             firstBlock["https://rpc-two.example"] = () => Promise.reject(new Error("403"))
             firstBlock["https://rpc-three.example"] = () => new Promise<number>(() => {})

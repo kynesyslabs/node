@@ -81,6 +81,7 @@ export async function processPayload(
     payload: RPCRequest,
     sender: string,
     clientIP?: string,
+    local: boolean = false,
 ): Promise<RPCResponse> {
     const splits = sender.split(":")
     if (splits.length > 1) {
@@ -112,6 +113,7 @@ export async function processPayload(
             return await manageExecution(
                 payload.params[0] as BundleContent,
                 sender,
+                { local },
             )
         case "nativeBridge":
             return await manageNativeBridge(

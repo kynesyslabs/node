@@ -576,7 +576,10 @@ export async function serverRpcBun() {
                     )
                 }
             }
-            const response = await processPayload(payload, sender, clientIP)
+            const boundAuth = Boolean(authCtx.verified && authCtx.bodyHash && authCtx.audienceBound)
+            const local = isOperatorRequest({ auth: { ...authCtx, verified: boundAuth }, sudoPubkey: getSharedState.genesisSudoPubkey, socketAddress: server.server?.requestIP(req)?.address, headers: req.headers }) ||
+                Boolean(boundAuth && authCtx.publicKey && authCtx.publicKey === getSharedState.publicKeyHex)
+            const response = await processPayload(payload, sender, clientIP, local)
 
             // Surface current rate-limit window so SDK clients can
             // self-throttle (best-effort: skip when no IP data yet).

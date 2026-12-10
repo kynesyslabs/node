@@ -97,6 +97,7 @@ SUITE_FILES=(
     src/libs/blockchain/routines/syncVerification.test.ts
     src/libs/blockchain/routines/validateTransaction.feeBalance.test.ts
     src/libs/blockchain/routines/validateTransaction.fees.test.ts
+    src/libs/blockchain/routines/validateTransaction.gasless.test.ts
     src/libs/blockchain/routines/validateTransaction.nonceWindow.test.ts
     src/libs/blockchain/routines/validateTransaction.valueRules.test.ts
     src/libs/blockchain/routines/validatorsManagement.proofAgreement.test.ts
@@ -147,6 +148,7 @@ SUITE_FILES=(
     src/libs/network/proposeBlockHashSender.test.ts
     src/libs/network/rateLimiter.loopback.test.ts
     src/libs/network/rpcGossipSize.test.ts
+    src/libs/network/serverRpcSeatIntakeLocal.test.ts
     src/libs/network/routines/nodecalls/finalityProofCalls.test.ts
     src/libs/network/routines/nodecalls/getFinalizedHead.test.ts
     src/libs/network/routines/nodecalls/getTxsByHashes.test.ts
@@ -160,6 +162,7 @@ SUITE_FILES=(
     src/libs/omniprotocol/integration/omniEndpoint.test.ts
     src/libs/omniprotocol/peerAuthBinding.test.ts
     src/libs/omniprotocol/peerLiveness.test.ts
+    src/libs/omniprotocol/protocol/handlers/identityConfirmLimit.test.ts
     src/libs/peer/peerReplyLimit.test.ts
     src/libs/peer/routines/anchorPairing.test.ts
     src/libs/omniprotocol/server/preauthLimits.test.ts
@@ -205,6 +208,11 @@ SUITE_FILES=(
     testing/genesis/restoreSnapshot.hashAtRestore.test.ts
     testing/genesis/restoreSnapshot.manifestPin.test.ts
     testing/state-snapshot/verify-snapshot.test.ts
+    tests/staking/proofSubmit.test.ts
+    tests/staking/seatAdmission.test.ts
+    tests/staking/seedNft.test.ts
+    tests/staking/solanaProof.test.ts
+    tests/staking/solanaRpc.test.ts
     tests/staking/stakeProofAgreement.test.ts
     tests/web2/proxy.test.ts
     tests/web2/dahrSessionCap.test.ts

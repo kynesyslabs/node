@@ -10,11 +10,13 @@ import { PublicKey } from "@solana/web3.js"
 import type { ValidatorNftProof } from "./types"
 import {
     SolanaAbsentError,
+    SolanaReadBusyError,
     SolanaUnreachableError,
     askEverySolana,
     sharedSolanaRead,
     withSolana,
     type SolanaPoll,
+    type SolanaReadLane,
 } from "./solanaRpc"
 
 /**
@@ -33,7 +35,7 @@ import {
 export type SolanaCheck =
     | { status: "valid"; slot: number }
     | { status: "invalid"; reason: string }
-    | { status: "unreachable"; reason: string }
+    | { status: "unreachable"; reason: string; busy?: boolean }
 
 export const MEMO_PROGRAM_IDS = new Set([
     "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
@@ -53,7 +55,7 @@ const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,88}$/
 /** What the proof transaction itself says, independent of who stakes with it. */
 type InspectedProof =
     | { status: "invalid"; reason: string }
-    | { status: "unreachable"; reason: string }
+    | Unreachable
     | { status: "valid"; slot: number; named: string; blockTime: number }
 
 /** Inspections by signature, mint and owner. A verdict is kept for good. */
@@ -61,7 +63,7 @@ const proofCache = new Map<string, InspectedProof>()
 
 /** A transport failure or unknown signature is kept this long, so a flood of made-up proofs or a Solana outage does not cost a read at every merge. */
 export const UNREACHABLE_CACHE_MS = 60_000
-type Unreachable = { status: "unreachable"; reason: string }
+type Unreachable = { status: "unreachable"; reason: string; busy?: boolean }
 const unreachableUntil = new Map<string, { until: number; result: Unreachable }>()
 
 /**
@@ -96,18 +98,25 @@ export interface SolanaReadOptions {
      * decides whether its answer is needed. keepOutage keeps it once it is.
      */
     unmarked?: boolean
+    /** Solana read lane (`intake` by default). */
+    lane?: SolanaReadLane
+    local?: boolean
+    parallel?: boolean
+    onBeforeRead?: () => string | null
 }
 
 function recentlyUnreachable(key: string, options: SolanaReadOptions): Unreachable | null {
-    if (options.fresh) return null
-    const recent = unreachableUntil.get(key)
-    return recent !== undefined && recent.until > Date.now() ? recent.result : null
+    const recent = options.fresh ? undefined : unreachableUntil.get(key)
+    if (recent !== undefined && recent.until > Date.now()) return recent.result
+    const refused = options.onBeforeRead?.()
+    return refused ? { status: "unreachable", reason: refused, busy: true } : null
 }
 
 /** The outage key of each result an `unmarked` read did not mark. */
 const unkeptOutages = new WeakMap<Unreachable, string>()
 
 function markUnreachable(key: string, result: Unreachable, options: SolanaReadOptions = {}): Unreachable {
+    if (result.busy) return result
     if (options.unmarked) unkeptOutages.set(result, key)
     else remember(unreachableUntil, key, { until: Date.now() + UNREACHABLE_CACHE_MS, result })
     return result
@@ -143,6 +152,7 @@ function unreachable(e: unknown): Unreachable {
     return {
         status: "unreachable",
         reason: e instanceof Error ? e.message : String(e),
+        ...(e instanceof SolanaReadBusyError ? { busy: true } : {}),
     }
 }
 
@@ -256,76 +266,77 @@ type Carries<T extends ParsedTransactionWithMeta> = (tx: ParsedTransactionWithMe
 /** The fields of a transaction a check compares across endpoints. */
 type TransactionView<T> = (tx: T) => unknown[]
 
+function agreeOnView<T extends ParsedTransactionWithMeta>(poll: SolanaPoll<ParsedTransactionWithMeta | null>, what: string, carries: Carries<T>, view: TransactionView<T>, timed: boolean): { ok: true; tx: T } | { ok: false; reason: string } {
+    const groups = new Map<string, { tx: T; hosts: Set<string> }>()
+    let positive = 0
+    for (let i = 0; i < poll.answers.length; i++) {
+        const tx = poll.answers[i]
+        if (tx === null || !carries(tx) || (timed && typeof tx.blockTime !== "number")) continue
+        let key: string
+        try { key = JSON.stringify(timed ? [...view(tx), tx.blockTime] : view(tx)) } catch { continue }
+        positive++
+        const group = groups.get(key) ?? { tx, hosts: new Set<string>() }
+        if (!groups.has(key)) groups.set(key, group)
+        if (poll.hostKeys[i] !== null) group.hosts.add(poll.hostKeys[i]!)
+    }
+    const agreed = [...groups.values()].filter(g => g.hosts.size >= 2)
+    if (agreed.length === 1) return { ok: true, tx: agreed[0].tx }
+    if (agreed.length > 1) return { ok: false, reason: `${what}: the endpoints that answered disagree (${agreed.length} views each on at least two hosts)` }
+    if (positive === 0) return { ok: false, reason: `${what}: not found${timed ? " with a block time" : ""} at the ${poll.answers.length} endpoints that answered` }
+    if (groups.size > 1) return { ok: false, reason: `${what}: the endpoints that answered disagree (${positive} of ${poll.answers.length} return it, no view on two hosts)` }
+    return { ok: false, reason: `${what}: returned${timed ? " with a block time" : ""} from ${[...groups.values()][0].hosts.size} host name(s) of ${poll.endpoints} endpoints; two must agree` }
+}
+
 /**
- * `signature` as endpoints with at least two different host names
- * (endpointHostKey; a port does not count) return it, when every endpoint
- * that answered gives the same `view` of it: the fields the check reads.
- * Each check names what an answer must carry (`carries`): the stake's proof
- * needs its metadata and both token balance lists (hasBalances), the seat's
- * recorded proof a numeric slot (hasSlot). "Not found", an answer without
- * what the check needs, or another view is disagreement; an endpoint that
- * failed or timed out gave no answer. A `timed` check also reads the block
- * time: an answer without one is held to the rest of the view but does not
- * count toward the two, and the others must give the same. Anything short of
- * agreement is unreachable, judged again later, never a refusal.
+ * `signature` as endpoints with at least two different host names (endpointHostKey)
+ * return it alike; `null`, malformed/partial answers, errors and timeouts abstain.
+ * A unique view returned by at least two distinct host names agrees; anything else
+ * is unreachable. Shared past the read only when decided or every endpoint answered.
  */
 function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
     signature: string,
     what: string,
     carries: Carries<T>,
+    viewName: string,
     view: TransactionView<T>,
     timed: true,
+    lane?: SolanaReadLane,
 ): Promise<T & { blockTime: number }>
 function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
     signature: string,
     what: string,
     carries: Carries<T>,
+    viewName: string,
     view: TransactionView<T>,
     timed: false,
+    lane?: SolanaReadLane,
 ): Promise<T>
 async function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
     signature: string,
     what: string,
     carries: Carries<T>,
+    viewName: string,
     view: TransactionView<T>,
     timed: boolean,
+    lane: SolanaReadLane = "intake",
 ): Promise<T> {
-    const poll = await sharedSolanaRead(`agreed:${signature}`, async () => {
+    const key = `agreed:${viewName}:${carries.name}:${timed ? "timed" : "untimed"}:${signature}`
+    const poll = await sharedSolanaRead(key, async () => {
         const asked = await askEverySolana(what, connection =>
             connection.getParsedTransaction(signature, {
                 commitment: "finalized",
                 maxSupportedTransactionVersion: 0,
             }),
-        )
+        lane)
         // Nothing answered: a transport failure, not shared past this read.
         if (asked.answers.length === 0) {
             throw new SolanaUnreachableError(`${what}: ${asked.failures.join("; ")}`)
         }
         return { ...asked, answers: asked.answers.map(keptOf) }
-    })
-    const views = poll.answers.map(tx => (tx !== null && carries(tx) ? JSON.stringify(view(tx)) : null))
-    const found = views.filter(v => v !== null).length
-    if (found === 0) {
-        throw new SolanaUnreachableError(`${what}: not found at the ${views.length} endpoints that answered`)
-    }
-    if (views.some(v => v !== views[0])) {
-        throw new SolanaUnreachableError(
-            `${what}: the endpoints that answered disagree (${found} of ${views.length} return it, not all alike)`,
-        )
-    }
-    const answers = poll.answers as T[]
-    const counted = answers.flatMap((tx, i) => (!timed || typeof tx.blockTime === "number" ? [i] : []))
-    if (timed && new Set(counted.map(i => answers[i].blockTime)).size > 1) {
-        throw new SolanaUnreachableError(`${what}: the endpoints that answered disagree on its block time`)
-    }
-    const hosts = new Set(counted.map(i => poll.hostKeys[i]).filter(key => key !== null)).size
-    if (hosts < 2) {
-        throw new SolanaUnreachableError(
-            `${what}: returned${timed ? " with a block time" : ""} from ${hosts} host name(s) ` +
-                `of ${poll.endpoints} endpoints; two must agree`,
-        )
-    }
-    return answers[counted[0]]
+    }, lane, asked => asked.failures.length === 0 || agreeOnView(asked, what, carries, view, timed).ok)
+    const outcome = agreeOnView(poll, what, carries, view, timed)
+    if (outcome.ok === false) throw new SolanaUnreachableError(outcome.reason)
+    return outcome.tx
 }
 
 /** What the proof rules read from a transaction for `proof`'s mint and owner. */
@@ -357,6 +368,11 @@ function challengeView(tx: BalancedTransaction, recorded: ValidatorNftProof): un
  * proof is judged, and its verdict kept, only when endpoints with two
  * different host names return it alike (fetchAgreedBy, proofView).
  */
+export function proofCached(proof: ValidatorNftProof): boolean {
+    const key = `${proof.proofTx}:${proof.mint}:${proof.owner}`
+    return proofCache.has(key) || (unreachableUntil.get(key)?.until ?? 0) > Date.now()
+}
+
 export async function verifyNftProof(
     proof: ValidatorNftProof,
     validatorAddress: string,
@@ -373,7 +389,7 @@ export async function verifyNftProof(
         const recent = recentlyUnreachable(cacheKey, options)
         if (recent !== null) return recent
     }
-    const inspected = cached ?? (await inspectProof(proof))
+    const inspected = cached ?? (await inspectProof(proof, options.lane))
     if (inspected.status === "unreachable") return markUnreachable(cacheKey, inspected)
     if (cached === undefined) {
         answered(cacheKey)
@@ -397,10 +413,10 @@ export async function verifyNftProof(
 }
 
 /** The rules on the proof transaction itself, independent of who stakes with it. */
-async function inspectProof(proof: ValidatorNftProof): Promise<InspectedProof> {
+async function inspectProof(proof: ValidatorNftProof, lane?: SolanaReadLane): Promise<InspectedProof> {
     let tx: FullTransaction
     try {
-        tx = await fetchAgreedBy(proof.proofTx, "getParsedTransaction(proof)", hasBalances, t => proofView(t, proof), true)
+        tx = await fetchAgreedBy(proof.proofTx, "getParsedTransaction(proof)", hasBalances, `proofView:${proof.mint}:${proof.owner}`, t => proofView(t, proof), true, lane)
     } catch (e) {
         return unreachable(e)
     }
@@ -460,7 +476,7 @@ export async function verifyCurrentOwner(
                     { mint: new PublicKey(mint) },
                     "finalized",
                 ),
-            )
+            options.lane)
             // Nothing answered: a transport failure, not shared past this read.
             if (asked.answers.length === 0) {
                 throw new SolanaUnreachableError(
@@ -468,7 +484,7 @@ export async function verifyCurrentOwner(
                 )
             }
             return asked
-        })
+        }, options.lane)
     } catch (e) {
         return markUnreachable(key, unreachable(e), options)
     }
@@ -507,14 +523,12 @@ export async function verifyChallengeEvidence(
     const recent = recentlyUnreachable(key, options)
     if (recent !== null) return recent
     const [proofRead, evidenceRead] = await Promise.allSettled([
-        fetchAgreedBy(recorded.proofTx, "getParsedTransaction(proof)", hasBalances, tx => challengeView(tx, recorded), false),
-        fetchAgreedBy(evidenceTx, "getParsedTransaction(evidence)", hasBalances, tx => challengeView(tx, recorded), false),
+        fetchAgreedBy(recorded.proofTx, "getParsedTransaction(proof)", hasBalances, `challengeView:${recorded.mint}:${recorded.owner}`, tx => challengeView(tx, recorded), false, options.lane),
+        fetchAgreedBy(evidenceTx, "getParsedTransaction(evidence)", hasBalances, `challengeView:${recorded.mint}:${recorded.owner}`, tx => challengeView(tx, recorded), false, options.lane),
     ])
     if (proofRead.status === "rejected" || evidenceRead.status === "rejected") {
-        const why = [evidenceRead, proofRead].flatMap(read =>
-            read.status === "rejected" ? [unreachable(read.reason).reason] : [],
-        )
-        return markUnreachable(key, { status: "unreachable", reason: why.join("; ") })
+        const failed = [evidenceRead, proofRead].flatMap(r => r.status === "rejected" ? [unreachable(r.reason)] : [])
+        return markUnreachable(key, { status: "unreachable", reason: failed.map(f => f.reason).join("; "), ...(failed.some(f => f.busy) ? { busy: true } : {}) })
     }
     const proof = proofRead.value
     const evidence = evidenceRead.value
@@ -545,7 +559,7 @@ export async function readRecordedProofSlot(
     if (recent !== null) return recent
     let recorded: ParsedTransactionWithMeta
     try {
-        recorded = await fetchAgreedBy(recordedProofTx, "getParsedTransaction(recorded proof)", hasSlot, tx => [tx.slot], false)
+        recorded = await fetchAgreedBy(recordedProofTx, "getParsedTransaction(recorded proof)", hasSlot, "slotView", tx => [tx.slot], false, options.lane)
     } catch (e) {
         return markUnreachable(key, unreachable(e), options)
     }

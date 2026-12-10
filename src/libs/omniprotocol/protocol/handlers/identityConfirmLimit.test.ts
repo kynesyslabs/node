@@ -5,7 +5,7 @@
 
 import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
 
-const sharedState = { lastBlockNumber: 500 }
+const sharedState: { lastBlockNumber: number; genesisSudoPubkey?: string; publicKeyHex?: string } = { lastBlockNumber: 500 }
 const trusted = new Set<string>()
 const manageExecution = jest.fn(async (..._args: unknown[]) => ({
     result: 200,
@@ -29,6 +29,7 @@ const limiter = {
     isWhitelistedIP: (ip: string) => ip === "127.0.0.1",
     refreshValidatorKeys: async () => {},
     isTrustedPeerKey: (key: string) => trusted.has(key),
+    isWhitelistedKey: (_key: string) => false,
     admitConfirm: (ip: string, identity: boolean) => {
         const key = `${identity ? "identity" : "other"}|${ip.replace(/^::ffff:/, "")}`
         const entry = counts.get(key)
@@ -73,6 +74,8 @@ const status = (buf: Buffer) => decodeRpcResponse(buf).result
 
 beforeEach(() => {
     sharedState.lastBlockNumber += 1
+    sharedState.genesisSudoPubkey = undefined
+    sharedState.publicKeyHex = undefined
     manageExecution.mockClear()
     handleValidateTransaction.mockClear()
     trusted.clear()
@@ -126,5 +129,53 @@ describe("identity confirmTx limit over OmniProtocol", () => {
         // An unauthenticated claim of a validator key earns nothing.
         for (let i = 0; i < 4; i++) await execute(identityTx, "198.51.100.6", "0xvalidator", false)
         expect(status(await execute(identityTx, "198.51.100.6", "0xvalidator", false))).toBe(429)
+    })
+
+    it("passes local=true for loopback or this node's own authenticated key and local=false otherwise", async () => {
+        await execute(nativeTx, "127.0.0.1")
+        expect(manageExecution.mock.calls.at(-1)?.[2]).toEqual({ local: true })
+
+        await execute(nativeTx, "198.51.100.9")
+        expect(manageExecution.mock.calls.at(-1)?.[2]).toEqual({ local: false })
+
+        // Another staked validator's key is not this node's operator.
+        trusted.add("0xvalidator")
+        await execute(nativeTx, "198.51.100.9", "0xvalidator", true)
+        expect(manageExecution.mock.calls.at(-1)?.[2]).toEqual({ local: false })
+
+        sharedState.publicKeyHex = "0xournode"
+        await execute(nativeTx, "198.51.100.9", "0xournode", true)
+        expect(manageExecution.mock.calls.at(-1)?.[2]).toEqual({ local: true })
+        await execute(nativeTx, "198.51.100.9", "0xournode", false)
+        expect(manageExecution.mock.calls.at(-1)?.[2]).toEqual({ local: false })
+
+        await confirm(nativeTx, "127.0.0.1")
+        expect(handleValidateTransaction.mock.calls.at(-1)?.[2]).toEqual({ local: true })
+
+        await handleConfirm({
+            message: { payload: encodeJsonRequest({ transaction: nativeTx }) } as never,
+            context: { peerIdentity: "" },
+            fallbackToHttp: async () => Buffer.alloc(0),
+        })
+        expect(handleValidateTransaction.mock.calls.at(-1)?.[2]).toEqual({ local: false })
+    })
+
+    it("does not exempt the genesis sudo key from the identity confirm limit, while keeping local=true for seat intake", async () => {
+        sharedState.genesisSudoPubkey = "0xsudo"
+        for (let i = 0; i < 4; i++) {
+            expect(status(await execute(identityTx, "198.51.100.10", "0xsudo", true))).toBe(200)
+        }
+        expect(status(await execute(identityTx, "198.51.100.10", "0xsudo", true))).toBe(429)
+
+        // Seat-intake local exemption still applies for the authenticated sudo key.
+        await execute(nativeTx, "198.51.100.10", "0xsudo", true)
+        expect(manageExecution.mock.calls.at(-1)?.[2]).toEqual({ local: true })
+
+        await handleConfirm({
+            message: { payload: encodeJsonRequest({ transaction: nativeTx }) } as never,
+            context: { peerIdentity: "0xsudo", remoteAddress: "198.51.100.10", isAuthenticated: true },
+            fallbackToHttp: async () => Buffer.alloc(0),
+        })
+        expect(handleValidateTransaction.mock.calls.at(-1)?.[2]).toEqual({ local: true })
     })
 })

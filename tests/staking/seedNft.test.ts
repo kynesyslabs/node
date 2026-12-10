@@ -124,13 +124,14 @@ describe("a seeded validator set checked against Solana", () => {
         verifyCurrentOwner.mockResolvedValue({ status: "valid", slot: 1 })
     })
 
-    it("passes when every proof checks out, with the age bound lifted and no ask about today's owner", async () => {
+    it("passes when every proof checks out, with the age bound lifted, on the pool lane, and no ask about today's owner", async () => {
         await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
         expect(verifyNftProof).toHaveBeenCalledWith(
             { mint: MINT, owner: OWNER, proofTx: SIG },
             "0x" + "a".repeat(64),
             expect.any(Number),
             Infinity,
+            { lane: "pool" },
         )
         expect(verifyCurrentOwner).not.toHaveBeenCalled()
     })
@@ -175,15 +176,14 @@ describe("a seeded validator set checked against Solana", () => {
         expect(warnedOnStderr()).not.toContain("rpc-one.example")
     })
 
-    it("warns on stderr when one pruned endpoint sits beside two full-history hosts", async () => {
+    it("does not warn when one pruned endpoint sits beside two full-history hosts (it abstains)", async () => {
         const configured = identity.validatorSolanaRpcs
         identity.validatorSolanaRpcs = `${configured},https://rpc-three.example`
         try {
             firstBlock["https://rpc-three.example"] = 380_000_000
             await expect(verifySeededNfts([row()], "g")).resolves.toEqual([])
             expect(firstAvailable).toHaveBeenCalledTimes(3)
-            expect(warnedOnStderr()).toContain(NAMED + "rpc-three.example")
-            expect(warnedOnStderr()).not.toContain("rpc-one.example")
+            expect(printed).not.toHaveBeenCalled()
         } finally {
             identity.validatorSolanaRpcs = configured
         }

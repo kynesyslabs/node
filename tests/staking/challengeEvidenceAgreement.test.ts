@@ -93,7 +93,7 @@ describe("challenge evidence counts only when endpoints with two host names retu
         evidenceAt({ [C]: TRANSFER, [A]: null, [B]: null })
         const r = await verifyChallengeEvidence(EVIDENCE_SIG, recorded)
         expect(r.status).toBe("unreachable")
-        expect((r as { reason: string }).reason).toContain("disagree")
+        expect((r as { reason: string }).reason).toContain("two must agree")
     })
 
     it("is valid when endpoints with two host names agree on the transfer and the proof", async () => {
@@ -276,7 +276,10 @@ describe("challenge evidence when endpoints fail", () => {
 describe("the read every challenge of one transaction shares", () => {
     /** The shared `agreed:` read of `signature`, as cached; rejects if nothing is cached. */
     function sharedRead(signature: string) {
-        return sharedSolanaRead<unknown>(`agreed:${signature}`, () => Promise.reject(new Error("no shared read cached")))
+        return sharedSolanaRead<unknown>(
+            `agreed:challengeView:${recorded.mint}:${recorded.owner}:hasBalances:untimed:${signature}`,
+            () => Promise.reject(new Error("no shared read cached")),
+        )
     }
 
     /**
@@ -334,7 +337,7 @@ describe("the read every challenge of one transaction shares", () => {
         expect(((await sharedRead(PROOF_SIG)) as { answers: unknown[] }).answers).toStrictEqual([kept(PROOF), kept(PROOF)])
     })
 
-    it("keeps an answer without its token balances, or not found, as null: still disagreement, with the hosts and failures as asked", async () => {
+    it("does not share an undecided poll with a failed endpoint, and shares one where every endpoint answered", async () => {
         endpoints(A, B, C, "https://d.example")
         serve(A, { [PROOF_SIG]: PROOF, [EVIDENCE_SIG]: TRANSFER })
         serve(B, { [PROOF_SIG]: PROOF, [EVIDENCE_SIG]: { ...TRANSFER, meta: { err: null } } })
@@ -342,16 +345,24 @@ describe("the read every challenge of one transaction shares", () => {
         serve("https://d.example", { [PROOF_SIG]: PROOF, [EVIDENCE_SIG]: new Error("429 Too Many Requests") })
         const r = await verifyChallengeEvidence(EVIDENCE_SIG, recorded)
         expect(r.status).toBe("unreachable")
-        expect((r as { reason: string }).reason).toContain("the endpoints that answered disagree (1 of 3 return it, not all alike)")
+        expect((r as { reason: string }).reason).toContain("two must agree")
+        await expect(sharedRead(EVIDENCE_SIG)).rejects.toThrow("no shared read cached")
+
+        // When every endpoint answers (no failures), the undecided poll is kept.
+        resetSolanaConnectionsForTesting()
+        resetSolanaProofCacheForTesting()
+        serve("https://d.example", { [PROOF_SIG]: PROOF, [EVIDENCE_SIG]: null })
+        const r2 = await verifyChallengeEvidence(EVIDENCE_SIG, recorded)
+        expect(r2.status).toBe("unreachable")
         expect(await sharedRead(EVIDENCE_SIG)).toStrictEqual({
-            answers: [kept(TRANSFER), kept({ ...TRANSFER, meta: { err: null } }), null],
-            hostKeys: ["a.example", "b.example", "c.example"],
-            failures: [expect.stringContaining("429 Too Many Requests")],
+            answers: [kept(TRANSFER), kept({ ...TRANSFER, meta: { err: null } }), null, null],
+            hostKeys: ["a.example", "b.example", "c.example", "d.example"],
+            failures: [],
             endpoints: 4,
         })
     })
 
-    it("judges one shared read for each seat by that seat's own mint and owner", async () => {
+    it("gives each seat's (mint, owner) its own challengeView poll and does not reuse an incomplete poll across seats", async () => {
         // One transaction moves the NFTs of two seats. The endpoints agree on
         // the first seat's balances and differ on the second's.
         const MINT2 = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
@@ -370,10 +381,43 @@ describe("the read every challenge of one transaction shares", () => {
         expect(first).toEqual({ status: "valid", slot: 200 })
         expect(second.status).toBe("unreachable")
         expect((second as { reason: string }).reason).toContain("the endpoints that answered disagree")
-        // One read per endpoint served both seats.
+        // Each seat has its own (mint, owner) challengeView cache key (2 endpoints x 2 seats).
         const evidenceReads = jest
             .mocked(Connection.prototype.getParsedTransaction)
             .mock.calls.filter(([signature]) => signature === EVIDENCE_SIG)
-        expect(evidenceReads).toHaveLength(2)
+        expect(evidenceReads).toHaveLength(4)
+
+        // Incomplete poll for seat2 must not poison a subsequent fresh list check for recorded.
+        resetSolanaConnectionsForTesting()
+        resetSolanaProofCacheForTesting()
+        const spy = jest.mocked(Connection.prototype.getParsedTransaction)
+        spy.mockClear()
+        endpoints(A, B, C)
+        const emptyTransfer = tx(200, [], [])
+        serve(A, { [PROOF_SIG]: PROOF, [PROOF2_SIG]: PROOF2, [EVIDENCE_SIG]: new Error("429") })
+        serve(B, { [PROOF_SIG]: PROOF, [PROOF2_SIG]: PROOF2, [EVIDENCE_SIG]: TRANSFER })
+        serve(C, { [PROOF_SIG]: PROOF, [PROOF2_SIG]: PROOF2, [EVIDENCE_SIG]: emptyTransfer })
+        const firstChallenge = await verifyChallengeEvidence(EVIDENCE_SIG, seat2)
+        expect(firstChallenge).toEqual({
+            status: "invalid",
+            reason: "evidence does not move the NFT out of the recorded owner",
+        })
+
+        // A recovers within the shared-result window; a fresh list check for recorded re-polls and succeeds.
+        serve(A, { [PROOF_SIG]: PROOF, [PROOF2_SIG]: PROOF2, [EVIDENCE_SIG]: TRANSFER })
+        const secondChallenge = await verifyChallengeEvidence(EVIDENCE_SIG, recorded, { fresh: true, lane: "list" })
+        expect(secondChallenge).toEqual({ status: "valid", slot: 200 })
+        const polledEvidence = spy.mock.calls.filter(([signature]) => signature === EVIDENCE_SIG)
+        expect(polledEvidence).toHaveLength(6)
+    })
+
+    it("abstains when one host returns a non-numeric uiTokenAmount.amount", async () => {
+        endpoints(A, B, C)
+        evidenceAt({
+            [A]: TRANSFER,
+            [B]: TRANSFER,
+            [C]: tx(200, [[MINT, OWNER, "not-a-number"]], [[MINT, BUYER, "1"]]),
+        })
+        expect(await verifyChallengeEvidence(EVIDENCE_SIG, recorded)).toEqual({ status: "valid", slot: 200 })
     })
 })

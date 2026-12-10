@@ -39,18 +39,19 @@ of every endpoint: the node refuses a seat for it only when at least two
 endpoints answered (one if only one is configured) and all of them agree, so
 configure two or more. A challenge's transfer and the seat's proof count only
 when endpoints with at least two different host names return the same slot,
-outcome and balances of the recorded mint and owner, and no endpoint that
-answered returns otherwise or "not found" (a port does not count: two
-endpoints on one host name are one). Host names stand in for independent
+outcome and balances of the recorded mint and owner (a port does not count: two
+endpoints on one host name are one). "Not found", malformed answers, errors and
+timeouts abstain, and agreement fails if two or more distinct views each have at
+least two host names. Host names stand in for independent
 sources: list endpoints run by different providers, since two names of one
 provider, or `localhost` and `127.0.0.1`, are not independent. A node whose
 endpoints have fewer than two host names admits no challenge, and says so at
 boot. A seat's proof is as
 old as the seat, and an endpoint that keeps only recent transaction history
-answers "not found" for an older proof or transfer, which counts as
-disagreement however many other endpoints have it. So challenges against
-older seats need every configured endpoint to keep full transaction history,
-on at least two hosts; while one is not known to, they may not be admitted.
+answers "not found" for an older proof or transfer and abstains, so it cannot
+count toward the two agreeing hosts. Challenges against older seats therefore
+need at least two configured endpoints on different host names to keep full
+transaction history; while fewer than two do, they may not be admitted.
 Set `VALIDATOR_SOLANA_RPCS` to such endpoints only: a non-empty list replaces
 the two default endpoints, while `SOLANA_RPC` and `HELIUS_API_KEY` are added
 in front of it, so leave those unset or point them at full-history endpoints
@@ -59,35 +60,35 @@ every validator to full-history endpoints together: while their endpoint
 sets differ, a challenge against an older seat can cost a failed consensus
 attempt at the heights a full-history node leads. At boot
 the node asks each endpoint for its first available block and warns, naming
-the hosts not known to keep full history, unless every endpoint reports 0
-and they span two hosts; `launch-go-no-go` and `genesis-seeds` print the same
+the hosts not known to keep full history, unless the endpoints that report 0
+span at least two hosts (the others then abstain); `launch-go-no-go` and `genesis-seeds` print the same
 warning when they check the launch proofs. No warning does not show that an
 endpoint serves old transactions. Before relying on it, check that each
 endpoint returns an old transaction, such as a seat's recorded proof, with
 `getTransaction`. On the default endpoint list the
 boot check warns, and challenges against older seats may not be admitted
-until `VALIDATOR_SOLANA_RPCS` lists only endpoints that keep full history, on
-at least two hosts. An endpoint that reports a first available block above 0,
+until the configured endpoints include ones that keep full history on at least
+two hosts (`VALIDATOR_SOLANA_RPCS`). An endpoint that reports a first available block above 0,
 or does not answer the check, is named as not known to keep full history (one
 backed by an archive may still serve older transactions). The warning does
 not stop the node.
 
 A stake's NFT proof, and the proof of a seat it would
-evict, count only when endpoints on two different hosts (the host name; a port
-does not count) return the same transaction and no endpoint that answered
-returns it otherwise or not at all. A node whose endpoints have fewer than two
+evict, count only when endpoints on at least two different hosts (the host name;
+a port does not count) return the same transaction view; "not found", malformed
+answers, errors and timeouts abstain. A node whose endpoints have fewer than two
 host names admits no stake that takes a seat, and says so at boot; the two
 default public endpoints are two hosts. A stake whose NFT backs another
-address's seat is admitted only when the configured endpoints also agree on the
-proof that seat was taken with, however old it is: an endpoint that answers
-that it does not have it counts as disagreement, however many others return it.
-So such a stake may not be admitted while any configured endpoint is not known
-to keep full transaction history. List only endpoints that keep full
-transaction history in `VALIDATOR_SOLANA_RPCS`, on at least two hosts;
-`SOLANA_RPC` and `HELIUS_API_KEY`, when set, are added to that list and must
-keep it too. The boot check, launch-go-no-go and genesis-seeds warn (and do not
-refuse) when any configured endpoint is not known to keep full history: its
-first available block is above 0, or it did not answer. No warning does not
+address's seat is admitted only when endpoints on at least two distinct host
+names also return the proof that seat was taken with, however old it is: an
+endpoint that answers "not found" abstains and does not count toward the two.
+So such a stake may not be admitted while fewer than two configured hosts keep
+full transaction history. List endpoints that keep full
+transaction history on at least two hosts in `VALIDATOR_SOLANA_RPCS`;
+`SOLANA_RPC` and `HELIUS_API_KEY`, when set, are added to that list. The boot check, launch-go-no-go and genesis-seeds warn (and do not
+refuse) when fewer than two configured hosts are known to keep full history,
+naming each endpoint not known to: its first available block is above 0, or
+it did not answer. No warning does not
 show that an endpoint serves old transactions. Before relying on it, check that
 each endpoint returns an old transaction, such as a seat's recorded proof, with
 `getTransaction`.
@@ -201,6 +202,24 @@ the validator judged admissible itself; a seat transaction past any of
 these bounds waits for a later round. After a
 refused proof, sign a new one rather than resending the same signature.
 
+Each node also keeps one seat-intake budget across remote RPC confirm and
+gossip for seat transactions that read Solana (burst of 6, refilling at 1 every
+2 seconds). When that budget is spent, intake refuses with `seat transaction
+intake busy` without consuming the sender's per-minute limit. Plain loopback
+requests without proxy headers, and HTTP requests carrying a body-bound
+signature naming this node as audience signed with this node's own key or the
+sudo key, skip this budget; timestamp-only SDK and CLI headers, and requests
+signed with another staked validator's key, do not. Submitting through your own
+node works only when that node is already staked (for example, a seated
+operator's challenge), because an unstaked node cannot publish transactions to
+the network; for a stake, retry later or submit to another staked node. Under
+Docker with published bridge ports, a host `localhost` call reaches the
+container from the bridge gateway rather than loopback and is not
+loopback-exempt; run inside the container (`docker compose exec`) or send a
+body-bound, audience-bound request signed with the node's own key or the sudo
+key. Over
+OmniProtocol, addresses in `WHITELISTED_IPS` are exempt as well.
+
 ### Re-stake
 
 The same command without a proof re-stakes an existing seat:
@@ -248,13 +267,14 @@ bun run validator:challenge --validator <0x...> --transfer <solana signature>
 The node verifies the transfer on Solana, reading it and the seat's proof from
 every configured endpoint: both count only when endpoints with at least two
 different host names return the same slot, outcome and balances of the recorded
-mint and owner, and no endpoint that answered returns otherwise or "not found". Short
-of that the challenge `could not be verified` and can be sent again once every
-configured endpoint has the transfer and the seat's proof. The seat's proof is
+mint and owner ("not found", malformed answers, errors and timeouts abstain, and
+two competing views each on two hosts count as disagreement). Short
+of that the challenge `could not be verified` and can be sent again once at
+least two hosts have the transfer and the seat's proof. The seat's proof is
 as old as the seat, so an endpoint that keeps only recent transaction history
-answers "not found" for it and no retry helps: challenges against older seats
-need every configured endpoint to keep full transaction history, on at least
-two hosts (see the requirements above). A verified challenge closes the seat at once, with
+answers "not found" and abstains: challenges against older seats
+need at least two configured endpoints on different hosts to keep full
+transaction history (see the requirements above). A verified challenge closes the seat at once, with
 no lock, unless closing it would leave the active set below the committee
 floor: then the challenge is refused and the seat stays until another
 validator enters, after which the same challenge can be sent again. Moving the NFT between two token accounts of the same wallet does
@@ -284,14 +304,15 @@ block numbers and the NFT mint, wallet and proof signature on record.
 | `proof ... names 0x..., not this node's address`                  | The proof was signed for another node address; sign a new one from this node's page or identity |
 | `NFT ... is not eligible`                                         | The mint is not on the allowlist                                                                |
 | `NFT ownership rejected: nft.owner no longer holds the NFT`       | The NFT left the proving wallet                                                                 |
-| `NFT proof could not be verified: ...`                            | No two Solana endpoints on different hosts returned the proof alike (one down, lagging or answering otherwise; for a stake whose NFT backs another address's seat, also one that does not have that seat's older proof); retry, check `SOLANA_RPC`, `VALIDATOR_SOLANA_RPCS` or `HELIUS_API_KEY` and list only endpoints that keep full transaction history |
-| `Challenge evidence could not be verified: ...`                   | Endpoints with fewer than two different host names returned the same slot, outcome and balances of the recorded mint and owner for the transfer and proof, or one that answered returned otherwise or "not found"; retry once every endpoint has the transfer and the seat's proof, and configure endpoints with two or more host names. For an older seat, every configured endpoint must keep full transaction history, on at least two hosts: set `VALIDATOR_SOLANA_RPCS` to such endpoints only (the boot warning names those not known to): see the requirements above |
+| `NFT proof could not be verified: ...`                            | Fewer than two Solana endpoints on different hosts returned the same proof view (or two views each had two hosts; for a stake whose NFT backs another address's seat, fewer than two hosts had that seat's older proof); retry, check `SOLANA_RPC`, `VALIDATOR_SOLANA_RPCS` or `HELIUS_API_KEY` and configure at least two hosts that keep full transaction history. Or this node's Solana read lane is busy (`Solana read limit reached` / `no Solana read slot`): nothing is wrong with the endpoints; retry |
+| `Challenge evidence could not be verified: ...`                   | Fewer than two Solana endpoints on different host names returned the same slot, outcome and balances of the recorded mint and owner for the transfer and proof (or two views each had two hosts); retry once at least two hosts have the transfer and the seat's proof, and configure endpoints on two or more host names. For an older seat, at least two configured hosts must keep full transaction history (the boot warning names any endpoint not known to): see the requirements above |
 | `A top-up cannot carry an NFT proof`                              | Drop `--nft-proof`; the seat already exists                                                     |
 | `An allowlisted node NFT proof is required to become a validator` | The node has no seat and the stake carried no proof                                             |
 | `Lock not elapsed`                                                | Exit sent before `unstake_available_at`; wait                                                   |
 | `... would leave N active validators, below the committee floor of 7` | The unstake or eviction would leave too few validators for a committee; wait for another seat |
 | `Too many seat transactions from ...`                             | More than 3 stakes or challenges from this address in a minute; wait                            |
 | `Sender already holds 2 seat transactions in the pool`            | Wait for the pending ones to be included or dropped                                             |
+| `seat transaction intake busy`                                    | This node's seat-intake budget (burst 6, 1 every 2 s across remote RPC and gossip) is spent. For a stake, retry later or submit to another staked node (an unstaked node cannot publish transactions). Submitting through your own node works only when that node is already staked (for example, a seated operator's challenge): over plain loopback (not proxied) or `docker compose exec`, or over HTTP with a body-bound signature naming that node as audience signed with that node's own key or the sudo key (timestamp-only SDK/CLI headers and other staked validators' keys are not exempt). Under Docker with published bridge ports, a host `localhost` call arrives from the bridge gateway and is not loopback-exempt |
 | `Validator must be unstaking before exit`                         | Unstake first                                                                                   |
 | Staking page answers 404                                          | The node already holds a seat                                                                   |
 | Page shows no wallets                                             | On http, Phantom hides itself; open the page through the tunnel above                           |

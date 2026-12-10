@@ -139,6 +139,7 @@ function editsForLog(edits: unknown): string {
 export async function handleValidateTransaction(
     tx: Transaction,
     sender: string,
+    options?: { local?: boolean },
 ): Promise<ValidityData> {
     let validationData: ValidityData
     try {
@@ -147,7 +148,7 @@ export async function handleValidateTransaction(
         )
 
         const handleConfirmTransactionStart = Date.now()
-        validationData = await confirmTransaction(tx, sender)
+        validationData = await confirmTransaction(tx, sender, options)
         const handleConfirmTransactionEnd = Date.now()
         log.only(
             `[handleValidateTransaction] Transaction confirmed in ${handleConfirmTransactionEnd - handleConfirmTransactionStart}ms`,

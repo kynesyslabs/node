@@ -19,6 +19,11 @@ export const SEAT_TX_RATE_WINDOW_MS = 60_000
 /** Seat transactions one sender may hold in the pool at once. */
 export const MAX_PENDING_SEAT_TXS_PER_SENDER = 2
 
+/** Global intake token bucket for seat txs reading Solana (burst 6, 1 per 2 s); bounds starts, not lane places. */
+export const SEAT_INTAKE_BURST = 6
+export const SEAT_INTAKE_REFILL_MS = 2_000
+export const SEAT_INTAKE_BUSY = "seat transaction intake busy"
+
 /**
  * Seat transactions one merge, one received batch or one own-pool re-judge
  * reads Solana for. The merge is not held to the per-sender pool cap, so
@@ -51,6 +56,8 @@ export const SEAT_ADMISSION_CACHE_CAP = 10_000
 
 const attempts = new Map<string, number[]>()
 const refused = new Map<string, { until: number; reason: string }>()
+let intakeCreditMs = SEAT_INTAKE_BURST * SEAT_INTAKE_REFILL_MS
+let intakeRefilledAt: number | null = null
 
 function bounded<V>(map: Map<string, V>, key: string, value: V, expired: (v: V) => boolean): void {
     // Re-inserted, so a map's insertion order is its write order.
@@ -85,6 +92,23 @@ export function seatRateRefusal(sender: string, now: number = Date.now()): strin
     bounded(attempts, key, recent, times =>
         times.every(at => now - at >= SEAT_TX_RATE_WINDOW_MS),
     )
+    return null
+}
+
+/** Undo one seatRateRefusal count when intake later refuses as busy. */
+export function refundSeatRate(sender: string, at: number): void {
+    const recent = attempts.get(sender.toLowerCase())
+    const idx = recent ? recent.lastIndexOf(at) : -1
+    if (idx >= 0) recent!.splice(idx, 1)
+}
+
+/** Intake token-bucket refusal for RPC confirm / gossip, or null (spends one token); `local: true` skips the bucket. */
+export function seatIntakeRefusal(now: number = Date.now(), local: boolean = false): string | null {
+    if (local) return null
+    if (intakeRefilledAt !== null && now > intakeRefilledAt) intakeCreditMs = Math.min(SEAT_INTAKE_BURST * SEAT_INTAKE_REFILL_MS, intakeCreditMs + (now - intakeRefilledAt))
+    intakeRefilledAt = now
+    if (intakeCreditMs < SEAT_INTAKE_REFILL_MS) return SEAT_INTAKE_BUSY
+    intakeCreditMs -= SEAT_INTAKE_REFILL_MS
     return null
 }
 
@@ -155,4 +179,6 @@ export function resetSeatAdmissionForTesting(): void {
     attempts.clear()
     refused.clear()
     admitted.clear()
+    intakeCreditMs = SEAT_INTAKE_BURST * SEAT_INTAKE_REFILL_MS
+    intakeRefilledAt = null
 }
