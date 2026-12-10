@@ -846,7 +846,15 @@ export class RateLimiter {
         if (!authCtx.verified || !authCtx.publicKey) {
             return false
         }
-        return this.isTrustedPeerKey(authCtx.publicKey)
+        return (
+            this.isTrustedPeerKey(authCtx.publicKey) ||
+            this.isWhitelistedKey(authCtx.publicKey)
+        )
+    }
+
+    /** Whether `publicKey` is one the operator listed to bypass the limits. */
+    public isWhitelistedKey(publicKey: string): boolean {
+        return isKeyWhitelisted(publicKey, this.config.whitelistedKeys)
     }
 
     /**
@@ -878,10 +886,14 @@ export class RateLimiter {
         this.confirmsThisBlock.delete(key)
         this.confirmsThisBlock.set(key, { block, count: 1 })
         const max = this.config.maxTrackedCounters ?? RATE_LIMIT_MAX_TRACKED_COUNTERS
+        // Oldest first, in insertion order, down to half: one scan per
+        // max/2 new sources however many count in this block. A source cut
+        // here starts its count again, which more than max/2 sources could
+        // spend anyway.
         if (this.confirmsThisBlock.size > max) {
-            for (const [oldKey, old] of this.confirmsThisBlock) {
+            for (const oldKey of this.confirmsThisBlock.keys()) {
                 if (this.confirmsThisBlock.size <= max / 2) break
-                if (old.block !== block) this.confirmsThisBlock.delete(oldKey)
+                this.confirmsThisBlock.delete(oldKey)
             }
         }
         return true

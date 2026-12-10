@@ -422,6 +422,15 @@ describe("RateLimiter tracked counter cap", () => {
         expect(limiter.ipRequests.has("default|198.51.100.1")).toBe(false)
     })
 
+    it("keeps the confirm counts at the cap when every source counts in this block", () => {
+        for (let i = 1; i <= 25; i++) {
+            expect(limiter.admitConfirm(`198.51.100.${i}`, false)).toBe(true)
+        }
+        expect((limiter as any).confirmsThisBlock.size).toBeLessThanOrEqual(10)
+        // The newest source keeps its count
+        expect((limiter as any).confirmsThisBlock.has("other|198.51.100.25")).toBe(true)
+    })
+
     it("drops live blocks last, so a flood cannot wash its own block away", async () => {
         const blocked = "203.0.113.200"
         for (let i = 0; i < 3; i++) await hit(limiter, "/info", "GET", blocked)

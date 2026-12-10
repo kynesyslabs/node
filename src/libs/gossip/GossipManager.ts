@@ -94,6 +94,20 @@ function isYieldingToTwin(): boolean {
 const PROCESS_STARTED_AT = Date.now()
 
 /**
+ * Whether a record's URL names another origin than the one a peer is stored
+ * under (stored URLs are normalised to their origin, so a trailing slash or
+ * an explicit default port is not a move).
+ */
+export function announcesNewUrl(
+    recordUrl: string | undefined,
+    current: string,
+): boolean {
+    if (!recordUrl) return false
+    const announced = parseNodeUrl(recordUrl)?.origin ?? recordUrl
+    return announced !== (parseNodeUrl(current)?.origin ?? current)
+}
+
+/**
  * Whether a heights record signed by our own key shows another live process
  * using it: signed after this process started (a replay of an older record
  * of ours proves nothing) and from another gossip peer or URL than ours (a
@@ -1403,7 +1417,7 @@ export class GossipManager {
             // names, a hello reply from there is: the entry moves only then,
             // or any validator could point every node's calls for its key at
             // a host of its choosing.
-            if (record.url && record.url !== peer.connection.string) {
+            if (announcesNewUrl(record.url, peer.connection.string)) {
                 log.info(
                     `[GOSSIP] ${record.pubkey} announced new URL ${record.url}: verifying with a hello`,
                 )

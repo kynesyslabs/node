@@ -37,7 +37,8 @@ interface ConfirmRequest {
 /**
  * The 429 answer for a confirmTx over this port once the client's address
  * used up its per-block count for the type, which HTTP shares; null to go on.
- * Loopback, whitelisted addresses and authenticated validators are exempt,
+ * Loopback, whitelisted addresses and keys, and authenticated validators are
+ * exempt,
  * as on HTTP.
  */
 async function refuseConfirm(
@@ -51,6 +52,7 @@ async function refuseConfirm(
     if (context.isAuthenticated && context.peerIdentity) {
         await limiter.refreshValidatorKeys()
         if (limiter.isTrustedPeerKey(context.peerIdentity)) return null
+        if (limiter.isWhitelistedKey(context.peerIdentity)) return null
     }
     if (limiter.admitConfirm(ip, identity)) return null
     return encodeResponse(errorResponse(429, "Rate limit exceeded"))

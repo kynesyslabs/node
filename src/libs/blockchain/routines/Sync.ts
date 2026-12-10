@@ -1786,10 +1786,12 @@ async function batchDownloadBlocks(
         ],
     }
 
+    // 413 comes back at once: the batch is shrunk below, not resent as is
     const blocksResponse = await peer.longCall(blocksRequest, true, {
         protocol: "http",
         sleepTime: 1000,
         retries: 3,
+        allowedCodes: [413],
     })
 
     // Handle errors

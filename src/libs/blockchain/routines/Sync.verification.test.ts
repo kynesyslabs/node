@@ -1349,10 +1349,16 @@ describe("a batch over the peer reply cap", () => {
             connection: { string: "http://oversized-batch-peer" },
             status: { online: true },
             sync: { block: HEIGHT + 1 },
-            longCall: jest.fn(async (request: any) => {
+            // As Peer.longCall: a code outside allowedCodes is retried and
+            // ends as 400 "Max retries reached"
+            longCall: jest.fn(async (request: any, _auth: boolean, options: any = {}) => {
                 const { start, limit } = request.params[0].data
                 asked.push(limit)
-                if (limit > 1) return { result: 413, response: "reply too large" }
+                if (limit > 1) {
+                    return (options.allowedCodes ?? []).includes(413)
+                        ? { result: 413, response: "reply too large" }
+                        : { result: 400, response: "Max retries reached" }
+                }
                 // One batch shows the outcome
                 if (start === HEIGHT + 1) getSharedState.fastSyncAborted = true
                 return { result: 200, response: [clone(start === HEIGHT ? block : following)] }

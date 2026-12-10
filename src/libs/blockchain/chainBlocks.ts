@@ -325,7 +325,7 @@ export async function insertBlock(
         existingBlock.hash = block.hash
         existingBlock.status = block.status
         existingBlock.proposer = block.proposer
-        existingBlock.validation_data = block.validation_data
+        existingBlock.validation_data = boundedValidationData(block.validation_data)
         log.info("about to save block")
         return await blocksRepo.save(existingBlock)
     }

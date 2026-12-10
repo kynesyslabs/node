@@ -14,7 +14,22 @@ mock.module("src/utilities/logger", () => ({
     __esModule: true,
     default: { debug: () => {}, info: () => {}, warn: () => {}, warning: () => {}, error: () => {}, only: () => {}, custom: () => {} },
 }))
-await stubBlockInsertCollaborators()
+// A stored block for the rewrite-at-position path; null elsewhere
+let storedBlock: any = null
+let rewrittenBlock: any = null
+await stubBlockInsertCollaborators({
+    "src/libs/blockchain/chainDb": {
+        getBlocksRepo: () => ({
+            target: { name: "Blocks" },
+            findOneBy: async () => storedBlock,
+            save: async (row: unknown) => (rewrittenBlock = row),
+        }),
+        chunkedInsert: async (em: any, entity: any, rows: unknown[]) => {
+            await em.getRepository(entity).save(rows)
+            return { skipped: 0 }
+        },
+    },
+})
 const { insertBlock } = await import("./chainBlocks")
 const { getSharedState } = await import("src/utilities/sharedState")
 const { TX_ATTRS_MAX_BYTES } = await import("./validation/unhashedFields")
@@ -114,6 +129,30 @@ describe("a block served with padding outside its hash", () => {
         const block = rowsOf("Blocks").find(row => row.hash === "0xblock6")
         expect(block.attrs).toEqual({ gcrAppliedTxCount: 0 })
         expect(block.validation_data).toEqual({ signatures: {} })
+    })
+
+    it("bounds the validation data when a stored block is rewritten at its position", async () => {
+        const signatures = { [ACCOUNT]: "0x" + "33".repeat(64) }
+        storedBlock = { hash: "0xblock8", number: 8, validation_data: { signatures, round: 1 } }
+        try {
+            await insertBlock(
+                {
+                    number: 8,
+                    hash: "0xblock8",
+                    proposer: "ab".repeat(32),
+                    next_proposer: "cd".repeat(32),
+                    status: "confirmed",
+                    validation_data: { signatures, round: 1, pad: PAD } as any,
+                    content: { ordered_transactions: [], timestamp: 1_700_000_000 } as any,
+                    attrs: {},
+                } as any,
+                [],
+                8,
+            )
+            expect(rewrittenBlock.validation_data).toEqual({ signatures, round: 1 })
+        } finally {
+            storedBlock = null
+        }
     })
 
     it("keeps a small transaction's attrs as served", async () => {
