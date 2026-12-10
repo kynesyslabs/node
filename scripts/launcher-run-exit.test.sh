@@ -204,6 +204,24 @@ else
     PASS=$((PASS + 1))
     echo "ok   - the node connects with the install's own database password"
 fi
+# A password file from an earlier install is reused but closed to others
+new_world
+mkdir -p "$W/postgres_5332"
+kept="$(printf '%048d' 7)"
+printf 'PG_PASSWORD=%s\n' "$kept" >"$W/postgres_5332/.env"
+chmod 644 "$W/postgres_5332/.env"
+(cd "$W" && env -u PG_PORT -u PG_HOST -u PG_PASSWORD -u PG_USER PATH="$W/bin:$PATH" STUB_ST="$ST" \
+    STUB_NODE=exit:0 GOSSIP_ENABLED=false timeout 60 "$W/scripts/run" -t -m >/dev/null 2>&1)
+if [[ "$(sed -n 's/^PG_PASSWORD=//p' "$W/postgres_5332/.env")" != "$kept" ]]; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - an earlier install's password was replaced"
+elif [[ "$(stat -c %a "$W/postgres_5332/.env")" != 600 ]]; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - an earlier install's postgres_5332/.env stays readable by others"
+else
+    PASS=$((PASS + 1))
+    echo "ok   - an earlier install's password file is kept and closed to others"
+fi
 if grep -qE '^\s*- "127\.0\.0\.1:\$\{PG_PORT\}:5432"' "$SRC/../postgres/docker-compose.yml" \
     && grep -qE '^\s*- "127\.0\.0\.1:\$\{PG_HOST_PORT:-5332\}:5432"' "$SRC/../docker-compose.db-port.yml"; then
     PASS=$((PASS + 1))
@@ -240,6 +258,7 @@ check_notary "--no-tlsnotary leaves it down" off "" --no-tlsnotary
 check_notary "TLSNOTARY_ENABLED=false in .env leaves it down" off "TLSNOTARY_ENABLED=false"
 check_notary "TLSNOTARY_ENABLED=\"false\" (quoted) leaves it down" off 'TLSNOTARY_ENABLED="false"'
 check_notary "TLSNOTARY_ENABLED=true in .env brings it up" up "TLSNOTARY_ENABLED=true"
+check_notary "TLSNOTARY_ENABLED=False (any case) leaves it down" off "TLSNOTARY_ENABLED=False"
 new_world
 mkdir -p "$W/tlsnotary"
 (cd "$W" && env -u PG_PORT -u PG_HOST TLSNOTARY_DISABLED=true PATH="$W/bin:$PATH" STUB_ST="$ST" \

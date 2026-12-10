@@ -977,7 +977,7 @@ TLSNOTARY_ENABLED_SETTING="${TLSNOTARY_ENABLED:-}"
 if [[ -z "${TLSNOTARY_ENABLED_SETTING}" ]] && [[ -f .env ]]; then
 	TLSNOTARY_ENABLED_SETTING=$(sed -n 's/^[[:space:]]*TLSNOTARY_ENABLED[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([A-Za-z]*\).*/\1/p' .env | tail -n 1)
 fi
-if [[ "${TLSNOTARY_ENABLED_SETTING,,}" == "false" ]]; then
+if [[ "$(printf %s "$TLSNOTARY_ENABLED_SETTING" | tr "[:upper:]" "[:lower:]")" == "false" ]]; then
 	TLSNOTARY_DISABLED=true
 fi
 if [[ "${TLSNOTARY_DISABLED}" != "true" ]]; then

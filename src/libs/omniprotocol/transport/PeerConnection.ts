@@ -11,6 +11,7 @@ import type { AuthBlock } from "../auth/types"
 import { SignatureAlgorithm, SignatureMode } from "../auth/types"
 import { timestampedSignedData } from "../auth/signedData"
 import { getSharedState } from "src/utilities/sharedState"
+import { peerSocketLookup } from "src/libs/peer/peerTransport"
 import {
     ConnectionState,
     ConnectionStateValue,
@@ -409,10 +410,12 @@ export class PeerConnection extends EventEmitter {
             })
 
             // Initiate connection
-            this.socket.connect(
-                this.parsedConnection.port,
-                this.parsedConnection.host,
-            )
+            const lookup = peerSocketLookup()
+            this.socket.connect({
+                port: this.parsedConnection.port,
+                host: this.parsedConnection.host,
+                ...(lookup ? { lookup } : {}),
+            })
         })
     }
 

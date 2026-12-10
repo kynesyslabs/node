@@ -47,9 +47,25 @@ export function boundedBlockAttrs(
     }
     const trace = readNonceTrace(served)
     if (trace && Object.keys(trace).every(account => account.length <= ATTR_TEXT_MAX)) {
-        kept[NONCE_TRACE_ATTR_KEY] = trace
+        kept[NONCE_TRACE_ATTR_KEY] = traceNumbersOnly(trace)
     }
     return kept
+}
+
+const TRACE_FIELDS = ["startFilter", "projectedEnd", "startApply", "endApply"] as const
+
+/** Each entry rebuilt from its numeric fields, so no unsigned extra key is stored. */
+function traceNumbersOnly(trace: Record<string, unknown>): Record<string, Record<string, number>> {
+    const rebuilt: Record<string, Record<string, number>> = {}
+    for (const [account, entry] of Object.entries(trace)) {
+        const fields: Record<string, number> = {}
+        for (const field of TRACE_FIELDS) {
+            const value = (entry as Record<string, unknown>)[field]
+            if (Number.isFinite(value)) fields[field] = value as number
+        }
+        rebuilt[account] = fields
+    }
+    return rebuilt
 }
 
 /** The signatures and, when it is a round number, the round; nothing else. */

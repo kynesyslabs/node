@@ -83,7 +83,7 @@ describe("a block served with padding outside its hash", () => {
                     gcrAppliedTxCount: 1,
                     gcrAppliedTxsHash: "ab".repeat(32),
                     gcrAppliedTxs: ["0x1"],
-                    nonceTrace: { [ACCOUNT]: { startFilter: 0, projectedEnd: 1, startApply: 0, endApply: 1 } },
+                    nonceTrace: { [ACCOUNT]: { startFilter: 0, projectedEnd: 1, startApply: 0, endApply: 1, pad: PAD } },
                     pad: PAD,
                 },
             } as any,
