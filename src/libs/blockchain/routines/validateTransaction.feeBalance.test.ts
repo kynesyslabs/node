@@ -36,7 +36,7 @@ mock.module("src/libs/blockchain/validation/validityData", () => ({
 import { DemosTransactions } from "@kynesyslabs/demosdk/websdk"
 import type { Transaction } from "@kynesyslabs/demosdk/types"
 import { getSharedState } from "@/utilities/sharedState"
-import { OS, PEER, SENDER, chainIs, demos, onTheWire } from "src/libs/blockchain/validation/editBinding.fixtures"
+import { OS, PEER, SENDER, chainIs, demos, handMade, onTheWire } from "src/libs/blockchain/validation/editBinding.fixtures"
 
 const { confirmTransaction } = await import("./validateTransaction")
 const { applyGasFeeSeparation } = await import("./applyGasFeeSeparation")
@@ -118,6 +118,26 @@ describe("confirm balance without feeBinding", () => {
         const data = await confirm(tx)
         expect(data.valid).toBe(false)
         expect(data.message).toContain(`required ${AMOUNT + OS + FEE} exceeds balance ${AMOUNT}`)
+    })
+})
+
+describe("confirm balance of a web2 request under uniformTxFee", () => {
+    beforeEach(() => {
+        forks(true)
+        ;(getSharedState.forkConfig as any).uniformTxFee = { activationHeight: 0 }
+    })
+    const web2 = async () => onTheWire(await handMade("web2Request", { url: "https://example.com", method: "GET" }))
+
+    it("confirms a sender holding the shipped fee, which the block charges in place of the gas", async () => {
+        balance = FEE
+        expect((await confirm(await web2())).valid).toBe(true)
+    })
+
+    it("refuses a sender that holds the gas edit but not the fee", async () => {
+        balance = FEE - 1n
+        const data = await confirm(await web2())
+        expect(data.valid).toBe(false)
+        expect(data.message).toContain("[FEE ERROR] sender balance")
     })
 })
 

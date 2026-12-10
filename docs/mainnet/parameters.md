@@ -126,6 +126,8 @@ rather than technical constraints:
   should later add up to 1 DEM). A native send pays `NETWORK_FEE` +
   `RPC_FEE` = 2 DEM; `BURN_FEE` is not charged on top, the burn share comes
   out of the network fee (INSTALL.md, "Fees charged per native send").
+  Under `uniformTxFee` every other transaction that pays gas pays the same
+  2 DEM instead of the SDK's flat 1 DEM gas edit.
 - The 1000 DEM validator stake floor.
 - 10 points per ZK attestation.
 - The 10 s block time and the 1 s / 60 s timestamp bounds (the time policy

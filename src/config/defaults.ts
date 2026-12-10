@@ -56,10 +56,11 @@ export const DEFAULT_CONFIG: AppConfig = {
         mainLoopSleepTime: 1000,
         helloRefreshIntervalMs: 5000,
         rpcFeePercent: 10,
-        // Flat per-tx fee components. Total cost of a tx today is the sum
-        // of these three: networkFee + rpcFee + burnFee = 1 + 1 + 1 = 3.
-        // No congestion adjustment — see calculateCurrentGas.ts for the
-        // (currently stubbed) dynamic-pricing seam.
+        // Flat per-tx fee components. A transaction that pays gas pays
+        // networkFee + rpcFee = 2 (gasFeeSeparation, and uniformTxFee for
+        // non-native types); burnFee is read only by the dormant
+        // calculateCurrentGas path. No congestion adjustment — see
+        // calculateCurrentGas.ts for the (currently stubbed) dynamic-pricing seam.
         // TODO(decimals): once OS denomination ships, the three components
         // must add up to exactly 1 DEM (≈ 333_333_333 OS each, exact split
         // TBD). See `forking/decimal_planning/SPEC.md` / Mycelium E#3.

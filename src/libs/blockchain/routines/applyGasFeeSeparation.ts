@@ -67,11 +67,13 @@ import { generateGcrEdits } from "@/libs/blockchain/validation/generateGcrEdits"
 import { feePayer } from "@/libs/blockchain/validation/feePayer"
 
 /**
- * What the block debits the sender of a native transaction besides its fee
+ * What the block debits the sender of a transaction charged its shipped fee
+ * (a native one, a d402 payment, any type under uniformTxFee) besides its fee
  * edits, in ledger units, and the account it debits: the sender's debits
  * among the edits regenerated from the signed body, which the block binds the
  * shipped edits to, less the retired gas edit. A send debits its amount, a
- * TLSNotary request or store its special-operation burn. The sender is the
+ * TLSNotary request or store its special-operation burn, a Storage Program
+ * operation its storage fee. The sender is the
  * account of the nonce edit, the ed25519 identity. For a PQC-signed
  * transaction it is not `from`, which the fee edits debit before
  * feePayerBinding; from that fork they debit this account (feePayer).
