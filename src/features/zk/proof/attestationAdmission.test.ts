@@ -90,6 +90,18 @@ describe("ZK attestation admission pairings", () => {
         expect(pairings).toEqual(["1001", "1001"])
     })
 
+    it("refuses the same failed proof again whatever its field order, and with the optional curve", async () => {
+        pairingValid = false
+        expect((await admit(1)).message).toBe("Proof failed cryptographic verification")
+        const { pi_a, pi_b, pi_c, protocol } = structuredClone(proofFixture.proof) as any
+        for (const proof of [{ protocol, pi_c, pi_b, pi_a }, { pi_a, pi_b, pi_c, protocol, curve: "bn128" }]) {
+            const reordered = request(1)
+            reordered.content.data[1].payload[0].proof = proof
+            expect((await handleIdentityRequest(reordered, SENDER)).message).toBe(PAIRING_REFUSED)
+        }
+        expect(pairings).toEqual(["1001"])
+    })
+
     it("does not keep a passed pairing, nor one the table reads refused", async () => {
         expect((await admit(1)).success).toBe(true)
         expect((await admit(1)).success).toBe(true)

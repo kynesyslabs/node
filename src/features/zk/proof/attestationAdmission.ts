@@ -24,9 +24,14 @@ let refilledAt = performance.now()
 /** Attestation key → the tip its pairing failed at, oldest first. */
 const refused = new Map<string, number>()
 
-/** The attestation's proof and public signals, hashed. */
+/**
+ * The attestation's proof points and public signals, hashed. The verifier reads
+ * the points by name and the shape check fixes `protocol` and `curve`, so field
+ * order and an optional `curve` do not make a refused proof a new one.
+ */
 export function attestationKey(proof: unknown, publicSignals: unknown): string {
-    return createHash("sha256").update(JSON.stringify([proof, publicSignals])).digest("hex")
+    const p = (proof ?? {}) as { pi_a?: unknown; pi_b?: unknown; pi_c?: unknown }
+    return createHash("sha256").update(JSON.stringify([p.pi_a, p.pi_b, p.pi_c, publicSignals])).digest("hex")
 }
 
 function tip(): number {
