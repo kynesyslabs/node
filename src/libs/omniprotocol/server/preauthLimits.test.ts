@@ -404,34 +404,33 @@ describe("OmniProtocolServer pre-auth limits", () => {
 })
 
 describe("a listening server at its connection cap", () => {
-    it("still hands a newcomer to the pool, which may make room for it", async () => {
-        const net = await import("node:net")
+    async function listening(maxConnections: number) {
         validators.clear()
         lookupGate = null
         ConnectionPool.instance = null
         RateLimiter.instance = null
-        const server = new OmniProtocolServer({ port: 0, host: "127.0.0.1", maxConnections: 2 })
+        const server = new OmniProtocolServer({ port: 0, host: "127.0.0.1", maxConnections })
         await server.start()
+        // Every socket here comes from loopback; the per-address limit is not under test
+        ;(server as any).rateLimiter.checkConnection = () => ({ allowed: true })
         const port = (server as any).server.address().port
         const serverSide: any[] = []
         ;(server as any).server.on("connection", (socket: any) => serverSide.push(socket))
-        let evictions = 0
+        const counter = { evictions: 0 }
         const evict = server.connectionPool.evictForNewcomer.bind(server.connectionPool)
         server.connectionPool.evictForNewcomer = () => {
-            evictions++
+            counter.evictions++
             return evict()
         }
         const sockets: any[] = []
-        try {
-            for (let i = 0; i < 3; i++) {
-                const socket = net.connect(port, "127.0.0.1")
-                socket.on("error", () => {})
-                sockets.push(socket)
-                await new Promise(r => socket.once("connect", r))
-                await new Promise(r => setTimeout(r, 20))
-            }
-            expect(evictions).toBe(1)
-        } finally {
+        const open = async () => {
+            const net = await import("node:net")
+            const socket = net.connect(port, "127.0.0.1")
+            socket.on("error", () => {})
+            sockets.push(socket)
+            await new Promise(r => socket.once("connect", r))
+        }
+        const stop = async () => {
             for (const socket of sockets) socket.destroy()
             // The fake connections leave the server's side open; close it so stop() returns
             for (const socket of serverSide) socket.destroy()
@@ -439,6 +438,41 @@ describe("a listening server at its connection cap", () => {
             ;(server as any).server.close()
             await server.connectionPool.shutdown()
             server.getRateLimiter().stop()
+        }
+        return { counter, open, stop }
+    }
+
+    const settleAccepts = () => new Promise(r => setTimeout(r, 50))
+
+    it("still hands a newcomer to the pool, which may make room for it", async () => {
+        const { counter, open, stop } = await listening(2)
+        try {
+            for (let i = 0; i < 3; i++) {
+                await open()
+                await settleAccepts()
+            }
+            expect(counter.evictions).toBe(1)
+        } finally {
+            await stop()
+        }
+    })
+
+    it("still hands a newcomer to the pool while many refused sockets are closing", async () => {
+        const { counter, open, stop } = await listening(2)
+        try {
+            await open()
+            await open()
+            await settleAccepts()
+            // Refused sockets whose owner never reads or closes them
+            for (let i = 0; i < 100; i++) await open()
+            await settleAccepts()
+            const before = counter.evictions
+            await open()
+            await settleAccepts()
+            expect(before).toBe(100)
+            expect(counter.evictions).toBe(101)
+        } finally {
+            await stop()
         }
     })
 })

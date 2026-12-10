@@ -5,19 +5,20 @@ import { MessageFramer } from "../transport/MessageFramer"
 import { CONNECTION_REPLY_SEQUENCE } from "../transport/types"
 
 /**
- * Room above the pool's connection cap for the listening socket's own limit:
- * at the cap the server must still hand a newcomer to the pool, which may
- * evict a free-key connection for it; a native limit equal to the cap would
- * drop the socket before that check runs.
+ * The pool decides who gets a slot: at its cap it may evict a free-key
+ * connection for a newcomer, or refuse it with a reply. The listening
+ * socket's own limit is only a file-descriptor backstop, far above the
+ * pool's cap, so refused and evicted sockets still closing cannot fill it
+ * and keep a reconnecting validator from reaching the pool.
  */
-export const NATIVE_SOCKET_HEADROOM = 64
+export const NATIVE_SOCKET_BACKSTOP = 1024
 
 export function nativeSocketCap(maxConnections: number): number {
-    return maxConnections + NATIVE_SOCKET_HEADROOM
+    return Math.max(maxConnections * 4, maxConnections + NATIVE_SOCKET_BACKSTOP)
 }
 
 /** How long a refused socket may take to read its refusal before it is cut. */
-const REFUSAL_FLUSH_MS = 2_000
+const REFUSAL_FLUSH_MS = 500
 
 /**
  * Close a socket the server has no room for, telling the peer first: the
