@@ -1,10 +1,11 @@
 /**
  * A synced block short of transactions asks its signers for the rest. The
  * signature map is not covered by the block hash, so only the signers the
- * height admits are asked, each once, a few at a time under one deadline.
+ * height admits whose signature counts are asked, each once, a few at a time
+ * under one deadline.
  */
 
-import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test"
 
 mock.module("src/utilities/logger", () => ({
     __esModule: true,
@@ -34,16 +35,23 @@ await import("../chain")
 await import("../gcr/handleGCR")
 const { default: PeerManager } = await import("@/libs/peer/PeerManager")
 const { fetchMissingFromSigners, signerFetchList } = await import("./Sync")
+const { default: TxValidatorPool } = await import("../validation/txValidatorPool")
+
+// Well-formed signatures; the stubbed verify passes only the first
+const GOOD = "ab".repeat(64)
+const BOGUS = "cd".repeat(64)
 
 const MEMBERS = ["0xaa", "0xbb", "0xcc"]
 type FakePeer = { identity: string; longCall: (...args: unknown[]) => Promise<unknown> }
 
-function block(signers: string[], ordered = ["t1", "t2"]) {
+function block(signers: string[], ordered = ["t1", "t2"], bogus: string[] = []) {
     return {
         number: 10,
         hash: "h10",
         content: { ordered_transactions: ordered },
-        validation_data: { signatures: Object.fromEntries(signers.map(s => [s, "sig"])) },
+        validation_data: {
+            signatures: Object.fromEntries([...signers.map(s => [s, GOOD]), ...bogus.map(s => [s, BOGUS])]),
+        },
     } as never
 }
 
@@ -56,6 +64,11 @@ function peers(longCall: (id: string) => Promise<unknown>) {
     }) as never)
     return table
 }
+
+beforeEach(() => {
+    spyOn(TxValidatorPool.getInstance(), "verify").mockImplementation((async (req: { signature: Uint8Array }) =>
+        req.signature[0] === 0xab) as never)
+})
 
 afterEach(() => {
     ruleError = null
@@ -73,6 +86,13 @@ describe("signerFetchList", () => {
         const list = await signerFetchList(block(signers), served)
 
         expect(list.map(p => p.identity)).toEqual(["0xaa", "0xbb"])
+    })
+
+    it("asks no admitted member whose signature did not count", async () => {
+        members = MEMBERS
+        peers(async () => ({ result: 404 }))
+        const list = await signerFetchList(block(["0xaa"], ["t1"], ["0xbb", "0xcc"]))
+        expect(list.map(p => p.identity)).toEqual(["0xaa"])
     })
 
     it("asks nobody when the signer set cannot be read", async () => {

@@ -386,6 +386,21 @@ async function tallySigners(block: SignedBlock): Promise<SignerTally> {
     }
 }
 
+/**
+ * The signers whose signature on `block` counts toward its certificate: of a
+ * signer its height admits, verified over its hash or precommit message. The
+ * signature map is not covered by the hash, so a served copy can list any key
+ * with any signature; only these signed the block. None when the signer set
+ * cannot be read.
+ */
+export async function countedSignersOf(
+    block: SignedBlock,
+): Promise<{ signers: string[]; reason?: string }> {
+    const tally = await tallySigners(block)
+    if (tally.valid === false) return { signers: [], reason: tally.reason }
+    return { signers: [...tally.counted.keys()] }
+}
+
 /** Whether `block` carries a verified signer quorum from the signers its height admits. */
 async function checkSignerQuorum(block: Block): Promise<BlockVerification> {
     return tallyQuorum(await tallySigners(block))

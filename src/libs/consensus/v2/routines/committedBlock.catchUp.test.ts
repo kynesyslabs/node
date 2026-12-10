@@ -27,6 +27,11 @@ let syncedBlocks: number[] = []
 // Whether syncBlockIfRunning accepts a block, as verifySyncedBlock decides
 let syncAccepts: (b: any) => boolean = () => true
 let onlinePeers: any[] = []
+// Signers whose signature on a block counts, and the source and fetch
+// deadline each adopt was given
+let countedSigners: any[] = []
+let adoptedWith: { number: number; source?: string; deadline?: number }[] = []
+let lockTaken = 0
 // Run while the probe waits for syncLock and when it releases it
 let whileProbeWaitsForLock: () => void = () => undefined
 let onLockRelease: () => void = () => undefined
@@ -55,16 +60,18 @@ jest.mock("src/libs/blockchain/validation/verifyBlock", () => ({
     },
 }))
 jest.mock("src/libs/blockchain/routines/Sync", () => ({
-    signerFetchList: async () => [],
+    signerFetchList: async () => countedSigners,
     syncLock: {
         acquire: async () => {
+            lockTaken++
             whileProbeWaitsForLock()
             return () => onLockRelease()
         },
     },
     unreconciledGcrBlockNumber: () => null,
-    syncBlockIfRunning: async (b: any) => {
+    syncBlockIfRunning: async (b: any, source?: any, deadline?: number) => {
         syncedBlocks.push(b.number)
+        adoptedWith.push({ number: b.number, source: source?.identity, deadline })
         if (!syncAccepts(b)) return false
         insert(b)
         return true
@@ -89,7 +96,7 @@ function insert(b: any): void {
     state.lastBlockHash = b.hash
 }
 
-const { HEIGHT_PROBE_INTERVAL_MS, probePeerHeight, resetCommittedBlockState, scheduleHeightProbe } =
+const { ADOPT_LOCK_BUDGET_MS, HEIGHT_PROBE_INTERVAL_MS, probePeerHeight, resetCommittedBlockState, scheduleHeightProbe } =
     await import("./committedBlock")
 const { CATCH_UP_IDLE_MS, clearDiscreditedHeights, credibleHeight, creditAdvertisedHeight, getAheadValidatorPeers } =
     await import("./networkAheadVeto")
@@ -165,6 +172,9 @@ beforeEach(() => {
     onlinePeers = []
     whileProbeWaitsForLock = () => undefined
     onLockRelease = () => undefined
+    countedSigners = []
+    adoptedWith = []
+    lockTaken = 0
     clearDiscreditedHeights()
     resetCommittedBlockState()
 })
@@ -201,6 +211,38 @@ describe("a validator at 36 behind an honest peer at 100", () => {
 
         expect(honest.aheadAtFetch.slice(1).every(Boolean)).toBe(true)
         expect(await aheadNow()).toBe(false)
+    })
+})
+
+describe("the transactions of a block the probe adopts", () => {
+    /** Blocks from..to that carry a transaction and verify with quorum. */
+    const withTxs = (from: number, to: number) =>
+        network(from, to).map(b => ({ ...b, content: { ...b.content, ordered_transactions: [`t${b.number}`] } }))
+
+    it("come from an online signer of the block, within the lock budget, not from the claimer", async () => {
+        const claimer = stakedPeer("overclaiming", 38, [block(36), ...withTxs(37, 38)])
+        countedSigners = [{ identity: "signer", status: { online: true } }]
+        const started = Date.now()
+        scheduleHeightProbe(claimer as never, 38)
+        await settle(() => state.lastBlockNumber === 38)
+
+        expect(adoptedWith.map(a => a.source)).toEqual(["signer", "signer"])
+        for (const { deadline } of adoptedWith) {
+            expect(deadline).toBeGreaterThan(started)
+            expect(deadline!).toBeLessThanOrEqual(Date.now() + ADOPT_LOCK_BUDGET_MS)
+        }
+    })
+
+    it("are left to sync, without taking syncLock, when no signer of the block is online", async () => {
+        const claimer = stakedPeer("overclaiming", 38, [block(36), ...withTxs(37, 38)])
+        countedSigners = [{ identity: "signer", status: { online: false } }]
+        expect(await probePeerHeight(claimer as never, 38)).toBe("credited")
+
+        expect(lockTaken).toBe(0)
+        expect(adoptedWith).toEqual([])
+        expect(state.lastBlockNumber).toBe(36)
+        // The verified block still counts toward the claimer's height
+        expect(credibleHeight(claimer as never)).toBe(37)
     })
 })
 

@@ -226,6 +226,11 @@ export class BroadcastManager {
         // syncLock, which every apply and our own commit wait on.
         const pushedBy = peerman.getPeer(sender) ?? peerman.getOfflinePeer(sender)
         const peer = await blockTxSource(block, pushedBy)
+        if (!peer && (block.content?.ordered_transactions?.length ?? 0) > 0) {
+            // No signer of the block online to fetch its transactions from:
+            // a probe of the sender adopts it once one is, or sync does
+            scheduleHeightProbe(pushedBy, block.number)
+        }
         const outcome = await adoptCommittedBlock(
             block,
             peer,
