@@ -1587,7 +1587,7 @@ export default class Mempool {
         seats: Transaction[],
         record: (hash: string, verdict: StakingTxResult) => void = recordSeatVerdict,
         lane: SolanaReadLane = "intake",
-        parallel: boolean = false,
+        parallel = false,
         seatHolderChallenge?: boolean,
     ): Promise<Array<StakingTxResult | null>> {
         const { handleStakingTx } = await import(

@@ -548,7 +548,7 @@ export async function confirmTransaction(
 async function runTypeDispatcher(
     tx: Transaction,
     nftGating: boolean,
-    local: boolean = false,
+    local = false,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
     const type = (tx?.content?.type ?? "") as string
     // Counted here, after the signature and nonce checks, so only the key

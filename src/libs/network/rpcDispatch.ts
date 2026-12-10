@@ -81,7 +81,7 @@ export async function processPayload(
     payload: RPCRequest,
     sender: string,
     clientIP?: string,
-    local: boolean = false,
+    local = false,
 ): Promise<RPCResponse> {
     const splits = sender.split(":")
     if (splits.length > 1) {

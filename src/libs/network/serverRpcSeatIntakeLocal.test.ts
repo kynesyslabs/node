@@ -90,7 +90,7 @@ const dispatched: { local: boolean; refusal: string | null }[] = []
 const rpcDispatch = await import("./rpcDispatch")
 mock.module("./rpcDispatch", () => ({
     ...rpcDispatch,
-    processPayload: async (_payload: any, _sender: string, _clientIP: string, local: boolean = false) => {
+    processPayload: async (_payload: any, _sender: string, _clientIP: string, local = false) => {
         const refusal = seatIntakeRefusal(FIXED_NOW, local)
         dispatched.push({ local, refusal })
         return { result: 200, response: refusal ?? "ok", require_reply: false, extra: null }

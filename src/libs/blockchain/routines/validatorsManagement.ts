@@ -343,7 +343,7 @@ export default class ValidatorsManagement {
         ])
         let proof: SolanaCheck, owner: SolanaCheck, recorded: SolanaCheck | null, holderMint: SolanaCheck | null
         if (((options.fresh && options.lane !== "intake") || (options.parallel && !proofCached(nft))) && BASE58.test(nft.owner) && BASE58.test(nft.proofTx)) {
-            ;[proof, [owner, recorded, holderMint]] = await Promise.all([readProof(), readRest()])
+            [proof, [owner, recorded, holderMint]] = await Promise.all([readProof(), readRest()])
             if (proof.status !== "valid") return judged(proof, "NFT proof", verdictKey)
         } else {
             proof = await readProof()

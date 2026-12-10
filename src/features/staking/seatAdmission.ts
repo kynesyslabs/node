@@ -103,7 +103,7 @@ export function refundSeatRate(sender: string, at: number): void {
 }
 
 /** Intake token-bucket refusal for RPC confirm / gossip, or null (spends one token); `local: true` skips the bucket. */
-export function seatIntakeRefusal(now: number = Date.now(), local: boolean = false): string | null {
+export function seatIntakeRefusal(now: number = Date.now(), local = false): string | null {
     if (local) return null
     if (intakeRefilledAt !== null && now > intakeRefilledAt) intakeCreditMs = Math.min(SEAT_INTAKE_BURST * SEAT_INTAKE_REFILL_MS, intakeCreditMs + (now - intakeRefilledAt))
     intakeRefilledAt = now

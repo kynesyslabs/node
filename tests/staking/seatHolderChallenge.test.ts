@@ -1075,7 +1075,7 @@ describe("account-state response size cap", () => {
         const prefix = Buffer.from(
             `{"jsonrpc":"2.0","id":${id},"result":{"context":{"slot":310},"value":{"executable":false,"lamports":1,"owner":"11111111111111111111111111111111","rentEpoch":0,"data":["`,
         )
-        const suffix = Buffer.from(`","base64"]}}}`, "utf8")
+        const suffix = Buffer.from("\",\"base64\"]}}}", "utf8")
         const payloadBytes = Math.max(0, totalBytes - prefix.byteLength - suffix.byteLength)
         const full = Buffer.concat([prefix, Buffer.alloc(payloadBytes, 0x41), suffix])
         let offset = 0
@@ -1186,7 +1186,7 @@ describe("account-state response size cap", () => {
             const prefix = Buffer.from(
                 `{"jsonrpc":"2.0","id":${id},"result":{"context":{"slot":310},"value":{"executable":false,"lamports":1,"owner":"11111111111111111111111111111111","rentEpoch":0,"data":["`,
             )
-            const suffix = Buffer.from(`","base64"]}}}`, "utf8")
+            const suffix = Buffer.from("\",\"base64\"]}}}", "utf8")
             return Buffer.concat([prefix, Buffer.alloc(ONE_MIB - prefix.byteLength - suffix.byteLength, 0x41), suffix])
         }
         const bigResponse = (id: number) => {
