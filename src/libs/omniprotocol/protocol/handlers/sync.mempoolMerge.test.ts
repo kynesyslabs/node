@@ -4,6 +4,7 @@
  */
 
 import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
+import "src/libs/blockchain/mempoolLimits"
 
 const STAKED = "0x" + "11".repeat(32)
 

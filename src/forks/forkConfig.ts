@@ -487,6 +487,23 @@ export type FeePayerBindingConfig = BaseForkConfig
  * sets 0. No payload beyond the base.
  */
 export type TxShapeBindingConfig = BaseForkConfig
+/**
+ * `mempoolBalanceCheck` fork: merge and gossip intake (`Mempool.receive`,
+ * `Mempool.ingestGossiped`) require a transaction's fee payer (`feePayer`) to
+ * hold at least its own signed balance-remove debits (in ledger units: OS once
+ * `osDenomination` is active, DEM before) plus the fee apply derives for it at
+ * the live tip (`uniformTxFee` included), on top of what the payer's in-window
+ * pooled transactions and those admitted earlier in the batch debit; debits on
+ * other accounts are not part of this check. A transaction fetched
+ * for a released list (or locked candidate rebuild, `rebuild: true`) is skipped.
+ *
+ * Requires `releasedTxSet`, `blockCaps` and `nonceIntegrity` at its height or
+ * earlier (a node refuses to boot otherwise), and is meant to run with
+ * `editBinding` (all scheduled at 0 in mainnet and devnet genesis). Activation
+ * at H binds from tip H (block H + 1). Dormant by default (`activationHeight:
+ * null`); a mainnet genesis sets 0. No payload beyond the base.
+ */
+export type MempoolBalanceCheckConfig = BaseForkConfig
 
 /**
  * `telegramSenderBinding` fork: a Telegram identity attestation must have
@@ -1138,6 +1155,7 @@ export type ForkName =
     | "committeeEvidence"
     | "storageMetadataCap"
     | "uniformTxFee"
+    | "mempoolBalanceCheck"
     | "seatHolderChallenge"
 
 /**
@@ -1198,6 +1216,7 @@ export interface ForkConfigByName {
     committeeEvidence: CommitteeEvidenceConfig
     storageMetadataCap: StorageMetadataCapConfig
     uniformTxFee: UniformTxFeeConfig
+    mempoolBalanceCheck: MempoolBalanceCheckConfig
     seatHolderChallenge: SeatHolderChallengeConfig
 }
 
@@ -1728,6 +1747,16 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "Every transaction that pays gas pays its bound transaction_fee (network fee + RPC fee) " +
             "instead of the flat gas edit, as a native send does.",
     },
+    mempoolBalanceCheck: {
+        // Dormant by default: it changes which transactions merge and gossip
+        // intake admit to the pool, and a missing genesis entry hydrates from
+        // here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "Merge and gossip intake require a transaction's fee payer to hold " +
+            "at least its signed debits plus a native transaction's fee in ledger " +
+            "units at the live tip; meant to run with editBinding.",
+    },
     seatHolderChallenge: {
         activationHeight: null,
         description:
@@ -1796,6 +1825,7 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         committeeEvidence: { ...DEFAULT_FORK_CONFIG.committeeEvidence },
         storageMetadataCap: { ...DEFAULT_FORK_CONFIG.storageMetadataCap },
         uniformTxFee: { ...DEFAULT_FORK_CONFIG.uniformTxFee },
+        mempoolBalanceCheck: { ...DEFAULT_FORK_CONFIG.mempoolBalanceCheck },
         seatHolderChallenge: { ...DEFAULT_FORK_CONFIG.seatHolderChallenge },
     }
 }

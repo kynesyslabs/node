@@ -85,6 +85,9 @@
     "uniformTxFee": {
       "activationHeight": 0
     },
+    "mempoolBalanceCheck": {
+      "activationHeight": 0
+    },
     "web2ProofBinding": {
       "activationHeight": 0
     },

@@ -125,7 +125,7 @@ export default class ServerHandlers {
     static async handleMempool(content: any, sender = ""): Promise<any> {
         // This is the consensus mempool merge between committee members. It
         // admits txs on signature and coherence alone, with no nonce, balance
-        // or fee check, because the sending validator already admitted them;
+        // or fee check (a balance check under `mempoolBalanceCheck`), because the sending validator already admitted them;
         // open to anyone it is a free way to fill the pool. Every transport
         // that reaches it passes the sender it authenticated, so the gate
         // lives here: only a node shard selection would admit may merge.

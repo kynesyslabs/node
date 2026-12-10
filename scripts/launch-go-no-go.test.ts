@@ -973,10 +973,11 @@ describe("checkLaunch", () => {
         expect(MAINNET_FORKS).not.toContain("tlsnDisabled")
         expect(LAUNCH_DORMANT_FORKS).toContain("tlsnDisabled")
         expect(MAINNET_FORKS).toContain("ed25519SmallOrderRefusal")
-        expect(MAINNET_FORKS).toHaveLength(49)
+        expect(MAINNET_FORKS).toHaveLength(50)
         expect(MAINNET_FORKS).toContain("committeeEvidence")
         expect(MAINNET_FORKS).toContain("storageMetadataCap")
         expect(MAINNET_FORKS).toContain("uniformTxFee")
+        expect(MAINNET_FORKS).toContain("mempoolBalanceCheck")
         expect(MAINNET_FORKS).toContain("seatHolderChallenge")
     })
 
@@ -1192,6 +1193,10 @@ describe("checkLaunch", () => {
 
     it("launches binding a transaction's signed shape and charging d402 payments the network fee", () => {
         expect(MAINNET_FORKS).toContain("txShapeBinding")
+    })
+
+    it("launches checking the fee payer's balance on merge and gossip intake", () => {
+        expect(MAINNET_FORKS).toContain("mempoolBalanceCheck")
     })
 
     it("launches enabling current-holder and burn challenge evidence and current-holding cross-owner rebinds", () => {

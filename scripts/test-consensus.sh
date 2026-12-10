@@ -77,6 +77,8 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/stagedWrites.test.ts
     src/libs/blockchain/gcr/storageLeafWrite.test.ts
     src/libs/blockchain/gcr/storableRows.test.ts
+    src/libs/blockchain/gcr/gcr.balanceOrThrow.test.ts
+    src/libs/blockchain/mempool.balanceCheck.test.ts
     src/libs/blockchain/mempool.caps.test.ts
     src/libs/blockchain/mempool.nonceIntegrity.test.ts
     src/libs/blockchain/mempool.editBinding.test.ts
@@ -98,6 +100,7 @@ SUITE_FILES=(
     src/libs/blockchain/routines/validateTransaction.feeBalance.test.ts
     src/libs/blockchain/routines/validateTransaction.fees.test.ts
     src/libs/blockchain/routines/validateTransaction.gasless.test.ts
+    src/libs/blockchain/routines/validateTransaction.nonNativeBalance.test.ts
     src/libs/blockchain/routines/validateTransaction.nonceWindow.test.ts
     src/libs/blockchain/routines/validateTransaction.valueRules.test.ts
     src/libs/blockchain/routines/validatorsManagement.proofAgreement.test.ts
