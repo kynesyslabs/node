@@ -3,9 +3,11 @@ import log from "../utilities/logger"
 import { NativeBridgeSupportedStablecoin } from "@kynesyslabs/demosdk/bridge"
 import { SupportedChain } from "@kynesyslabs/demosdk/bridge/nativeBridgeTypes"
 import { getSharedState } from "./sharedState"
+import { decimalsFromConfig } from "@/features/bridges/native/tokenDecimals"
 
 export class JsonConfig {
     static readonly USDC_CONTRACTS_PATH = "config/usdcContracts.json"
+    static readonly STABLECOIN_DECIMALS_PATH = "config/stablecoinDecimals.json"
     static readonly PROVIDER_URLS_PATH = "config/providerUrls.json"
     static readonly TANK_ADDRESSES_PATH = "config/tankAddresses.json"
     static readonly TANK_ABIS_PATH = "config/abis/"
@@ -74,6 +76,17 @@ export class JsonConfig {
     ): string | null {
         const usdcContracts = this.getStableCoinContracts(token)
         return usdcContracts[chainKey] || null
+    }
+
+    /**
+     * The decimals of `token` on `chainKey`, or null when none are configured.
+     */
+    static getTokenDecimals(
+        token: NativeBridgeSupportedStablecoin,
+        chainKey: string,
+    ): bigint | null {
+        const table = this.readJsonFromFile(this.STABLECOIN_DECIMALS_PATH)
+        return decimalsFromConfig(table?.[token]?.[chainKey])
     }
 
     /**

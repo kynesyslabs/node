@@ -163,6 +163,11 @@ async function processBridgeTx(bridgeTx: NativeBridgeTransaction): Promise<{
         }
     }
 
+    // The payout is in the destination token's units, which differ from the
+    // deposit's when the two tokens have different decimals; bridgeTxRefusal
+    // above bound it to the operation's amount
+    const requiredAmount = BigInt(String(compiled.content.tankData.amountToPay))
+
     // Step 2 - Check tank liquidity on destination
     if (operation.to.chain.startsWith("evm")) {
         if (!evmTankManager.getTankConfig(destination)) {
@@ -173,9 +178,6 @@ async function processBridgeTx(bridgeTx: NativeBridgeTransaction): Promise<{
         }
 
         const balance = await evmTankManager.getUSDCBalance(destination)
-        const requiredAmount = BigInt(
-            String(compiled.content.tankData.amountToDeposit),
-        )
 
         // The same bound manageNativeBridge applies when it compiles the
         // operation: a balance equal to the amount pays it out.
@@ -251,7 +253,7 @@ async function processBridgeTx(bridgeTx: NativeBridgeTransaction): Promise<{
             destination,
             operation.to.address,
             operation.token.name,
-            compiled.content.tankData.amountToDeposit,
+            requiredAmount,
         )
         log.info(
             `${fname} ✅ Regular withdrawal executed on ${destination}: txhash: ${txHash}`,

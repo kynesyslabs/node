@@ -1,0 +1,15 @@
+{
+    "usdc": {
+        "evm.eth.sepolia": 6,
+        "evm.eth.mainnet": 6,
+        "evm.polygon.amoy": 6,
+        "evm.polygon.mainnet": 6,
+        "evm.bsc.mainnet": 18,
+        "evm.avalanche.fuji": 6,
+        "evm.avalanche.mainnet": 6,
+        "evm.base.sepolia": 6,
+        "evm.base.mainnet": 6,
+        "solana.devnet": 6,
+        "solana.mainnet": 6
+    }
+}

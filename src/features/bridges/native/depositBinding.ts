@@ -10,13 +10,15 @@ const DEPOSIT_TX_HASH = /^0x[0-9a-fA-F]{64}$/
 const WHOLE_UNITS = /^[1-9]\d*$/
 const DECIMAL_DIGITS = /^\d+$/
 
-export const BRIDGE_TOKEN_DECIMALS = 6n
-
 export interface BridgeBindingContext {
     /** The token contract configured on the source chain, or null. */
     configuredToken: string | null
     /** The tank contract configured on the source chain, or null. */
     configuredTank: string | null
+    /** The token's decimals configured on the source chain, or null. */
+    sourceDecimals: bigint | null
+    /** The token's decimals configured on the destination chain, or null. */
+    destinationDecimals: bigint | null
     /** Normalized public keys allowed to compile bridge operations. */
     trustedCompilerKeys: ReadonlySet<string>
     /** The sender of the transaction that carries the operation. */
@@ -100,12 +102,21 @@ export function bridgeBindingRefusal(
     if (typeof amount !== "string" || !WHOLE_UNITS.test(amount)) {
         return "the token amount must be a whole number of units without sign, leading zeros or decimals"
     }
+    if (ctx.sourceDecimals === null) {
+        return `no ${operation.token?.name} decimals are configured on ${operation.from?.chain}`
+    }
+    if (ctx.destinationDecimals === null) {
+        return `no ${operation.token?.name} decimals are configured on ${operation.to?.chain}`
+    }
+    // Each side is scaled by its own token's decimals, so a deposit on an
+    // 18-decimal token pays the same value on a 6-decimal one
     const deposit = depositAmount(tankData.amountToDeposit)
-    if (
-        deposit === null ||
-        deposit !== BigInt(amount) * 10n ** BRIDGE_TOKEN_DECIMALS
-    ) {
-        return "the amount to deposit is not the operation's token amount"
+    if (deposit === null || deposit !== BigInt(amount) * 10n ** ctx.sourceDecimals) {
+        return "the amount to deposit is not the operation's token amount in the source token's units"
+    }
+    const pay = depositAmount(tankData.amountToPay)
+    if (pay === null || pay !== BigInt(amount) * 10n ** ctx.destinationDecimals) {
+        return "the amount to pay is not the operation's token amount in the destination token's units"
     }
     return null
 }

@@ -39,6 +39,15 @@ function configuredToken(name: unknown, chain: unknown): string | null {
     }
 }
 
+function configuredDecimals(name: unknown, chain: unknown): bigint | null {
+    if (typeof name !== "string" || typeof chain !== "string") return null
+    try {
+        return JsonConfig.getTokenDecimals(name as any, chain)
+    } catch {
+        return null
+    }
+}
+
 function bindingContext(compiled: any, submitter: string): BridgeBindingContext {
     const operation = compiled?.content?.operation
     const source = operation?.from?.chain
@@ -49,6 +58,8 @@ function bindingContext(compiled: any, submitter: string): BridgeBindingContext 
     return {
         configuredToken: configuredToken(operation?.token?.name, source),
         configuredTank: tank?.address ?? null,
+        sourceDecimals: configuredDecimals(operation?.token?.name, source),
+        destinationDecimals: configuredDecimals(operation?.token?.name, operation?.to?.chain),
         trustedCompilerKeys: trustedCompilerKeys(),
         submitter,
     }
