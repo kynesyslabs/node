@@ -712,8 +712,11 @@ export async function verifyHolderMint(mint: string, options: SolanaReadOptions 
     }
 }
 
-/** Verify `tokenAccount` currently holds `mint` (amount 1, supply 1, decimals 0) for `expectedOwner`. */
-export async function verifyHolderAccount(tokenAccount: string, mint: string, expectedOwner: string, options: SolanaReadOptions = {}, mintCheck?: SolanaCheck): Promise<SolanaCheck> {
+/**
+ * Verify `tokenAccount` currently holds `mint` (amount 1, supply 1, decimals 0)
+ * for `expectedOwner`, counting only answers from `minSlot` on.
+ */
+export async function verifyHolderAccount(tokenAccount: string, mint: string, expectedOwner: string, options: SolanaReadOptions = {}, mintCheck?: SolanaCheck, minSlot = 0): Promise<SolanaCheck> {
     const checkedMint = mintCheck ?? (await verifyHolderMint(mint, options))
     if (checkedMint.status === "unreachable") return checkedMint
     if (checkedMint.status === "invalid") return invalid("proof token account does not hold the NFT for nft.owner")
@@ -721,7 +724,7 @@ export async function verifyHolderAccount(tokenAccount: string, mint: string, ex
     const recent = recentlyUnreachable(key, options)
     if (recent !== null) return recent
     try {
-        const res = await readHolderAccount(tokenAccount, options.lane)
+        const res = await readHolderAccount(tokenAccount, options.lane, minSlot)
         answered(key)
         if ("reason" in res || res.state.mint !== mint || res.state.owner !== expectedOwner || res.state.amount !== "1") {
             return invalid("proof token account does not hold the NFT for nft.owner")

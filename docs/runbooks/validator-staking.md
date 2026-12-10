@@ -277,7 +277,7 @@ floor: then the challenge is refused and the seat stays until another
 validator enters, after which the same challenge can be sent again. Moving the NFT between two token accounts of the same wallet does
 not count as leaving. Keep the NFT in the proving wallet for as long as you
 hold the seat; to hand the seat to a new address, move the NFT and let the
-new holder prove and stake, which evicts the old seat. Under `seatHolderChallenge`, a cross-owner rebind checks current Solana state for the proof's post-balance token account (`supply = 1` for the new owner) before falling back to reading the evicted seat's recorded proof slot.
+new holder prove and stake, which evicts the old seat. Under `seatHolderChallenge`, a cross-owner rebind whose proof is not later than the evicted seat's recorded proof still rebinds when current Solana state shows the proof's post-balance token account holding the NFT for the new owner (`supply = 1`), counting only answers from the recorded proof's slot on.
 
 A seat that still holds a DEM bond from before the fork is never evicted or
 taken over by an NFT proof; it leaves through unstake and exit, which refund

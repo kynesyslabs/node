@@ -484,7 +484,7 @@ describe("Burn challenge evidence", () => {
 })
 
 describe("D2 cross-owner rebind on current holding", () => {
-    it("skips reading the evicted seat's recorded proof when the new owner currently holds the NFT", async () => {
+    it("admits a proof older than the seat's when two hosts agree, from the seat's proof slot on, that the new owner holds the NFT", async () => {
         gcrSpy.mockResolvedValue({
             address: SEATED,
             nft_mint: MINT,
@@ -492,13 +492,14 @@ describe("D2 cross-owner rebind on current holding", () => {
             nft_proof_tx: SEAT_PROOF_SIG,
         } as never)
         const newProof = proofTxObj({ slot: 250, owner: BUYER, tokenAccount: HOLDER_ATA })
+        const newerSeatProof = proofTxObj({ slot: 300, owner: OWNER })
         txStubs = {
-            "a.example": { [PROOF_SIG]: newProof },
-            "b.example": { [PROOF_SIG]: newProof },
+            "a.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: newerSeatProof },
+            "b.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: newerSeatProof },
         }
         const state = {
-            [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1"),
-            [MINT]: mintAccountResp("1", 0),
+            [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 310),
+            [MINT]: mintAccountResp("1", 0, 310),
         }
         acctStubs = { "a.example": state, "b.example": state }
 
@@ -509,7 +510,48 @@ describe("D2 cross-owner rebind on current holding", () => {
         )
         expect(res.valid).toBe(true)
         expect(txReads).toContain(PROOF_SIG)
-        expect(txReads).not.toContain(SEAT_PROOF_SIG)
+        expect(txReads).toContain(SEAT_PROOF_SIG)
+    })
+
+    it("does not evict a newer seat on holding answered from before the seat's proof, and admits once the hosts catch up", async () => {
+        gcrSpy.mockResolvedValue({
+            address: SEATED,
+            nft_mint: MINT,
+            nft_owner: OWNER,
+            nft_proof_tx: SEAT_PROOF_SIG,
+        } as never)
+        // The seat was taken at slot 400; the new owner's proof is from slot 200
+        const newProof = proofTxObj({ slot: 200, owner: BUYER, tokenAccount: HOLDER_ATA })
+        const newerSeatProof = proofTxObj({ slot: 400, owner: OWNER })
+        txStubs = {
+            "a.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: newerSeatProof },
+            "b.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: newerSeatProof },
+        }
+        // Two hosts still show the new owner holding, as of slot 300
+        const stale = {
+            [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 300),
+            [MINT]: mintAccountResp("1", 0, 300),
+        }
+        acctStubs = { "a.example": stale, "b.example": stale }
+        const nft = { mint: MINT, owner: BUYER, proofTx: PROOF_SIG }
+
+        const first = await ValidatorsManagement.checkEntranceNft(nft, VALIDATOR, STAKE_TS)
+        expect(first.valid).toBe(false)
+        expect(first.unreachable).toBe(true)
+        expect(first.message).toContain("answered from before slot 400")
+        expect(refusedVerdict(stakeVerdictKey(PROOF_SIG, VALIDATOR), Date.now())).toBeNull()
+
+        const fresh = {
+            [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 410),
+            [MINT]: mintAccountResp("1", 0, 410),
+        }
+        acctStubs = { "a.example": fresh, "b.example": fresh }
+        setSystemTime(new Date(Date.now() + SOLANA_SHARED_RESULT_MS + 1_000))
+        try {
+            expect((await ValidatorsManagement.checkEntranceNft(nft, VALIDATOR, STAKE_TS)).valid).toBe(true)
+        } finally {
+            setSystemTime()
+        }
     })
 
     it("falls back to the recorded-slot order check when the new owner's proof account is empty", async () => {
@@ -568,7 +610,7 @@ describe("D2 cross-owner rebind on current holding", () => {
         expect(txReads).toContain(SEAT_PROOF_SIG)
     })
 
-    it("returns unreachable without reading the recorded proof or caching a refusal when holding read is unreachable, then admits on recovery", async () => {
+    it("returns unreachable without caching a refusal when the holding read is unreachable, then admits on recovery", async () => {
         gcrSpy.mockResolvedValue({
             address: SEATED,
             nft_mint: MINT,
@@ -604,7 +646,6 @@ describe("D2 cross-owner rebind on current holding", () => {
             )
             expect(first.valid).toBe(false)
             expect(first.unreachable).toBe(true)
-            expect(txReads).not.toContain(SEAT_PROOF_SIG)
             expect(refusedVerdict(stakeVerdictKey(PROOF_SIG, VALIDATOR), now)).toBeNull()
 
             // Recover Solana and advance past the 60s unreachable cache (still well
@@ -622,13 +663,12 @@ describe("D2 cross-owner rebind on current holding", () => {
                 STAKE_TS,
             )
             expect(second.valid).toBe(true)
-            expect(txReads).not.toContain(SEAT_PROOF_SIG)
         } finally {
             nowSpy.mockRestore()
         }
     })
 
-    it("returns unreachable without reading the recorded proof when the round-1 mint read is unreachable, then admits on recovery", async () => {
+    it("returns unreachable when the round-1 mint read is unreachable, then admits on recovery", async () => {
         gcrSpy.mockResolvedValue({
             address: SEATED,
             nft_mint: MINT,
@@ -662,7 +702,6 @@ describe("D2 cross-owner rebind on current holding", () => {
             )
             expect(first.valid).toBe(false)
             expect(first.unreachable).toBe(true)
-            expect(txReads).not.toContain(SEAT_PROOF_SIG)
             expect(refusedVerdict(stakeVerdictKey(PROOF_SIG, VALIDATOR), now)).toBeNull()
 
             const healthy = {
@@ -678,7 +717,6 @@ describe("D2 cross-owner rebind on current holding", () => {
                 STAKE_TS,
             )
             expect(second.valid).toBe(true)
-            expect(txReads).not.toContain(SEAT_PROOF_SIG)
         } finally {
             nowSpy.mockRestore()
         }
@@ -735,6 +773,8 @@ describe("D2 cross-owner rebind on current holding", () => {
                 events.push(`tx-end:${signature}`)
                 return newProof as never
             }
+            // The seat's proof is newer, so current holding decides
+            if (signature === SEAT_PROOF_SIG) return proofTxObj({ slot: 300, owner: OWNER }) as never
             return null as never
         } as never)
         acctSpy.mockImplementation(async function (this: Connection, pubkey: PublicKey) {
@@ -827,7 +867,7 @@ describe("D2 cross-owner rebind on current holding", () => {
         expect(txReads).toContain(SEAT_PROOF_SIG)
     })
 
-    it("stays unreachable without reading the recorded proof when the proof account is missing on one host and present on the other", async () => {
+    it("stays unreachable on a proof older than the seat's when the proof account is missing on one host and present on the other", async () => {
         gcrSpy.mockResolvedValue({
             address: SEATED,
             nft_mint: MINT,
@@ -835,10 +875,10 @@ describe("D2 cross-owner rebind on current holding", () => {
             nft_proof_tx: SEAT_PROOF_SIG,
         } as never)
         const newProof = proofTxObj({ slot: 250, owner: BUYER, tokenAccount: HOLDER_ATA })
-        const oldProof = proofTxObj({ slot: 100, owner: OWNER })
+        const newerSeatProof = proofTxObj({ slot: 300, owner: OWNER })
         txStubs = {
-            "a.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: oldProof },
-            "b.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: oldProof },
+            "a.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: newerSeatProof },
+            "b.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: newerSeatProof },
         }
         acctStubs = {
             "a.example": {
@@ -858,10 +898,9 @@ describe("D2 cross-owner rebind on current holding", () => {
         )
         expect(res.valid).toBe(false)
         expect(res.unreachable).toBe(true)
-        expect(txReads).not.toContain(SEAT_PROOF_SIG)
     })
 
-    it("stays unreachable without reading the recorded proof when only one host answers null for the proof account", async () => {
+    it("stays unreachable on a proof older than the seat's when only one host answers null for the proof account", async () => {
         gcrSpy.mockResolvedValue({
             address: SEATED,
             nft_mint: MINT,
@@ -869,10 +908,10 @@ describe("D2 cross-owner rebind on current holding", () => {
             nft_proof_tx: SEAT_PROOF_SIG,
         } as never)
         const newProof = proofTxObj({ slot: 250, owner: BUYER, tokenAccount: HOLDER_ATA })
-        const oldProof = proofTxObj({ slot: 100, owner: OWNER })
+        const newerSeatProof = proofTxObj({ slot: 300, owner: OWNER })
         txStubs = {
-            "a.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: oldProof },
-            "b.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: oldProof },
+            "a.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: newerSeatProof },
+            "b.example": { [PROOF_SIG]: newProof, [SEAT_PROOF_SIG]: newerSeatProof },
         }
         acctStubs = {
             "a.example": {
@@ -892,7 +931,6 @@ describe("D2 cross-owner rebind on current holding", () => {
         )
         expect(res.valid).toBe(false)
         expect(res.unreachable).toBe(true)
-        expect(txReads).not.toContain(SEAT_PROOF_SIG)
     })
 })
 
@@ -1076,7 +1114,7 @@ describe("Proof view token-account agreement scoping", () => {
         expect(disagreed.unreachable).toBe(true)
         expect(txReads).not.toContain(SEAT_PROOF_SIG)
 
-        // When both hosts agree on the token account, the cross-owner rebind succeeds without reading the recorded proof.
+        // When both hosts agree on the token account, the later proof rebinds on the recorded-slot order.
         resetSolanaProofCacheForTesting()
         resetSolanaConnectionsForTesting()
         txStubs = {
@@ -1089,7 +1127,7 @@ describe("Proof view token-account agreement scoping", () => {
             STAKE_TS,
         )
         expect(agreed.valid).toBe(true)
-        expect(txReads).not.toContain(SEAT_PROOF_SIG)
+        expect(txReads).toContain(SEAT_PROOF_SIG)
     })
 
     it("keeps base proofCache entries separate from token-account-agreed entries", async () => {

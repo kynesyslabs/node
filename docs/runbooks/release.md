@@ -1536,16 +1536,18 @@ this restart is a fallback there.
     `supply` is `0` (no history read). 64-byte transfer
     signatures keep the existing transfer verification rule. The steps are
     in [validator-staking.md](validator-staking.md).
-  - Under `seatHolderChallenge`, a cross-owner NFT seat rebind verifies
-    current holding on the proof's post-balance token account (`supply = 1`,
-    `decimals = 0` for the new owner) before falling back to reading the
-    evicted seat's recorded proof slot; same-owner rebinds are unchanged.
-    Under `seatHolderChallenge`, a cross-owner rebind is judged in two
-    Solana read rounds (three when it falls back to the recorded proof),
-    each waiting for every configured endpoint, within the 6 s seat-judging
-    budget (`SEAT_JUDGE_TIMEOUT_MS` in
+  - Under `seatHolderChallenge`, a cross-owner NFT seat rebind reads the
+    evicted seat's recorded proof slot as every rebind does. A proof later
+    than it rebinds as before; a proof that is not later rebinds only when
+    the proof's post-balance token account currently holds the NFT for the
+    new owner (`supply = 1`, `decimals = 0`), counting only answers from the
+    recorded proof's slot on, so an endpoint behind the seat's own transfer
+    cannot evict it. Same-owner rebinds are unchanged. Under
+    `seatHolderChallenge`, a cross-owner rebind is judged in up to two
+    Solana read rounds, each waiting for every configured endpoint, within
+    the 6 s seat-judging budget (`SEAT_JUDGE_TIMEOUT_MS` in
     `src/features/staking/seatAdmission.ts`), so every endpoint must answer
-    within about 3 s (about 2 s on the fallback). A member that cannot judge
+    within about 3 s. A member that cannot judge
     the rebind in time leaves it out of its merge (it is not refused, and is
     judged once the endpoints answer within the budget), and a height whose
     released list carries it may take another attempt. An operator can avoid

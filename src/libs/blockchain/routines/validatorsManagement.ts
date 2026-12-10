@@ -323,9 +323,9 @@ export default class ValidatorsManagement {
             (await seatHolderChallenge(options))
         // Fresh non-intake reads and uncached parallel intake (gossip) run all
         // checks at once; RPC confirm reads the proof first. Under
-        // seatHolderChallenge a cross-owner rebind is judged on current
-        // holding (proof token account, then the recorded proof on fallback),
-        // a second Solana round inside the seat-judging budget.
+        // seatHolderChallenge a cross-owner rebind whose proof is not later
+        // than the seat's is judged on current holding of the proof's token
+        // account, a second Solana round inside the seat-judging budget.
         const read = withIntakeBudget(options)
         const alongside = { ...read, unmarked: true }
         const proofOptions = crossOwnerRebind
@@ -336,9 +336,7 @@ export default class ValidatorsManagement {
         const readProof = () => verifyNftProof(nft, validator, txTimestampMs, undefined, proofOptions)
         const readRest = () => Promise.all([
             verifyCurrentOwner(nft.mint, nft.owner, alongside),
-            evicted?.nft_proof_tx && !crossOwnerRebind
-                ? readRecordedProofSlot(evicted.nft_proof_tx, alongside)
-                : null,
+            evicted?.nft_proof_tx ? readRecordedProofSlot(evicted.nft_proof_tx, alongside) : null,
             crossOwnerRebind ? verifyHolderMint(nft.mint, alongside) : null,
         ])
         let proof: SolanaCheck, owner: SolanaCheck, recorded: SolanaCheck | null, holderMint: SolanaCheck | null
@@ -352,22 +350,21 @@ export default class ValidatorsManagement {
         }
         keepOutage(owner)
         if (owner.status !== "valid") return judged(owner, "NFT ownership", verdictKey)
-        if (crossOwnerRebind && evicted?.nft_proof_tx) {
-            const held = proof.tokenAccount
-                ? await verifyHolderAccount(proof.tokenAccount, nft.mint, nft.owner, alongside, holderMint ?? undefined)
-                : null
-            if (held !== null) keepOutage(held)
-            if (held?.status === "unreachable") return judged(held, "NFT holding", verdictKey)
-            if (held?.status !== "valid") {
-                const fallback = await readRecordedProofSlot(evicted.nft_proof_tx, alongside)
-                keepOutage(fallback)
-                const order = proofSupersedes(proof.slot, fallback)
-                if (order.status !== "valid") return judged(order, "NFT proof", verdictKey)
-            }
-        } else if (recorded !== null) {
+        if (recorded !== null) {
             keepOutage(recorded)
             const order = proofSupersedes(proof.slot, recorded)
-            if (order.status !== "valid") return judged(order, "NFT proof", verdictKey)
+            if (order.status !== "valid") {
+                if (!crossOwnerRebind || recorded.status !== "valid") return judged(order, "NFT proof", verdictKey)
+                // A proof not later than the seat's rebinds only if the new
+                // owner holds the NFT now, on answers from the seat's proof
+                // slot on: older answers could predate the seat's own transfer
+                const held = proof.tokenAccount
+                    ? await verifyHolderAccount(proof.tokenAccount, nft.mint, nft.owner, alongside, holderMint ?? undefined, recorded.slot)
+                    : null
+                if (held !== null) keepOutage(held)
+                if (held?.status === "unreachable") return judged(held, "NFT holding", verdictKey)
+                if (held?.status !== "valid") return judged(order, "NFT proof", verdictKey)
+            }
         }
         if (evicted) return { valid: true, message: `NFT proof valid; evicts ${evicted.address}` }
         return { valid: true, message: "NFT proof valid" }
