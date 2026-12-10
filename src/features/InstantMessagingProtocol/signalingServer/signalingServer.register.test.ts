@@ -39,6 +39,7 @@ mock.module("@/forks", () => ({ serializeTransactionContent() {}, txSignaturePre
 let verifyProof = (proof: signedObject) => ucrypto.verify(proof)
 mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({ default: { getInstance: () => ({ verify: (proof: signedObject) => verifyProof(proof), verifyUnlessBusy: (proof: signedObject) => verifyProof(proof) }) } }))
 const { SignalingServer } = await import("./signalingServer")
+const { ChainWriteBudget } = await import("./chainWriteBudget")
 const signerA = ucrypto.getInstance("im-register-test-a")
 const signerB = ucrypto.getInstance("im-register-test-b")
 const signerEd = ucrypto.getInstance("im-register-test-ed")
@@ -75,6 +76,7 @@ function harness(mode: "transitional" | "strict" = "transitional") {
     server.offlineMessageCounts = new Map()
     server.countMutex = { runExclusive: async (fn: () => Promise<void>) => fn() }
     server.MAX_OFFLINE_MESSAGES_PER_SENDER = 100
+    server.chainWrites = new ChainWriteBudget()
     return server
 }
 function socket(server: any, challenge = "challenge") {

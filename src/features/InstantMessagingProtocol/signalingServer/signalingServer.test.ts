@@ -63,6 +63,7 @@ mock.module("@/model/datasource", () => ({
 }))
 
 const { SignalingServer } = await import("./signalingServer")
+const { CHAIN_WRITE_BUSY, IM_CHAIN_WRITE_LIMITS } = await import("./chainWriteBudget")
 const { getSharedState } = await import("@/utilities/sharedState")
 const { INDEX_KEY_MAX_BYTES } = await import("@/libs/blockchain/validation/postgresStorable")
 
@@ -234,6 +235,47 @@ describe("SignalingServer message target", () => {
         await sender.next(300)
         expect(target).toHaveLength(1)
         expect(added.map(tx => tx.content.to)).toEqual([targetId])
+    })
+})
+
+describe("SignalingServer chain write budget", () => {
+    const busy = { type: "error", payload: { errorType: "INTERNAL_ERROR", details: CHAIN_WRITE_BUSY } }
+    async function drain(client: { next: (ms?: number) => Promise<any> }) {
+        const frames: any[] = []
+        for (let f = await client.next(300); f !== null; f = await client.next(300)) frames.push(f)
+        return frames
+    }
+
+    it("writes at most a sender's burst of online messages at once, and refuses the rest unwritten", async () => {
+        const sender = await registered("alice")
+        const target = await registered(ACCOUNT)
+        for (let i = 0; i < IM_CHAIN_WRITE_LIMITS.perSenderBurst + 5; i++) sender.send(send(ACCOUNT))
+        const refusals = await drain(sender)
+        const delivered = await drain(target)
+        expect(added).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        expect(delivered).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        expect(refusals).toHaveLength(5)
+        for (const r of refusals) expect(r).toMatchObject(busy)
+    })
+
+    it("holds the offline path to the same budget, and keeps no row for a refused message", async () => {
+        const sender = await registered("alice")
+        ;(server as any).registerMode = "strict"
+        for (let i = 0; i < IM_CHAIN_WRITE_LIMITS.perSenderBurst + 5; i++) sender.send(send(ACCOUNT))
+        const frames = await drain(sender)
+        expect(frames.filter(f => f.type === "message_queued")).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        expect(frames.filter(f => f.type === "error")).toHaveLength(5)
+        expect(added).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        expect(stored).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+    })
+
+    it("counts fresh sender IDs on one address against that address", async () => {
+        const target = await registered(ACCOUNT)
+        const senders = await Promise.all(["s1", "s2", "s3"].map(id => registered(id)))
+        for (const s of senders) for (let i = 0; i < IM_CHAIN_WRITE_LIMITS.perSenderBurst; i++) s.send(send(ACCOUNT))
+        await drain(target)
+        for (const s of senders) await drain(s)
+        expect(added).toHaveLength(IM_CHAIN_WRITE_LIMITS.perAddressBurst)
     })
 })
 
