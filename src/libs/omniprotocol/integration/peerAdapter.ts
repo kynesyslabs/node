@@ -229,10 +229,10 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         }
         // The connection was up, so Omni works for this peer; the peer may
         // already have acted on the request, and resending it over HTTP
-        // could deliver it twice. The caller's retry reconnects. A socket the
-        // peer closed before sending a byte (refused at its connection cap)
-        // carried nothing it acted on, so that one falls back to HTTP below.
-        if (error instanceof ConnectionLostError && !error.nothingReceived) {
+        // could deliver it twice. The caller's retry reconnects. Only a peer
+        // that said it refused the connection at its cap, before reading it,
+        // did not act on the request, so that one falls back to HTTP below.
+        if (error instanceof ConnectionLostError && !error.refusedAtCapacity) {
             log.warning(
                 `[PeerOmniAdapter] [${request.method}] connection to ${peer.identity} lost: ${error.message}`,
             )

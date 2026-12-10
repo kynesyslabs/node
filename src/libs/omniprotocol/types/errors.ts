@@ -65,13 +65,13 @@ export class RequestTimeoutError extends ConnectionTimeoutError {
 // already have acted on the request, so it must not be resent elsewhere.
 export class ConnectionLostError extends ConnectionError {
     /**
-     * @param nothingReceived the connection closed before the peer sent a
-     *   single byte on it, as a server at its connection cap does at accept:
-     *   the peer cannot have acted on the request.
+     * @param refusedAtCapacity the peer said it had no room for the
+     *   connection before reading anything on it, so no handler ran. A close
+     *   without that word, even before any reply, stays inconclusive.
      */
     constructor(
         message: string,
-        readonly nothingReceived = false,
+        readonly refusedAtCapacity = false,
     ) {
         super(message)
         this.name = "ConnectionLostError"

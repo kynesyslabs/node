@@ -17,6 +17,7 @@ import {
     ConnectionStateValue,
     ConnectionStateUtils,
     SequenceIdRange,
+    CONNECTION_REPLY_SEQUENCE,
     type ConnectionOrigin,
     type ConnectionOptions,
     type PendingRequest,
@@ -34,6 +35,7 @@ import {
     OmniProtocolError,
 } from "../types/errors"
 import {
+    ERROR_CODE_POOL_CAPACITY,
     ERROR_CODE_UNAUTHORIZED,
     OMNI_MAX_FAILED_AUTH,
     OMNI_MAX_SERVING_PER_CONNECTION,
@@ -143,8 +145,8 @@ export class PeerConnection extends EventEmitter {
      * 'inbound': Peer connected to us
      */
     public readonly origin: ConnectionOrigin
-    /** Whether the peer has sent any byte on this socket. */
-    private receivedAnyBytes = false
+    /** Whether the peer refused this connection at its cap before reading it. */
+    private refusedAtCapacity = false
 
     // Request tracking for outbound requests we send
     // Public for cross-connection response routing (fallback lookup)
@@ -426,7 +428,6 @@ export class PeerConnection extends EventEmitter {
         if (!this.socket) return
 
         this.socket.on("data", (chunk: Buffer) => {
-            this.receivedAnyBytes = true
             this.handleIncomingData(chunk)
         })
 
@@ -1117,6 +1118,11 @@ export class PeerConnection extends EventEmitter {
     private async handleMessage(message: ParsedOmniMessage): Promise<void> {
         const { header, payload, auth } = message
 
+        if (header.opcode === 0xff && header.sequence === CONNECTION_REPLY_SEQUENCE) {
+            this.noteConnectionReply(payload as Buffer)
+            return
+        }
+
         if (header.opcode === 0xff) {
             // Check if this is a RESPONSE to our outbound request
             const pending = this.inFlightRequests.get(header.sequence)
@@ -1152,6 +1158,16 @@ export class PeerConnection extends EventEmitter {
 
         // Otherwise, it's an incoming REQUEST - dispatch to handler
         await this.handleIncomingRequest(header, payload as Buffer, auth)
+    }
+
+    /** A reply about the connection itself: so far only a refusal at the peer's cap. */
+    private noteConnectionReply(payload: Buffer): void {
+        try {
+            const reply = JSON.parse(payload.toString("utf8"))
+            if (reply?.code === ERROR_CODE_POOL_CAPACITY) this.refusedAtCapacity = true
+        } catch {
+            // Not a reply this node sends; the close that follows stays inconclusive
+        }
     }
 
     /**
@@ -1336,7 +1352,7 @@ export class PeerConnection extends EventEmitter {
         // Reject all pending requests
         for (const [, pending] of this.inFlightRequests) {
             clearTimeout(pending.timer)
-            pending.reject(new ConnectionLostError("Connection closed", !this.receivedAnyBytes))
+            pending.reject(new ConnectionLostError("Connection closed", this.refusedAtCapacity))
         }
         this.inFlightRequests.clear()
         this.framer.clear()

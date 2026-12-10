@@ -14,7 +14,7 @@ const sharedState: Record<string, any> = {
 mockCore(sharedState)
 
 // What the next sendAuthenticated on a stub connection does
-const script: ("timeout" | "slow-ok" | "refused" | { error: string; code?: number })[] = []
+const script: ("timeout" | "slow-ok" | "refused" | "silent-close" | { error: string; code?: number })[] = []
 const connectOptions: any[] = []
 const sendOptions: any[] = []
 let created = 0
@@ -62,6 +62,8 @@ jest.mock("../transport/PeerConnection", () => {
                         reject(new errors.RequestTimeoutError("Request timeout after 10ms"))
                     } else if (step === "refused") {
                         reject(new errors.ConnectionLostError("Connection closed", true))
+                    } else if (step === "silent-close") {
+                        reject(new errors.ConnectionLostError("Connection closed"))
                     } else if (typeof step === "object") {
                         // The JSON body a peer writes when dispatch throws
                         resolve(Buffer.from(JSON.stringify(step)))
@@ -176,8 +178,8 @@ describe("a lost connection", () => {
     })
 })
 
-describe("a connection the peer closed before sending a byte", () => {
-    it("is resent over HTTP: a peer at its connection cap never read the request", async () => {
+describe("a connection the peer refused at its cap", () => {
+    it("is resent over HTTP: the peer said it never read the request", async () => {
         const pool = new ConnectionPool()
         const adapter = adapterWithPool(pool)
         const peer = fakePeer()
@@ -187,6 +189,21 @@ describe("a connection the peer closed before sending a byte", () => {
 
         expect(response.response).toBe("http")
         expect(peer.httpCall).toHaveBeenCalledTimes(1)
+        await pool.shutdown?.()
+    })
+})
+
+describe("a connection that closed before any reply, without a refusal", () => {
+    it("is not resent: the peer may have run the request before it went away", async () => {
+        const pool = new ConnectionPool()
+        const adapter = adapterWithPool(pool)
+        const peer = fakePeer()
+        script.push("silent-close")
+
+        const response = await adapter.adaptCall(peer, { method: "consensus_routine", params: [] })
+
+        expect(response.result).toBe(503)
+        expect(peer.httpCall).not.toHaveBeenCalled()
         await pool.shutdown?.()
     })
 })

@@ -112,6 +112,24 @@ describe("a block served with padding outside its hash", () => {
         }
     })
 
+    it("bounds a transaction's attrs sent as an array", async () => {
+        await insertBlock(
+            {
+                number: 9,
+                hash: "0xblock9",
+                proposer: "ab".repeat(32),
+                next_proposer: "cd".repeat(32),
+                status: "confirmed",
+                validation_data: { signatures: {} } as any,
+                content: { ordered_transactions: ["0x9"], timestamp: 1_700_000_000 } as any,
+                attrs: {},
+            } as any,
+            [{ ...tx("0x9", "ed25519"), attrs: [PAD, PAD] }],
+        )
+        const row = rowsOf("Transactions").find(stored => stored.hash === "0x9")
+        expect(sizeOf(row.attrs)).toBeLessThanOrEqual(TX_ATTRS_MAX_BYTES)
+    })
+
     it("drops applied-transaction lists longer than the block", async () => {
         await insertBlock(
             {

@@ -163,7 +163,11 @@ function fakeSocket(ip: string) {
     }
     s.setKeepAlive = () => {}
     s.setNoDelay = () => {}
-    s.end = () => {}
+    s.pause = () => {}
+    // Ending is how a refusal closes the socket: the peer reads why, then it is gone
+    s.end = () => {
+        s.destroyed = true
+    }
     return s
 }
 
@@ -396,5 +400,45 @@ describe("OmniProtocolServer pre-auth limits", () => {
         expect(current.pending().length).toBe(0)
         // ... but the block must still apply to the next (now "first") socket.
         expect(current.open(ip).destroyed).toBe(true)
+    })
+})
+
+describe("a listening server at its connection cap", () => {
+    it("still hands a newcomer to the pool, which may make room for it", async () => {
+        const net = await import("node:net")
+        validators.clear()
+        lookupGate = null
+        ConnectionPool.instance = null
+        RateLimiter.instance = null
+        const server = new OmniProtocolServer({ port: 0, host: "127.0.0.1", maxConnections: 2 })
+        await server.start()
+        const port = (server as any).server.address().port
+        const serverSide: any[] = []
+        ;(server as any).server.on("connection", (socket: any) => serverSide.push(socket))
+        let evictions = 0
+        const evict = server.connectionPool.evictForNewcomer.bind(server.connectionPool)
+        server.connectionPool.evictForNewcomer = () => {
+            evictions++
+            return evict()
+        }
+        const sockets: any[] = []
+        try {
+            for (let i = 0; i < 3; i++) {
+                const socket = net.connect(port, "127.0.0.1")
+                socket.on("error", () => {})
+                sockets.push(socket)
+                await new Promise(r => socket.once("connect", r))
+                await new Promise(r => setTimeout(r, 20))
+            }
+            expect(evictions).toBe(1)
+        } finally {
+            for (const socket of sockets) socket.destroy()
+            // The fake connections leave the server's side open; close it so stop() returns
+            for (const socket of serverSide) socket.destroy()
+            // Bun's close() callback waits on sockets the fake pool never released
+            ;(server as any).server.close()
+            await server.connectionPool.shutdown()
+            server.getRateLimiter().stop()
+        }
     })
 })

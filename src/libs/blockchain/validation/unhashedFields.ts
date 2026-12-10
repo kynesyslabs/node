@@ -104,7 +104,7 @@ export function boundedEd25519Signature(signature: unknown, ed25519Signature: un
  * the keys honest nodes write, with the message cut short.
  */
 export function boundedTxAttrs(attrs: unknown): unknown {
-    if (!attrs || typeof attrs !== "object" || Array.isArray(attrs)) return attrs
+    if (!attrs || typeof attrs !== "object") return attrs
     let size: number
     try {
         size = JSON.stringify(attrs).length
@@ -112,6 +112,8 @@ export function boundedTxAttrs(attrs: unknown): unknown {
         size = Number.POSITIVE_INFINITY
     }
     if (size <= TX_ATTRS_MAX_BYTES) return attrs
+    // Honest nodes write an object; an oversized array has no key worth keeping
+    if (Array.isArray(attrs)) return {}
     const served = attrs as Record<string, unknown>
     const kept: Record<string, unknown> = {}
     if (typeof served.code === "string" || typeof served.code === "number") {

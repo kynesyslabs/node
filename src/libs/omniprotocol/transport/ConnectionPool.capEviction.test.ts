@@ -15,6 +15,15 @@ mock.module("@/utilities/logger", () => ({ __esModule: true, default: noopLog })
 
 const { ConnectionPool } = await import("./ConnectionPool")
 const { ConnectionLostError } = await import("../types/errors")
+const { PeerConnection } = await import("./PeerConnection")
+const { refuseAtCapacity } = await import("../server/socketCap")
+const { MessageFramer } = await import("./MessageFramer")
+const { ERROR_CODE_POOL_CAPACITY } = await import("../constants")
+
+function refusalFrame(): Buffer {
+    const payload = Buffer.from(JSON.stringify({ error: "full", code: ERROR_CODE_POOL_CAPACITY }))
+    return MessageFramer.encodeMessage({ version: 1, opcode: 0xff, sequence: 0, payloadLength: payload.length }, payload)
+}
 
 let port = 43000
 function fakeSocket() {
@@ -88,25 +97,49 @@ describe("the server's connection cap", () => {
 })
 
 describe("a request lost with its connection", () => {
-    async function lost(sendFirst: boolean): Promise<InstanceType<typeof ConnectionLostError>> {
+    async function lost(received: Buffer | null): Promise<InstanceType<typeof ConnectionLostError>> {
         const pool: any = new ConnectionPool()
         const socket = fakeSocket()
         const conn = pool.handleInboundSocket(socket)
         let error: any
         conn.inFlightRequests.set(1, { resolve: () => {}, reject: (e: Error) => (error = e), timer: setTimeout(() => {}, 0), sentAt: 0 })
-        if (sendFirst) socket.emit("data", Buffer.alloc(0))
+        if (received) socket.emit("data", received)
+        await new Promise(r => setTimeout(r, 0))
         socket.emit("close")
         await pool.shutdown?.()
         return error
     }
 
-    it("says nothing was received when the peer never sent a byte", async () => {
-        const error = await lost(false)
+    it("says the peer refused at its cap when it sent that refusal", async () => {
+        const error = await lost(refusalFrame())
         expect(error).toBeInstanceOf(ConnectionLostError)
-        expect(error.nothingReceived).toBe(true)
+        expect(error.refusedAtCapacity).toBe(true)
     })
 
-    it("says the peer may have acted once it sent anything", async () => {
-        expect((await lost(true)).nothingReceived).toBe(false)
+    it("stays inconclusive when the peer closed without a word", async () => {
+        expect((await lost(null)).refusedAtCapacity).toBe(false)
+    })
+
+    it("stays inconclusive when the peer sent anything else", async () => {
+        expect((await lost(Buffer.alloc(0))).refusedAtCapacity).toBe(false)
+    })
+})
+
+describe("a server refusing a connection at its cap", () => {
+    it("tells an outbound client, whose request then counts as not handled", async () => {
+        const net = await import("node:net")
+        const server = net.createServer(socket => refuseAtCapacity(socket))
+        await new Promise<void>(r => server.listen(0, "127.0.0.1", r))
+        const port = (server.address() as any).port
+        const conn = new PeerConnection("peer", `tcp://127.0.0.1:${port}`)
+        conn.on("error", () => undefined)
+        try {
+            await conn.connect({ timeout: 2000 })
+            const error = await conn.send(0x01, Buffer.from("{}"), { timeout: 3000 }).then(() => null, e => e)
+            expect(error).toBeInstanceOf(ConnectionLostError)
+            expect(error.refusedAtCapacity).toBe(true)
+        } finally {
+            server.close()
+        }
     })
 })

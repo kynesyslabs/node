@@ -1,4 +1,5 @@
 import log from "src/utilities/logger"
+import { nativeSocketCap, refuseAtCapacity } from "./socketCap"
 import * as tls from "tls"
 import * as fs from "fs"
 import { EventEmitter } from "events"
@@ -104,7 +105,7 @@ export class TLSServer extends EventEmitter {
             )
 
             // Set max connections
-            this.server.maxConnections = this.config.maxConnections
+            this.server.maxConnections = nativeSocketCap(this.config.maxConnections)
 
             // Handle server errors
             this.server.on("error", (error: Error) => {
@@ -225,7 +226,7 @@ export class TLSServer extends EventEmitter {
             log.warning(
                 `[TLSServer] Connection limit reached, rejecting ${remoteAddress}`,
             )
-            socket.destroy()
+            refuseAtCapacity(socket)
             this.emit("connection_rejected", remoteAddress, "capacity")
             return
         }

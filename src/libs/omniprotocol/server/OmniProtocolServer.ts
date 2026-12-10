@@ -1,4 +1,5 @@
 import log from "src/utilities/logger"
+import { nativeSocketCap, refuseAtCapacity } from "./socketCap"
 import { Server as NetServer, Socket } from "net"
 import { EventEmitter } from "events"
 import { ConnectionPool } from "../transport/ConnectionPool"
@@ -75,7 +76,7 @@ export class OmniProtocolServer extends EventEmitter {
             this.server = new NetServer()
 
             // Configure server options
-            this.server.maxConnections = this.config.maxConnections
+            this.server.maxConnections = nativeSocketCap(this.config.maxConnections)
 
             // Handle new connections
             this.server.on("connection", (socket: Socket) => {
@@ -193,7 +194,7 @@ export class OmniProtocolServer extends EventEmitter {
             log.error(
                 `[OmniProtocolServer] Connection limit reached, rejecting ${remoteAddress}`,
             )
-            socket.destroy()
+            refuseAtCapacity(socket)
             this.emit("connection_rejected", remoteAddress, "capacity")
             return
         }
