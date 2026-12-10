@@ -53,6 +53,7 @@ import {
 import { generateFeeDistributionEdits } from "@/libs/blockchain/gcr/gcr_routines/feeDistribution"
 import GCR from "@/libs/blockchain/gcr/gcr"
 import { isForkActive } from "@/forks/forkGates"
+import { canonicalizeAmountToOs } from "@/forks/amountCanonical"
 import { getSharedState } from "@/utilities/sharedState"
 import {
     chargedFeeMismatch,
@@ -96,6 +97,32 @@ async function nativeSenderDebit(
         debit += BigInt(edit.amount as string | number)
     }
     return { account: typeof sender === "string" ? sender : "", amount: debit }
+}
+
+/**
+ * What the block debits the sender of a transaction that is not charged its
+ * shipped fee, in ledger units (OS once `osDenomination` is active, DEM
+ * before): the balance-remove edits on the nonce edit's account regenerated
+ * from the signed body, the SDK gas edit among them.
+ */
+async function signedSenderDebit(
+    tx: ApplyGasFeeSeparationTx,
+    postFork: boolean,
+): Promise<bigint> {
+    const regenerated = await generateGcrEdits(tx as ITransaction)
+    const nonceAccount = regenerated.findLast(e => e.type === "nonce")?.account
+    const payer = typeof nonceAccount === "string" ? nonceAccount.toLowerCase() : null
+    let debit = 0n
+    for (const edit of regenerated) {
+        if (edit.type !== "balance" || edit.operation !== "remove") continue
+        const account = typeof edit.account === "string" ? edit.account : String(edit.account ?? "")
+        if (payer !== null && account.toLowerCase() !== payer) continue
+        debit += canonicalizeAmountToOs(
+            (edit as unknown as { amount?: number | string | bigint }).amount,
+            postFork,
+        )
+    }
+    return debit
 }
 
 export type ApplyGasFeeSeparationResult =
@@ -173,8 +200,26 @@ async function balanceRefusal(
     if (legacyGasRetired(tx)) {
         return retiredGasBalanceRefusal(tx, senderAddress, sender.balance, breakdown)
     }
+    if (!chargedFromShippedFee(tx)) {
+        // The block debits the signed edits, the gas edit among them, and
+        // derives no fee edits: hold the sender to those in ledger units.
+        // Compared as a DEM count, an OS balance of a few units passed.
+        const postFork = isForkActive("osDenomination", getSharedState.lastBlockNumber ?? 0)
+        let debit: bigint
+        try {
+            debit = await signedSenderDebit(tx, postFork)
+        } catch (e) {
+            return `cannot compute what the block debits the sender: ${
+                e instanceof Error ? e.message : stringifyNonError(e)
+            }`
+        }
+        const required = debit > 0n ? debit : BigInt(breakdown.total)
+        return sender.balance < required
+            ? `sender balance ${sender.balance.toString()} < total fee ${required.toString()}`
+            : null
+    }
     const fee = feeInLedgerUnits(tx, breakdown.total)
-    if (chargedFromShippedFee(tx) && (tx.content?.type as string) === "d402_payment") {
+    if ((tx.content?.type as string) === "d402_payment") {
         // The block debits the payment and the fee together; the edit check
         // binds the shipped edits to the ones the validators regenerate.
         const amount = shippedSenderDebit(tx, senderAddress)
