@@ -214,6 +214,14 @@ export const TLSN_BROADCAST_CHECKS_AT_ONCE = 2
 /** Most hashes kept in each record of TLSNotary broadcasts refused (for good, until the tip moves); the oldest goes first. */
 export const TLSN_REFUSED_BROADCASTS_KEPT = 4096
 
+/** Most ZK attestation pairings admission has waiting on or running in the verifier at once; more are refused and can be resent. Not a consensus value. */
+export const ZK_ADMISSION_PAIRINGS_AT_ONCE = 2
+/** ZK attestation pairings admission starts per second on average (one takes 20-30 ms of the main thread), with ZK_ADMISSION_PAIRING_BURST at once. Not a consensus value. */
+export const ZK_ADMISSION_PAIRINGS_PER_SECOND = 4
+export const ZK_ADMISSION_PAIRING_BURST = 8
+/** Most attestations kept as refused by their pairing at the tip; the oldest goes first. */
+export const ZK_REFUSED_ATTESTATIONS_KEPT = 4096
+
 /** Localhost IPs that always bypass rate limiting */
 export const LOCALHOST_IPS = [
     "127.0.0.1",

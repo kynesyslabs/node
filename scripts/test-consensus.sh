@@ -217,6 +217,7 @@ SUITE_FILES=(
     tests/staking/seedNft.test.ts
     tests/staking/solanaProof.test.ts
     tests/staking/solanaRpc.test.ts
+    tests/staking/solanaTxReplyCap.test.ts
     tests/staking/stakeProofAgreement.test.ts
     tests/web2/proxy.test.ts
     tests/web2/dahrSessionCap.test.ts
@@ -230,6 +231,7 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/gcr_routines/routines/scoreIdentityRoutines.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/zkAttestationContext.test.ts
     src/features/zk/proof/publicSignals.test.ts
+    src/features/zk/proof/attestationAdmission.test.ts
     src/libs/blockchain/genesis/genesisSeedingTime.test.ts
     src/libs/identity/humanPassportClaimGate.test.ts
     src/libs/identity/providers/scoreRefresh.test.ts
