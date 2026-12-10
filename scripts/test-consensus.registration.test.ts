@@ -27,6 +27,7 @@ it("runs the staking admission, lane and intake budget tests in CI", () => {
     for (const expected of [
         "src/libs/blockchain/routines/validateTransaction.gasless.test.ts",
         "tests/staking/seatAdmission.test.ts",
+        "tests/staking/seatHolderChallenge.test.ts",
         "tests/staking/solanaRpc.test.ts",
         "tests/staking/solanaProof.test.ts",
         "tests/staking/seedNft.test.ts",

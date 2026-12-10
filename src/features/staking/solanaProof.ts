@@ -589,7 +589,8 @@ function parseMintAccount(res: ParsedAccountResponse): MintAccountState | null {
     return { supply: info.supply, decimals: info.decimals }
 }
 
-type AgreedState<T> = { state: T; slot: number } | { reason: string }
+/** `oldest` is the lowest slot among the hosts that agree on the state. */
+type AgreedState<T> = { state: T; slot: number; oldest: number } | { reason: string }
 
 /**
  * Current account state (token account, mint) under the rule of
@@ -621,7 +622,7 @@ async function fetchAgreedState<T>(
         // Only the parsed fields are kept, never the raw account data
         return { ...poll, answers: poll.answers.map(a => ({ state: parse(a), slot: a.context.slot })) }
     }, lane, poll => poll.failures.length === 0)
-    const groups = new Map<string, { state: T; slot: number; hosts: Set<string> }>()
+    const groups = new Map<string, { state: T; slot: number; oldest: number; hosts: Set<string> }>()
     let positive = 0
     const absentOn = new Set<string>()
     asked.answers.forEach(({ state, slot }, i) => {
@@ -633,14 +634,15 @@ async function fetchAgreedState<T>(
         let key: string
         try { key = JSON.stringify(view(state)) } catch { return }
         positive++
-        const group = groups.get(key) ?? { state, slot, hosts: new Set<string>() }
+        const group = groups.get(key) ?? { state, slot, oldest: slot, hosts: new Set<string>() }
         groups.set(key, group)
         group.slot = Math.max(group.slot, slot)
+        group.oldest = Math.min(group.oldest, slot)
         const host = asked.hostKeys[i]
         if (host !== null) group.hosts.add(host)
     })
     const agreed = [...groups.values()].filter(g => g.hosts.size >= 2)
-    if (agreed.length === 1) return { state: agreed[0].state, slot: agreed[0].slot }
+    if (agreed.length === 1) return { state: agreed[0].state, slot: agreed[0].slot, oldest: agreed[0].oldest }
     if (agreed.length > 1) throw new SolanaUnreachableError(`${what}: the endpoints that answered disagree (${agreed.length} views each on at least two hosts)`)
     if (positive === 0) {
         // Absence decides a verdict too, so it needs two host names as well
@@ -656,7 +658,7 @@ const readHolderAccount = (address: string, lane?: SolanaReadLane) =>
 const readMintState = (mint: string, lane?: SolanaReadLane) =>
     fetchAgreedState(mint, "getParsedAccountInfo(mint)", parseMintAccount, m => [m.supply, m.decimals], lane)
 
-async function readHolderAndMint(tokenAccount: string, mint: string, key: string, options: SolanaReadOptions): Promise<Unreachable | { account: TokenAccountState; mintState: MintAccountState; slot: number }> {
+async function readHolderAndMint(tokenAccount: string, mint: string, key: string, options: SolanaReadOptions): Promise<Unreachable | { account: TokenAccountState; accountOldest: number; mintState: MintAccountState; slot: number }> {
     const [accountRead, mintRead] = await Promise.allSettled([
         readHolderAccount(tokenAccount, options.lane),
         readMintState(mint, options.lane),
@@ -670,7 +672,12 @@ async function readHolderAndMint(tokenAccount: string, mint: string, key: string
         return markUnreachable(key, { status: "unreachable", reason: why.map(w => w.reason).join("; "), ...(busy ? { busy: true } : {}) }, options)
     }
     answered(key)
-    return { account: accountRead.value.state, mintState: mintRead.value.state, slot: Math.max(accountRead.value.slot, mintRead.value.slot) }
+    return {
+        account: accountRead.value.state,
+        accountOldest: accountRead.value.oldest,
+        mintState: mintRead.value.state,
+        slot: Math.max(accountRead.value.slot, mintRead.value.slot),
+    }
 }
 
 /** Verify `mint` is a single-supply zero-decimal NFT on current Solana state. */
@@ -740,11 +747,23 @@ export async function verifyChallengeEvidence(
         }
         const loaded = await readHolderAndMint(evidenceTx, recorded.mint, key, options)
         if ("status" in loaded) return loaded
-        const { account, mintState, slot } = loaded
+        const { account, accountOldest, mintState, slot } = loaded
         if (account.mint !== recorded.mint) return invalid("token account holds another mint")
         if (account.amount !== "1") return invalid("token account does not hold the NFT")
         if (account.owner === recorded.owner) return invalid("token account belongs to the recorded owner")
         if (mintState.supply !== "1" || mintState.decimals !== 0) return invalid("NFT mint is not a single-supply zero-decimal token")
+        // Hosts that lag behind the seat's proof may still show the holder
+        // the proof moved the NFT away from, so every host that agrees must
+        // have seen the proof's slot. Lagging is not a verdict: it is not
+        // kept, and the same evidence passes once the hosts catch up.
+        const proofSlot = await readRecordedProofSlot(recorded.proofTx, options)
+        if (proofSlot.status !== "valid") return proofSlot
+        if (accountOldest < proofSlot.slot) {
+            return {
+                status: "unreachable",
+                reason: `token account state at slot ${accountOldest} predates the seat's proof at slot ${proofSlot.slot}`,
+            }
+        }
         return { status: "valid", slot }
     }
     const key = `evidence:${evidenceTx}:${recorded.proofTx}`

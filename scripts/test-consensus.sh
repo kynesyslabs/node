@@ -210,6 +210,7 @@ SUITE_FILES=(
     testing/state-snapshot/verify-snapshot.test.ts
     tests/staking/proofSubmit.test.ts
     tests/staking/seatAdmission.test.ts
+    tests/staking/seatHolderChallenge.test.ts
     tests/staking/seedNft.test.ts
     tests/staking/solanaProof.test.ts
     tests/staking/solanaRpc.test.ts

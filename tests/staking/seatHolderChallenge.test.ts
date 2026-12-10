@@ -179,7 +179,7 @@ beforeAll(() => {
     ) {
         txReads.push(signature)
         const host = new URL(this.rpcEndpoint).host
-        const known = txStubs[host] ?? {}
+        const known = txStubs[host] ?? txStubs["*"] ?? {}
         const value = signature in known ? known[signature] : null
         if (value instanceof Error) throw value
         return value as never
@@ -216,8 +216,14 @@ afterAll(() => {
     getSharedState.forkConfig = cloneDefaultForkConfig()
 })
 
+/** Both hosts return the seat's proof at `slot`. */
+function seatProofAt(slot: number): void {
+    const txs = { [PROOF_SIG]: proofTxObj({ slot, owner: OWNER }) }
+    txStubs = { "a.example": txs, "b.example": txs }
+}
+
 beforeEach(() => {
-    txStubs = {}
+    seatProofAt(200)
     acctStubs = {}
     txReads.length = 0
     resetSolanaProofCacheForTesting()
@@ -238,7 +244,7 @@ beforeEach(() => {
 const ACTIVE_OPTS = { seatHolderChallenge: true } as const
 
 describe("D1 current-holder challenge evidence", () => {
-    it("accepts a moved NFT held in a 32-byte token account without reading transaction history", async () => {
+    it("accepts a moved NFT held in a 32-byte token account, reading only the seat's proof from history", async () => {
         const state = {
             [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 310),
             [MINT]: mintAccountResp("1", 0, 310),
@@ -246,7 +252,37 @@ describe("D1 current-holder challenge evidence", () => {
         acctStubs = { "a.example": state, "b.example": state }
         const res = await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)
         expect(res).toEqual({ status: "valid", slot: 310 })
-        expect(txReads).toEqual([])
+        expect(new Set(txReads)).toEqual(new Set([PROOF_SIG]))
+    })
+
+    it("does not take two lagging hosts' holder over the seat's newer proof, and accepts once they catch up", async () => {
+        seatProofAt(400)
+        const stale = {
+            [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 300),
+            [MINT]: mintAccountResp("1", 0, 300),
+        }
+        acctStubs = { "a.example": stale, "b.example": stale }
+        const res = await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)
+        expect(res.status).toBe("unreachable")
+        expect(res).toMatchObject({ reason: expect.stringContaining("predates the seat's proof at slot 400") })
+
+        resetSolanaProofCacheForTesting()
+        resetSolanaConnectionsForTesting()
+        const fresh = {
+            [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 410),
+            [MINT]: mintAccountResp("1", 0, 410),
+        }
+        acctStubs = { "a.example": fresh, "b.example": fresh }
+        expect(await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).toEqual({ status: "valid", slot: 410 })
+    })
+
+    it("needs every host that agrees on the holder to have seen the seat's proof", async () => {
+        seatProofAt(400)
+        acctStubs = {
+            "a.example": { [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 410), [MINT]: mintAccountResp("1", 0, 410) },
+            "b.example": { [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 300), [MINT]: mintAccountResp("1", 0, 410) },
+        }
+        expect((await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).status).toBe("unreachable")
     })
 
     it("rejects the recorded owner's own token account", async () => {
@@ -1277,6 +1313,8 @@ describe("account-state response size cap", () => {
             req.params[0] === MINT
                 ? rpcJsonResponse(req.id, parsedRpcMintResult("1", 0, slot))
                 : rpcJsonResponse(req.id, parsedRpcTokenResult(MINT, BUYER, "1", slot))
+        // The local servers answer account reads; the seat's proof comes from the stub on any host
+        txStubs = { "*": { [PROOF_SIG]: proofTxObj({ slot: 200, owner: OWNER }) } }
 
         await withLocalRpcServers(
             [
