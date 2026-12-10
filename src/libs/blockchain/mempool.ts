@@ -911,14 +911,22 @@ export default class Mempool {
      * @param blockRef - The block number to add the transaction to
      * @returns The confirmation block and error if any
      */
+    /**
+     * `refusal`, when given, runs under the same lock just before the insert,
+     * so a check that reads the pool sees every transaction admitted before
+     * this one; a non-null reason refuses the transaction.
+     */
     public static async addTransactionWithLock(
         transaction: Transaction & { reference_block: number },
         blockRef?: number,
         options?: AddTransactionOptions,
+        refusal?: () => Promise<string | null>,
     ) {
-        return await this.lock.runExclusive(
-            async () => await this.addTransaction(transaction, blockRef, options),
-        )
+        return await this.lock.runExclusive(async () => {
+            const reason = refusal ? await refusal() : null
+            if (reason !== null) return { confirmationBlock: null, error: reason }
+            return await this.addTransaction(transaction, blockRef, options)
+        })
     }
 
     /**
@@ -967,18 +975,6 @@ export default class Mempool {
             return { accepted: false, reason: edits.reason }
         }
 
-        let balanceRefusal: string | null
-        try {
-            balanceRefusal = await this.feePayerBalanceRefusal(tx, head)
-        } catch (e) {
-            // The database error stays in the log; the reason goes back to the publisher.
-            log.error(`[Mempool.ingestGossiped] fee payer balance read failed for ${tx.hash}: ${e instanceof Error ? e.message : String(e)}`)
-            return { accepted: false, reason: "failed to read fee payer balance" }
-        }
-        if (balanceRefusal !== null) {
-            return { accepted: false, reason: balanceRefusal }
-        }
-
         const identity = await checkIdentityAdmission(tx, IDENTITY_ADMISSION_TIMEOUT_MS, "gossip")
         if (identity.ok === false) {
             return { accepted: false, reason: identity.reason }
@@ -989,10 +985,21 @@ export default class Mempool {
             return { accepted: false, reason: seatRefusal }
         }
 
+        // The balance is judged under the lock that inserts, so two
+        // transactions of one payer arriving together see each other.
         const { confirmationBlock, error } = await this.addTransactionWithLock(
             tx,
             undefined,
             { origin: "gossip" },
+            async () => {
+                try {
+                    return await this.feePayerBalanceRefusal(tx, head)
+                } catch (e) {
+                    // The database error stays in the log; the reason goes back to the publisher.
+                    log.error(`[Mempool.ingestGossiped] fee payer balance read failed for ${tx.hash}: ${e instanceof Error ? e.message : String(e)}`)
+                    return "failed to read fee payer balance"
+                }
+            },
         )
         if (error) {
             return { accepted: false, reason: error }
@@ -1029,9 +1036,10 @@ export default class Mempool {
         // one, so this one is funded only by what they leave.
         let alreadyDebited = committed.get(payerKey)
         if (alreadyDebited === undefined) {
-            alreadyDebited = await readState("fee payer pooled debits", () =>
-                this.pooledPayerDebit(payerKey, tip, batchHashes),
+            const pooled = await readState("fee payer pooled debits", () =>
+                this.pooledPayerDebits(new Set([payerKey]), tip, batchHashes),
             )
+            alreadyDebited = pooled.get(payerKey) ?? 0n
         }
 
         const lookupKey = payer.toLowerCase()
@@ -1116,30 +1124,54 @@ export default class Mempool {
     }
 
     /**
-     * The sum of what the pooled transactions paid by `payerKey` debit it,
-     * those of the batch being judged left out (they count as admitted). Pooled transactions are bounded per sender by
-     * the nonce window, so this reads a handful of rows. One whose debit
-     * cannot be judged counts as zero: it is refused at apply anyway.
+     * What the pooled transactions paid by each of `payerKeys` debit it, in
+     * one read, those of the batch being judged left out (they count as
+     * admitted). Only rows still inside the reference window count: an
+     * expired one is kept for a block to list as failed, and its edits never
+     * run. One whose debit cannot be judged counts as zero: it is refused at
+     * apply anyway.
      */
-    private static async pooledPayerDebit(
-        payerKey: string,
+    private static async pooledPayerDebits(
+        payerKeys: ReadonlySet<string>,
         tip: number,
         batchHashes: ReadonlySet<string>,
-    ): Promise<bigint> {
-        const bare = payerKey.replace(/^0x/, "")
+    ): Promise<Map<string, bigint>> {
+        const totals = new Map<string, bigint>([...payerKeys].map(key => [key, 0n]))
+        if (payerKeys.size === 0) return totals
+        const keys = [...payerKeys].flatMap(key => [key, key.replace(/^0x/, "")])
         const rows: Array<Pick<Transaction, "hash" | "content">> = await this.repo.query(
-            `SELECT "hash", "content" FROM "mempooltx" WHERE LOWER("content"->>'from_ed25519_address') = ANY($1) OR LOWER("content"->>'from') = ANY($1)`,
-            [[payerKey, bare]],
+            `SELECT "hash", "content" FROM "mempooltx" WHERE "reference_block" >= $2 AND (LOWER("content"->>'from_ed25519_address') = ANY($1) OR LOWER("content"->>'from') = ANY($1))`,
+            [keys, tip - referenceBlockRoomAt(tip)],
         )
-        let total = 0n
         for (const row of rows) {
             if (batchHashes.has(row.hash)) continue
             const content = typeof row.content === "string" ? JSON.parse(row.content) : row.content
             const debit = this.feePayerDebit({ hash: row.hash, content }, tip)
-            if (debit === null || typeof debit === "string" || debit.payerKey !== payerKey) continue
-            total += debit.requiredDebit
+            if (debit === null || typeof debit === "string" || !totals.has(debit.payerKey)) continue
+            totals.set(debit.payerKey, (totals.get(debit.payerKey) ?? 0n) + debit.requiredDebit)
         }
-        return total
+        return totals
+    }
+
+    /**
+     * Seeds `committed` with what the pool already debits each fee payer of
+     * `txs`, in one read, so judging the batch reads the pool once.
+     */
+    private static async seedPooledDebits(
+        txs: Transaction[],
+        tip: number,
+        committed: Map<string, bigint>,
+        batchHashes: ReadonlySet<string>,
+    ): Promise<void> {
+        const payers = new Set<string>()
+        for (const tx of txs) {
+            const debit = this.feePayerDebit(tx, tip)
+            if (debit !== null && typeof debit !== "string" && !committed.has(debit.payerKey)) payers.add(debit.payerKey)
+        }
+        const pooled = await readState("fee payer pooled debits", () =>
+            this.pooledPayerDebits(payers, tip, batchHashes),
+        )
+        for (const [key, total] of pooled) committed.set(key, total)
     }
 
     /**
@@ -2126,43 +2158,6 @@ export default class Mempool {
             validTransactions.push(...editVerifiedTransactions)
         }
 
-        // Under mempoolBalanceCheck, merge intake requires each transaction's
-        // fee payer to hold at least its signed debit plus any native apply-time
-        // fee at the live tip. Skipped on rebuilds (fetching a released list or
-        // rebuilding a locked candidate). A failed balance read throws
-        // StateReadError and fails the merge rather than drop transactions the
-        // peers keep.
-        const balanceTip = getSharedState.lastBlockNumber ?? 0
-        if (
-            options.rebuild !== true &&
-            lockedCandidate !== true &&
-            validTransactions.length > 0 &&
-            isForkActive("mempoolBalanceCheck", balanceTip)
-        ) {
-            const balances = new Map<string, bigint>()
-            const committed = new Map<string, bigint>()
-            const batchHashes = new Set(validTransactions.map(tx => tx.hash))
-            const fundedTransactions: Transaction[] = []
-            for (const tx of validTransactions) {
-                const refusal = await this.feePayerBalanceRefusal(
-                    tx,
-                    balanceTip,
-                    balances,
-                    committed,
-                    batchHashes,
-                )
-                if (refusal !== null) {
-                    log.error(
-                        `[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`,
-                    )
-                    continue
-                }
-                fundedTransactions.push(tx)
-            }
-            validTransactions.length = 0
-            validTransactions.push(...fundedTransactions)
-        }
-
         // Staking policy is judged again here by every node that merges the
         // tx, not only by the RPC node that admitted it, so a seat needs a
         // voting quorum to agree the NFT proof holds. A tx no Solana
@@ -2265,7 +2260,45 @@ export default class Mempool {
         // cap's read and the insert run under the pool lock: overlapping
         // exchanges must see each other's txs, or each admits up to the cap
         // and the sender ends over it on this member alone.
+        // Under mempoolBalanceCheck, merge intake requires each transaction's
+        // fee payer to hold its signed debit plus its apply-time fee at the
+        // live tip, on top of what its pooled transactions and those admitted
+        // earlier in the batch debit it. Judged under the pool lock with the
+        // insert, so a gossiped or concurrently merged transaction of the same
+        // payer is seen. Skipped on rebuilds (fetching a released list or
+        // rebuilding a locked candidate). A failed read throws StateReadError
+        // and fails the merge rather than drop transactions the peers keep.
+        const balanceTip = getSharedState.lastBlockNumber ?? 0
+        const judgeBalances =
+            options.rebuild !== true &&
+            lockedCandidate !== true &&
+            isForkActive("mempoolBalanceCheck", balanceTip)
         const store = async () => {
+            if (judgeBalances && validTransactions.length > 0) {
+                const balances = new Map<string, bigint>()
+                const committed = new Map<string, bigint>()
+                const batchHashes = new Set(validTransactions.map(tx => tx.hash))
+                await this.seedPooledDebits(validTransactions, balanceTip, committed, batchHashes)
+                const fundedTransactions: Transaction[] = []
+                for (const tx of validTransactions) {
+                    const refusal = await this.feePayerBalanceRefusal(
+                        tx,
+                        balanceTip,
+                        balances,
+                        committed,
+                        batchHashes,
+                    )
+                    if (refusal !== null) {
+                        log.error(
+                            `[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`,
+                        )
+                        continue
+                    }
+                    fundedTransactions.push(tx)
+                }
+                validTransactions.length = 0
+                validTransactions.push(...fundedTransactions)
+            }
             if (capped && !options.rebuild && validTransactions.length > 0) {
                 const kept = await this.enforceSenderCap(validTransactions)
                 validTransactions.length = 0
@@ -2313,7 +2346,7 @@ export default class Mempool {
             for (const tx of validTransactions) if (options.lockedCandidate && (tx.content?.type as string) === "l2psBatch") this.unprovenLocked.add(tx.hash)
             if (validTransactions.some(tx => (tx.content?.type as string) === "l2psBatch") && !(await reads.state()).settling) this.pooledBatchesChecked = null
         }
-        if (capped) await this.lock.runExclusive(store)
+        if (capped || judgeBalances) await this.lock.runExclusive(store)
         else await store()
 
         if (!returnDiff) {

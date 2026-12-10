@@ -51,14 +51,25 @@ mock.module("src/libs/blockchain/routines/loadNetworkParameters", () => ({
     ensureNetworkParametersCurrent: async () => {},
 }))
 
-import { StorageProgram } from "@kynesyslabs/demosdk/storage"
 import { DemosTransactions } from "@kynesyslabs/demosdk/websdk"
 import { Identities } from "@kynesyslabs/demosdk/abstraction"
 import type { Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import { StateReadError } from "@/libs/blockchain/gcr/stateReadError"
 import HandleGCR, { type GCREntityCaches } from "./gcr/handleGCR"
 import Mempool from "./mempool"
-import { OS, PEER, SENDER, chainIs, demos, onTheWire, viaConfirm } from "./validation/editBinding.fixtures"
+import { referenceBlockRoomAt } from "./referenceBlockWindow"
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import {
+    OS,
+    PEER,
+    SENDER,
+    buildStorageProgramTx,
+    buildStorageTx,
+    chainIs,
+    demos,
+    onTheWire,
+    viaConfirm,
+} from "./validation/editBinding.fixtures"
 
 const BURN = "0x" + "00".repeat(32)
 const TREASURY = "0x" + "f7".repeat(32)
@@ -153,27 +164,7 @@ async function appliedSenderDebit(tx: Transaction, initialBalance: bigint): Prom
     return initialBalance - ((caches.accounts.get(SENDER) as any).balance as bigint)
 }
 
-async function buildStorageTx(): Promise<Transaction> {
-    const tx = DemosTransactions.empty()
-    tx.content.type = "storage" as never
-    tx.content.to = SENDER
-    tx.content.nonce = 8
-    tx.content.timestamp = Date.now()
-    tx.content.data = ["storage", { key: "k", value: "v" }] as never
-    return onTheWire(await demos.sign(tx)) as Transaction
-}
 
-async function buildStorageProgramTx(): Promise<Transaction> {
-    const payload = StorageProgram.createStorageProgram(
-        SENDER,
-        "pool-balance-test",
-        { a: 1 },
-        "json",
-        undefined,
-        { nonce: 1 },
-    )
-    return onTheWire(await demos.storagePrograms.sign(payload)) as Transaction
-}
 
 async function buildIdentityTx(): Promise<Transaction> {
     return onTheWire(
@@ -189,11 +180,38 @@ const mergeRow = (tx: Transaction) =>
 const gossipValidity = (tx: Transaction): ValidityData =>
     ({ data: { valid: true, transaction: tx, reference_block: 100 } }) as unknown as ValidityData
 
+/** Merge and gossip refuse `tx` one unit below `debit` and admit it at exactly `debit`. */
+async function expectAdmittedFromExactly(tx: Transaction, debit: bigint): Promise<void> {
+    balances.set(SENDER.toLowerCase(), debit - 1n)
+    await Mempool.receive([mergeRow(tx)], false)
+    expect(inserted).toHaveLength(0)
+    expect((await Mempool.ingestGossiped(gossipValidity(tx))).accepted).toBe(false)
+
+    balances.set(SENDER.toLowerCase(), debit)
+    await Mempool.receive([mergeRow(tx)], false)
+    expect(inserted.map(r => r.hash)).toEqual([tx.hash])
+    expect((await Mempool.ingestGossiped(gossipValidity(tx))).accepted).toBe(true)
+}
+
+/** Legacy flat gas retired, every fee parameter at zero. */
+function retireLegacyGas(): void {
+    configureForks(100, 100)
+    getSharedState.forkConfig.gasFeeSeparation.activationHeight = 0
+    getSharedState.forkConfig.feeBinding.activationHeight = 0
+    getSharedState.networkFee = 0
+    getSharedState.rpcFee = 0
+    getSharedState.additionalFee = 0
+    demos._getNetworkParametersCached = async () => ({ networkFee: 0, rpcFee: 0, additionalFee: 0 })
+}
+
 /** Rows the pool already holds, as the payer-debit query returns them. */
-const pooled: Transaction[] = []
+const pooled: Array<Transaction & { reference_block?: number }> = []
+/** The parameters of each payer-debit query. */
+const poolQueries: unknown[][] = []
 
 beforeEach(() => {
     pooled.length = 0
+    poolQueries.length = 0
     inserted.length = 0
     logged.length = 0
     balances.clear()
@@ -202,9 +220,25 @@ beforeEach(() => {
     configureForks(100, 100)
     ;(Mempool as any).repo = {
         find: async () => [],
-        query: async () => pooled.map(tx => ({ hash: tx.hash, content: tx.content })),
+        // Applies the reference-window cutoff the query passes, as Postgres would
+        query: async (_sql: string, params: unknown[]) => {
+            poolQueries.push(params)
+            const cutoff = params[1] as number | undefined
+            // What a merge stored is pooled as well
+            const stored = inserted.map(row => row as unknown as Transaction).filter(tx => !pooled.some(p => p.hash === tx.hash))
+            await Promise.resolve()
+            const rows: Array<Transaction & { reference_block?: number }> = [...pooled, ...stored]
+            return rows
+                .filter(tx => cutoff === undefined || (tx.reference_block ?? 100) >= cutoff)
+                .map(tx => ({ hash: tx.hash, content: tx.content }))
+        },
     }
-    ;(Mempool as any).addTransactionWithLock = async () => ({ confirmationBlock: 101 })
+    // A gossiped transaction that enters the pool is one the next check reads
+    ;(Mempool as any).addTransaction = async (tx: Transaction) => {
+        await Promise.resolve()
+        pooled.push(tx)
+        return { confirmationBlock: 101, error: null }
+    }
 })
 
 afterEach(() => {
@@ -219,7 +253,7 @@ describe("Mempool.receive fee-payer balance check", () => {
     it("refuses storage and storageProgram when fee payer holds 3 OS and reads balance once", async () => {
         balances.set(SENDER.toLowerCase(), 3n)
         const st = await buildStorageTx()
-        const sp = await buildStorageProgramTx()
+        const sp = await buildStorageProgramTx("pool-balance-test")
 
         await Mempool.receive([mergeRow(st), mergeRow(sp)], false)
 
@@ -229,7 +263,7 @@ describe("Mempool.receive fee-payer balance check", () => {
 
     it("admits storage at 1 DEM and storageProgram at 2 DEM", async () => {
         const st = await buildStorageTx()
-        const sp = await buildStorageProgramTx()
+        const sp = await buildStorageProgramTx("pool-balance-test")
 
         balances.set(SENDER.toLowerCase(), OS)
         await Mempool.receive([mergeRow(st), mergeRow(sp)], false)
@@ -290,17 +324,7 @@ describe("Mempool.receive fee-payer balance check", () => {
     })
 
     it("ignores the retired flat gas edit on native transactions at merge when legacy gas is retired", async () => {
-        configureForks(100, 100)
-        getSharedState.forkConfig.gasFeeSeparation.activationHeight = 0
-        getSharedState.forkConfig.feeBinding.activationHeight = 0
-        getSharedState.networkFee = 0
-        getSharedState.rpcFee = 0
-        getSharedState.additionalFee = 0
-        demos._getNetworkParametersCached = async () => ({
-            networkFee: 0,
-            rpcFee: 0,
-            additionalFee: 0,
-        })
+        retireLegacyGas()
 
         const amount = 3n * OS
         const tx = onTheWire(await DemosTransactions.pay(PEER, amount, demos)) as Transaction
@@ -324,18 +348,8 @@ describe("Mempool.receive fee-payer balance check", () => {
 })
 
 describe("a fee payer with several pending transactions", () => {
-    async function storageAt(nonce: number): Promise<Transaction> {
-        const tx = DemosTransactions.empty()
-        tx.content.type = "storage" as never
-        tx.content.to = SENDER
-        tx.content.nonce = nonce
-        tx.content.timestamp = Date.now()
-        tx.content.data = ["storage", { key: `k${nonce}`, value: "v" }] as never
-        return onTheWire(await demos.sign(tx)) as Transaction
-    }
-
     it("funds each transaction of a merge batch from what the earlier ones leave", async () => {
-        const [a, b] = [await storageAt(8), await storageAt(9)]
+        const [a, b] = [await buildStorageTx(8, "k8"), await buildStorageTx(9, "k9")]
 
         balances.set(SENDER.toLowerCase(), OS)
         await Mempool.receive([mergeRow(a), mergeRow(b)], false)
@@ -348,7 +362,7 @@ describe("a fee payer with several pending transactions", () => {
     })
 
     it("counts what the payer's pooled transactions debit at merge and gossip", async () => {
-        const [a, b] = [await storageAt(8), await storageAt(9)]
+        const [a, b] = [await buildStorageTx(8, "k8"), await buildStorageTx(9, "k9")]
         pooled.push(a)
 
         balances.set(SENDER.toLowerCase(), OS)
@@ -362,8 +376,51 @@ describe("a fee payer with several pending transactions", () => {
         expect((await Mempool.ingestGossiped(gossipValidity(b))).accepted).toBe(true)
     })
 
+    it("admits only one of two gossiped transactions arriving together when the payer funds one", async () => {
+        const [a, b] = [await buildStorageTx(8, "k8"), await buildStorageTx(9, "k9")]
+        balances.set(SENDER.toLowerCase(), OS)
+        const outcomes = await Promise.all([
+            Mempool.ingestGossiped(gossipValidity(a)),
+            Mempool.ingestGossiped(gossipValidity(b)),
+        ])
+        expect(outcomes.filter(o => o.accepted)).toHaveLength(1)
+    })
+
+    it("admits only one of two merges arriving together when the payer funds one", async () => {
+        const [a, b] = [await buildStorageTx(8, "k8"), await buildStorageTx(9, "k9")]
+        balances.set(SENDER.toLowerCase(), OS)
+        await Promise.all([Mempool.receive([mergeRow(a)], false), Mempool.receive([mergeRow(b)], false)])
+        expect(inserted).toHaveLength(1)
+    })
+
+    it("does not count a pooled transaction that left the reference window", async () => {
+        const [a, b] = [await buildStorageTx(8, "k8"), await buildStorageTx(9, "k9")]
+        pooled.push({ ...a, reference_block: 1 })
+        balances.set(SENDER.toLowerCase(), OS)
+        await Mempool.receive([mergeRow(b)], false)
+        expect(inserted.map(r => r.hash)).toEqual([b.hash])
+        const tip = getSharedState.lastBlockNumber
+        expect(poolQueries.at(-1)?.[1]).toBe(tip - referenceBlockRoomAt(tip))
+    })
+
+    it("reads the pool once for all the fee payers of a merge batch", async () => {
+        const other: any = new Demos()
+        await other.connectWalletFromPrivateKey("0x" + "22".repeat(32), { algorithm: "ed25519" })
+        for (const name of ["getAddressNonce", "getLastBlockNumber", "_isPostForkCached", "_getNetworkParametersCached"]) {
+            other[name] = (...args: unknown[]) => demos[name](...args)
+        }
+        const mine = await buildStorageTx(8, "k8")
+        const signed = await buildStorageTx(8, "k", other)
+        balances.set(SENDER.toLowerCase(), OS)
+        balances.set(other.getAddress().toLowerCase(), OS)
+
+        await Mempool.receive([mergeRow(mine), mergeRow(signed)], false)
+        expect(inserted).toHaveLength(2)
+        expect(poolQueries).toHaveLength(1)
+    })
+
     it("does not count a pooled copy of the transaction being judged", async () => {
-        const a = await storageAt(8)
+        const a = await buildStorageTx(8, "k8")
         pooled.push(a)
         balances.set(SENDER.toLowerCase(), OS)
         expect((await Mempool.ingestGossiped(gossipValidity(a))).accepted).toBe(true)
@@ -374,7 +431,7 @@ describe("Mempool.ingestGossiped fee-payer balance check", () => {
     it("refuses storage and storageProgram when fee payer holds 3 OS and reads balance once per tx", async () => {
         balances.set(SENDER.toLowerCase(), 3n)
         const st = await buildStorageTx()
-        const sp = await buildStorageProgramTx()
+        const sp = await buildStorageProgramTx("pool-balance-test")
 
         const outSt = await Mempool.ingestGossiped(gossipValidity(st))
         expect(outSt.accepted).toBe(false)
@@ -388,13 +445,16 @@ describe("Mempool.ingestGossiped fee-payer balance check", () => {
 
     it("admits storage at 1 DEM and storageProgram at 2 DEM", async () => {
         const st = await buildStorageTx()
-        const sp = await buildStorageProgramTx()
+        const sp = await buildStorageProgramTx("pool-balance-test")
 
         balances.set(SENDER.toLowerCase(), OS)
         expect((await Mempool.ingestGossiped(gossipValidity(st))).accepted).toBe(true)
         expect((await Mempool.ingestGossiped(gossipValidity(sp))).accepted).toBe(false)
 
+        // The pooled storage transaction still debits its 1 DEM
         balances.set(SENDER.toLowerCase(), 2n * OS)
+        expect((await Mempool.ingestGossiped(gossipValidity(sp))).accepted).toBe(false)
+        balances.set(SENDER.toLowerCase(), 3n * OS)
         expect((await Mempool.ingestGossiped(gossipValidity(sp))).accepted).toBe(true)
     })
 
@@ -422,17 +482,7 @@ describe("Mempool.ingestGossiped fee-payer balance check", () => {
     })
 
     it("ignores the retired flat gas edit on native transactions at gossip when legacy gas is retired", async () => {
-        configureForks(100, 100)
-        getSharedState.forkConfig.gasFeeSeparation.activationHeight = 0
-        getSharedState.forkConfig.feeBinding.activationHeight = 0
-        getSharedState.networkFee = 0
-        getSharedState.rpcFee = 0
-        getSharedState.additionalFee = 0
-        demos._getNetworkParametersCached = async () => ({
-            networkFee: 0,
-            rpcFee: 0,
-            additionalFee: 0,
-        })
+        retireLegacyGas()
 
         const amount = 3n * OS
         const tx = onTheWire(await DemosTransactions.pay(PEER, amount, demos)) as Transaction
@@ -507,15 +557,7 @@ describe("native transaction apply-time fee in merge and gossip balance checks",
         expect(appliedDebit).toBe(8n * OS)
 
         // Refused one OS below the applied debit, accepted at exactly the applied debit.
-        balances.set(SENDER.toLowerCase(), appliedDebit - 1n)
-        await Mempool.receive([mergeRow(tx)], false)
-        expect(inserted).toHaveLength(0)
-        expect((await Mempool.ingestGossiped(gossipValidity(tx))).accepted).toBe(false)
-
-        balances.set(SENDER.toLowerCase(), appliedDebit)
-        await Mempool.receive([mergeRow(tx)], false)
-        expect(inserted.map(r => r.hash)).toEqual([tx.hash])
-        expect((await Mempool.ingestGossiped(gossipValidity(tx))).accepted).toBe(true)
+        await expectAdmittedFromExactly(tx, appliedDebit)
     })
 
     it("counts the uniform fee of a non-native transaction as apply charges it", async () => {
@@ -527,15 +569,7 @@ describe("native transaction apply-time fee in merge and gossip balance checks",
         // The storage fee alone (1 DEM) would pass a payer short of the 2 DEM fee
         expect(appliedDebit).toBeGreaterThan(OS)
 
-        balances.set(SENDER.toLowerCase(), appliedDebit - 1n)
-        await Mempool.receive([mergeRow(tx)], false)
-        expect(inserted).toHaveLength(0)
-        expect((await Mempool.ingestGossiped(gossipValidity(tx))).accepted).toBe(false)
-
-        balances.set(SENDER.toLowerCase(), appliedDebit)
-        await Mempool.receive([mergeRow(tx)], false)
-        expect(inserted.map(r => r.hash)).toEqual([tx.hash])
-        expect((await Mempool.ingestGossiped(gossipValidity(tx))).accepted).toBe(true)
+        await expectAdmittedFromExactly(tx, appliedDebit)
     })
 
     it("matches the balance change HandleGCR.applyTransactions makes with osDenomination off", async () => {
@@ -552,15 +586,7 @@ describe("native transaction apply-time fee in merge and gossip balance checks",
         expect(appliedDebit).toBe(8n)
 
         // Refused one DEM below the applied debit, accepted at exactly the applied debit.
-        balances.set(SENDER.toLowerCase(), appliedDebit - 1n)
-        await Mempool.receive([mergeRow(tx)], false)
-        expect(inserted).toHaveLength(0)
-        expect((await Mempool.ingestGossiped(gossipValidity(tx))).accepted).toBe(false)
-
-        balances.set(SENDER.toLowerCase(), appliedDebit)
-        await Mempool.receive([mergeRow(tx)], false)
-        expect(inserted.map(r => r.hash)).toEqual([tx.hash])
-        expect((await Mempool.ingestGossiped(gossipValidity(tx))).accepted).toBe(true)
+        await expectAdmittedFromExactly(tx, appliedDebit)
     })
 
     it("leaves merge and gossip unchanged for underfunded native transactions when mempoolBalanceCheck is off", async () => {

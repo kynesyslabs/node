@@ -1502,10 +1502,12 @@ this restart is a fallback there.
     verify that each transaction's fee payer (`feePayer`) holds at least its
     own signed debits — the sum, in ledger units (OS once `osDenomination` is
     active, DEM before), of the balance-remove edits on the fee payer's
-    account — plus a native transaction's apply-time fee at the live tip;
-    debits on other accounts are not part of this check. Each transaction is
-    checked against the fee payer's balance on its own; pending transactions
-    of the same payer are not summed. A transaction fetched for a released
+    account — plus the fee apply derives for it at the live tip (the uniform
+    fee under `uniformTxFee` included, whatever the type); debits on other
+    accounts are not part of this check. What the payer's pooled
+    transactions still inside the reference window debit, and those admitted
+    earlier in the same batch, is added first, and the check runs under the
+    pool lock with the insert. A transaction fetched for a released
     list (or a locked candidate rebuild) is not balance-checked. Requires
     `releasedTxSet`, `blockCaps` and `nonceIntegrity` at its height or earlier
     (a node refuses to boot otherwise), and is meant to run with `editBinding`

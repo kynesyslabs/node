@@ -38,10 +38,19 @@ mock.module("src/libs/blockchain/validation/txValidatorPool", () => ({
 
 import { DemosTransactions } from "@kynesyslabs/demosdk/websdk"
 import { Identities } from "@kynesyslabs/demosdk/abstraction"
-import { StorageProgram } from "@kynesyslabs/demosdk/storage"
 import type { Transaction } from "@kynesyslabs/demosdk/types"
 import { getSharedState } from "@/utilities/sharedState"
-import { OS, PEER, SENDER, chainIs, demos, onTheWire, viaConfirm } from "../validation/editBinding.fixtures"
+import {
+    OS,
+    PEER,
+    SENDER,
+    buildStorageProgramTx,
+    buildStorageTx,
+    chainIs,
+    demos,
+    onTheWire,
+    viaConfirm,
+} from "../validation/editBinding.fixtures"
 
 const { applyGasFeeSeparation } = await import("./applyGasFeeSeparation")
 const { confirmTransaction } = await import("./validateTransaction")
@@ -65,27 +74,7 @@ function configureForks(postFork: boolean, gasFeeSeparation: boolean, feeBinding
     getSharedState.forkConfig.feePayerBinding.activationHeight = 0
 }
 
-async function buildStorageTx(): Promise<Transaction> {
-    const tx = DemosTransactions.empty()
-    tx.content.type = "storage" as never
-    tx.content.to = SENDER
-    tx.content.nonce = 8
-    tx.content.timestamp = Date.now()
-    tx.content.data = ["storage", { key: "k", value: "v" }] as never
-    return onTheWire(await demos.sign(tx)) as Transaction
-}
 
-async function buildStorageProgramTx(): Promise<Transaction> {
-    const payload = StorageProgram.createStorageProgram(
-        SENDER,
-        "confirm-balance-test",
-        { a: 1 },
-        "json",
-        undefined,
-        { nonce: 1 },
-    )
-    return onTheWire(await demos.storagePrograms.sign(payload)) as Transaction
-}
 
 const identities = new Identities()
 
@@ -141,7 +130,7 @@ describe("non-native confirm balance checks with osDenomination active", () => {
 
     it("applyGasFeeSeparation refuses storageProgram from a 3 OS sender and accepts at exact charge", async () => {
         configureForks(true, true)
-        const tx = await buildStorageProgramTx()
+        const tx = await buildStorageProgramTx("confirm-balance-test")
 
         senderBalance = 3n
         expect((await applyGasFeeSeparation(tx)).ok).toBe(false)
@@ -174,7 +163,7 @@ describe("non-native confirm balance checks with osDenomination active", () => {
 
     it("handleValidateTransaction checkSenderFeeBalance refuses storageProgram from 3 OS and accepts at exact charge", async () => {
         configureForks(true, false)
-        const tx = await buildStorageProgramTx()
+        const tx = await buildStorageProgramTx("confirm-balance-test")
 
         senderBalance = 3n
         const refused = await handleValidateTransaction(tx, SENDER)
@@ -192,7 +181,7 @@ describe("non-native confirm balance checks with osDenomination active", () => {
     it("full confirm (both checks active) enforces exact OS charges for storage and storageProgram", async () => {
         configureForks(true, true)
         const storage = await buildStorageTx()
-        const storageProgram = await buildStorageProgramTx()
+        const storageProgram = await buildStorageProgramTx("confirm-balance-test")
 
         senderBalance = 3n
         expect((await handleValidateTransaction(storage, SENDER)).data.valid).toBe(false)
@@ -226,7 +215,7 @@ describe("non-native confirm balance checks with osDenomination inactive", () =>
 
     it("applyGasFeeSeparation and checkSenderFeeBalance compare in DEM for storageProgram", async () => {
         configureForks(false, true)
-        const tx = await buildStorageProgramTx()
+        const tx = await buildStorageProgramTx("confirm-balance-test")
 
         senderBalance = 1n
         expect((await applyGasFeeSeparation(tx)).ok).toBe(false)

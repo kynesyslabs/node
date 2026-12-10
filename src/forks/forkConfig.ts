@@ -480,9 +480,10 @@ export type TxShapeBindingConfig = BaseForkConfig
  * `mempoolBalanceCheck` fork: merge and gossip intake (`Mempool.receive`,
  * `Mempool.ingestGossiped`) require a transaction's fee payer (`feePayer`) to
  * hold at least its own signed balance-remove debits (in ledger units: OS once
- * `osDenomination` is active, DEM before) plus a native transaction's apply-time
- * fee at the live tip; debits on other accounts are not part of this check, and
- * pending transactions of the same payer are not summed. A transaction fetched
+ * `osDenomination` is active, DEM before) plus the fee apply derives for it at
+ * the live tip (`uniformTxFee` included), on top of what the payer's in-window
+ * pooled transactions and those admitted earlier in the batch debit; debits on
+ * other accounts are not part of this check. A transaction fetched
  * for a released list (or locked candidate rebuild, `rebuild: true`) is skipped.
  *
  * Requires `releasedTxSet`, `blockCaps` and `nonceIntegrity` at its height or
