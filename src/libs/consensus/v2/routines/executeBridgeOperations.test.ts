@@ -13,6 +13,7 @@ const OTHER_DEPOSIT = "0x" + "34".repeat(32)
 
 let refusals = new Map<string, string>()
 let withdrawals: string[] = []
+let paid: bigint[] = []
 let withdrawalError: Error | null = null
 let tankBalance = 10n ** 18n
 
@@ -36,9 +37,10 @@ mock.module("@/features/bridges/native/EVMSmartContractManagement", () => ({
             verifyDeposit: async () => ({ valid: true }),
             getTankConfig: () => ({ address: "0xtank" }),
             getUSDCBalance: async () => tankBalance,
-            executeWithdrawal: async (bridgeId: string) => {
+            executeWithdrawal: async (bridgeId: string, _chain: string, _to: string, _token: string, amount: bigint) => {
                 if (withdrawalError) throw withdrawalError
                 withdrawals.push(bridgeId)
+                paid.push(amount)
                 return `0xwithdrawal_${bridgeId}`
             },
         }),
@@ -47,7 +49,12 @@ mock.module("@/features/bridges/native/EVMSmartContractManagement", () => ({
 
 const { default: executeBridgeOperations } = await import("./executeBridgeOperations")
 
-function bridgeTx(hash: string, deposit: string, bridgeId: string) {
+function bridgeTx(
+    hash: string,
+    deposit: string,
+    bridgeId: string,
+    amounts: { amountToDeposit: string; amountToPay: string } = { amountToDeposit: "100000000", amountToPay: "100000000" },
+) {
     return {
         hash,
         content: {
@@ -64,7 +71,7 @@ function bridgeTx(hash: string, deposit: string, bridgeId: string) {
                                 to: { chain: "evm.base.sepolia", address: "0x" + "02".repeat(20) },
                                 token: { name: "usdc", amount: "100" },
                             },
-                            tankData: { tankAddress: "0xtank", amountToDeposit: "100000000" },
+                            tankData: { tankAddress: "0xtank", ...amounts },
                         },
                     },
                 },
@@ -76,11 +83,33 @@ function bridgeTx(hash: string, deposit: string, bridgeId: string) {
 beforeEach(() => {
     refusals = new Map()
     withdrawals = []
+    paid = []
     withdrawalError = null
     tankBalance = 10n ** 18n
 })
 
 describe("a shard member executing the bridge transactions of a round", () => {
+    it("pays the amount in the destination token's units, not the deposit's", async () => {
+        // 100 units deposited on an 18-decimal token, paid on a 6-decimal one
+        const tx = bridgeTx("0xaa", DEPOSIT, "bridge_1", {
+            amountToDeposit: (100n * 10n ** 18n).toString(),
+            amountToPay: "100000000",
+        })
+        await executeBridgeOperations([tx])
+        expect(withdrawals).toEqual(["bridge_1"])
+        expect(paid).toEqual([100000000n])
+    })
+
+    it("checks the destination tank's liquidity against the payout, not the deposit", async () => {
+        tankBalance = 100000000n
+        const tx = bridgeTx("0xaa", DEPOSIT, "bridge_1", {
+            amountToDeposit: (100n * 10n ** 18n).toString(),
+            amountToPay: "100000000",
+        })
+        await executeBridgeOperations([tx])
+        expect(withdrawals).toEqual(["bridge_1"])
+    })
+
     it("pays one deposit once, failing the later transactions that reuse it under new bridge IDs", async () => {
         const [, failed] = await executeBridgeOperations([
             bridgeTx("0xaa", DEPOSIT, "bridge_1"),

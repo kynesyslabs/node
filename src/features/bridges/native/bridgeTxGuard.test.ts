@@ -47,7 +47,7 @@ mock.module("src/libs/blockchain/mempool_v2", () => ({
     default: { repo: table(() => poolRows) },
 }))
 mock.module("@/utilities/JsonConfig", () => ({
-    JsonConfig: { getContractAddress: () => TOKEN },
+    JsonConfig: { getContractAddress: () => TOKEN, getTokenDecimals: () => 6n },
 }))
 mock.module("@/utilities/sharedState", () => ({
     getSharedState: { publicKeyHex: COMPILER },
@@ -93,7 +93,7 @@ function bridgeTx(hash: string, overrides: { signer?: string; bridgeId?: string 
                                 to: { chain: "evm.base.sepolia", address: "0x" + "02".repeat(20) },
                                 token: { name: "usdc", address: TOKEN, amount: "100" },
                             },
-                            tankData: { type: "evm", tankAddress: TANK, amountToDeposit: "100000000" },
+                            tankData: { type: "evm", tankAddress: TANK, amountToDeposit: "100000000", amountToPay: "100000000" },
                             validUntil: 10,
                         },
                         signature: { type: "ed25519", data: "00" },

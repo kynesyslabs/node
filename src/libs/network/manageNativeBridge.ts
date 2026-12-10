@@ -8,6 +8,7 @@ import {
     uint8ArrayToHex,
 } from "@kynesyslabs/demosdk/encryption"
 import { JsonConfig } from "@/utilities/JsonConfig"
+import { rawAmount } from "@/features/bridges/native/tokenDecimals"
 import { getSharedState } from "@/utilities/sharedState"
 import { ISignature, RPCResponse } from "@kynesyslabs/demosdk/types"
 import { EVMSmartContractManagement } from "@/features/bridges/native/EVMSmartContractManagement"
@@ -54,16 +55,17 @@ const EvmLiquidityTankABI = [
     },
 ]
 
-// Only the canonical spelling is compiled: "0100", " 100" or "0x64" would
-// name the same deposit under another bridge ID.
-function parseAmount(amount: string, decimals: bigint): bigint {
-    if (typeof amount !== "string" || !/^[1-9]\d*$/.test(amount)) {
-        throw new Error(
-            "The token amount must be a whole number of units without sign, leading zeros or decimals",
-        )
+/** The raw amount of `operation`'s token on `chainKey`, scaled by that chain's token decimals. */
+function amountOn(operation: NativeBridgeOperation, chainKey: string): bigint {
+    const decimals = JsonConfig.getTokenDecimals(operation.token.name, chainKey)
+    if (decimals === null) {
+        throw new Error(`No ${operation.token.name} decimals configured for ${chainKey}`)
     }
-    return BigInt(amount) * 10n ** decimals
+    return rawAmount(operation.token.amount, decimals)
 }
+
+/** Tank data with the payout in the destination token's units. */
+type PayingTankData<T> = T & { amountToPay: bigint }
 
 // REVIEW: Temporary import from local SDK build to fix version mismatch
 import type {
@@ -162,7 +164,7 @@ export async function manageNativeBridge(
             }
 
             const balance = await tankManager.getUSDCBalance(operation.to.chain)
-            const requiredAmount = parseAmount(operation.token.amount, 6n)
+            const requiredAmount = amountOn(operation, operation.to.chain)
 
             if (balance < requiredAmount) {
                 throw new Error(
@@ -256,7 +258,7 @@ async function parseOperation(
 ): Promise<CompiledContent> {
     const fromChainKey = operation.from.chain
 
-    let tankData: SolanaTankData | EVMTankData = null
+    let tankData: PayingTankData<SolanaTankData | EVMTankData> = null
 
     if (
         typeof operation.from.chain === "string" &&
@@ -292,7 +294,7 @@ async function parseOperation(
 async function parseEVMTankOperation(
     chainKey: string,
     operation: NativeBridgeOperation,
-): Promise<EVMTankData> {
+): Promise<PayingTankData<EVMTankData>> {
     if (!tankManager) {
         throw new Error("Tank manager not initialized")
     }
@@ -320,7 +322,8 @@ async function parseEVMTankOperation(
     return {
         type: "evm",
         tankAddress: tankConfig.address,
-        amountToDeposit: parseAmount(operation.token.amount, 6n),
+        amountToDeposit: amountOn(operation, chainKey),
+        amountToPay: amountOn(operation, operation.to.chain),
         breakdown: {
             bridgeAmount: operation.token.amount,
             bridgeFee: "0",
@@ -339,12 +342,13 @@ async function parseEVMTankOperation(
 async function parseSolanaTankOperation(
     chainKey: string,
     operation: NativeBridgeOperation,
-): Promise<SolanaTankData> {
+): Promise<PayingTankData<SolanaTankData>> {
     // TODO: Replace with actual treasury program address once SolanaAddressManagement is implemented
     return {
         type: "solana",
         tankAddress: "0x0000000000000000000000000000000000000000", // Temporary - will be treasury program address
-        amountToDeposit: parseAmount(operation.token.amount, 6n),
+        amountToDeposit: amountOn(operation, chainKey),
+        amountToPay: amountOn(operation, operation.to.chain),
         feeBps: 0,
         breakdown: {
             bridgeAmount: operation.token.amount,

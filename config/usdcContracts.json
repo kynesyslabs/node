@@ -1,16 +1,15 @@
 {
     "usdc": {
         "evm.eth.sepolia": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
-        "evm.eth.mainnet": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+        "evm.eth.mainnet": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
         "evm.polygon.amoy": "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",
-        "evm.polygon.mainnet": "0x0FA8781a83E46826621b3BC094Ea2A0212e71B23",
-        "evm.bsc.testnet": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
+        "evm.polygon.mainnet": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
         "evm.bsc.mainnet": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
         "evm.avalanche.fuji": "0x5425890298aed601595a70AB815c96711a31Bc65",
-        "evm.avalanche.mainnet": "0x5425890298aed601595a70AB815c96711a31Bc65",
+        "evm.avalanche.mainnet": "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E",
         "evm.base.sepolia": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-        "evm.base.mainnet": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "evm.base.mainnet": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
         "solana.devnet": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
-        "solana.mainnet": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
+        "solana.mainnet": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
     }
 }

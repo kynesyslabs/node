@@ -16,6 +16,7 @@ function compiled(overrides: {
     tank?: string
     amount?: string
     amountToDeposit?: unknown
+    amountToPay?: unknown
     signer?: string
     address?: string
 } = {}) {
@@ -38,6 +39,7 @@ function compiled(overrides: {
                     "amountToDeposit" in overrides
                         ? overrides.amountToDeposit
                         : "100000000",
+                amountToPay: "amountToPay" in overrides ? overrides.amountToPay : "100000000",
             },
             validUntil: 10,
         },
@@ -49,6 +51,8 @@ function compiled(overrides: {
 const ctx: BridgeBindingContext = {
     configuredToken: TOKEN,
     configuredTank: TANK,
+    sourceDecimals: 6n,
+    destinationDecimals: 6n,
     trustedCompilerKeys: new Set([COMPILER]),
     submitter: USER,
 }
@@ -118,6 +122,32 @@ describe("a native bridge operation bound to its deposit and this node's configu
         expect(
             bridgeBindingRefusal(compiled({ amountToDeposit: 100000000n }), DEPOSIT, ctx),
         ).toBeNull()
+    })
+
+    it("scales the deposit by the source token's decimals and the payout by the destination's", () => {
+        // An 18-decimal source token (BSC's USDC) paid out on a 6-decimal one
+        const bsc = { ...ctx, sourceDecimals: 18n, destinationDecimals: 6n }
+        const right = compiled({ amountToDeposit: (100n * 10n ** 18n).toString(), amountToPay: "100000000" })
+        expect(bridgeBindingRefusal(right, DEPOSIT, bsc)).toBeNull()
+        // The same raw number on both sides deposits 10^-12 of what it pays
+        expect(bridgeBindingRefusal(compiled(), DEPOSIT, bsc)).toContain("amount to deposit")
+        // A payout in the source token's units pays 10^12 times too much
+        const overpaid = compiled({ amountToDeposit: (100n * 10n ** 18n).toString(), amountToPay: (100n * 10n ** 18n).toString() })
+        expect(bridgeBindingRefusal(overpaid, DEPOSIT, bsc)).toContain("amount to pay")
+    })
+
+    it("is refused without an amount to pay, or with one that is not the token amount", () => {
+        expect(bridgeBindingRefusal(compiled({ amountToPay: undefined }), DEPOSIT, ctx)).toContain("amount to pay")
+        expect(bridgeBindingRefusal(compiled({ amountToPay: "100000001" }), DEPOSIT, ctx)).toContain("amount to pay")
+    })
+
+    it("is refused when either chain has no configured decimals", () => {
+        expect(bridgeBindingRefusal(compiled(), DEPOSIT, { ...ctx, sourceDecimals: null })).toContain(
+            "decimals are configured on evm.eth.sepolia",
+        )
+        expect(bridgeBindingRefusal(compiled(), DEPOSIT, { ...ctx, destinationDecimals: null })).toContain(
+            "decimals are configured on evm.base.sepolia",
+        )
     })
 
     it("is refused without a 32-byte deposit hash", () => {

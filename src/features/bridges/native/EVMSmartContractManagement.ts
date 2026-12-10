@@ -14,6 +14,8 @@ import log from "@/utilities/logger"
 import Chain from "@/libs/blockchain/chain"
 import { Waiter } from "src/utilities/waiter"
 import { JsonConfig } from "@/utilities/JsonConfig"
+import { decimalsMismatch } from "./tokenDecimals"
+import { usdcAbi } from "./supportedAssets"
 import { EVM } from "@kynesyslabs/demosdk/xm-localsdk"
 import { chainIds } from "sdk/localsdk/multichain/configs/chainIds"
 import { evmProviders } from "sdk/localsdk/multichain/configs/evmProviders"
@@ -167,6 +169,20 @@ export class EVMSmartContractManagement {
             tankAddress,
             JSON.stringify(tankABI),
         )
+
+        // Every amount on this chain is scaled by its token's decimals, so a
+        // tank whose configured decimals are not the token's does not start
+        const usdcAddress = JsonConfig.getContractAddress("usdc", chainKey)
+        if (!usdcAddress) {
+            throw new Error(`USDC contract not configured for ${chainKey}`)
+        }
+        const token = await evmInstance.getContractInstance(usdcAddress, JSON.stringify(usdcAbi))
+        const mismatch = decimalsMismatch(
+            chainKey,
+            JsonConfig.getTokenDecimals("usdc", chainKey),
+            BigInt(await token.decimals()),
+        )
+        if (mismatch) throw new Error(mismatch)
 
         // Verify contract is initialized
         const isContractInitialized = await contract.initialized()
