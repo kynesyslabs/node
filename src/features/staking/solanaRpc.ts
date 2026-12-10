@@ -20,6 +20,8 @@ export const DEFAULT_PUBLIC_SOLANA_RPCS: readonly string[] = [
 
 /** Per-endpoint timeout for one Solana read. */
 export const SOLANA_RPC_TIMEOUT_MS = 5000
+/** Maximum HTTP response body size for Solana account-state reads (64 KiB). */
+export const SOLANA_ACCOUNT_MAX_BYTES = 64 * 1024
 
 /**
  * Largest Solana reply read, in bytes. The reads here (a parsed transaction,
@@ -153,8 +155,16 @@ type Shared = { until: number; value?: unknown; error?: SolanaNotFoundError }
 const sharedResults = new Map<string, Shared>()
 const inFlight = new Map<string, Promise<unknown>>()
 
+function pruneExpired(now: number): void {
+    for (const [k, v] of sharedResults) {
+        if (v.until <= now) sharedResults.delete(k)
+        else break
+    }
+}
+
 function share(key: string, entry: Shared): void {
     sharedResults.delete(key)
+    pruneExpired(Date.now())
     if (sharedResults.size >= SOLANA_SHARED_RESULT_CAP) {
         const oldest = sharedResults.keys().next()
         if (!oldest.done) sharedResults.delete(oldest.value)
@@ -168,6 +178,7 @@ function share(key: string, entry: Shared): void {
  * failures are not shared past the read. Callers must not mutate the value.
  */
 export async function sharedSolanaRead<T>(key: string, read: () => Promise<T>, lane: SolanaReadLane = "intake", shouldShare: (value: T) => boolean = () => true): Promise<T> {
+    pruneExpired(Date.now())
     const cached = sharedResults.get(key)
     if (cached !== undefined) {
         if (cached.until > Date.now()) {
@@ -293,6 +304,25 @@ export async function solanaFullHistoryWarning(): Promise<string | null> {
 
 const connections = new Map<string, Connection>()
 
+/**
+ * A connection whose replies are capped at `maxBytes` (below the general
+ * SOLANA_MAX_REPLY_BYTES), with the same timeout abort and no 429 retry
+ * as connectionFor.
+ */
+function cappedConnectionFor(url: string, maxBytes: number): Connection {
+    const key = `${maxBytes}:${url}`
+    let connection = connections.get(key)
+    if (connection === undefined) {
+        connection = new Connection(url, {
+            commitment: "finalized",
+            fetch: boundedFetch({ timeoutMs: SOLANA_RPC_TIMEOUT_MS, maxBytes, label: "Solana" }) as never,
+            disableRetryOnRateLimit: true,
+        })
+        connections.set(key, connection)
+    }
+    return connection
+}
+
 function connectionFor(url: string): Connection {
     let connection = connections.get(url)
     if (connection === undefined) {
@@ -383,12 +413,13 @@ export async function askEverySolana<T>(
     what: string,
     read: (connection: Connection) => Promise<T>,
     lane: SolanaReadLane = "intake",
+    maxBytes?: number,
 ): Promise<SolanaPoll<T>> {
     return limited(what, async () => {
         const endpoints = resolveSolanaEndpoints()
         const settled = await Promise.allSettled(
             endpoints.map(url =>
-                withTimeout(read(connectionFor(url)), SOLANA_RPC_TIMEOUT_MS, what),
+                withTimeout(read(maxBytes === undefined ? connectionFor(url) : cappedConnectionFor(url, maxBytes)), SOLANA_RPC_TIMEOUT_MS, what),
             ),
         )
         const answers: T[] = []
@@ -447,3 +478,4 @@ export function solanaReadLoadForTesting(lane?: SolanaReadLane): { running: numb
     for (const s of Object.values(lanes)) { running += s.active; queued += s.queued.length }
     return { running, queued }
 }
+export const sharedSolanaCacheSizeForTesting = (): number => sharedResults.size

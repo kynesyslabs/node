@@ -15,6 +15,7 @@ import { getSharedState } from "src/utilities/sharedState"
 import { isForkActive } from "@/forks"
 import { TOKEN_STAKING_REFUSAL, tokenStakingOpen } from "@/forks/tokenStakingGate"
 import { nftGatingActive } from "@/forks/nftValidatorGatingGate"
+import { seatHolderChallengeActive } from "@/forks/seatHolderChallengeGate"
 import { chainMinValidatorStake } from "src/features/staking/chainMinStake"
 import { quorumThreshold } from "src/libs/consensus/v2/quorum"
 import type {
@@ -31,6 +32,8 @@ import {
     readRecordedProofSlot,
     verifyChallengeEvidence,
     verifyCurrentOwner,
+    verifyHolderAccount,
+    verifyHolderMint,
     verifyNftProof,
     type SolanaCheck,
     type SolanaReadOptions,
@@ -87,6 +90,12 @@ async function stakingOpen(): Promise<boolean> {
 /** Whether `nftValidatorGating` holds for the block applied on the current tip. */
 async function nftGating(): Promise<boolean> {
     return nftGatingActive(await Chain.getLastBlockNumber())
+}
+
+/** Whether `seatHolderChallenge` holds for this judgement (explicit option or live tip). */
+async function seatHolderChallenge(options: SolanaReadOptions): Promise<boolean> {
+    if (options.seatHolderChallenge !== undefined) return options.seatHolderChallenge
+    return seatHolderChallengeActive(await Chain.getLastBlockNumber())
 }
 
 /**
@@ -309,26 +318,53 @@ export default class ValidatorsManagement {
         // the new proof must be later than the one that seat was taken with.
         const holder = await GCR.getGCRValidatorByMint(nft.mint)
         const evicted = holder && holder.address !== sender ? holder : null
-        // Fresh non-intake reads and uncached parallel intake (gossip) run all checks at once; RPC confirm reads proof first.
+        const crossOwnerRebind =
+            Boolean(evicted?.nft_proof_tx && evicted.nft_owner && evicted.nft_owner !== nft.owner) &&
+            (await seatHolderChallenge(options))
+        // Fresh non-intake reads and uncached parallel intake (gossip) run all
+        // checks at once; RPC confirm reads the proof first. Under
+        // seatHolderChallenge a cross-owner rebind is judged on current
+        // holding (proof token account, then the recorded proof on fallback),
+        // a second Solana round inside the seat-judging budget.
         const read = withIntakeBudget(options)
         const alongside = { ...read, unmarked: true }
-        const readProof = () => verifyNftProof(nft, validator, txTimestampMs, undefined, read)
+        const proofOptions = crossOwnerRebind
+            ? { ...read, seatHolderChallenge: true }
+            : read.seatHolderChallenge
+              ? { ...read, seatHolderChallenge: false }
+              : read
+        const readProof = () => verifyNftProof(nft, validator, txTimestampMs, undefined, proofOptions)
         const readRest = () => Promise.all([
             verifyCurrentOwner(nft.mint, nft.owner, alongside),
-            evicted?.nft_proof_tx ? readRecordedProofSlot(evicted.nft_proof_tx, alongside) : null,
+            evicted?.nft_proof_tx && !crossOwnerRebind
+                ? readRecordedProofSlot(evicted.nft_proof_tx, alongside)
+                : null,
+            crossOwnerRebind ? verifyHolderMint(nft.mint, alongside) : null,
         ])
-        let proof: SolanaCheck, owner: SolanaCheck, recorded: SolanaCheck | null
+        let proof: SolanaCheck, owner: SolanaCheck, recorded: SolanaCheck | null, holderMint: SolanaCheck | null
         if (((options.fresh && options.lane !== "intake") || (options.parallel && !proofCached(nft))) && BASE58.test(nft.owner) && BASE58.test(nft.proofTx)) {
-            ;[proof, [owner, recorded]] = await Promise.all([readProof(), readRest()])
+            ;[proof, [owner, recorded, holderMint]] = await Promise.all([readProof(), readRest()])
             if (proof.status !== "valid") return judged(proof, "NFT proof", verdictKey)
         } else {
             proof = await readProof()
             if (proof.status !== "valid") return judged(proof, "NFT proof", verdictKey)
-            ;[owner, recorded] = await readRest()
+            ;[owner, recorded, holderMint] = await readRest()
         }
         keepOutage(owner)
         if (owner.status !== "valid") return judged(owner, "NFT ownership", verdictKey)
-        if (recorded !== null) {
+        if (crossOwnerRebind && evicted?.nft_proof_tx) {
+            const held = proof.tokenAccount
+                ? await verifyHolderAccount(proof.tokenAccount, nft.mint, nft.owner, alongside, holderMint ?? undefined)
+                : null
+            if (held !== null) keepOutage(held)
+            if (held?.status === "unreachable") return judged(held, "NFT holding", verdictKey)
+            if (held?.status !== "valid") {
+                const fallback = await readRecordedProofSlot(evicted.nft_proof_tx, alongside)
+                keepOutage(fallback)
+                const order = proofSupersedes(proof.slot, fallback)
+                if (order.status !== "valid") return judged(order, "NFT proof", verdictKey)
+            }
+        } else if (recorded !== null) {
             keepOutage(recorded)
             const order = proofSupersedes(proof.slot, recorded)
             if (order.status !== "valid") return judged(order, "NFT proof", verdictKey)
@@ -388,6 +424,7 @@ export default class ValidatorsManagement {
         )
         const held = options.fresh ? null : refusedVerdict(verdictKey)
         if (held !== null) return { valid: false, message: held }
+        const holderChallenge = await seatHolderChallenge(options)
         const evidence = await verifyChallengeEvidence(
             payload.evidenceTx,
             {
@@ -395,7 +432,9 @@ export default class ValidatorsManagement {
                 owner: target.nft_owner,
                 proofTx: target.nft_proof_tx,
             },
-            withIntakeBudget(options),
+            holderChallenge
+                ? { ...withIntakeBudget(options), seatHolderChallenge: true }
+                : withIntakeBudget(options),
         )
         if (evidence.status !== "valid") {
             return judged(evidence, "Challenge evidence", verdictKey)

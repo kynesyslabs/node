@@ -232,6 +232,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "committeeEvidence",
     "storageMetadataCap",
     "uniformTxFee",
+    "seatHolderChallenge",
 ]
 
 /**

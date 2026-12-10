@@ -103,6 +103,9 @@
     "nftValidatorGating": {
       "activationHeight": 0
     },
+    "seatHolderChallenge": {
+      "activationHeight": 0
+    },
     "l2psSettlement": {
       "activationHeight": 0
     },

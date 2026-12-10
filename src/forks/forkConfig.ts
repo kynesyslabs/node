@@ -385,6 +385,17 @@ export type TokenStakingConfig = BaseForkConfig
 export type NftValidatorGatingConfig = BaseForkConfig
 
 /**
+ * `seatHolderChallenge` fork: verifies `validatorChallenge` current-holder
+ * and burn evidence and cross-owner NFT seat rebinds against current Solana
+ * account state agreed across at least two distinct endpoint host names.
+ *
+ * Activation at H binds from the block applied on tip H (block H + 1).
+ * Dormant by default (`activationHeight: null`); a mainnet genesis sets 0
+ * alongside `nftValidatorGating`. No payload beyond the base.
+ */
+export type SeatHolderChallengeConfig = BaseForkConfig
+
+/**
  * `nativeSendBinding` fork: a native send pays the recipient and the amount
  * its signed body names. The payment is applied from the native payload's
  * args, while explorers, receipts and the RPC balance check read
@@ -1127,6 +1138,7 @@ export type ForkName =
     | "committeeEvidence"
     | "storageMetadataCap"
     | "uniformTxFee"
+    | "seatHolderChallenge"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1186,6 +1198,7 @@ export interface ForkConfigByName {
     committeeEvidence: CommitteeEvidenceConfig
     storageMetadataCap: StorageMetadataCapConfig
     uniformTxFee: UniformTxFeeConfig
+    seatHolderChallenge: SeatHolderChallengeConfig
 }
 
 /**
@@ -1715,6 +1728,11 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "Every transaction that pays gas pays its bound transaction_fee (network fee + RPC fee) " +
             "instead of the flat gas edit, as a native send does.",
     },
+    seatHolderChallenge: {
+        activationHeight: null,
+        description:
+            "Accepts 32-byte current-holder and burn challenge evidence and verifies cross-owner seat rebinds against current Solana state.",
+    },
 }
 
 /**
@@ -1778,5 +1796,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         committeeEvidence: { ...DEFAULT_FORK_CONFIG.committeeEvidence },
         storageMetadataCap: { ...DEFAULT_FORK_CONFIG.storageMetadataCap },
         uniformTxFee: { ...DEFAULT_FORK_CONFIG.uniformTxFee },
+        seatHolderChallenge: { ...DEFAULT_FORK_CONFIG.seatHolderChallenge },
     }
 }

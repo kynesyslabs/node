@@ -1,5 +1,6 @@
 import type {
     Connection,
+    ParsedAccountData,
     ParsedInstruction,
     ParsedTransactionMeta,
     ParsedTransactionWithMeta,
@@ -7,8 +8,10 @@ import type {
     TokenBalance,
 } from "@solana/web3.js"
 import { PublicKey } from "@solana/web3.js"
+import bs58 from "bs58"
 import type { ValidatorNftProof } from "./types"
 import {
+    SOLANA_ACCOUNT_MAX_BYTES,
     SolanaAbsentError,
     SolanaReadBusyError,
     SolanaUnreachableError,
@@ -33,7 +36,7 @@ import {
  */
 
 export type SolanaCheck =
-    | { status: "valid"; slot: number }
+    | { status: "valid"; slot: number; tokenAccount?: string }
     | { status: "invalid"; reason: string }
     | { status: "unreachable"; reason: string; busy?: boolean }
 
@@ -56,7 +59,7 @@ const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,88}$/
 type InspectedProof =
     | { status: "invalid"; reason: string }
     | Unreachable
-    | { status: "valid"; slot: number; named: string; blockTime: number }
+    | { status: "valid"; slot: number; named: string; blockTime: number; tokenAccount?: string }
 
 /** Inspections by signature, mint and owner. A verdict is kept for good. */
 const proofCache = new Map<string, InspectedProof>()
@@ -103,6 +106,12 @@ export interface SolanaReadOptions {
     local?: boolean
     parallel?: boolean
     onBeforeRead?: () => string | null
+    /**
+     * Whether `seatHolderChallenge` is active for this judgement: enables
+     * 32-byte current-holder and burn challenge evidence and current-holding
+     * cross-owner rebinds.
+     */
+    seatHolderChallenge?: boolean
 }
 
 function recentlyUnreachable(key: string, options: SolanaReadOptions): Unreachable | null {
@@ -229,6 +238,9 @@ function present<T extends object>(fields: T): Partial<T> {
     return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<T>
 }
 
+/** Post-balance token account addresses kept outside the shared tx shape. */
+const txTokenAccounts = new WeakMap<ParsedTransactionWithMeta, Map<number, string>>()
+
 /**
  * What the shared read keeps of an answer: what some check reads from it
  * (slot, block time, outcome, both token balance lists, the signing keys and
@@ -239,7 +251,7 @@ function keptOf(tx: ParsedTransactionWithMeta | null): ParsedTransactionWithMeta
     if (tx === null || typeof tx !== "object") return null
     const { meta, transaction } = tx
     const message = transaction?.message
-    return present({
+    const kept = present({
         slot: tx.slot,
         blockTime: tx.blockTime,
         meta: meta
@@ -258,6 +270,30 @@ function keptOf(tx: ParsedTransactionWithMeta | null): ParsedTransactionWithMeta
               }
             : transaction,
     }) as unknown as ParsedTransactionWithMeta
+    const rawKeys = message?.accountKeys
+    if (Array.isArray(rawKeys) && Array.isArray(meta?.postTokenBalances)) {
+        const accounts = new Map<number, string>()
+        for (const balance of meta.postTokenBalances) {
+            if (typeof balance?.accountIndex !== "number") continue
+            const entry = rawKeys[balance.accountIndex] as { pubkey?: unknown } | undefined
+            const pubkey = entry && typeof entry === "object" && "pubkey" in entry ? entry.pubkey : entry
+            const addr = typeof pubkey === "string" ? pubkey : (pubkey as { toBase58?: () => string } | undefined)?.toBase58?.()
+            if (typeof addr === "string" && addr.length > 0) accounts.set(balance.accountIndex, addr)
+        }
+        if (accounts.size > 0) txTokenAccounts.set(kept, accounts)
+    }
+    return kept
+}
+
+/** Token account that `tx`'s post token balances leave `mint` in for `owner`, or null. */
+function proofTokenAccount(tx: BalancedTransaction, mint: string, owner: string): string | null {
+    const accounts = txTokenAccounts.get(tx)
+    if (!accounts) return null
+    const matched = tx.meta.postTokenBalances.filter(
+        b => b.mint === mint && b.owner === owner && b.uiTokenAmount?.amount === "1",
+    )
+    if (matched.length !== 1 || typeof matched[0].accountIndex !== "number") return null
+    return accounts.get(matched[0].accountIndex) ?? null
 }
 
 /** Whether an answer carries what a check reads from it. */
@@ -340,7 +376,7 @@ async function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
 }
 
 /** What the proof rules read from a transaction for `proof`'s mint and owner. */
-function proofView(tx: BalancedTransaction, proof: ValidatorNftProof): unknown[] {
+function proofView(tx: BalancedTransaction, proof: ValidatorNftProof, withTokenAccount = false): unknown[] {
     return [
         tx.slot,
         tx.meta.err === null,
@@ -348,6 +384,7 @@ function proofView(tx: BalancedTransaction, proof: ValidatorNftProof): unknown[]
         balanceOf(tx.meta.preTokenBalances, proof.mint, proof.owner),
         balanceOf(tx.meta.postTokenBalances, proof.mint, proof.owner),
         memosOf(tx).filter(m => m.startsWith(PROOF_MEMO_PREFIX)),
+        ...(withTokenAccount ? [proofTokenAccount(tx, proof.mint, proof.owner)] : []),
     ]
 }
 
@@ -383,13 +420,13 @@ export async function verifyNftProof(
     for (const key of ["mint", "owner", "proofTx"] as const) {
         if (!BASE58.test(proof[key])) return invalid(`nft.${key} is not base58`)
     }
-    const cacheKey = `${proof.proofTx}:${proof.mint}:${proof.owner}`
+    const cacheKey = `${proof.proofTx}:${proof.mint}:${proof.owner}${options.seatHolderChallenge ? ":ta" : ""}`
     const cached = proofCache.get(cacheKey)
     if (cached === undefined) {
         const recent = recentlyUnreachable(cacheKey, options)
         if (recent !== null) return recent
     }
-    const inspected = cached ?? (await inspectProof(proof, options.lane))
+    const inspected = cached ?? (await inspectProof(proof, Boolean(options.seatHolderChallenge), options.lane))
     if (inspected.status === "unreachable") return markUnreachable(cacheKey, inspected)
     if (cached === undefined) {
         answered(cacheKey)
@@ -409,14 +446,30 @@ export async function verifyNftProof(
     if (txSeconds - inspected.blockTime > maxAge) {
         return invalid(`proof is older than ${maxAge}s`)
     }
-    return { status: "valid", slot: inspected.slot }
+    return {
+        status: "valid",
+        slot: inspected.slot,
+        ...(inspected.tokenAccount ? { tokenAccount: inspected.tokenAccount } : {}),
+    }
 }
 
 /** The rules on the proof transaction itself, independent of who stakes with it. */
-async function inspectProof(proof: ValidatorNftProof, lane?: SolanaReadLane): Promise<InspectedProof> {
+async function inspectProof(
+    proof: ValidatorNftProof,
+    withTokenAccount = false,
+    lane?: SolanaReadLane,
+): Promise<InspectedProof> {
     let tx: FullTransaction
     try {
-        tx = await fetchAgreedBy(proof.proofTx, "getParsedTransaction(proof)", hasBalances, `proofView:${proof.mint}:${proof.owner}`, t => proofView(t, proof), true, lane)
+        tx = await fetchAgreedBy(
+            proof.proofTx,
+            "getParsedTransaction(proof)",
+            hasBalances,
+            `proofView:${proof.mint}:${proof.owner}${withTokenAccount ? ":ta" : ""}`,
+            t => proofView(t, proof, withTokenAccount),
+            true,
+            lane,
+        )
     } catch (e) {
         return unreachable(e)
     }
@@ -431,11 +484,13 @@ async function inspectProof(proof: ValidatorNftProof, lane?: SolanaReadLane): Pr
     if (!/^(0x)?[0-9a-f]{64}$/.test(named)) {
         return invalid("proof memo does not name a Demos address")
     }
+    const tokenAccount = withTokenAccount ? proofTokenAccount(tx, proof.mint, proof.owner) : null
     return {
         status: "valid",
         slot: tx.slot,
         named: named.startsWith("0x") ? named : `0x${named}`,
         blockTime: tx.blockTime,
+        ...(tokenAccount ? { tokenAccount } : {}),
     }
 }
 
@@ -504,14 +559,161 @@ export async function verifyCurrentOwner(
     return markUnreachable(key, { status: "unreachable", reason: why }, options)
 }
 
+type ParsedAccountResponse = Awaited<ReturnType<Connection["getParsedAccountInfo"]>>
+type TokenAccountState = { mint: string; owner: string; amount: string }
+type MintAccountState = { supply: string; decimals: number }
+
+const TOKEN_PROGRAM_NAMES = new Set(["spl-token", "spl-token-2022"])
+
+function parsedSplData(res: ParsedAccountResponse): ParsedAccountData | null {
+    const data = res?.value?.data
+    if (!data || typeof data !== "object" || Array.isArray(data) || Buffer.isBuffer(data) || data instanceof Uint8Array) return null
+    const parsed = data as ParsedAccountData
+    return TOKEN_PROGRAM_NAMES.has(parsed.program) ? parsed : null
+}
+
+function parseTokenAccount(res: ParsedAccountResponse): TokenAccountState | null {
+    const data = parsedSplData(res)
+    if (!data || data.parsed?.type !== "account") return null
+    const info = data.parsed.info as { mint?: unknown; owner?: unknown; tokenAmount?: { amount?: unknown } } | undefined
+    if (typeof info?.mint !== "string" || typeof info?.owner !== "string" || typeof info?.tokenAmount?.amount !== "string") return null
+    return { mint: info.mint, owner: info.owner, amount: info.tokenAmount.amount }
+}
+
+function parseMintAccount(res: ParsedAccountResponse): MintAccountState | null {
+    const data = parsedSplData(res)
+    if (!data || data.parsed?.type !== "mint") return null
+    const info = data.parsed.info as { supply?: unknown; decimals?: unknown } | undefined
+    if (typeof info?.supply !== "string" || typeof info?.decimals !== "number") return null
+    return { supply: info.supply, decimals: info.decimals }
+}
+
+type AgreedState<T> = { state: T; slot: number } | { reason: string }
+
 /**
- * Check that `evidenceTx` moved `mint` out of `owner` after the proof.
- * The proof's slot is read from the chain so the comparison does not
- * depend on anything the challenger claims. Both transactions are read
- * from every endpoint at once and count only when endpoints with two
- * different host names return the same slot, outcome and balances of the
- * recorded mint and owner (fetchAgreedBy, challengeView), so a verdict either way rests on
- * that agreement.
+ * Current account state (token account, mint) under the rule of
+ * `agreeOnView`: one view returned by at least two host names agrees;
+ * failures and "not found" next to a found answer abstain, so one host
+ * that lags or fails cannot hold a challenge back.
+ */
+async function fetchAgreedState<T>(
+    address: string,
+    what: string,
+    parse: (res: ParsedAccountResponse) => T | null,
+    view: (item: T) => unknown[],
+    lane?: SolanaReadLane,
+): Promise<AgreedState<T>> {
+    let pubkey: PublicKey
+    try {
+        pubkey = new PublicKey(address)
+    } catch (e) {
+        throw new SolanaUnreachableError(`${what}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    const asked = await sharedSolanaRead(`${what}:${address}`, async () => {
+        const poll = await askEverySolana(
+            what,
+            connection => connection.getParsedAccountInfo(pubkey, "finalized"),
+            lane,
+            SOLANA_ACCOUNT_MAX_BYTES,
+        )
+        if (poll.answers.length === 0) throw new SolanaUnreachableError(`${what}: ${poll.failures.join("; ")}`)
+        // Only the parsed fields are kept, never the raw account data
+        return { ...poll, answers: poll.answers.map(a => ({ state: parse(a), slot: a.context.slot })) }
+    }, lane, poll => poll.failures.length === 0)
+    const groups = new Map<string, { state: T; slot: number; hosts: Set<string> }>()
+    let positive = 0
+    const absentOn = new Set<string>()
+    asked.answers.forEach(({ state, slot }, i) => {
+        if (state === null) {
+            const host = asked.hostKeys[i]
+            if (host !== null) absentOn.add(host)
+            return
+        }
+        let key: string
+        try { key = JSON.stringify(view(state)) } catch { return }
+        positive++
+        const group = groups.get(key) ?? { state, slot, hosts: new Set<string>() }
+        groups.set(key, group)
+        group.slot = Math.max(group.slot, slot)
+        const host = asked.hostKeys[i]
+        if (host !== null) group.hosts.add(host)
+    })
+    const agreed = [...groups.values()].filter(g => g.hosts.size >= 2)
+    if (agreed.length === 1) return { state: agreed[0].state, slot: agreed[0].slot }
+    if (agreed.length > 1) throw new SolanaUnreachableError(`${what}: the endpoints that answered disagree (${agreed.length} views each on at least two hosts)`)
+    if (positive === 0) {
+        // Absence decides a verdict too, so it needs two host names as well
+        if (absentOn.size >= 2) return { reason: `${what}: not found at the ${asked.answers.length} endpoints that answered` }
+        throw new SolanaUnreachableError(`${what}: not found on ${absentOn.size} host name(s) of ${asked.endpoints} endpoints; two must agree`)
+    }
+    if (groups.size > 1) throw new SolanaUnreachableError(`${what}: the endpoints that answered disagree (${positive} of ${asked.answers.length} return it, no view on two hosts)`)
+    throw new SolanaUnreachableError(`${what}: returned from ${[...groups.values()][0].hosts.size} host name(s) of ${asked.endpoints} endpoints; two must agree`)
+}
+
+const readHolderAccount = (address: string, lane?: SolanaReadLane) =>
+    fetchAgreedState(address, "getParsedAccountInfo(token)", parseTokenAccount, a => [a.mint, a.owner, a.amount], lane)
+const readMintState = (mint: string, lane?: SolanaReadLane) =>
+    fetchAgreedState(mint, "getParsedAccountInfo(mint)", parseMintAccount, m => [m.supply, m.decimals], lane)
+
+async function readHolderAndMint(tokenAccount: string, mint: string, key: string, options: SolanaReadOptions): Promise<Unreachable | { account: TokenAccountState; mintState: MintAccountState; slot: number }> {
+    const [accountRead, mintRead] = await Promise.allSettled([
+        readHolderAccount(tokenAccount, options.lane),
+        readMintState(mint, options.lane),
+    ])
+    if (accountRead.status === "rejected" || mintRead.status === "rejected" || "reason" in accountRead.value || "reason" in mintRead.value) {
+        const why = [accountRead, mintRead].flatMap(r =>
+            r.status === "rejected" ? [unreachable(r.reason).reason] : "reason" in r.value ? [r.value.reason] : [],
+        )
+        return markUnreachable(key, { status: "unreachable", reason: why.join("; ") }, options)
+    }
+    answered(key)
+    return { account: accountRead.value.state, mintState: mintRead.value.state, slot: Math.max(accountRead.value.slot, mintRead.value.slot) }
+}
+
+/** Verify `mint` is a single-supply zero-decimal NFT on current Solana state. */
+export async function verifyHolderMint(mint: string, options: SolanaReadOptions = {}): Promise<SolanaCheck> {
+    const key = `mint:${mint}`
+    const recent = recentlyUnreachable(key, options)
+    if (recent !== null) return recent
+    try {
+        const res = await readMintState(mint, options.lane)
+        if ("reason" in res) return markUnreachable(key, { status: "unreachable", reason: res.reason }, options)
+        answered(key)
+        return res.state.supply === "1" && res.state.decimals === 0
+            ? { status: "valid", slot: res.slot }
+            : invalid("NFT mint is not a single-supply zero-decimal token")
+    } catch (e) {
+        return markUnreachable(key, unreachable(e), options)
+    }
+}
+
+/** Verify `tokenAccount` currently holds `mint` (amount 1, supply 1, decimals 0) for `expectedOwner`. */
+export async function verifyHolderAccount(tokenAccount: string, mint: string, expectedOwner: string, options: SolanaReadOptions = {}, mintCheck?: SolanaCheck): Promise<SolanaCheck> {
+    const checkedMint = mintCheck ?? (await verifyHolderMint(mint, options))
+    if (checkedMint.status === "unreachable") return checkedMint
+    if (checkedMint.status === "invalid") return invalid("proof token account does not hold the NFT for nft.owner")
+    const key = `rebind:${tokenAccount}:${mint}:${expectedOwner}`
+    const recent = recentlyUnreachable(key, options)
+    if (recent !== null) return recent
+    try {
+        const res = await readHolderAccount(tokenAccount, options.lane)
+        answered(key)
+        if ("reason" in res || res.state.mint !== mint || res.state.owner !== expectedOwner || res.state.amount !== "1") {
+            return invalid("proof token account does not hold the NFT for nft.owner")
+        }
+        return { status: "valid", slot: Math.max(res.slot, checkedMint.slot) }
+    } catch (e) {
+        return markUnreachable(key, unreachable(e), options)
+    }
+}
+
+/**
+ * Verify challenge evidence: under `seatHolderChallenge`, a 32-byte
+ * `evidenceTx` checks either a burned mint (`evidenceTx === recorded.mint`,
+ * supply 0) or a current-holder token account (mint matches, amount 1, owner
+ * differs from `recorded.owner`, supply 1, decimals 0) via current state.
+ * A 64-byte signature (or any evidence while dormant) verifies a finalized
+ * transfer after the recorded proof.
  */
 export async function verifyChallengeEvidence(
     evidenceTx: string,
@@ -519,6 +721,29 @@ export async function verifyChallengeEvidence(
     options: SolanaReadOptions = {},
 ): Promise<SolanaCheck> {
     if (!BASE58.test(evidenceTx)) return invalid("evidenceTx is not base58")
+    if (options.seatHolderChallenge && bs58.decode(evidenceTx).length === 32) {
+        const key = `holder:${evidenceTx}:${recorded.proofTx}`
+        const recent = recentlyUnreachable(key, options)
+        if (recent !== null) return recent
+        if (evidenceTx === recorded.mint) {
+            try {
+                const res = await readMintState(recorded.mint, options.lane)
+                if ("reason" in res) return markUnreachable(key, { status: "unreachable", reason: res.reason }, options)
+                answered(key)
+                return res.state.supply === "0" ? { status: "valid", slot: res.slot } : invalid("NFT mint supply is not 0")
+            } catch (e) {
+                return markUnreachable(key, unreachable(e), options)
+            }
+        }
+        const loaded = await readHolderAndMint(evidenceTx, recorded.mint, key, options)
+        if ("status" in loaded) return loaded
+        const { account, mintState, slot } = loaded
+        if (account.mint !== recorded.mint) return invalid("token account holds another mint")
+        if (account.amount !== "1") return invalid("token account does not hold the NFT")
+        if (account.owner === recorded.owner) return invalid("token account belongs to the recorded owner")
+        if (mintState.supply !== "1" || mintState.decimals !== 0) return invalid("NFT mint is not a single-supply zero-decimal token")
+        return { status: "valid", slot }
+    }
     const key = `evidence:${evidenceTx}:${recorded.proofTx}`
     const recent = recentlyUnreachable(key, options)
     if (recent !== null) return recent

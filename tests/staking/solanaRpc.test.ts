@@ -1,3 +1,5 @@
+import http from "http"
+import type { AddressInfo } from "net"
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
@@ -17,6 +19,7 @@ import {
     DEFAULT_PUBLIC_SOLANA_RPCS,
     SOLANA_INTAKE_CONCURRENT_READS,
     SOLANA_INTAKE_QUEUED_READS,
+    SOLANA_ACCOUNT_MAX_BYTES,
     SOLANA_MAX_CONCURRENT_READS,
     SOLANA_RPC_TIMEOUT_MS,
     SOLANA_SHARED_RESULT_MS,
@@ -28,6 +31,7 @@ import {
     endpointHostKey,
     resetSolanaConnectionsForTesting,
     resolveSolanaEndpoints,
+    sharedSolanaCacheSizeForTesting,
     sharedSolanaRead,
     solanaFullHistoryWarning,
     solanaReadLoadForTesting,
@@ -53,7 +57,7 @@ describe("withSolana", () => {
         await expect(withSolana("read", read)).resolves.toBe("b")
     })
 
-    it("keeps web3.js default 429 retry on created connections", async () => {
+    it("does not retry a 429: the rate-limited endpoint abstains after one request", async () => {
         jest.useRealTimers()
         let hits = 0
         const server = createServer((req, res) => {
@@ -80,8 +84,8 @@ describe("withSolana", () => {
             identity.solanaRpc = ""
             identity.validatorSolanaRpcs = `http://127.0.0.1:${port}`
             resetSolanaConnectionsForTesting()
-            await expect(withSolana("firstBlock", c => c.getFirstAvailableBlock())).resolves.toBe(0)
-            expect(hits).toBe(2)
+            await expect(withSolana("firstBlock", c => c.getFirstAvailableBlock())).rejects.toBeInstanceOf(SolanaUnreachableError)
+            expect(hits).toBe(1)
         } finally {
             errSpy.mockRestore()
             identity.solanaRpc = prevRpc
@@ -277,6 +281,31 @@ describe("sharedSolanaRead", () => {
         expect((listResult as { answers: string[] }).answers).toContain("list")
         jest.useRealTimers()
     })
+
+    it("drops expired entries on the next write and on the next read", async () => {
+        const now = jest.spyOn(Date, "now").mockReturnValue(1_000_000)
+        try {
+            await sharedSolanaRead("old-1", async () => "v1")
+            await sharedSolanaRead("old-2", async () => "v2")
+            expect(sharedSolanaCacheSizeForTesting()).toBe(2)
+
+            // Past TTL: writing a new key prunes both expired entries.
+            now.mockReturnValue(1_000_000 + SOLANA_SHARED_RESULT_MS)
+            await sharedSolanaRead("fresh", async () => "v3")
+            expect(sharedSolanaCacheSizeForTesting()).toBe(1)
+
+            // Past the new entry's TTL: reading another key (even if its read fails) prunes it too.
+            now.mockReturnValue(1_000_000 + 2 * SOLANA_SHARED_RESULT_MS)
+            await expect(
+                sharedSolanaRead("down", async () => {
+                    throw new SolanaUnreachableError("timed out")
+                }),
+            ).rejects.toBeInstanceOf(SolanaUnreachableError)
+            expect(sharedSolanaCacheSizeForTesting()).toBe(0)
+        } finally {
+            now.mockRestore()
+        }
+    })
 })
 
 describe("askEverySolana", () => {
@@ -305,6 +334,112 @@ describe("askEverySolana", () => {
         expect(poll.failures.some(f => f.includes("b.example: 429"))).toBe(true)
         expect(poll.failures.filter(f => f.includes("timed out"))).toHaveLength(endpoints - 2)
         expect(solanaReadLoadForTesting().running).toBe(0)
+    })
+
+    it("cuts off an endpoint whose response exceeds maxBytes and records it as a failure", async () => {
+        jest.useRealTimers()
+        let bytesWrittenB = 0
+        const startServer = (handler: http.RequestListener) =>
+            new Promise<http.Server>(resolve => {
+                const srv = http.createServer(handler)
+                srv.listen(0, "127.0.0.1", () => resolve(srv))
+            })
+        const serverA = await startServer((req, res) => {
+            let body = ""
+            req.on("data", chunk => (body += chunk))
+            req.on("end", () => {
+                const parsed = JSON.parse(body || "{}") as { id: string }
+                res.writeHead(200, { "content-type": "application/json" })
+                res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: 42 }))
+            })
+        })
+        const serverB = await startServer((req, res) => {
+            req.resume()
+            req.on("end", () => {
+                res.writeHead(200, { "content-type": "application/json" })
+                const chunk = Buffer.alloc(16 * 1024, 0x41)
+                let closed = false
+                let sent = 0
+                res.on("close", () => {
+                    closed = true
+                })
+                const sendNext = () => {
+                    if (closed || res.destroyed || sent >= 1024 * 1024) {
+                        if (!res.writableEnded) res.end()
+                        return
+                    }
+                    sent += chunk.byteLength
+                    bytesWrittenB += chunk.byteLength
+                    res.write(chunk)
+                    setTimeout(sendNext, 2)
+                }
+                sendNext()
+            })
+        })
+        const portA = (serverA.address() as AddressInfo).port
+        const portB = (serverB.address() as AddressInfo).port
+        identity.solanaRpc = ""
+        identity.validatorSolanaRpcs = `http://127.0.0.1:${portA},http://localhost:${portB}`
+        resetSolanaConnectionsForTesting()
+        try {
+            const poll = await askEverySolana("getSlot", c => c.getSlot("finalized"), "intake", SOLANA_ACCOUNT_MAX_BYTES)
+            expect(poll.answers).toEqual([42])
+            expect(poll.hostKeys).toEqual(["127.0.0.1"])
+            expect(poll.failures).toHaveLength(1)
+            expect(poll.failures[0]).toContain("localhost")
+            expect(poll.failures[0]).toContain(`${SOLANA_ACCOUNT_MAX_BYTES} bytes`)
+            expect(bytesWrittenB).toBeGreaterThan(0)
+            expect(bytesWrittenB).toBeLessThan(1024 * 1024)
+        } finally {
+            serverA.closeAllConnections?.()
+            serverB.closeAllConnections?.()
+            await Promise.all([
+                new Promise<void>(resolve => serverA.close(() => resolve())),
+                new Promise<void>(resolve => serverB.close(() => resolve())),
+            ])
+            identity.solanaRpc = "https://a.example,https://b.example"
+            identity.validatorSolanaRpcs = ""
+        }
+    })
+
+    it("fails an endpoint whose response body cannot be read by the cap instead of bypassing maxBytes", async () => {
+        jest.useRealTimers()
+        identity.solanaRpc = ""
+        identity.validatorSolanaRpcs = "https://a.example,https://b.example,https://c.example"
+        resetSolanaConnectionsForTesting()
+        const fetchTarget =
+            typeof Bun !== "undefined" && typeof Bun.fetch === "function" ? Bun : globalThis
+        const fetchSpy = jest.spyOn(fetchTarget, "fetch").mockImplementation((async (
+            input: RequestInfo | URL,
+            init?: RequestInit,
+        ) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+            const req = JSON.parse(String(init?.body ?? "{}")) as { id: string }
+            const payload = JSON.stringify({ jsonrpc: "2.0", id: req.id, result: 42 })
+            if (url.startsWith("https://a.")) return new Response(payload, { status: 200 })
+            // b.example: Node-stream-like body without getReader; c.example: missing reader/body undefined.
+            const badBody = url.startsWith("https://b.") ? {} : { getReader: () => undefined }
+            return {
+                status: 200,
+                statusText: "OK",
+                ok: true,
+                headers: new Headers(),
+                body: badBody,
+                text: async () => payload,
+            } as unknown as Response
+        }) as typeof fetch)
+        try {
+            const poll = await askEverySolana("getSlot", c => c.getSlot("finalized"), "intake", SOLANA_ACCOUNT_MAX_BYTES)
+            expect(poll.answers).toEqual([42])
+            expect(poll.hostKeys).toEqual(["a.example"])
+            expect(poll.failures).toHaveLength(2)
+            expect(poll.failures.some(f => f.includes("b.example"))).toBe(true)
+            expect(poll.failures.some(f => f.includes("c.example"))).toBe(true)
+        } finally {
+            fetchSpy.mockRestore()
+            identity.solanaRpc = "https://a.example,https://b.example"
+            identity.validatorSolanaRpcs = ""
+        }
     })
 })
 

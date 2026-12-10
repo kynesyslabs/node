@@ -52,6 +52,8 @@ answers "not found" for an older proof or transfer and abstains, so it cannot
 count toward the two agreeing hosts. Challenges against older seats therefore
 need at least two configured endpoints on different host names to keep full
 transaction history; while fewer than two do, they may not be admitted.
+Current-holder and burn evidence (under `seatHolderChallenge`) reads current
+account state and needs no history.
 Set `VALIDATOR_SOLANA_RPCS` to such endpoints only: a non-empty list replaces
 the two default endpoints, while `SOLANA_RPC` and `HELIUS_API_KEY` are added
 in front of it, so leave those unset or point them at full-history endpoints
@@ -257,33 +259,25 @@ seat closes, the recorded stake goes to zero, and the status becomes
 
 ## If the NFT leaves your wallet
 
-Any node can challenge a seat whose NFT was transferred out of the recorded
-wallet after the proof:
+Any node can challenge a seat whose NFT left the recorded wallet:
 
 ```sh
-bun run validator:challenge --validator <0x...> --transfer <solana signature>
+bun run validator:challenge --validator <0x...> --transfer <evidence>
 ```
 
-The node verifies the transfer on Solana, reading it and the seat's proof from
-every configured endpoint: both count only when endpoints with at least two
-different host names return the same slot, outcome and balances of the recorded
-mint and owner ("not found", malformed answers, errors and timeouts abstain, and
-two competing views each on two hosts count as disagreement). Short
-of that the challenge `could not be verified` and can be sent again once at
-least two hosts have the transfer and the seat's proof. The seat's proof is
-as old as the seat, so an endpoint that keeps only recent transaction history
-answers "not found" and abstains: challenges against older seats
-need at least two configured endpoints on different hosts to keep full
-transaction history (see the requirements above). A verified challenge closes the seat at once, with
+Without the `seatHolderChallenge` fork, only a 64-byte transfer signature counts as evidence. Under `seatHolderChallenge`, `evidenceTx` accepts three base58 forms:
+
+- **Current-holder token account (32 bytes):** the Solana token account currently holding the seat's NFT for another wallet. The node verifies current account and mint state across configured endpoints; valid when endpoints on at least two distinct host names agree that the account holds `mint` with `amount = 1`, `owner != recorded.owner`, `supply = 1` and `decimals = 0`, with no transaction history read.
+- **Burned mint (32 bytes, equal to the recorded mint):** valid when endpoints on at least two distinct host names agree that the mint's current `supply` is `0`, with no transaction history read.
+- **Transfer signature (64 bytes):** a finalized Solana transaction that moved the NFT out of the recorded wallet after the seat's recorded proof, verified when endpoints on at least two distinct host names return the same slot, outcome and balances of the recorded mint and owner.
+
+"Not found", malformed answers, errors and timeouts abstain, and two competing views each on two hosts count as disagreement. Short of two-host agreement, the challenge `could not be verified` and can be sent again once configured endpoints agree. A transfer signature also needs the seat's proof, which is as old as the seat: challenges citing one against an older seat need at least two configured endpoints on different hosts to keep full transaction history. A verified challenge closes the seat at once, with
 no lock, unless closing it would leave the active set below the committee
 floor: then the challenge is refused and the seat stays until another
 validator enters, after which the same challenge can be sent again. Moving the NFT between two token accounts of the same wallet does
 not count as leaving. Keep the NFT in the proving wallet for as long as you
 hold the seat; to hand the seat to a new address, move the NFT and let the
-new holder prove and stake, which evicts the old seat. That stake is admitted
-only when the members' Solana endpoints return the proof the old seat was
-taken with, so endpoints that do not keep history back to it can keep the
-stake out.
+new holder prove and stake, which evicts the old seat. Under `seatHolderChallenge`, a cross-owner rebind checks current Solana state for the proof's post-balance token account (`supply = 1` for the new owner) before falling back to reading the evicted seat's recorded proof slot.
 
 A seat that still holds a DEM bond from before the fork is never evicted or
 taken over by an NFT proof; it leaves through unstake and exit, which refund

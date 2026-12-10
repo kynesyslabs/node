@@ -50,6 +50,10 @@ import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
 import { tlsnDisabled, tlsnDisabledRefusal } from "@/forks/tlsnDisabledGate"
 import { nftGatingActive, nftGatingAtTip } from "@/forks/nftValidatorGatingGate"
 import {
+    seatHolderChallengeActive,
+    seatHolderChallengeAtTip,
+} from "@/forks/seatHolderChallengeGate"
+import {
     SEAT_JUDGE_TIMEOUT_MS,
     SEAT_TXS_JUDGED_PER_BATCH,
     SOLANA_SEAT_TX_TYPES,
@@ -1553,7 +1557,14 @@ export default class Mempool {
                 !seatAdmittedHere(tx.hash),
         )
         if (seats.length === 0) return refused
-        const verdicts = await this.judgeSeatTransactions(seats, recordSeatVerdict, "list")
+        const holderActive = seatHolderChallengeActive(height - 1)
+        const verdicts = await this.judgeSeatTransactions(
+            seats,
+            recordSeatVerdict,
+            "list",
+            false,
+            holderActive || seatHolderChallengeAtTip() ? holderActive : undefined,
+        )
         seats.forEach((tx, i) => {
             const verdict = verdicts[i]
             if (verdict === null) {
@@ -1577,6 +1588,7 @@ export default class Mempool {
         record: (hash: string, verdict: StakingTxResult) => void = recordSeatVerdict,
         lane: SolanaReadLane = "intake",
         parallel: boolean = false,
+        seatHolderChallenge?: boolean,
     ): Promise<Array<StakingTxResult | null>> {
         const { handleStakingTx } = await import(
             "src/libs/network/routines/transactions/handleStakingTx"
@@ -1602,7 +1614,14 @@ export default class Mempool {
                         SEAT_JUDGE_TIMEOUT_MS,
                     )
                 })
-                return Promise.race([handleStakingTx(tx, { fresh: lane !== "intake", lane, ...(parallel ? { parallel: true } : {}) }), late])
+                const readOptions = {
+                    fresh: lane !== "intake",
+                    lane,
+                    ...(parallel ? { parallel: true } : {}),
+                    // A released list is judged at its own height, not at the tip
+                    ...(seatHolderChallenge === undefined ? {} : { seatHolderChallenge }),
+                }
+                return Promise.race([handleStakingTx(tx, readOptions), late])
                     .then(verdict => {
                         record(tx.hash, verdict)
                         return verdict

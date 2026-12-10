@@ -90,6 +90,31 @@ describe("generateGcrEdits for an atomicWork transaction", () => {
     })
 })
 
+describe("generateGcrEdits for validatorChallenge", () => {
+    const PROOF_SIG = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
+    const HOLDER_ATA = "HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH"
+
+    it("accepts a 32-byte base58 address and reports signature-or-address on invalid evidenceTx", async () => {
+        const edits = await generateGcrEdits(
+            workTx({ validator: PAYEE, evidenceTx: HOLDER_ATA, proofTx: PROOF_SIG }, "validatorChallenge"),
+            true,
+        )
+        expect(edits[0]).toMatchObject({
+            type: "validatorStake",
+            operation: "evict",
+            account: PAYEE,
+            evidenceTx: HOLDER_ATA,
+            proofTx: PROOF_SIG,
+        })
+        await expect(
+            generateGcrEdits(
+                workTx({ validator: PAYEE, evidenceTx: "not-base58!", proofTx: PROOF_SIG }, "validatorChallenge"),
+                true,
+            ),
+        ).rejects.toThrow("validatorChallenge.evidenceTx must be a base58 signature or address")
+    })
+})
+
 /** What an SDK that emits Work edits would return, with no node-side checks. */
 function atomicWorkEditsUnchecked(tx: any) {
     const [, payload] = tx.content.data
