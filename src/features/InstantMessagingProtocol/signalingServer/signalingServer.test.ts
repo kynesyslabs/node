@@ -92,8 +92,8 @@ afterEach(() => {
 })
 
 /** A client socket; `next` is the next message it receives, or null after `ms`. */
-async function connect() {
-    const ws = new WebSocket(url)
+async function connect(headers?: Record<string, string>) {
+    const ws = new WebSocket(url, headers ? ({ headers } as never) : undefined)
     const inbox: any[] = []
     let wake: (() => void) | null = null
     ws.onmessage = event => {
@@ -120,8 +120,8 @@ async function connect() {
     }
 }
 
-async function registered(clientId: string) {
-    const client = await connect()
+async function registered(clientId: string, headers?: Record<string, string>) {
+    const client = await connect(headers)
     // A proof without a challenge must sign the advertised key bytes ([1, 2, 3]).
     const proof = { algorithm: "ed25519", serializedSignedData: "AA==", serializedPublicKey: "AA==", serializedMessage: "AQID" }
     client.send({ type: "register", payload: { clientId, publicKey: [1, 2, 3], verification: proof } })
@@ -267,6 +267,28 @@ describe("SignalingServer chain write budget", () => {
         expect(frames.filter(f => f.type === "error")).toHaveLength(5)
         expect(added).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
         expect(stored).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+    })
+
+    it("tells clients behind a trusted proxy apart by their forwarded address", async () => {
+        const { RateLimiter } = await import("@/libs/network/middleware/rateLimiter")
+        const limiter = new RateLimiter({ ...getSharedState.rateLimitConfig, trustedProxies: ["127.0.0.1/32"], xffMode: "strict" })
+        server.disconnect()
+        server = new SignalingServer(0, (req, s) => limiter.getClientIP(req, s))
+        url = `ws://127.0.0.1:${(server as any).server.port}`
+        const target = await registered(ACCOUNT)
+        const behind = (ip: string) => ({ "X-Forwarded-For": ip })
+        // Two keys on one forwarded address fill that address; a third key on
+        // another address still has its own burst
+        const senders = [
+            await registered("a1", behind("203.0.113.1")),
+            await registered("a2", behind("203.0.113.1")),
+            await registered("b1", behind("203.0.113.2")),
+        ]
+        for (const s of senders) for (let i = 0; i < IM_CHAIN_WRITE_LIMITS.perSenderBurst; i++) s.send(send(ACCOUNT))
+        await drain(target)
+        for (const s of senders) await drain(s)
+        expect(added).toHaveLength(IM_CHAIN_WRITE_LIMITS.perAddressBurst + IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        limiter.destroy()
     })
 
     it("counts fresh sender IDs on one address against that address", async () => {

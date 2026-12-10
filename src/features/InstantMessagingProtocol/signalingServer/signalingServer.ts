@@ -125,14 +125,22 @@ export class SignalingServer {
     /**
      * Creates a new signaling server instance
      * @param port - Port number to listen on (default: 3000)
+     * @param clientAddress - The client's address for a connection request.
+     *   The node passes the RPC rate limiter's resolver, which reads forwarded
+     *   headers only from trusted proxies, so clients behind its Caddy are told
+     *   apart. Defaults to the socket's peer address.
      */
-    constructor(port = 3005) {
+    constructor(
+        port = 3005,
+        clientAddress: (req: Request, server: Server) => string = (req, server) =>
+            server.requestIP(req)?.address ?? "unknown",
+    ) {
         this.server = Bun.serve({
             port,
             fetch: (req, server) => {
-                // The connection's address, grouped as the RPC rate limiter
+                // The client's address, grouped as the RPC rate limiter
                 // groups it, paces the chain writes its messages cause.
-                const ip = server.requestIP(req)?.address ?? "unknown"
+                const ip = clientAddress(req, server)
                 if (server.upgrade(req, { data: { address: rateLimitSubject(ip) } })) {
                     return undefined
                 }

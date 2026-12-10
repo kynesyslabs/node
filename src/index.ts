@@ -76,6 +76,7 @@ import {
 } from "./libs/peer/identityLiveness"
 import { loadNetworkParameters } from "./libs/blockchain/routines/loadNetworkParameters"
 import { SignalingServer } from "./features/InstantMessagingProtocol/signalingServer/signalingServer"
+import { RateLimiter } from "./libs/network/middleware/rateLimiter"
 import {
     diskSpacePath,
     freeDiskBytes,
@@ -1068,7 +1069,9 @@ async function main() {
         const signaling = startSignaling(
             Config.getInstance().core.signalingEnabled,
             indexState.SIGNALING_SERVER_PORT,
-            port => new SignalingServer(port),
+            // Clients reach signaling through the node's Caddy: count each by
+            // its forwarded address, as the RPC rate limiter does
+            port => new SignalingServer(port, (req, server) => RateLimiter.getInstance().getClientIP(req, server)),
         )
         if (signaling.status === "ready") {
             indexState.signalingServer = signaling.server
