@@ -1496,6 +1496,26 @@ this restart is a fallback there.
     chain it is switched on by a schedule change above the tip + 50. It
     changes which transactions a block applies and what a d402 payment
     pays, so every validator must run this release before that height.
+- From the release that adds the fork `mempoolBalanceCheck` (at height 0 in
+  the mainnet set):
+  - Merge and gossip intake (`Mempool.receive` and `Mempool.ingestGossiped`)
+    verify that each transaction's fee payer (`feePayer`) holds at least its
+    own signed debits — the sum, in ledger units (OS once `osDenomination` is
+    active, DEM before), of the balance-remove edits on the fee payer's
+    account — plus a native transaction's apply-time fee at the live tip;
+    debits on other accounts are not part of this check. Each transaction is
+    checked against the fee payer's balance on its own; pending transactions
+    of the same payer are not summed. A transaction fetched for a released
+    list (or a locked candidate rebuild) is not balance-checked. Requires
+    `releasedTxSet`, `blockCaps` and `nonceIntegrity` at its height or earlier
+    (a node refuses to boot otherwise), and is meant to run with `editBinding`
+    (all are scheduled at height 0 in mainnet and devnet genesis).
+  - Dormant by default (`activationHeight: null`). Activation at height H
+    binds from tip H (the block applied on tip H). A genesis on a mainnet
+    chain id must declare `"mempoolBalanceCheck": { "activationHeight": 0 }`
+    for a fresh chain, or `null` to keep it dormant. Every validator must run
+    this release before the activation height so committee members apply the
+    same merge admission rule. Clients need no change.
 
 ## Known limits
 

@@ -408,7 +408,7 @@ describe("a PQC-signed transaction of another type", () => {
         forks(null)
         expect(await applyGasFeeSeparation(await build())).toEqual({
             ok: false,
-            message: "sender balance 0 < total fee 2",
+            message: `sender balance 0 < total fee ${OS}`,
         })
 
         forks(0)

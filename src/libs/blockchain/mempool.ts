@@ -5,10 +5,12 @@ import Datasource from "@/model/datasource"
 import Chain from "./chain"
 import { recordDropped } from "./droppedTransactions"
 import log from "src/utilities/logger"
-import { StateReadError } from "@/libs/blockchain/gcr/stateReadError"
+import { hexAccountKey } from "@/libs/blockchain/gcr/normalizePubkey"
+import { StateReadError, readState } from "@/libs/blockchain/gcr/stateReadError"
 import { pendingTxSignatureContext, isForkActive } from "@/forks"
+import { canonicalizeAmountToOs } from "@/forks/amountCanonical"
 import { MempoolTx } from "@/model/entities/Mempool"
-import { Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
+import { GCREditBalance, Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import { getSharedState } from "@/utilities/sharedState"
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
 import TxValidatorPool from "./validation/txValidatorPool"
@@ -26,6 +28,8 @@ import {
 import { checkTxAdmissible } from "./validation/txAdmission"
 import { clientTxTypeRefusal, genesisTxRefusal } from "./validation/txTypes"
 import { feePayer } from "./validation/feePayer"
+import { legacyGasRetired, withoutLegacyGas } from "./validation/legacyGas"
+import { deriveFeeEditsForApply } from "./gcr/gcr_routines/applyFeeEdits"
 import {
     admissionRefusal,
     transactionRowRefusal,
@@ -963,6 +967,18 @@ export default class Mempool {
             return { accepted: false, reason: edits.reason }
         }
 
+        let balanceRefusal: string | null
+        try {
+            balanceRefusal = await this.feePayerBalanceRefusal(tx, head)
+        } catch (e) {
+            // The database error stays in the log; the reason goes back to the publisher.
+            log.error(`[Mempool.ingestGossiped] fee payer balance read failed for ${tx.hash}: ${e instanceof Error ? e.message : String(e)}`)
+            return { accepted: false, reason: "failed to read fee payer balance" }
+        }
+        if (balanceRefusal !== null) {
+            return { accepted: false, reason: balanceRefusal }
+        }
+
         const identity = await checkIdentityAdmission(tx, IDENTITY_ADMISSION_TIMEOUT_MS, "gossip")
         if (identity.ok === false) {
             return { accepted: false, reason: identity.reason }
@@ -982,6 +998,148 @@ export default class Mempool {
             return { accepted: false, reason: error }
         }
         return { accepted: true, confirmationBlock }
+    }
+
+    /**
+     * Why a transaction entering from another node (merge or gossip) is refused
+     * for insufficient fee-payer balance at `tip`, or null. Gated by
+     * `mempoolBalanceCheck` at the live tip; compares the fee payer's balance
+     * once against the sum, in ledger units, of the signed balance-remove edits
+     * on the fee payer's account (dropping the retired flat gas edit on native
+     * transactions when `legacyGasRetired(tx)` holds) plus the fee-payer
+     * balance-remove edits derived at apply (`deriveFeeEditsForApply`), on top
+     * of what the payer's pooled transactions and those admitted earlier in
+     * the batch (`committed`) already debit it. Throws `StateReadError` when
+     * a read fails.
+     */
+    private static async feePayerBalanceRefusal(
+        tx: Transaction,
+        tip: number,
+        balances?: Map<string, bigint>,
+        committed: Map<string, bigint> = new Map(),
+        batchHashes: ReadonlySet<string> = new Set([tx.hash]),
+    ): Promise<string | null> {
+        if (!isForkActive("mempoolBalanceCheck", tip)) return null
+        const debit = this.feePayerDebit(tx, tip)
+        if (debit === null) return null
+        if (typeof debit === "string") return debit
+        const { payer, payerKey, requiredDebit } = debit
+
+        // A payer's other pooled transactions are applied first or with this
+        // one, so this one is funded only by what they leave.
+        let alreadyDebited = committed.get(payerKey)
+        if (alreadyDebited === undefined) {
+            alreadyDebited = await readState("fee payer pooled debits", () =>
+                this.pooledPayerDebit(payerKey, tip, batchHashes),
+            )
+        }
+
+        const lookupKey = payer.toLowerCase()
+        let balance = balances?.get(lookupKey)
+        if (balance === undefined) {
+            balance = await readState("fee payer balance", async () => {
+                const { default: GCR } = await import("./gcr/gcr")
+                return GCR.getAccountBalanceOrThrow(lookupKey)
+            })
+            balances?.set(lookupKey, balance)
+        }
+        const required = alreadyDebited + requiredDebit
+        if (balance < required) {
+            committed.set(payerKey, alreadyDebited)
+            return `fee payer balance ${balance.toString()} < required debit ${required.toString()}`
+        }
+        committed.set(payerKey, required)
+        return null
+    }
+
+    /**
+     * What applying `tx` debits its fee payer at `tip`, in ledger units: null
+     * when nothing, a refusal reason when it cannot be judged.
+     */
+    private static feePayerDebit(
+        tx: Pick<Transaction, "content" | "hash">,
+        tip: number,
+    ): { payer: string; payerKey: string; requiredDebit: bigint } | string | null {
+        const rawEdits = Array.isArray(tx.content?.gcr_edits) ? tx.content.gcr_edits : []
+        const edits = legacyGasRetired(tx) ? withoutLegacyGas(rawEdits) : rawEdits
+        const removes = edits.filter(
+            (edit): edit is GCREditBalance =>
+                edit.type === "balance" && edit.operation === "remove",
+        )
+        let feeRemoves: GCREditBalance[]
+        try {
+            feeRemoves = deriveFeeEditsForApply(tx).filter(
+                edit => edit.type === "balance" && edit.operation === "remove",
+            )
+        } catch {
+            return "fee payer cannot be resolved"
+        }
+        if (removes.length === 0 && feeRemoves.length === 0) return null
+
+        let payer: string | null
+        try {
+            payer = feePayer(tx)
+        } catch {
+            return "fee payer cannot be resolved"
+        }
+        if (payer === null) return "fee payer cannot be resolved"
+
+        const norm = hexAccountKey
+        const payerKey = norm(payer)
+        const postFork = isForkActive("osDenomination", tip)
+        let requiredDebit = 0n
+        for (const edit of removes) {
+            if (norm(edit.account) !== payerKey) continue
+            try {
+                requiredDebit += canonicalizeAmountToOs(
+                    (edit as unknown as { amount?: number | string | bigint }).amount,
+                    postFork,
+                )
+            } catch (e) {
+                return `invalid signed debit amount: ${e instanceof Error ? e.message : String(e)}`
+            }
+        }
+        // Derived fee edits already carry ledger-unit amounts as JS numbers;
+        // GCRBalanceRoutines.apply coerces them with BigInt(amount) without scaling.
+        for (const edit of feeRemoves) {
+            if (norm(edit.account) !== payerKey) continue
+            try {
+                const amount = BigInt(edit.amount as bigint | number | string)
+                if (amount <= 0n) return `invalid fee debit amount: ${String(edit.amount)}`
+                requiredDebit += amount
+            } catch (e) {
+                return `invalid fee debit amount: ${e instanceof Error ? e.message : String(e)}`
+            }
+        }
+        if (requiredDebit <= 0n) return null
+        return { payer, payerKey, requiredDebit }
+    }
+
+    /**
+     * The sum of what the pooled transactions paid by `payerKey` debit it,
+     * those of the batch being judged left out (they count as admitted). Pooled transactions are bounded per sender by
+     * the nonce window, so this reads a handful of rows. One whose debit
+     * cannot be judged counts as zero: it is refused at apply anyway.
+     */
+    private static async pooledPayerDebit(
+        payerKey: string,
+        tip: number,
+        batchHashes: ReadonlySet<string>,
+    ): Promise<bigint> {
+        const bare = payerKey.replace(/^0x/, "")
+        const rows: Array<Pick<Transaction, "hash" | "content">> = await this.repo.query(
+            `SELECT "hash", "content" FROM "mempooltx" WHERE LOWER("content"->>'from_ed25519_address') = ANY($1) OR LOWER("content"->>'from') = ANY($1)`,
+            [[payerKey, bare]],
+        )
+        let total = 0n
+        for (const row of rows) {
+            if (batchHashes.has(row.hash)) continue
+            const content = typeof row.content === "string" ? JSON.parse(row.content) : row.content
+            const debit = this.feePayerDebit({ hash: row.hash, content }, tip)
+            if (debit === null || typeof debit === "string" || debit.payerKey !== payerKey) continue
+            total += debit.requiredDebit
+        }
+        return total
     }
 
     /**
@@ -1966,6 +2124,43 @@ export default class Mempool {
             }
             validTransactions.length = 0
             validTransactions.push(...editVerifiedTransactions)
+        }
+
+        // Under mempoolBalanceCheck, merge intake requires each transaction's
+        // fee payer to hold at least its signed debit plus any native apply-time
+        // fee at the live tip. Skipped on rebuilds (fetching a released list or
+        // rebuilding a locked candidate). A failed balance read throws
+        // StateReadError and fails the merge rather than drop transactions the
+        // peers keep.
+        const balanceTip = getSharedState.lastBlockNumber ?? 0
+        if (
+            options.rebuild !== true &&
+            lockedCandidate !== true &&
+            validTransactions.length > 0 &&
+            isForkActive("mempoolBalanceCheck", balanceTip)
+        ) {
+            const balances = new Map<string, bigint>()
+            const committed = new Map<string, bigint>()
+            const batchHashes = new Set(validTransactions.map(tx => tx.hash))
+            const fundedTransactions: Transaction[] = []
+            for (const tx of validTransactions) {
+                const refusal = await this.feePayerBalanceRefusal(
+                    tx,
+                    balanceTip,
+                    balances,
+                    committed,
+                    batchHashes,
+                )
+                if (refusal !== null) {
+                    log.error(
+                        `[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`,
+                    )
+                    continue
+                }
+                fundedTransactions.push(tx)
+            }
+            validTransactions.length = 0
+            validTransactions.push(...fundedTransactions)
         }
 
         // Staking policy is judged again here by every node that merges the

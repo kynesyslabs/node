@@ -73,6 +73,9 @@
     "uniformTxFee": {
       "activationHeight": 0
     },
+    "mempoolBalanceCheck": {
+      "activationHeight": 0
+    },
     "blockCaps": {
       "activationHeight": 0
     },

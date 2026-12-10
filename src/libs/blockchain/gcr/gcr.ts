@@ -157,6 +157,23 @@ export default class GCR {
         }
     }
 
+    /**
+     * Reads the balance of a GCR account without swallowing database errors.
+     * Returns `0n` when the account row does not exist.
+     */
+    static async getAccountBalanceOrThrow(pubkey: string): Promise<bigint> {
+        pubkey = foldAddress(pubkey)
+        const db = await Datasource.getInstance()
+        const gcrRepository = db.getDataSource().getRepository(GCRMain)
+
+        const account = await gcrRepository.findOne({
+            where: { pubkey },
+            select: ["balance"],
+        })
+
+        return account ? BigInt(account.balance) : 0n
+    }
+
     static async getAccountNonce(pubkey: string): Promise<number> {
         pubkey = foldAddress(pubkey)
         const db = await Datasource.getInstance()
