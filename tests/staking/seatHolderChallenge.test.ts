@@ -6,7 +6,7 @@
  *   post-balance token account, falling back to the recorded-slot order check.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, setSystemTime, spyOn } from "bun:test"
 import "src/utilities/logger"
 import { Connection, PublicKey } from "@solana/web3.js"
 
@@ -29,6 +29,7 @@ import {
     SOLANA_ACCOUNT_MAX_BYTES,
     SOLANA_INTAKE_CONCURRENT_READS,
     SOLANA_INTAKE_QUEUED_READS,
+    SOLANA_SHARED_RESULT_MS,
     askEverySolana,
     resetSolanaConnectionsForTesting,
     sharedSolanaRead,
@@ -266,14 +267,19 @@ describe("D1 current-holder challenge evidence", () => {
         expect(res.status).toBe("unreachable")
         expect(res).toMatchObject({ reason: expect.stringContaining("answered from before slot 400") })
 
-        resetSolanaProofCacheForTesting()
-        resetSolanaConnectionsForTesting()
+        // Lagging hosts are not an outage: once the shared poll expires the
+        // next read sees them caught up, with no cache reset
         const fresh = {
             [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 410),
             [MINT]: mintAccountResp("1", 0, 410),
         }
         acctStubs = { "a.example": fresh, "b.example": fresh }
-        expect(await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).toEqual({ status: "valid", slot: 410 })
+        setSystemTime(new Date(Date.now() + SOLANA_SHARED_RESULT_MS + 1_000))
+        try {
+            expect(await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).toEqual({ status: "valid", slot: 410 })
+        } finally {
+            setSystemTime()
+        }
     })
 
     it("does not count a host that answers from before the seat's proof", async () => {

@@ -39,6 +39,17 @@ export class SolanaUnreachableError extends Error {
 }
 
 /**
+ * No agreement because some endpoints answered from before the slot asked
+ * for. They are up and catching up, so this is not kept as an outage.
+ */
+export class SolanaLaggingError extends SolanaUnreachableError {
+    constructor(message: string) {
+        super(message)
+        this.name = "SolanaLaggingError"
+    }
+}
+
+/**
  * Thrown by a read when its endpoint answered but holds no such record (an
  * unknown signature). Unlike a transport failure it is an answer, so the
  * shared result cache keeps it for the round.

@@ -15,6 +15,7 @@ import {
     SolanaAbsentError,
     SolanaReadBusyError,
     SolanaUnreachableError,
+    SolanaLaggingError,
     askEverySolana,
     sharedSolanaRead,
     withSolana,
@@ -66,7 +67,7 @@ const proofCache = new Map<string, InspectedProof>()
 
 /** A transport failure or unknown signature is kept this long, so a flood of made-up proofs or a Solana outage does not cost a read at every merge. */
 export const UNREACHABLE_CACHE_MS = 60_000
-type Unreachable = { status: "unreachable"; reason: string; busy?: boolean }
+type Unreachable = { status: "unreachable"; reason: string; busy?: boolean; lagging?: boolean }
 const unreachableUntil = new Map<string, { until: number; result: Unreachable }>()
 
 /**
@@ -125,7 +126,8 @@ function recentlyUnreachable(key: string, options: SolanaReadOptions): Unreachab
 const unkeptOutages = new WeakMap<Unreachable, string>()
 
 function markUnreachable(key: string, result: Unreachable, options: SolanaReadOptions = {}): Unreachable {
-    if (result.busy) return result
+    // Neither a local busy refusal nor hosts still catching up is an outage
+    if (result.busy || result.lagging) return result
     if (options.unmarked) unkeptOutages.set(result, key)
     else remember(unreachableUntil, key, { until: Date.now() + UNREACHABLE_CACHE_MS, result })
     return result
@@ -162,6 +164,7 @@ function unreachable(e: unknown): Unreachable {
         status: "unreachable",
         reason: e instanceof Error ? e.message : String(e),
         ...(e instanceof SolanaReadBusyError ? { busy: true } : {}),
+        ...(e instanceof SolanaLaggingError ? { lagging: true } : {}),
     }
 }
 
@@ -650,13 +653,14 @@ async function fetchAgreedState<T>(
     if (agreed.length === 1) return { state: agreed[0].state, slot: agreed[0].slot }
     if (agreed.length > 1) throw new SolanaUnreachableError(`${what}: the endpoints that answered disagree (${agreed.length} views each on at least two hosts)`)
     const lagging = stale > 0 ? ` (${stale} answered from before slot ${minSlot})` : ""
+    const Unagreed = stale > 0 ? SolanaLaggingError : SolanaUnreachableError
     if (positive === 0) {
         // Absence decides a verdict too, so it needs two host names as well
         if (absentOn.size >= 2) return { reason: `${what}: not found at the ${asked.answers.length} endpoints that answered` }
-        throw new SolanaUnreachableError(`${what}: not found on ${absentOn.size} host name(s) of ${asked.endpoints} endpoints; two must agree${lagging}`)
+        throw new Unagreed(`${what}: not found on ${absentOn.size} host name(s) of ${asked.endpoints} endpoints; two must agree${lagging}`)
     }
-    if (groups.size > 1) throw new SolanaUnreachableError(`${what}: the endpoints that answered disagree (${positive} of ${asked.answers.length} return it, no view on two hosts)${lagging}`)
-    throw new SolanaUnreachableError(`${what}: returned from ${[...groups.values()][0].hosts.size} host name(s) of ${asked.endpoints} endpoints; two must agree${lagging}`)
+    if (groups.size > 1) throw new Unagreed(`${what}: the endpoints that answered disagree (${positive} of ${asked.answers.length} return it, no view on two hosts)${lagging}`)
+    throw new Unagreed(`${what}: returned from ${[...groups.values()][0].hosts.size} host name(s) of ${asked.endpoints} endpoints; two must agree${lagging}`)
 }
 
 const readHolderAccount = (address: string, lane?: SolanaReadLane, minSlot = 0) =>
@@ -676,7 +680,12 @@ async function readHolderAndMint(tokenAccount: string, mint: string, key: string
         )
         // A local busy refusal is not a Solana outage: it must not be kept as one
         const busy = why.some(w => "busy" in w && w.busy)
-        return markUnreachable(key, { status: "unreachable", reason: why.map(w => w.reason).join("; "), ...(busy ? { busy: true } : {}) }, options)
+        const lagging = why.some(w => "lagging" in w && w.lagging)
+        return markUnreachable(
+            key,
+            { status: "unreachable", reason: why.map(w => w.reason).join("; "), ...(busy ? { busy: true } : {}), ...(lagging ? { lagging: true } : {}) },
+            options,
+        )
     }
     answered(key)
     return {

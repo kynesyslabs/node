@@ -19,6 +19,7 @@ const withSolana = jest.fn(async (_what: string, read: (c: unknown) => Promise<u
 })
 class SolanaUnreachableError extends Error {}
 class SolanaReadBusyError extends SolanaUnreachableError {}
+class SolanaLaggingError extends SolanaUnreachableError {}
 class SolanaAbsentError extends Error {}
 // verifyCurrentOwner and challenge evidence ask every endpoint; by default the one `connection`.
 let ownerEndpoints: () => unknown[] = () => [connection]
@@ -48,6 +49,7 @@ jest.mock("@/features/staking/solanaRpc", () => ({
     SolanaAbsentError,
     SolanaReadBusyError,
     SolanaUnreachableError,
+    SolanaLaggingError,
 }))
 
 import {
