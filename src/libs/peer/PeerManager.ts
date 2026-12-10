@@ -43,6 +43,7 @@ import {
     OFFLINE_PEERS_MAX,
     OFFLINE_PEER_TTL_MS,
     ONLINE_NON_VALIDATOR_MAX,
+    ONLINE_UNKNOWN_SET_MAX,
     PEER_TABLE_FULL,
     offlineExpired,
     offlineOverflow,
@@ -599,22 +600,32 @@ export default class PeerManager {
         }
     }
 
-    /** Records which keys are staked validators: they are never refused or evicted. */
+    /**
+     * Records which keys are staked validators: they are never refused or
+     * evicted. Online keys of others past their room, which a table filled
+     * before the set was known can hold, are dropped newest first.
+     */
     setValidatorKeys(keys: Iterable<string>): void {
         this.validatorKeys = new Set([...keys].map(audienceKey))
+        const others = Object.keys(this.peerList).filter(
+            key => key !== getSharedState.publicKeyHex && !this.isKnownValidator(key),
+        )
+        for (const key of others.slice(ONLINE_NON_VALIDATOR_MAX)) this.removeOnlinePeer(key)
     }
 
     /**
-     * Rereads the staked validators; a failed read keeps the last set, so an
-     * unreadable table never turns every key into an outsider.
+     * Rereads the staked validators; a failed or empty read keeps the last
+     * set, so an unreadable table, or a chain not loaded yet, never turns
+     * every key into an outsider. `height` defaults to the node's tip.
      */
-    async refreshValidatorKeys(): Promise<void> {
+    async refreshValidatorKeys(height?: number): Promise<void> {
         try {
             const { default: GCR } = await import("src/libs/blockchain/gcr/gcr")
             const validators = await GCR.getGCRValidatorsAtBlockOrThrow(
-                getSharedState.lastBlockNumber ?? 0,
+                height ?? getSharedState.lastBlockNumber ?? 0,
             )
-            this.setValidatorKeys(validators.map(v => v.address).filter(Boolean))
+            const keys = validators.map(v => v.address).filter(Boolean)
+            if (keys.length > 0) this.setValidatorKeys(keys)
         } catch (e) {
             log.warning(
                 `[PEERMANAGER] cannot read the validator set for the peer table bounds: ${
@@ -630,11 +641,17 @@ export default class PeerManager {
 
     /**
      * Whether a key not yet online may join. Until the validator set has been
-     * read every key may, so a booting node still finds its validators.
+     * read any key may, up to ONLINE_UNKNOWN_SET_MAX, so a booting node still
+     * finds its validators but free keys cannot grow the table without bound.
      */
     private hasRoomFor(identity: string): boolean {
-        if (this.validatorKeys === null) return true
-        if (identity === getSharedState.publicKeyHex || this.isKnownValidator(identity)) return true
+        if (identity === getSharedState.publicKeyHex) return true
+        if (this.validatorKeys === null) {
+            let online = 0
+            for (const key of Object.keys(this.peerList)) if (key !== getSharedState.publicKeyHex) online++
+            return online < ONLINE_UNKNOWN_SET_MAX
+        }
+        if (this.isKnownValidator(identity)) return true
         let others = 0
         for (const key of Object.keys(this.peerList)) {
             if (!this.isKnownValidator(key) && key !== getSharedState.publicKeyHex) others++
