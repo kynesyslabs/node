@@ -18,6 +18,7 @@ export function signatureRulesAt(height: number): SignatureRules {
         signatureDomain: {
             ...txSignatureContext(height),
             ed25519SmallOrderRefusal: isForkActive("ed25519SmallOrderRefusal", height),
+            canonicalAmounts: isForkActive("canonicalTxAmounts", height),
         },
         isPostFork: isForkActive("osDenomination", height),
     }

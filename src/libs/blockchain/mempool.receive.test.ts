@@ -55,13 +55,16 @@ jest.mock("src/libs/blockchain/chain", () => ({
 let roomFork = false
 let identityQuorumOff = false
 let smallOrderFork = true
+let canonicalFork = true
 jest.mock("@/forks", () => ({
     isForkActive: jest.fn((name: string) =>
         name === "identityQuorum"
             ? !identityQuorumOff
             : name === "ed25519SmallOrderRefusal"
               ? smallOrderFork
-              : name !== "referenceBlockRoom10" || roomFork,
+              : name === "canonicalTxAmounts"
+                ? canonicalFork
+                : name !== "referenceBlockRoom10" || roomFork,
     ),
 }))
 
@@ -77,25 +80,22 @@ jest.mock("@/forks/nftValidatorGatingGate", () => ({
 }))
 
 let badSignatures = new Set<string>()
+const poolValidate = jest.fn(async (txs: Array<{ hash: string }>, ..._rules: any[]) => {
+    // The verdict arrives after the call returns, as from a worker.
+    await new Promise(resolve => setTimeout(resolve, 1))
+    return txs.map((t: any) =>
+        // The standard rule hashes canonicalized content, which a
+        // relay tx's raw-JSON hash never matches.
+        t.content?.type === "l2psBatch"
+            ? { valid: false, hash: t.hash, reason: "Transaction is not coherent" }
+            : badSignatures.has(t.hash)
+              ? { valid: false, hash: t.hash, reason: "Invalid signature" }
+              : { valid: true, hash: t.hash },
+    )
+})
 jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
     __esModule: true,
-    default: {
-        getInstance: () => ({
-            validate: jest.fn(async (txs: Array<{ hash: string }>) => {
-                // The verdict arrives after the call returns, as from a worker.
-                await new Promise(resolve => setTimeout(resolve, 1))
-                return txs.map((t: any) =>
-                    // The standard rule hashes canonicalized content, which a
-                    // relay tx's raw-JSON hash never matches.
-                    t.content?.type === "l2psBatch"
-                        ? { valid: false, hash: t.hash, reason: "Transaction is not coherent" }
-                        : badSignatures.has(t.hash)
-                        ? { valid: false, hash: t.hash, reason: "Invalid signature" }
-                        : { valid: true, hash: t.hash },
-                )
-            }),
-        }),
-    },
+    default: { getInstance: () => ({ validate: poolValidate }) },
 }))
 
 let relayRefusals = new Map<string, string>()
@@ -1344,6 +1344,24 @@ describe("Mempool.receive: system relay txs", () => {
             true,
             expect.any(Function),
         )
+    })
+
+    it("holds an admitted body to canonical amounts, and a block being rebuilt to canonicalTxAmounts at tip + 1", async () => {
+        const cases: Array<[rebuild: boolean, fork: boolean, held: boolean]> = [
+            [false, false, true],
+            [true, false, false],
+            [true, true, true],
+        ]
+        for (const [rebuild, fork, held] of cases) {
+            poolValidate.mockClear()
+            canonicalFork = fork
+            try {
+                await Mempool.receive([tx(`0xcanon${rebuild}${fork}`, 100)], false, { rebuild })
+            } finally {
+                canonicalFork = true
+            }
+            expect(poolValidate.mock.calls[0][2].canonicalAmounts).toBe(held)
+        }
     })
 
     it("judges a block being rebuilt by ed25519SmallOrderRefusal at tip + 1", async () => {

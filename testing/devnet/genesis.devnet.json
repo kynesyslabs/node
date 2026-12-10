@@ -115,6 +115,9 @@
     "l2psSubnetCap": {
       "activationHeight": null
     },
+    "canonicalTxAmounts": {
+      "activationHeight": null
+    },
     "tlsnVerified": {
       "activationHeight": 0,
       "notaryKeys": [
