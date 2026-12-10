@@ -31,7 +31,6 @@ export default class Cryptography {
 
     // TODO Eliminate the old legacy compatibility
     static async save(keypair: forge.pki.KeyPair, path: string, mode = "hex") {
-        log.debug(keypair.privateKey)
         if (mode === "hex") {
             const hexPrivKey = Cryptography.saveToHex(keypair.privateKey)
             await fs.writeFile(path, hexPrivKey)
@@ -44,8 +43,6 @@ export default class Cryptography {
         log.debug("[forge to string encoded]")
         //console.log(forgeBuffer) // REVIEW if it is like this
         const stringBuffer = forgeBuffer.toString("hex")
-        log.debug("DECODED INTO:")
-        log.debug("0x" + stringBuffer)
         return "0x" + stringBuffer
     }
 
@@ -69,7 +66,6 @@ export default class Cryptography {
         content = content.slice(2)
         const finalArray = new Uint8Array(64)
         log.debug("[string to forge encoded]")
-        log.debug(content)
         for (let i = 0; i < content.length; i += 2) {
             const hexValue = content.substr(i, 2)
             const decimalValue = parseInt(hexValue, 16)
@@ -78,10 +74,7 @@ export default class Cryptography {
         log.debug("ENCODED INTO:")
         //console.log(finalArray)
         // Condensing
-        log.debug("That means:")
         keypair.privateKey = Buffer.from(finalArray)
-        log.debug(keypair.privateKey)
-        log.debug("And the public key is:")
         keypair.publicKey = forge.pki.ed25519.publicKeyFromPrivateKey({
             privateKey: keypair.privateKey,
         })

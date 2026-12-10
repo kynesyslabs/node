@@ -170,6 +170,27 @@ Include:
 - Ask questions in discussions
 - Join our community channels
 
+## 🔒 Never log secret material
+
+Private keys, mnemonics, seed phrases and shard/signing keys must never be
+passed to a `log.*` call by value. Log a redacted placeholder or an identifier
+instead (e.g. a public key or an address), or a size (`key.length`) for
+diagnostics.
+
+A static gate, `src/tests/noSecretLogging.test.ts`, checks this: run it with
+`bun test src/tests/noSecretLogging.test.ts`. It scans `src` and fails if a
+`log.*(...)` call references a secret identifier (`privateKey`,
+`bridgePrivateKey`, `mnemonic`, `signingKey`, `shardKey`, …) as a value —
+including dotted/bracketed property access, multiline calls and template
+substitutions — while allowing the name inside plain text or a `.length`/
+`.byteLength`/`.size` read. If you add a new secret-bearing variable, add its
+name to `SECRET_NAMES` in that test.
+
+> **To block merges, this test must be run by a pull-request CI job.** The node
+> CI does not yet run `bun test`; adding that job requires a change under
+> `.github/workflows/` (workflow-scope access). Until then the gate runs locally
+> and in review, not as a required check.
+
 ## 📄 License
 
 By contributing to this project, you agree that your contributions will be licensed under the CC BY-NC-ND 4.0 License.
