@@ -231,6 +231,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "txShapeBinding",
     "committeeEvidence",
     "storageMetadataCap",
+    "uniformTxFee",
 ]
 
 /**

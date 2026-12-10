@@ -33,10 +33,29 @@ import { getSharedState } from "@/utilities/sharedState"
 export function chargedFromShippedFee(tx: Pick<Transaction, "content">): boolean {
     const type = tx.content?.type as string
     if (type === "native") return true
-    return (
-        type === "d402_payment" &&
-        isForkActive("txShapeBinding", getSharedState.lastBlockNumber ?? 0)
-    )
+    if (type === "d402_payment") {
+        return isForkActive("txShapeBinding", getSharedState.lastBlockNumber ?? 0)
+    }
+    return paysUniformFee(tx)
+}
+
+/**
+ * Whether a transaction other than a native send or a d402 payment is
+ * charged its shipped `transaction_fee` in place of the SDK gas edit
+ * (`uniformTxFee`): every type that ships the gas, where `gasFeeSeparation`
+ * and `feeBinding` make the fee edits the charge, as they do for a native
+ * send. Gasless types and a Work replay pay nothing, as before.
+ */
+export function paysUniformFee(tx: Pick<Transaction, "content">): boolean {
+    const type = tx.content?.type as string
+    if (type === "native" || type === "d402_payment") return false
+    const height = getSharedState.lastBlockNumber ?? 0
+    if (!isForkActive("uniformTxFee", height)) return false
+    if (!isForkActive("gasFeeSeparation", height) || !isForkActive("feeBinding", height)) {
+        return false
+    }
+    if (isGaslessTxType(type, nftGatingActive(height))) return false
+    return !isWorkReplay(tx.content?.gcr_edits)
 }
 
 /**
@@ -47,9 +66,11 @@ export function chargedFromShippedFee(tx: Pick<Transaction, "content">): boolean
  * as well charged the sender twice and took the gas out of the total supply
  * on every transfer. Gated on `feeBinding` too, read at the height the fee
  * edits are derived at, so a chain that ran `gasFeeSeparation` without it
- * replays the blocks it applied.
+ * replays the blocks it applied. Under `uniformTxFee` the same holds for
+ * every other transaction that pays gas ({@link paysUniformFee}).
  */
 export function legacyGasRetired(tx: Pick<Transaction, "content">): boolean {
+    if (paysUniformFee(tx)) return true
     if ((tx.content?.type as string) !== "native") return false
     const height = getSharedState.lastBlockNumber ?? 0
     return (
@@ -78,6 +99,7 @@ export function legacyGasCredited(tx: Pick<Transaction, "content">): boolean {
     if (type === "native" || isGaslessTxType(type, nftGatingActive(height))) {
         return false
     }
+    if (paysUniformFee(tx)) return false
     if (isWorkReplay(tx.content?.gcr_edits)) return false
     return (
         isForkActive("gasFeeSeparation", height) &&
@@ -113,12 +135,13 @@ export function tlsnBurnCredited(tx: Pick<Transaction, "content">): boolean {
  * SDK builds that fee (create, write and the granular writes) as a sender
  * debit that no edit credits, so it left the total supply. Under
  * `storageFeeSettlement`, on a chain that credits the gas
- * ({@link legacyGasCredited}), it gets credits routed like a network fee,
+ * ({@link legacyGasCredited}) or charges the fee edits in its place
+ * ({@link paysUniformFee}), it gets credits routed like a network fee,
  * while the sender still pays it as signed.
  */
 export function storageFeeCredited(tx: Pick<Transaction, "content">): boolean {
     if ((tx.content?.type as string) !== "storageProgram") return false
-    if (!legacyGasCredited(tx)) return false
+    if (!legacyGasCredited(tx) && !paysUniformFee(tx)) return false
     return isForkActive("storageFeeSettlement", getSharedState.lastBlockNumber ?? 0)
 }
 
@@ -164,16 +187,20 @@ function carriesCredits(edits: Array<{ type: string }>, at: number, credits: GCR
  * {@link withTrailingDebitCredit}, so no debit is credited twice. A debit
  * already followed by its credits is left as it is, so a set that carries
  * them comes back as the same array, as does a set without such a debit.
+ * With `gasLeftOut` the set no longer carries the gas edit (the fee edits
+ * replaced it, {@link paysUniformFee}), so every sender debit before the
+ * nonce edit is a storage fee and is credited.
  */
 export function withStorageFeeCredit<T extends { type: string }>(
     edits: T[],
     txHash: string,
+    gasLeftOut = false,
 ): T[] {
     const last = edits.length - 1
     if (last < 1) return edits
     const nonce = edits[last] as unknown as { type: string; account?: unknown }
     if (nonce.type !== "nonce") return edits
-    const gas = trailingDebitIndex(edits)
+    const gas = gasLeftOut ? -1 : trailingDebitIndex(edits)
     const end = gas < 0 ? last : gas
 
     const out: T[] = []

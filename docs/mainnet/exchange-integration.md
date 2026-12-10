@@ -26,6 +26,7 @@ over HTTP POST to a node's RPC port, or the same `nodeCall` over OmniProtocol.
 | Validators | every staked validator (about 30 expected at launch); each block has a committee of 10 drawn from them and needs 7 of those 10 signatures |
 | Smallest unit | 1 DEM = 1,000,000,000 OS |
 | Fee on a native send | 2 DEM (1 DEM network fee + 1 DEM RPC fee) |
+| Fee on any other transaction that pays gas | the same 2 DEM |
 | Memo or destination tag | none |
 
 Pin the network once at startup. Call `getChainIdentity {}` and compare

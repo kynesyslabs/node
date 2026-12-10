@@ -630,6 +630,28 @@ describe("Storage Program fees under storageFeeSettlement", () => {
         expect(balances()).toEqual(producer)
     })
 
+    it("credits the storage fee and charges the shipped fee in place of the gas under uniformTxFee", async () => {
+        settled(0)
+        getSharedState.forkConfig.uniformTxFee = { activationHeight: 0 }
+        const { verifyGcrEditsMatch } = await import("@/libs/blockchain/validation/verifyGcrEdits")
+        const { verifyEditsAtApply } = await import("@/libs/blockchain/validation/editBinding")
+        const before = supply()
+        const tx = await create()
+        const fee = feeOf(tx)
+
+        const applied = withDerivedFeeEdits(tx)
+        expect(await verifyEditsAtApply(tx)).toEqual({ ok: true })
+        expect((await verifyGcrEditsMatch(applied, { expectFeeEdits: true, keyOrderInsensitive: true })).match).toBe(true)
+        expect(withDerivedFeeEdits(applied).content.gcr_edits).toEqual(applied.content.gcr_edits)
+        const out = await block([tx])
+
+        expect(out.failedTxs).toEqual([])
+        expect(supply()).toBe(before)
+        expect(balanceOf(SENDER)).toBe(100n * OS - fee - FEE)
+        expect(balanceOf(BURN)).toBe(fee / 2n + OS / 2n)
+        expect(balanceOf(TREASURY)).toBe(fee / 2n + OS / 2n + OS)
+    })
+
     it("leaves the storage fee uncredited before the fork, as applied before", async () => {
         settled(null)
         const before = supply()
@@ -641,5 +663,85 @@ describe("Storage Program fees under storageFeeSettlement", () => {
         // Only the gas is credited on that chain.
         expect(supply()).toBe(before - feeOf(tx))
         expect(balanceOf(BURN) + balanceOf(TREASURY)).toBe(gasOf(tx))
+    })
+})
+
+describe("every transaction that pays gas under uniformTxFee", () => {
+    beforeEach(() => {
+        forks({ gasFee: true, fee: true })
+        getSharedState.forkConfig.nonceEnforcement.activationHeight = 0
+        getSharedState.forkConfig.atomicWork.activationHeight = 0
+        getSharedState.forkConfig.uniformTxFee = { activationHeight: 0 }
+    })
+
+    /** What the applied copy of `tx` removes from SENDER. */
+    const senderDebit = (tx: Transaction) =>
+        (withDerivedFeeEdits(tx).content.gcr_edits as any[])
+            .filter(e => e.type === "balance" && e.operation === "remove" && e.account === SENDER)
+            .reduce((sum, e) => sum + BigInt(e.amount), 0n)
+
+    it("charges a web2 request its shipped fee in place of the gas edit, bound to the signed body", async () => {
+        const { verifyGcrEditsMatch } = await import("@/libs/blockchain/validation/verifyGcrEdits")
+        const tx = await web2()
+        expect(gasOf(tx)).toBe(OS)
+        expect(senderDebit(tx)).toBe(FEE)
+        const applied = withDerivedFeeEdits(tx)
+        expect(withDerivedFeeEdits(applied).content.gcr_edits).toEqual(applied.content.gcr_edits)
+        expect((await verifyGcrEditsMatch(applied, { expectFeeEdits: true, keyOrderInsensitive: true })).match).toBe(true)
+
+        const before = supply()
+        const out = await block([tx])
+
+        expect(out.successfulTxs).toEqual([tx.hash])
+        expect(supply()).toBe(before)
+        expect(balanceOf(SENDER)).toBe(100n * OS - FEE)
+        // network_fee 50/50 burn and treasury; the rpc share folds into treasury.
+        expect(balanceOf(BURN)).toBe(OS / 2n)
+        expect(balanceOf(TREASURY)).toBe(OS / 2n + OS)
+    })
+
+    it("charges a native send what it paid before", async () => {
+        const [tx] = await transfers([[PEER, 3n * OS]])
+        await block([tx])
+        expect(balanceOf(SENDER)).toBe(100n * OS - 3n * OS - FEE)
+    })
+
+    it("applies a served block the same on a syncing node, and rolls it back", async () => {
+        const start = balances()
+        const txs = [await web2(), await work(9)]
+        expect((await block(txs)).failedTxs).toEqual([])
+        const producer = balances()
+        expect(producer.get(SENDER)).toBe(100n * OS - 2n * FEE)
+
+        caches = freshCaches(100n * OS)
+        expect((await block(txs.map(tx => onTheWire(tx)))).failedTxs).toEqual([])
+        expect(balances()).toEqual(producer)
+
+        caches = freshCaches(100n * OS)
+        await block([txs[0]])
+        expect((await HandleGCR.applyTransactions([txs[0]], true)).failedTxs).toEqual([])
+        expect(balances()).toEqual(start)
+    })
+
+    it("charges a Work that fails in the block its shipped fee, and conserves supply", async () => {
+        const before = supply()
+        const tx = await work(8, { expiresAt: 1 })
+
+        const out = await block([tx])
+
+        expect(out.failedTxs).toEqual([tx.hash])
+        expect(supply()).toBe(before)
+        expect(balanceOf(SENDER)).toBe(100n * OS - FEE)
+        expect(nonceOf(SENDER)).toBe(8)
+    })
+
+    it("lets a Work replay pay nothing", async () => {
+        expect((await block([await work(8)])).failedTxs).toEqual([])
+        const before = balances()
+        const replay = await work(9, { replay: true })
+
+        expect(withDerivedFeeEdits(replay)).toBe(replay)
+        expect((await block([replay])).successfulTxs).toEqual([replay.hash])
+        expect(balances()).toEqual(before)
     })
 })

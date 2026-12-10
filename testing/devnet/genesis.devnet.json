@@ -82,6 +82,9 @@
     "storageMetadataCap": {
       "activationHeight": 0
     },
+    "uniformTxFee": {
+      "activationHeight": 0
+    },
     "web2ProofBinding": {
       "activationHeight": 0
     },

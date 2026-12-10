@@ -26,6 +26,7 @@ import type {
     TxShapeBindingConfig,
     CommitteeEvidenceConfig,
     StorageMetadataCapConfig,
+    UniformTxFeeConfig,
     BlockCapsConfig,
     CanonicalSignersConfig,
     TokenStakingGateConfig,
@@ -600,6 +601,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "storageMetadataCap":
             getSharedState.forkConfig.storageMetadataCap = config as StorageMetadataCapConfig
             return
+        case "uniformTxFee":
+            getSharedState.forkConfig.uniformTxFee = config as UniformTxFeeConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -811,6 +815,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as CommitteeEvidenceConfig
         case "storageMetadataCap":
             return base as StorageMetadataCapConfig
+        case "uniformTxFee":
+            return base as UniformTxFeeConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive
