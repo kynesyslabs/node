@@ -155,7 +155,7 @@ function nftGatedSeatEdits(tx: Transaction, generated: GCREdit[]): GCREdit[] {
             throw new TypeError("validatorChallenge.validator must be an ed25519 address")
         }
         if (!isBase58(p.evidenceTx)) {
-            throw new TypeError("validatorChallenge.evidenceTx must be a base58 signature")
+            throw new TypeError("validatorChallenge.evidenceTx must be a base58 signature or address")
         }
         if (!isBase58(p.proofTx)) {
             throw new TypeError("validatorChallenge.proofTx must be a base58 signature")

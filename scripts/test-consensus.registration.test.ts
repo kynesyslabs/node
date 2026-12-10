@@ -18,3 +18,22 @@ it("runs the cross-chain dispatcher tests in CI", () => {
 
     expect(files).toContain("src/features/multichain/XMDispatcher.test.ts")
 })
+
+it("runs the staking admission, lane and intake budget tests in CI", () => {
+    const files = execFileSync("bash", [join(import.meta.dir, "test-consensus.sh"), "--list"], {
+        encoding: "utf8",
+    }).trim().split("\n")
+
+    for (const expected of [
+        "src/libs/blockchain/routines/validateTransaction.gasless.test.ts",
+        "tests/staking/seatAdmission.test.ts",
+        "tests/staking/seatHolderChallenge.test.ts",
+        "tests/staking/solanaRpc.test.ts",
+        "tests/staking/solanaProof.test.ts",
+        "tests/staking/seedNft.test.ts",
+        "tests/staking/proofSubmit.test.ts",
+        "src/libs/omniprotocol/protocol/handlers/identityConfirmLimit.test.ts",
+    ]) {
+        expect(files).toContain(expected)
+    }
+})

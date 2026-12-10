@@ -60,8 +60,9 @@ export default class ServerHandlers {
     static async handleValidateTransaction(
         tx: Transaction,
         sender: string,
+        options?: { local?: boolean },
     ): Promise<ValidityData> {
-        return handleValidateTransaction(tx, sender)
+        return handleValidateTransaction(tx, sender, options)
     }
 
     static async handleExecuteTransaction(

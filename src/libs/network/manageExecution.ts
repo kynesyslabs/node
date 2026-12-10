@@ -26,6 +26,7 @@ function safeStringifyExtra(value: unknown): string {
 export async function manageExecution(
     content: BundleContent,
     sender: string,
+    options?: { local?: boolean },
 ): Promise<RPCResponse> {
     const returnValue = _.cloneDeep(emptyResponse)
 
@@ -52,6 +53,7 @@ export async function manageExecution(
             const validityData = await ServerHandlers.handleValidateTransaction(
                 content.data as Transaction,
                 sender,
+                options,
             )
             const handleValidateEnd = Date.now()
             log.only(

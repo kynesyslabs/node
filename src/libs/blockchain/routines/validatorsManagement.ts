@@ -15,6 +15,7 @@ import { getSharedState } from "src/utilities/sharedState"
 import { isForkActive } from "@/forks"
 import { TOKEN_STAKING_REFUSAL, tokenStakingOpen } from "@/forks/tokenStakingGate"
 import { nftGatingActive } from "@/forks/nftValidatorGatingGate"
+import { seatHolderChallengeActive } from "@/forks/seatHolderChallengeGate"
 import { chainMinValidatorStake } from "src/features/staking/chainMinStake"
 import { quorumThreshold } from "src/libs/consensus/v2/quorum"
 import type {
@@ -26,18 +27,23 @@ import type {
 import { isAllowlistedMint } from "src/features/staking/nftAllowlist"
 import {
     keepOutage,
+    proofCached,
     proofSupersedes,
     readRecordedProofSlot,
     verifyChallengeEvidence,
     verifyCurrentOwner,
+    verifyHolderAccount,
+    verifyHolderMint,
     verifyNftProof,
     type SolanaCheck,
     type SolanaReadOptions,
 } from "src/features/staking/solanaProof"
 import {
+    SEAT_INTAKE_BUSY,
     challengeVerdictKey,
     refusedVerdict,
     rememberRefused,
+    seatIntakeRefusal,
     stakeVerdictKey,
 } from "src/features/staking/seatAdmission"
 import {
@@ -86,12 +92,18 @@ async function nftGating(): Promise<boolean> {
     return nftGatingActive(await Chain.getLastBlockNumber())
 }
 
+/** Whether `seatHolderChallenge` holds for this judgement (explicit option or live tip). */
+async function seatHolderChallenge(options: SolanaReadOptions): Promise<boolean> {
+    if (options.seatHolderChallenge !== undefined) return options.seatHolderChallenge
+    return seatHolderChallengeActive(await Chain.getLastBlockNumber())
+}
+
 /**
  * `unreachable` marks a verdict that no Solana endpoint could answer: the
  * tx is neither accepted nor known bad, and a consensus caller leaves it
  * out of its candidate without treating it as invalid.
  */
-export type StakeTxResult = { valid: boolean; message: string; unreachable?: boolean }
+export type StakeTxResult = { valid: boolean; message: string; unreachable?: boolean; busy?: boolean }
 
 function parseStakeTx(tx: Transaction):
     | { valid: true; payload: ValidatorStakePayload; sender: string; amount: bigint }
@@ -306,26 +318,53 @@ export default class ValidatorsManagement {
         // the new proof must be later than the one that seat was taken with.
         const holder = await GCR.getGCRValidatorByMint(nft.mint)
         const evicted = holder && holder.address !== sender ? holder : null
-        // The reads run at once: with read slots free a stake, rebinding too,
-        // costs one read timeout of the merge's seat verdict budget. The read
-        // limiter holds these three reads for each of 40 stakes at once, the
-        // batch a merge judges and its own seat txs judged again alongside; a
-        // read queued past one read timeout, or refused a slot, can leave the
-        // stake out of that merge, judged again later. Others' outages are
-        // marked only once the proof passes.
-        const alongside = { ...options, unmarked: true }
-        const [proof, owner, recorded] = await Promise.all([
-            verifyNftProof(nft, validator, txTimestampMs, undefined, options),
+        const crossOwnerRebind =
+            Boolean(evicted?.nft_proof_tx && evicted.nft_owner && evicted.nft_owner !== nft.owner) &&
+            (await seatHolderChallenge(options))
+        // Fresh non-intake reads and uncached parallel intake (gossip) run all
+        // checks at once; RPC confirm reads the proof first. Under
+        // seatHolderChallenge a cross-owner rebind whose proof is not later
+        // than the seat's is judged on current holding of the proof's token
+        // account, a second Solana round inside the seat-judging budget.
+        const read = withIntakeBudget(options)
+        const alongside = { ...read, unmarked: true }
+        const proofOptions = crossOwnerRebind
+            ? { ...read, seatHolderChallenge: true }
+            : read.seatHolderChallenge
+              ? { ...read, seatHolderChallenge: false }
+              : read
+        const readProof = () => verifyNftProof(nft, validator, txTimestampMs, undefined, proofOptions)
+        const readRest = () => Promise.all([
             verifyCurrentOwner(nft.mint, nft.owner, alongside),
             evicted?.nft_proof_tx ? readRecordedProofSlot(evicted.nft_proof_tx, alongside) : null,
+            crossOwnerRebind ? verifyHolderMint(nft.mint, alongside) : null,
         ])
-        if (proof.status !== "valid") return judged(proof, "NFT proof", verdictKey)
+        let proof: SolanaCheck, owner: SolanaCheck, recorded: SolanaCheck | null, holderMint: SolanaCheck | null
+        if (((options.fresh && options.lane !== "intake") || (options.parallel && !proofCached(nft, Boolean(proofOptions.seatHolderChallenge)))) && BASE58.test(nft.owner) && BASE58.test(nft.proofTx)) {
+            [proof, [owner, recorded, holderMint]] = await Promise.all([readProof(), readRest()])
+            if (proof.status !== "valid") return judged(proof, "NFT proof", verdictKey)
+        } else {
+            proof = await readProof()
+            if (proof.status !== "valid") return judged(proof, "NFT proof", verdictKey)
+            ;[owner, recorded, holderMint] = await readRest()
+        }
         keepOutage(owner)
         if (owner.status !== "valid") return judged(owner, "NFT ownership", verdictKey)
         if (recorded !== null) {
             keepOutage(recorded)
             const order = proofSupersedes(proof.slot, recorded)
-            if (order.status !== "valid") return judged(order, "NFT proof", verdictKey)
+            if (order.status !== "valid") {
+                if (!crossOwnerRebind || recorded.status !== "valid") return judged(order, "NFT proof", verdictKey)
+                // A proof not later than the seat's rebinds only if the new
+                // owner holds the NFT now, on answers from the seat's proof
+                // slot on: older answers could predate the seat's own transfer
+                const held = proof.tokenAccount
+                    ? await verifyHolderAccount(proof.tokenAccount, nft.mint, nft.owner, alongside, holderMint ?? undefined, recorded.slot)
+                    : null
+                if (held !== null) keepOutage(held)
+                if (held?.status === "unreachable") return judged(held, "NFT holding", verdictKey)
+                if (held?.status !== "valid") return judged(order, "NFT proof", verdictKey)
+            }
         }
         if (evicted) return { valid: true, message: `NFT proof valid; evicts ${evicted.address}` }
         return { valid: true, message: "NFT proof valid" }
@@ -382,6 +421,7 @@ export default class ValidatorsManagement {
         )
         const held = options.fresh ? null : refusedVerdict(verdictKey)
         if (held !== null) return { valid: false, message: held }
+        const holderChallenge = await seatHolderChallenge(options)
         const evidence = await verifyChallengeEvidence(
             payload.evidenceTx,
             {
@@ -389,7 +429,9 @@ export default class ValidatorsManagement {
                 owner: target.nft_owner,
                 proofTx: target.nft_proof_tx,
             },
-            options,
+            holderChallenge
+                ? { ...withIntakeBudget(options), seatHolderChallenge: true }
+                : withIntakeBudget(options),
         )
         if (evidence.status !== "valid") {
             return judged(evidence, "Challenge evidence", verdictKey)
@@ -571,13 +613,28 @@ function judged(check: SolanaCheck, what: string, verdictKey: string): StakeTxRe
     return result
 }
 
+const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,88}$/
+
+function withIntakeBudget(options: SolanaReadOptions): SolanaReadOptions {
+    if (options.lane !== "intake") return options
+    let claimed = false
+    const onBeforeRead = () => {
+        if (claimed) return null
+        const busy = seatIntakeRefusal(Date.now(), options.local)
+        if (busy === null) claimed = true
+        return busy
+    }
+    return { ...options, onBeforeRead }
+}
+
 /** A tx verdict from a Solana check, keeping "unreachable" distinct from "invalid". */
 function fromCheck(check: SolanaCheck, what: string): StakeTxResult {
     if (check.status === "unreachable") {
         return {
             valid: false,
             unreachable: true,
-            message: `${what} could not be verified: ${check.reason}`,
+            ...(check.busy ? { busy: true } : {}),
+            message: check.reason === SEAT_INTAKE_BUSY ? SEAT_INTAKE_BUSY : `${what} could not be verified: ${check.reason}`,
         }
     }
     if (check.status === "invalid") {

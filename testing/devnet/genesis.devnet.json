@@ -109,6 +109,9 @@
     "nftValidatorGating": {
       "activationHeight": null
     },
+    "seatHolderChallenge": {
+      "activationHeight": null
+    },
     "tlsnVerified": {
       "activationHeight": 0,
       "notaryKeys": [

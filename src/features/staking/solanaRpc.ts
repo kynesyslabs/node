@@ -20,6 +20,8 @@ export const DEFAULT_PUBLIC_SOLANA_RPCS: readonly string[] = [
 
 /** Per-endpoint timeout for one Solana read. */
 export const SOLANA_RPC_TIMEOUT_MS = 5000
+/** Maximum HTTP response body size for Solana account-state reads (64 KiB). */
+export const SOLANA_ACCOUNT_MAX_BYTES = 64 * 1024
 
 /**
  * Largest Solana reply read, in bytes. The reads here (a parsed transaction,
@@ -33,6 +35,17 @@ export class SolanaUnreachableError extends Error {
     constructor(message: string) {
         super(message)
         this.name = "SolanaUnreachableError"
+    }
+}
+
+/**
+ * No agreement because some endpoints answered from before the slot asked
+ * for. They are up and catching up, so this is not kept as an outage.
+ */
+export class SolanaLaggingError extends SolanaUnreachableError {
+    constructor(message: string) {
+        super(message)
+        this.name = "SolanaLaggingError"
     }
 }
 
@@ -56,80 +69,82 @@ export class SolanaNotFoundError extends SolanaUnreachableError {
     }
 }
 
+/** Local read-lane refusal (queue cap or slot-wait timeout); not a Solana outage. */
+export class SolanaReadBusyError extends SolanaUnreachableError {
+    constructor(message: string) { super(message); this.name = "SolanaReadBusyError" }
+}
+export type SolanaReadLane = "intake" | "pool" | "list"
 /**
- * Seat transactions are free and peers relay them, so whatever they name,
- * this node runs at most this many Solana reads at once (each asks every
- * endpoint) and queues at most SOLANA_MAX_QUEUED_READS more. Running and
- * queued together hold the reads of 40 stakes (8 + 32) at once, at most three
- * for each (proof, owner, recorded proof; a challenge reads two): a merge
- * judges the batch it merges while its own pooled seat txs are judged again,
- * up to 16 each. A read past the queue, or one queued longer than
- * SOLANA_RPC_TIMEOUT_MS, is unreachable at once rather than waiting: public
- * endpoints rate-limit, and a flood must not turn honest reads into a backlog
- * every merge waits on.
+ * Per-lane concurrency: `intake` caps running/queued reads; `pool` and `list` hold dedicated slots (`pool` also runs verifySeededNfts and sendProofToSolana).
  */
 export const SOLANA_MAX_CONCURRENT_READS = 8
-export const SOLANA_MAX_QUEUED_READS =
-    3 * (SOLANA_MAX_CONCURRENT_READS + 32) - SOLANA_MAX_CONCURRENT_READS
+export const SOLANA_INTAKE_CONCURRENT_READS = 3
+export const SOLANA_INTAKE_QUEUED_READS = 4
 
-let activeReads = 0
-const queuedReads: Array<() => void> = []
+type LaneState = { active: number; queued: Array<() => void>; max: number; maxQueued: number | null }
+const lanes: Record<SolanaReadLane, LaneState> = {
+    intake: { active: 0, queued: [], max: SOLANA_INTAKE_CONCURRENT_READS, maxQueued: SOLANA_INTAKE_QUEUED_READS },
+    pool: { active: 0, queued: [], max: SOLANA_MAX_CONCURRENT_READS, maxQueued: null },
+    list: { active: 0, queued: [], max: SOLANA_MAX_CONCURRENT_READS, maxQueued: null },
+}
+
 // Bumped by the test reset, so a read started before it does not free a slot after.
 let limiterGeneration = 0
 
-function releaseRead(): void {
-    activeReads--
-    const next = queuedReads.shift()
+function releaseRead(state: LaneState): void {
+    state.active--
+    const next = state.queued.shift()
     if (next !== undefined) next()
 }
 
-function slotRelease(): () => void {
+function slotRelease(state: LaneState): () => void {
     let released = false
     const generation = limiterGeneration
     return () => {
         if (released || generation !== limiterGeneration) return
         released = true
-        releaseRead()
+        releaseRead(state)
     }
 }
 
 /** A slot now, or null when every slot is taken. */
-function takeFreeSlot(): (() => void) | null {
-    if (activeReads >= SOLANA_MAX_CONCURRENT_READS) return null
-    activeReads++
-    return slotRelease()
+function takeFreeSlot(state: LaneState): (() => void) | null {
+    if (state.active >= state.max) return null
+    state.active++
+    return slotRelease(state)
 }
 
-function waitForSlot(what: string): Promise<() => void> {
-    if (queuedReads.length >= SOLANA_MAX_QUEUED_READS) {
+function waitForSlot(what: string, state: LaneState): Promise<() => void> {
+    if (state.maxQueued !== null && state.queued.length >= state.maxQueued) {
         return Promise.reject(
-            new SolanaUnreachableError(
-                `${what}: Solana read limit reached (${activeReads} running, ${queuedReads.length} queued)`,
+            new SolanaReadBusyError(
+                `${what}: Solana read limit reached (${state.active} running, ${state.queued.length} queued)`,
             ),
         )
     }
     return new Promise<() => void>((resolve, reject) => {
         const grant = () => {
             clearTimeout(timer)
-            activeReads++
-            resolve(slotRelease())
+            state.active++
+            resolve(slotRelease(state))
         }
         const timer = setTimeout(() => {
-            const at = queuedReads.indexOf(grant)
-            if (at !== -1) queuedReads.splice(at, 1)
+            const at = state.queued.indexOf(grant)
+            if (at !== -1) state.queued.splice(at, 1)
             reject(
-                new SolanaUnreachableError(
+                new SolanaReadBusyError(
                     `${what}: no Solana read slot within ${SOLANA_RPC_TIMEOUT_MS}ms`,
                 ),
             )
         }, SOLANA_RPC_TIMEOUT_MS)
-        queuedReads.push(grant)
+        state.queued.push(grant)
     })
 }
 
-async function limited<T>(what: string, read: () => Promise<T>): Promise<T> {
+async function limited<T>(what: string, read: () => Promise<T>, lane: SolanaReadLane = "intake"): Promise<T> {
     // A free slot is taken synchronously, so the read starts in this tick.
-    const release = takeFreeSlot() ?? (await waitForSlot(what))
+    const state = lanes[lane]
+    const release = takeFreeSlot(state) ?? (await waitForSlot(what, state))
     try {
         return await read()
     } finally {
@@ -151,8 +166,16 @@ type Shared = { until: number; value?: unknown; error?: SolanaNotFoundError }
 const sharedResults = new Map<string, Shared>()
 const inFlight = new Map<string, Promise<unknown>>()
 
+function pruneExpired(now: number): void {
+    for (const [k, v] of sharedResults) {
+        if (v.until <= now) sharedResults.delete(k)
+        else break
+    }
+}
+
 function share(key: string, entry: Shared): void {
     sharedResults.delete(key)
+    pruneExpired(Date.now())
     if (sharedResults.size >= SOLANA_SHARED_RESULT_CAP) {
         const oldest = sharedResults.keys().next()
         if (!oldest.done) sharedResults.delete(oldest.value)
@@ -161,11 +184,12 @@ function share(key: string, entry: Shared): void {
 }
 
 /**
- * `read` once for every caller asking `key` while it runs, and its answer
- * (or its not-found) for SOLANA_SHARED_RESULT_MS after. A transport failure
- * is not shared past the read itself. Callers must not mutate the value.
+ * `read` once per `(lane, key)` while in flight; share answers (when `shouldShare`
+ * holds, or not-found) across lanes for SOLANA_SHARED_RESULT_MS. Transport
+ * failures are not shared past the read. Callers must not mutate the value.
  */
-export async function sharedSolanaRead<T>(key: string, read: () => Promise<T>): Promise<T> {
+export async function sharedSolanaRead<T>(key: string, read: () => Promise<T>, lane: SolanaReadLane = "intake", shouldShare: (value: T) => boolean = () => true): Promise<T> {
+    pruneExpired(Date.now())
     const cached = sharedResults.get(key)
     if (cached !== undefined) {
         if (cached.until > Date.now()) {
@@ -174,11 +198,11 @@ export async function sharedSolanaRead<T>(key: string, read: () => Promise<T>): 
         }
         sharedResults.delete(key)
     }
-    const running = inFlight.get(key)
+    const running = inFlight.get(`${lane}:${key}`)
     if (running !== undefined) return running as Promise<T>
     const started = read().then(
         value => {
-            share(key, { until: Date.now() + SOLANA_SHARED_RESULT_MS, value })
+            if (shouldShare(value)) share(key, { until: Date.now() + SOLANA_SHARED_RESULT_MS, value })
             return value
         },
         (e: unknown) => {
@@ -188,11 +212,11 @@ export async function sharedSolanaRead<T>(key: string, read: () => Promise<T>): 
             throw e
         },
     )
-    inFlight.set(key, started)
+    inFlight.set(`${lane}:${key}`, started)
     try {
         return await started
     } finally {
-        inFlight.delete(key)
+        if (inFlight.get(`${lane}:${key}`) === started) inFlight.delete(`${lane}:${key}`)
     }
 }
 
@@ -241,16 +265,15 @@ export function endpointHostKey(url: string): string | null {
 }
 
 /**
- * A warning when any configured endpoint is not known to keep full
- * transaction history, or when those that keep it have fewer than two host
+ * A warning when the endpoints known to keep full
+ * transaction history have fewer than two host
  * names (endpointHostKey), naming by host the endpoints not known to keep
- * it; null only when every endpoint keeps it and they span two host names.
+ * it; null when those that keep it span two host names (the others abstain).
  * A stake whose NFT backs another address's seat reads the proof that seat
  * was taken with, and a challenge reads the seat's proof and its evidence,
- * through agreement (fetchAgreedBy in solanaProof.ts), which needs every
- * endpoint that answers to return the same view: one endpoint that answers
- * "not found" for an older proof or transfer makes the read disagree,
- * however many others keep full history. And nothing bounds how old that
+ * through agreement (fetchAgreedBy in solanaProof.ts), which needs endpoints
+ * on at least two distinct host names to return the same view ("not found"
+ * abstains, so at least two hosts must keep full history). And nothing bounds how old that
  * proof is: a seat, once taken, is held without end, and a genesis or
  * snapshot seat's proof is checked with no age bound (verifySeededNfts in
  * seedNft.ts). So an endpoint is not flagged when its first available block
@@ -277,13 +300,13 @@ export async function solanaFullHistoryWarning(): Promise<string | null> {
     )
     const hosts = new Set(endpoints.filter((_, i) => full[i]).map(endpointHostKey))
     hosts.delete(null)
+    if (hosts.size >= 2) return null
     const lacking = [...new Set(endpoints.filter((_, i) => !full[i]).map(describeEndpoint))]
-    if (lacking.length === 0 && hosts.size >= 2) return null
     return (
-        "stakes that rebind an older seat's NFT and challenges against older seats may not be admitted: every Solana endpoint must keep " +
-        "full transaction history, on at least two hosts. Set VALIDATOR_SOLANA_RPCS to such " +
+        "stakes that rebind an older seat's NFT and challenges against older seats may not be admitted: at least two configured Solana hosts must keep " +
+        "full transaction history. Set VALIDATOR_SOLANA_RPCS to such " +
         "endpoints only (it replaces the public defaults); SOLANA_RPC and HELIUS_API_KEY, if " +
-        "set, are added to that list and must keep full history too" +
+        "set, are added to that list" +
         (lacking.length > 0
             ? `; not known to keep full history (first available block above 0, or no answer): ${lacking.join(", ")}`
             : "; the endpoints that keep it are on fewer than two hosts")
@@ -291,6 +314,25 @@ export async function solanaFullHistoryWarning(): Promise<string | null> {
 }
 
 const connections = new Map<string, Connection>()
+
+/**
+ * A connection whose replies are capped at `maxBytes` (below the general
+ * SOLANA_MAX_REPLY_BYTES), with the same timeout abort and no 429 retry
+ * as connectionFor.
+ */
+function cappedConnectionFor(url: string, maxBytes: number): Connection {
+    const key = `${maxBytes}:${url}`
+    let connection = connections.get(key)
+    if (connection === undefined) {
+        connection = new Connection(url, {
+            commitment: "finalized",
+            fetch: boundedFetch({ timeoutMs: SOLANA_RPC_TIMEOUT_MS, maxBytes, label: "Solana" }) as never,
+            disableRetryOnRateLimit: true,
+        })
+        connections.set(key, connection)
+    }
+    return connection
+}
 
 function connectionFor(url: string): Connection {
     let connection = connections.get(url)
@@ -341,6 +383,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 export async function withSolana<T>(
     what: string,
     read: (connection: Connection) => Promise<T>,
+    lane: SolanaReadLane = "intake",
 ): Promise<T> {
     return limited(what, async () => {
         const attempts = resolveSolanaEndpoints().map(url =>
@@ -359,7 +402,7 @@ export async function withSolana<T>(
                 ? new SolanaNotFoundError(text)
                 : new SolanaUnreachableError(text)
         }
-    })
+    }, lane)
 }
 
 /** What every endpoint said to one read: each answer, and why the others gave none. */
@@ -380,12 +423,14 @@ export interface SolanaPoll<T> {
 export async function askEverySolana<T>(
     what: string,
     read: (connection: Connection) => Promise<T>,
+    lane: SolanaReadLane = "intake",
+    maxBytes?: number,
 ): Promise<SolanaPoll<T>> {
     return limited(what, async () => {
         const endpoints = resolveSolanaEndpoints()
         const settled = await Promise.allSettled(
             endpoints.map(url =>
-                withTimeout(read(connectionFor(url)), SOLANA_RPC_TIMEOUT_MS, what),
+                withTimeout(read(maxBytes === undefined ? connectionFor(url) : cappedConnectionFor(url, maxBytes)), SOLANA_RPC_TIMEOUT_MS, what),
             ),
         )
         const answers: T[] = []
@@ -402,7 +447,7 @@ export async function askEverySolana<T>(
             failures.push(message)
         })
         return { answers, hostKeys, failures, endpoints: endpoints.length }
-    })
+    }, lane)
 }
 
 /** One `getSlot` per endpoint, all at once, for the boot report. */
@@ -433,12 +478,15 @@ export function resetSolanaConnectionsForTesting(): void {
     connections.clear()
     sharedResults.clear()
     inFlight.clear()
-    activeReads = 0
-    queuedReads.length = 0
+    for (const lane of Object.values(lanes)) { lane.active = 0; lane.queued.length = 0 }
     limiterGeneration++
 }
 
-/** Reads running and queued now, for tests. */
-export function solanaReadLoadForTesting(): { running: number; queued: number } {
-    return { running: activeReads, queued: queuedReads.length }
+/** Reads running and queued now (for one lane, or summed across all lanes), for tests. */
+export function solanaReadLoadForTesting(lane?: SolanaReadLane): { running: number; queued: number } {
+    if (lane !== undefined) return { running: lanes[lane].active, queued: lanes[lane].queued.length }
+    let running = 0, queued = 0
+    for (const s of Object.values(lanes)) { running += s.active; queued += s.queued.length }
+    return { running, queued }
 }
+export const sharedSolanaCacheSizeForTesting = (): number => sharedResults.size

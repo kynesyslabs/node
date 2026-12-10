@@ -50,8 +50,10 @@ import {
     SEAT_TX_TYPES,
 } from "@/forks/nftValidatorGatingGate"
 import {
+    SEAT_INTAKE_BUSY,
     SOLANA_SEAT_TX_TYPES,
     recordSeatVerdict,
+    refundSeatRate,
     seatRateRefusal,
 } from "src/features/staking/seatAdmission"
 import { MEMPOOL_MAX_NONCE_AHEAD } from "@/utilities/constants"
@@ -421,6 +423,7 @@ async function checkAmountBalance(
 export async function confirmTransaction(
     tx: Transaction, // Must contain a tx property being a Transaction object
     sender: string,
+    options: { local?: boolean } = {},
 ): Promise<ValidityData> {
     stripClientFeeQuote(tx)
 
@@ -521,7 +524,7 @@ export async function confirmTransaction(
     // becomes part of the signed hash, so peers compute the same hash.
     let dispatchResult: { ok: true } | { ok: false; message: string }
     try {
-        dispatchResult = await runTypeDispatcher(tx, nftGatingActive(referenceBlock))
+        dispatchResult = await runTypeDispatcher(tx, nftGatingActive(referenceBlock), options.local ?? false)
     } catch (e) {
         dispatchResult = {
             ok: false,
@@ -545,15 +548,19 @@ export async function confirmTransaction(
 async function runTypeDispatcher(
     tx: Transaction,
     nftGating: boolean,
+    local = false,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
     const type = (tx?.content?.type ?? "") as string
     // Counted here, after the signature and nonce checks, so only the key
     // holder can spend a sender's allowance, and before the Solana reads.
+    let rate: [string, number] | null = null
     if (nftGating && SOLANA_SEAT_TX_TYPES.has(type)) {
         const raw = tx.content.from
         const from = typeof raw === "string" ? raw : forgeToHex(raw)
-        const refusal = seatRateRefusal(from)
+        const now = Date.now()
+        const refusal = seatRateRefusal(from, now)
         if (refusal) return { ok: false, message: refusal }
+        rate = [from, now]
     }
     if (
         type === "validatorStake" ||
@@ -565,7 +572,9 @@ async function runTypeDispatcher(
             await import("@/libs/network/routines/transactions/handleStakingTx")
         const r = await handleStakingTx(
             tx as unknown as Parameters<typeof handleStakingTx>[0],
+            { lane: "intake", local },
         )
+        if (rate && (r.busy || r.message === SEAT_INTAKE_BUSY)) refundSeatRate(rate[0], rate[1])
         if (typeof tx.hash === "string") recordSeatVerdict(tx.hash, r)
         return r.success ? { ok: true } : { ok: false, message: r.message }
     }

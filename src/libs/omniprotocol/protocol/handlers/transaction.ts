@@ -34,6 +34,14 @@ interface ConfirmRequest {
     transaction: Transaction
 }
 
+/** Loopback, a whitelisted address, or authenticated as this node's own or the sudo key; false when address is absent. */
+async function isLocalOmniRequest({ remoteAddress, isAuthenticated, peerIdentity }: ReceiveContext): Promise<boolean> {
+    const { RateLimiter } = await import("../../../network/middleware/rateLimiter")
+    if (remoteAddress && RateLimiter.getInstance().isWhitelistedIP(normaliseClientIP(remoteAddress))) return true
+    const { getSharedState } = await import("src/utilities/sharedState")
+    return Boolean(isAuthenticated && peerIdentity && (peerIdentity === getSharedState.publicKeyHex || peerIdentity === getSharedState.genesisSudoPubkey))
+}
+
 /**
  * The 429 answer for a confirmTx over this port once the client's address
  * used up its per-block count for the type, which HTTP shares; null to go on.
@@ -98,6 +106,7 @@ export const handleExecute: OmniHandler<Buffer> = async ({
         const httpResponse = await manageExecution(
             request.content,
             context.peerIdentity,
+            { local: request.content.extra === "confirmTx" && (await isLocalOmniRequest(context)) },
         )
 
         if (httpResponse.result === 200) {
@@ -353,6 +362,7 @@ export const handleConfirm: OmniHandler<Buffer> = async ({
         const validityData = await serverHandlers.handleValidateTransaction(
             request.transaction,
             context.peerIdentity,
+            { local: await isLocalOmniRequest(context) },
         )
 
         // ValidityData is always returned (with valid=false if validation fails)

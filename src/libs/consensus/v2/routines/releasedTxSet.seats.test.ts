@@ -179,7 +179,7 @@ describe("a released list naming a staking transaction", () => {
         expect(taken.txs).toBeNull()
         expect(taken.untaken).toEqual([stake.hash])
         expect(judgedHashes()).toEqual([stake.hash])
-        expect(handleStakingTx.mock.calls[0][1]).toEqual({ fresh: true })
+        expect(handleStakingTx.mock.calls[0][1]).toEqual({ fresh: true, lane: "list" })
         expect(receiveOptions).toEqual([{ rebuild: true, listChecks: { started: 0 } }])
         expect(seatAdmittedHere(stake.hash)).toBe(false)
     })

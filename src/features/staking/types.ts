@@ -37,13 +37,13 @@ export interface ValidatorStakePayload extends SdkValidatorStakePayload {
 
 /**
  * Payload for a `validatorChallenge` tx. Anyone may submit one: it evicts
- * `validator` when `evidenceTx` is a finalized Solana transaction that moved
- * the validator's NFT out of the wallet recorded at stake time.
+ * `validator` when `evidenceTx` is a finalized Solana transfer signature or
+ * (under `seatHolderChallenge`) a 32-byte holder token account or burned mint address.
  */
 export interface ValidatorChallengePayload {
     /** Address of the validator whose seat is challenged. */
     validator: string
-    /** Base58 signature of the Solana transfer that moved the NFT. */
+    /** Base58 transaction signature or 32-byte holder/mint account address. */
     evidenceTx: string
     /** The seat's recorded proof; the eviction applies only while the seat still rests on it. */
     proofTx: string
@@ -54,7 +54,7 @@ export type GCREditValidatorStake = Omit<SdkGCREditValidatorStake, "operation"> 
     operation: SdkGCREditValidatorStake["operation"] | "evict"
     /** Present on the stake that takes a seat. */
     nft?: ValidatorNftProof
-    /** Evict only: the Solana transfer that moved the NFT. */
+    /** Evict only: transfer signature or 32-byte holder/mint account address. */
     evidenceTx?: string
     /** Evict only: the proof the seat was taken with. */
     proofTx?: string

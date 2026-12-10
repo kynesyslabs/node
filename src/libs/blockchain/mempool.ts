@@ -54,6 +54,10 @@ import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
 import { tlsnDisabled, tlsnDisabledRefusal } from "@/forks/tlsnDisabledGate"
 import { nftGatingActive, nftGatingAtTip } from "@/forks/nftValidatorGatingGate"
 import {
+    seatHolderChallengeActive,
+    seatHolderChallengeAtTip,
+} from "@/forks/seatHolderChallengeGate"
+import {
     SEAT_JUDGE_TIMEOUT_MS,
     SEAT_TXS_JUDGED_PER_BATCH,
     SOLANA_SEAT_TX_TYPES,
@@ -61,6 +65,7 @@ import {
     seatAdmittedHere,
     seatPoolRefusal,
 } from "src/features/staking/seatAdmission"
+import type { SolanaReadLane } from "src/features/staking/solanaRpc"
 import { oversizeTxRefusal } from "../consensus/v2/routines/blockCaps"
 import {
     identitySizeRefusal,
@@ -1185,7 +1190,7 @@ export default class Mempool {
     public static async gossipSeatRefusal(tx: Transaction): Promise<string | null> {
         const type = tx.content?.type as string | undefined
         if (!type || !SOLANA_SEAT_TX_TYPES.has(type) || !nftGatingAtTip()) return null
-        const [verdict] = await this.judgeSeatTransactions([tx])
+        const [verdict] = await this.judgeSeatTransactions([tx], recordSeatVerdict, "intake", true)
         if (verdict === null || verdict === undefined) return "seat transaction not judged"
         return verdict.success ? null : verdict.message
     }
@@ -1655,7 +1660,7 @@ export default class Mempool {
             tx => isStakingTxType(tx.content?.type ?? "") && !locked.has(tx.hash),
         )
         const verdicts = await this.judgeSeatTransactions(seats, (hash, verdict) =>
-            this.pendingSeatVerdicts.set(hash, verdict),
+            this.pendingSeatVerdicts.set(hash, verdict), "pool",
         )
         seats.forEach((tx, i) => {
             const verdict = verdicts[i]
@@ -1742,7 +1747,14 @@ export default class Mempool {
                 !seatAdmittedHere(tx.hash),
         )
         if (seats.length === 0) return refused
-        const verdicts = await this.judgeSeatTransactions(seats)
+        const holderActive = seatHolderChallengeActive(height - 1)
+        const verdicts = await this.judgeSeatTransactions(
+            seats,
+            recordSeatVerdict,
+            "list",
+            false,
+            holderActive || seatHolderChallengeAtTip() ? holderActive : undefined,
+        )
         seats.forEach((tx, i) => {
             const verdict = verdicts[i]
             if (verdict === null) {
@@ -1755,7 +1767,7 @@ export default class Mempool {
     }
 
     /**
-     * Fresh staking verdicts on the SEAT_TXS_JUDGED_PER_BATCH seat txs with
+     * Staking verdicts (fresh except on the intake lane) on the SEAT_TXS_JUDGED_PER_BATCH seat txs with
      * the lowest hashes, each unanswered after SEAT_JUDGE_TIMEOUT_MS; null
      * for the rest, which are not judged this round. By hash rather than by
      * position: members receive the same txs in different orders, and must
@@ -1764,6 +1776,9 @@ export default class Mempool {
     private static async judgeSeatTransactions(
         seats: Transaction[],
         record: (hash: string, verdict: StakingTxResult) => void = recordSeatVerdict,
+        lane: SolanaReadLane = "intake",
+        parallel = false,
+        seatHolderChallenge?: boolean,
     ): Promise<Array<StakingTxResult | null>> {
         const { handleStakingTx } = await import(
             "src/libs/network/routines/transactions/handleStakingTx"
@@ -1789,7 +1804,14 @@ export default class Mempool {
                         SEAT_JUDGE_TIMEOUT_MS,
                     )
                 })
-                return Promise.race([handleStakingTx(tx, { fresh: true }), late])
+                const readOptions = {
+                    fresh: lane !== "intake",
+                    lane,
+                    ...(parallel ? { parallel: true } : {}),
+                    // A released list is judged at its own height, not at the tip
+                    ...(seatHolderChallenge === undefined ? {} : { seatHolderChallenge }),
+                }
+                return Promise.race([handleStakingTx(tx, readOptions), late])
                     .then(verdict => {
                         record(tx.hash, verdict)
                         return verdict
@@ -2180,7 +2202,7 @@ export default class Mempool {
             )
             // Solana is asked for every judged seat tx at once, so a batch of
             // unanswerable proofs costs one timeout, not one per tx.
-            const seatVerdicts = await this.judgeSeatTransactions(seats)
+            const seatVerdicts = await this.judgeSeatTransactions(seats, recordSeatVerdict, "pool")
             const verdictOf = new Map(seats.map((tx, i) => [tx, seatVerdicts[i]]))
             const policyVerified: Transaction[] = []
             validTransactions.forEach(tx => {

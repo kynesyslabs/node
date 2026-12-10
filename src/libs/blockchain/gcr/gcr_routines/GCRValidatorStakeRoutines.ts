@@ -638,8 +638,10 @@ function closeSeat(row: Validators): void {
  * The NFT rules every node applies when a stake takes a seat: a proof is
  * recorded and its mint is allowlisted. Another seat backed by the same
  * mint is evicted, since the proof was signed by the wallet that holds the
- * NFT now, which admission checked against Solana along with the proof
- * being later than that seat's. Admission judged each entrance against the
+ * NFT now, which admission checked against Solana along with either current
+ * holding of the proof's token account (cross-owner rebind under
+ * `seatHolderChallenge`) or the proof being later than that seat's (same-owner,
+ * dormant, or fallback). Admission judged each entrance against the
  * chain before the block, so two entrances with one mint in the same block
  * were never ordered against each other: the first applied keeps the seat
  * and the later one is refused, and may come back in a later block, where

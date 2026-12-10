@@ -473,13 +473,14 @@ function resetSeatRejudge() {
 describe("a gossiped seat transaction", () => {
     beforeEach(() => {
         resetSeatRejudge()
+        resetSeatAdmissionForTesting()
         nftGatingOn = true
     })
     afterEach(() => {
         nftGatingOn = false
     })
 
-    it("enters the pool only once Solana confirms its proof, read fresh", async () => {
+    it("enters the pool only once Solana confirms its proof, using admission caches on intake", async () => {
         seatVerdicts.set("0xheld", { success: true, message: "ok" })
         seatVerdicts.set("0xinvented", { success: false, message: "NFT proof invalid" })
         seatVerdicts.set("0xdown", { success: false, message: "timed out", unreachable: true })
@@ -487,7 +488,11 @@ describe("a gossiped seat transaction", () => {
         expect(await Mempool.gossipSeatRefusal(seatTx("0xheld"))).toBeNull()
         expect(await Mempool.gossipSeatRefusal(seatTx("0xinvented"))).toBe("NFT proof invalid")
         expect(await Mempool.gossipSeatRefusal(seatTx("0xdown"))).toBe("timed out")
-        expect(handleStakingTx.mock.calls.map(c => c[1])).toEqual([{ fresh: true }, { fresh: true }, { fresh: true }])
+        expect(handleStakingTx.mock.calls.map(c => c[1])).toEqual([
+            { fresh: false, lane: "intake", parallel: true },
+            { fresh: false, lane: "intake", parallel: true },
+            { fresh: false, lane: "intake", parallel: true },
+        ])
         // Only the confirmed one may enter a candidate of this node.
         expect(seatAdmittedHere("0xheld")).toBe(true)
         expect(seatAdmittedHere("0xinvented")).toBe(false)
@@ -590,7 +595,11 @@ describe("the own-pool seat re-judge", () => {
         expect([...(await Mempool.startSeatRejudge()).keys()]).toEqual(["0xmoved"])
         expect(deleted).toEqual([])
         // Past the admission caches, so the pool matches what peers read now.
-        expect(handleStakingTx.mock.calls.map(c => c[1])).toEqual([{ fresh: true }, { fresh: true }, { fresh: true }])
+        expect(handleStakingTx.mock.calls.map(c => c[1])).toEqual([
+            { fresh: true, lane: "pool" },
+            { fresh: true, lane: "pool" },
+            { fresh: true, lane: "pool" },
+        ])
 
         expect(await Mempool.applySeatRefusals(101)).toEqual(["0xmoved"])
         expect(deleted).toEqual(["0xmoved"])
@@ -819,7 +828,7 @@ describe("Mempool.receive seat transactions", () => {
 
         expect(insertedRows.map(r => r.hash).sort()).toEqual(["0xpay", "0xseat-ok"])
         expect(handleStakingTx).toHaveBeenCalledTimes(3)
-        for (const call of handleStakingTx.mock.calls) expect(call[1]).toEqual({ fresh: true })
+        for (const call of handleStakingTx.mock.calls) expect(call[1]).toEqual({ fresh: true, lane: "pool" })
     })
 })
 
