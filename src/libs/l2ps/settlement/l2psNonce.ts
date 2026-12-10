@@ -73,3 +73,22 @@ export function hasL2PSNonces(account: { l2psNonces?: unknown } | null | undefin
     if (typeof nonces !== "object" || nonces === null) return false
     return Object.keys(nonces).some(key => l2psNonceOf(account, key) !== 0)
 }
+
+/**
+ * Most subnets one account may hold an L2PS nonce in, under `l2psSubnetCap`.
+ * Each is a key of the account's stored nonces that nothing removes, and a
+ * subnet uid is any name a batch names, so without a bound a staked
+ * validator could grow every signer's replicated row at will.
+ */
+export const L2PS_SUBNETS_PER_ACCOUNT = 32
+
+/** Why `account` may not start an L2PS nonce in `l2psUid`, or null: it has none there and already has L2PS_SUBNETS_PER_ACCOUNT. */
+export function subnetCapRefusal(account: { l2psNonces?: unknown } | null | undefined, l2psUid: string): string | null {
+    const nonces = account?.l2psNonces
+    if (typeof nonces !== "object" || nonces === null) return null
+    if (Object.prototype.hasOwnProperty.call(nonces, l2psUid)) return null
+    const subnets = Object.keys(nonces).length
+    return subnets >= L2PS_SUBNETS_PER_ACCOUNT
+        ? `the signer already settles in ${subnets} subnets, the most one account may (${L2PS_SUBNETS_PER_ACCOUNT})`
+        : null
+}

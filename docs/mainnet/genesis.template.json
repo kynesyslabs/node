@@ -115,6 +115,9 @@
     "l2psSettlementBinding": {
       "activationHeight": 0
     },
+    "l2psSubnetCap": {
+      "activationHeight": 0
+    },
     "gasFeeSeparation": {
       "activationHeight": 0,
       "treasuryAddress": "FILL: lowercase 0x + 64 hex mainnet treasury account"

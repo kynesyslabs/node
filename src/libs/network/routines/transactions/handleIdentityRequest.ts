@@ -21,6 +21,7 @@ import { isForkActive } from "@/forks/forkGates"
 import { getSharedState } from "@/utilities/sharedState"
 import Datasource from "@/model/datasource"
 import { ProofVerifier } from "@/features/zk/proof/ProofVerifier"
+import { attestationKey, refusedPairing, startPairing, type PairingSlot } from "@/features/zk/proof/attestationAdmission"
 import {
     attestationContextError,
     nonCanonicalSignalError,
@@ -217,14 +218,32 @@ export default async function handleIdentityRequest(
             const proofProblem = groth16ProofProblem(attestation.proof)
             if (proofProblem) return { success: false, message: `Invalid ZK attestation: ${proofProblem}` }
 
+            const key = attestationKey(attestation.proof, attestation.public_signals)
+            const known = refusedPairing(key)
+            if (known) return { success: false, message: known }
+
             // Checked only: the nullifier is marked when the block that
             // carries the transaction commits
             const db = await Datasource.getInstance()
             const verifier = new ProofVerifier(db.getDataSource())
-            const result = await verifier.checkIdentityAttestation({
-                proof: attestation.proof,
-                publicSignals: attestation.public_signals,
-            })
+            let slot: PairingSlot | null = null
+            let failed = false
+            let result: Awaited<ReturnType<ProofVerifier["checkIdentityAttestation"]>>
+            try {
+                result = await verifier.checkIdentityAttestation(
+                    { proof: attestation.proof, publicSignals: attestation.public_signals },
+                    () => {
+                        const started = startPairing(key)
+                        slot = started
+                        return "reason" in started ? started.reason : null
+                    },
+                )
+                // Past the slot only the pairing refuses; a throw keeps nothing
+                failed = !result.valid
+            } finally {
+                const taken = slot as PairingSlot | null
+                if (taken?.ok) taken.end(failed)
+            }
 
             return {
                 success: result.valid,

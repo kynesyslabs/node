@@ -112,6 +112,9 @@
     "seatHolderChallenge": {
       "activationHeight": null
     },
+    "l2psSubnetCap": {
+      "activationHeight": null
+    },
     "tlsnVerified": {
       "activationHeight": 0,
       "notaryKeys": [

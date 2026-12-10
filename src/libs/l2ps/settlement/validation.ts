@@ -33,7 +33,8 @@ import {
 } from "./encoding"
 import { verifySettlementProof } from "./prover"
 import { verifyEd25519 } from "./ed25519"
-import { L2PS_NONCE_EDIT, l2psNonceOf, type GCREditL2PSNonce } from "./l2psNonce"
+import { L2PS_NONCE_EDIT, l2psNonceOf, subnetCapRefusal, type GCREditL2PSNonce } from "./l2psNonce"
+import { l2psSubnetCapActive } from "@/forks/l2psSubnetCapGate"
 import type { SettlementChange, SettlementProof } from "./types"
 
 // Forging reads the cap without the proof verifier and the chain behind it.
@@ -342,16 +343,24 @@ export function settlementCoverageRefusal(
  * The working-state checks of Interface v1.2 steps 2 (L2PS nonces), 3
  * (coverage) and 4 (proof), on the accounts the block's earlier transactions
  * left. Accounts missing from the caches read as a fresh account: L2PS nonce
- * 0, balance 0.
+ * 0, balance 0. Under `l2psSubnetCap` (`subnetCapped`) no signer may start a
+ * nonce in a subnet past L2PS_SUBNETS_PER_ACCOUNT.
  */
 export async function settlementStateRefusal(
     settlement: ParsedSettlement,
     accounts: Map<string, GCRMain>,
+    subnetCapped = l2psSubnetCapActive(),
 ): Promise<string | null> {
     const nonceRefusal = settlementNonceRefusal(settlement, account =>
         BigInt(l2psNonceOf(accounts.get(account), settlement.l2psUid)),
     )
     if (nonceRefusal) return nonceRefusal
+    if (subnetCapped) {
+        for (const signer of [...settlementNonceSpend(settlement).keys()].sort(compareAccounts)) {
+            const capped = subnetCapRefusal(accounts.get(signer), settlement.l2psUid)
+            if (capped) return `account ${signer}: ${capped}`
+        }
+    }
     const coverageRefusal = settlementCoverageRefusal(settlement, account =>
         BigInt(accounts.get(account)?.balance ?? 0n),
     )

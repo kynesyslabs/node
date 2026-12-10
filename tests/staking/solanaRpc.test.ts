@@ -22,6 +22,8 @@ import {
     SOLANA_ACCOUNT_MAX_BYTES,
     SOLANA_MAX_CONCURRENT_READS,
     SOLANA_RPC_TIMEOUT_MS,
+    SOLANA_SHARED_ENTRY_MAX_BYTES,
+    SOLANA_SHARED_RESULT_MAX_BYTES,
     SOLANA_SHARED_RESULT_MS,
     SolanaAbsentError,
     SolanaNotFoundError,
@@ -31,6 +33,7 @@ import {
     endpointHostKey,
     resetSolanaConnectionsForTesting,
     resolveSolanaEndpoints,
+    sharedSolanaCacheBytesForTesting,
     sharedSolanaCacheSizeForTesting,
     sharedSolanaRead,
     solanaFullHistoryWarning,
@@ -302,6 +305,44 @@ describe("sharedSolanaRead", () => {
                 }),
             ).rejects.toBeInstanceOf(SolanaUnreachableError)
             expect(sharedSolanaCacheSizeForTesting()).toBe(0)
+            expect(sharedSolanaCacheBytesForTesting()).toBe(0)
+        } finally {
+            now.mockRestore()
+        }
+    })
+
+    it("returns an answer over the entry cap to its read without keeping it", async () => {
+        const big = "x".repeat(SOLANA_SHARED_ENTRY_MAX_BYTES + 1)
+        const read = jest.fn(async () => big)
+        expect(await sharedSolanaRead("big", read)).toBe(big)
+        expect(await sharedSolanaRead("big", read)).toBe(big)
+        expect(read).toHaveBeenCalledTimes(2)
+        expect(sharedSolanaCacheSizeForTesting()).toBe(0)
+        expect(sharedSolanaCacheBytesForTesting()).toBe(0)
+    })
+
+    it("keeps the bytes of all shared answers under the budget, dropping the oldest first", async () => {
+        const value = "y".repeat(SOLANA_SHARED_ENTRY_MAX_BYTES - 2)
+        const fits = Math.floor(SOLANA_SHARED_RESULT_MAX_BYTES / SOLANA_SHARED_ENTRY_MAX_BYTES)
+        for (let i = 0; i < fits + 10; i++) await sharedSolanaRead(`k${i}`, async () => value)
+        expect(sharedSolanaCacheSizeForTesting()).toBe(fits)
+        expect(sharedSolanaCacheBytesForTesting()).toBeLessThanOrEqual(SOLANA_SHARED_RESULT_MAX_BYTES)
+        const oldest = jest.fn(async () => value)
+        await sharedSolanaRead("k0", oldest)
+        expect(oldest).toHaveBeenCalledTimes(1)
+        const newest = jest.fn(async () => value)
+        await sharedSolanaRead(`k${fits + 9}`, newest)
+        expect(newest).not.toHaveBeenCalled()
+    })
+
+    it("counts a rewritten key once", async () => {
+        const now = jest.spyOn(Date, "now").mockReturnValue(1_000_000)
+        try {
+            await sharedSolanaRead("same", async () => "a".repeat(100))
+            const once = sharedSolanaCacheBytesForTesting()
+            now.mockReturnValue(1_000_000 + SOLANA_SHARED_RESULT_MS)
+            await sharedSolanaRead("same", async () => "a".repeat(100))
+            expect(sharedSolanaCacheBytesForTesting()).toBe(once)
         } finally {
             now.mockRestore()
         }

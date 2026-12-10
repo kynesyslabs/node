@@ -23,7 +23,7 @@ import {
 } from "@/libs/l2ps/settlement/transfer"
 import type { DecryptedTransfer } from "@/libs/l2ps/settlement/types"
 import type { TipAccount } from "@/libs/l2ps/settlement/tipState"
-import { l2psNonceOf } from "@/libs/l2ps/settlement/l2psNonce"
+import { l2psNonceOf, subnetCapRefusal } from "@/libs/l2ps/settlement/l2psNonce"
 import { L2PS_GATE_REFUSAL, l2psOff } from "@/forks/l2psGate"
 
 /**
@@ -109,6 +109,7 @@ export async function settlementAdmissionRefusal(
     let minimumFee: bigint
     let chainId: number | null
     let sender: TipAccount
+    let subnetCapped: boolean
     try {
         // Loaded here: these pull in the block-apply, prover and database
         // modules, which the RPC path needs only once a settlement transfer
@@ -118,6 +119,8 @@ export async function settlementAdmissionRefusal(
         minimumFee = await nativeTransferFeeOs()
         chainId = settlementChainId()
         sender = (await readTipAccounts([transfer.from], l2psUid)).get(transfer.from)
+        const { l2psSubnetCapActive } = await import("@/forks/l2psSubnetCapGate")
+        subnetCapped = l2psSubnetCapActive()
     } catch (error) {
         return `Settlement admission could not read the tip: ${error instanceof Error ? error.message : "Unknown error"}`
     }
@@ -128,6 +131,10 @@ export async function settlementAdmissionRefusal(
         accountNonce: sender.nonce,
     })
     if (refusal) return refusal
+    if (subnetCapped) {
+        const capped = subnetCapRefusal(sender, l2psUid)
+        if (capped) return capped
+    }
     const nonceIn = (uid: string) => BigInt(l2psNonceOf(sender, uid))
     let queued: QueuedTransfer[]
     try {
