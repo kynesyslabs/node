@@ -233,8 +233,9 @@ export default async function handleIdentityRequest(
                 result = await verifier.checkIdentityAttestation(
                     { proof: attestation.proof, publicSignals: attestation.public_signals },
                     () => {
-                        slot = startPairing(key)
-                        return slot.ok ? null : slot.reason
+                        const started = startPairing(key)
+                        slot = started
+                        return "reason" in started ? started.reason : null
                     },
                 )
                 // Past the slot only the pairing refuses; a throw keeps nothing
