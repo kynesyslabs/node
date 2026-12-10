@@ -30,6 +30,14 @@ export const SOLANA_ACCOUNT_MAX_BYTES = 64 * 1024
  */
 export const SOLANA_MAX_REPLY_BYTES = 4 * 1024 * 1024
 
+/**
+ * Largest `getParsedTransaction` reply read, in bytes. web3.js validates a
+ * parsed reply on the main thread at about a second per 3 MB; a finalized
+ * transaction is at most 1232 bytes on the wire and a marketplace sale with
+ * its logs and inner instructions is tens of kilobytes parsed.
+ */
+export const SOLANA_TX_MAX_BYTES = 128 * 1024
+
 /** A read that could not be answered by any endpoint. */
 export class SolanaUnreachableError extends Error {
     constructor(message: string) {
@@ -161,26 +169,49 @@ async function limited<T>(what: string, read: () => Promise<T>, lane: SolanaRead
  */
 export const SOLANA_SHARED_RESULT_MS = 5_000
 export const SOLANA_SHARED_RESULT_CAP = 2_000
+/** Bytes of JSON all shared answers may hold together; the oldest go first. */
+export const SOLANA_SHARED_RESULT_MAX_BYTES = 8 * 1024 * 1024
+/** A larger answer is returned to its reads but not shared. */
+export const SOLANA_SHARED_ENTRY_MAX_BYTES = 64 * 1024
 
-type Shared = { until: number; value?: unknown; error?: SolanaNotFoundError }
+type Shared = { until: number; value?: unknown; error?: SolanaNotFoundError; bytes: number }
 const sharedResults = new Map<string, Shared>()
 const inFlight = new Map<string, Promise<unknown>>()
+let sharedBytes = 0
+
+function forget(key: string): void {
+    const entry = sharedResults.get(key)
+    if (entry === undefined) return
+    sharedBytes -= entry.bytes
+    sharedResults.delete(key)
+}
 
 function pruneExpired(now: number): void {
     for (const [k, v] of sharedResults) {
-        if (v.until <= now) sharedResults.delete(k)
+        if (v.until <= now) forget(k)
         else break
     }
 }
 
-function share(key: string, entry: Shared): void {
-    sharedResults.delete(key)
-    pruneExpired(Date.now())
-    if (sharedResults.size >= SOLANA_SHARED_RESULT_CAP) {
-        const oldest = sharedResults.keys().next()
-        if (!oldest.done) sharedResults.delete(oldest.value)
+/** Size of `value` as JSON, or Infinity when it cannot be written as JSON. */
+function jsonBytes(value: unknown): number {
+    try {
+        return JSON.stringify(value, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))?.length ?? 0
+    } catch {
+        return Infinity
     }
-    sharedResults.set(key, entry)
+}
+
+function share(key: string, entry: Omit<Shared, "bytes">): void {
+    forget(key)
+    pruneExpired(Date.now())
+    const bytes = entry.error !== undefined ? entry.error.message.length : jsonBytes(entry.value)
+    if (bytes > SOLANA_SHARED_ENTRY_MAX_BYTES) return
+    while (sharedResults.size > 0 && (sharedResults.size >= SOLANA_SHARED_RESULT_CAP || sharedBytes + bytes > SOLANA_SHARED_RESULT_MAX_BYTES)) {
+        forget(sharedResults.keys().next().value as string)
+    }
+    sharedResults.set(key, { ...entry, bytes })
+    sharedBytes += bytes
 }
 
 /**
@@ -196,7 +227,7 @@ export async function sharedSolanaRead<T>(key: string, read: () => Promise<T>, l
             if (cached.error !== undefined) throw cached.error
             return cached.value as T
         }
-        sharedResults.delete(key)
+        forget(key)
     }
     const running = inFlight.get(`${lane}:${key}`)
     if (running !== undefined) return running as Promise<T>
@@ -477,6 +508,7 @@ function describeError(e: unknown): string {
 export function resetSolanaConnectionsForTesting(): void {
     connections.clear()
     sharedResults.clear()
+    sharedBytes = 0
     inFlight.clear()
     for (const lane of Object.values(lanes)) { lane.active = 0; lane.queued.length = 0 }
     limiterGeneration++
@@ -490,3 +522,4 @@ export function solanaReadLoadForTesting(lane?: SolanaReadLane): { running: numb
     return { running, queued }
 }
 export const sharedSolanaCacheSizeForTesting = (): number => sharedResults.size
+export const sharedSolanaCacheBytesForTesting = (): number => sharedBytes

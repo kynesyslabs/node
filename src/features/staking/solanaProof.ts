@@ -12,6 +12,7 @@ import bs58 from "bs58"
 import type { ValidatorNftProof } from "./types"
 import {
     SOLANA_ACCOUNT_MAX_BYTES,
+    SOLANA_TX_MAX_BYTES,
     SolanaAbsentError,
     SolanaReadBusyError,
     SolanaUnreachableError,
@@ -241,27 +242,35 @@ function present<T extends object>(fields: T): Partial<T> {
     return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<T>
 }
 
+/** The mint and owner whose balances a check reads. */
+type Holder = { mint: string; owner: string }
+
 /** Post-balance token account addresses kept outside the shared tx shape. */
 const txTokenAccounts = new WeakMap<ParsedTransactionWithMeta, Map<number, string>>()
 
 /**
  * What the shared read keeps of an answer: what some check reads from it
- * (slot, block time, outcome, both token balance lists, the signing keys and
- * the memo instructions), not each endpoint's whole transaction with its
- * logs and inner instructions. Every check shares this read of a signature.
+ * (slot, block time, outcome, the token balances of `holder`, the signing
+ * keys and the memo instructions), not each endpoint's whole transaction
+ * with its logs, inner instructions and every other account's balances.
+ * `holder` null keeps no balances.
  */
-function keptOf(tx: ParsedTransactionWithMeta | null): ParsedTransactionWithMeta | null {
+function keptOf(tx: ParsedTransactionWithMeta | null, holder: Holder | null): ParsedTransactionWithMeta | null {
     if (tx === null || typeof tx !== "object") return null
     const { meta, transaction } = tx
     const message = transaction?.message
+    const held = (list: TokenBalance[] | null | undefined): TokenBalance[] | null | undefined =>
+        Array.isArray(list)
+            ? list.filter(b => holder !== null && b?.mint === holder.mint && b?.owner === holder.owner)
+            : list
     const kept = present({
         slot: tx.slot,
         blockTime: tx.blockTime,
         meta: meta
             ? present({
                   err: meta.err,
-                  preTokenBalances: meta.preTokenBalances,
-                  postTokenBalances: meta.postTokenBalances,
+                  preTokenBalances: held(meta.preTokenBalances),
+                  postTokenBalances: held(meta.postTokenBalances),
               })
             : meta,
         transaction: message
@@ -274,9 +283,10 @@ function keptOf(tx: ParsedTransactionWithMeta | null): ParsedTransactionWithMeta
             : transaction,
     }) as unknown as ParsedTransactionWithMeta
     const rawKeys = message?.accountKeys
-    if (Array.isArray(rawKeys) && Array.isArray(meta?.postTokenBalances)) {
+    const keptPost = kept.meta?.postTokenBalances
+    if (Array.isArray(rawKeys) && Array.isArray(keptPost)) {
         const accounts = new Map<number, string>()
-        for (const balance of meta.postTokenBalances) {
+        for (const balance of keptPost) {
             if (typeof balance?.accountIndex !== "number") continue
             const entry = rawKeys[balance.accountIndex] as { pubkey?: unknown } | undefined
             const pubkey = entry && typeof entry === "object" && "pubkey" in entry ? entry.pubkey : entry
@@ -338,6 +348,7 @@ function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
     carries: Carries<T>,
     viewName: string,
     view: TransactionView<T>,
+    holder: Holder | null,
     timed: true,
     lane?: SolanaReadLane,
 ): Promise<T & { blockTime: number }>
@@ -347,6 +358,7 @@ function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
     carries: Carries<T>,
     viewName: string,
     view: TransactionView<T>,
+    holder: Holder | null,
     timed: false,
     lane?: SolanaReadLane,
 ): Promise<T>
@@ -356,6 +368,7 @@ async function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
     carries: Carries<T>,
     viewName: string,
     view: TransactionView<T>,
+    holder: Holder | null,
     timed: boolean,
     lane: SolanaReadLane = "intake",
 ): Promise<T> {
@@ -366,13 +379,13 @@ async function fetchAgreedBy<T extends ParsedTransactionWithMeta>(
                 commitment: "finalized",
                 maxSupportedTransactionVersion: 0,
             }),
-        lane)
+        lane, SOLANA_TX_MAX_BYTES)
         // Nothing answered: a transport failure, not shared past this read.
         if (asked.answers.length === 0) {
             throw new SolanaUnreachableError(`${what}: ${asked.failures.join("; ")}`)
         }
-        return { ...asked, answers: asked.answers.map(keptOf) }
-    }, lane, asked => asked.failures.length === 0 || agreeOnView(asked, what, carries, view, timed).ok)
+        return { ...asked, answers: asked.answers.map(tx => keptOf(tx, holder)) }
+    }, lane, asked => agreeOnView(asked, what, carries, view, timed).ok || (asked.failures.length === 0 && asked.answers.every(tx => tx === null)))
     const outcome = agreeOnView(poll, what, carries, view, timed)
     if (outcome.ok === false) throw new SolanaUnreachableError(outcome.reason)
     return outcome.tx
@@ -470,6 +483,7 @@ async function inspectProof(
             hasBalances,
             `proofView:${proof.mint}:${proof.owner}${withTokenAccount ? ":ta" : ""}`,
             t => proofView(t, proof, withTokenAccount),
+            { mint: proof.mint, owner: proof.owner },
             true,
             lane,
         )
@@ -499,6 +513,9 @@ async function inspectProof(
 
 type TokenAccounts = Awaited<ReturnType<Connection["getParsedTokenAccountsByOwner"]>>
 
+/** What the shared owner read keeps of an answer. */
+type Holding = { slot: number; holds: boolean }
+
 function holdsOne(accounts: TokenAccounts): boolean {
     return accounts.value.some(account => {
         const info = account.account.data.parsed?.info as
@@ -525,7 +542,7 @@ export async function verifyCurrentOwner(
     const key = `owner:${mint}:${owner}`
     const recent = recentlyUnreachable(key, options)
     if (recent !== null) return recent
-    let poll: SolanaPoll<TokenAccounts>
+    let poll: SolanaPoll<Holding>
     try {
         poll = await sharedSolanaRead(key, async () => {
             const asked = await askEverySolana("getParsedTokenAccountsByOwner", connection =>
@@ -534,24 +551,24 @@ export async function verifyCurrentOwner(
                     { mint: new PublicKey(mint) },
                     "finalized",
                 ),
-            options.lane)
+            options.lane, SOLANA_ACCOUNT_MAX_BYTES)
             // Nothing answered: a transport failure, not shared past this read.
             if (asked.answers.length === 0) {
                 throw new SolanaUnreachableError(
                     `getParsedTokenAccountsByOwner: ${asked.failures.join("; ")}`,
                 )
             }
-            return asked
+            return { ...asked, answers: asked.answers.map(a => ({ slot: a.context.slot, holds: holdsOne(a) })) }
         }, options.lane, asked => asked.failures.length === 0)
     } catch (e) {
         return markUnreachable(key, unreachable(e), options)
     }
-    const holding = poll.answers.map(holdsOne)
+    const holding = poll.answers.map(a => a.holds)
     // Holding decides a verdict as absence does, so it needs two answers too
     const needed = Math.min(2, poll.endpoints)
     if (holding.every(Boolean) && poll.answers.length >= needed) {
         answered(key)
-        return { status: "valid", slot: Math.max(...poll.answers.map(a => a.context.slot)) }
+        return { status: "valid", slot: Math.max(...poll.answers.map(a => a.slot)) }
     }
     if (holding.every(held => !held) && poll.answers.length >= needed) {
         answered(key)
@@ -782,8 +799,8 @@ export async function verifyChallengeEvidence(
     const recent = recentlyUnreachable(key, options)
     if (recent !== null) return recent
     const [proofRead, evidenceRead] = await Promise.allSettled([
-        fetchAgreedBy(recorded.proofTx, "getParsedTransaction(proof)", hasBalances, `challengeView:${recorded.mint}:${recorded.owner}`, tx => challengeView(tx, recorded), false, options.lane),
-        fetchAgreedBy(evidenceTx, "getParsedTransaction(evidence)", hasBalances, `challengeView:${recorded.mint}:${recorded.owner}`, tx => challengeView(tx, recorded), false, options.lane),
+        fetchAgreedBy(recorded.proofTx, "getParsedTransaction(proof)", hasBalances, `challengeView:${recorded.mint}:${recorded.owner}`, tx => challengeView(tx, recorded), recorded, false, options.lane),
+        fetchAgreedBy(evidenceTx, "getParsedTransaction(evidence)", hasBalances, `challengeView:${recorded.mint}:${recorded.owner}`, tx => challengeView(tx, recorded), recorded, false, options.lane),
     ])
     if (proofRead.status === "rejected" || evidenceRead.status === "rejected") {
         const failed = [evidenceRead, proofRead].flatMap(r => r.status === "rejected" ? [unreachable(r.reason)] : [])
@@ -818,7 +835,7 @@ export async function readRecordedProofSlot(
     if (recent !== null) return recent
     let recorded: ParsedTransactionWithMeta
     try {
-        recorded = await fetchAgreedBy(recordedProofTx, "getParsedTransaction(recorded proof)", hasSlot, "slotView", tx => [tx.slot], false, options.lane)
+        recorded = await fetchAgreedBy(recordedProofTx, "getParsedTransaction(recorded proof)", hasSlot, "slotView", tx => [tx.slot], null, false, options.lane)
     } catch (e) {
         return markUnreachable(key, unreachable(e), options)
     }
