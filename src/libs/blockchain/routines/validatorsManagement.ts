@@ -342,7 +342,7 @@ export default class ValidatorsManagement {
             crossOwnerRebind ? verifyHolderMint(nft.mint, alongside) : null,
         ])
         let proof: SolanaCheck, owner: SolanaCheck, recorded: SolanaCheck | null, holderMint: SolanaCheck | null
-        if (((options.fresh && options.lane !== "intake") || (options.parallel && !proofCached(nft))) && BASE58.test(nft.owner) && BASE58.test(nft.proofTx)) {
+        if (((options.fresh && options.lane !== "intake") || (options.parallel && !proofCached(nft, Boolean(proofOptions.seatHolderChallenge)))) && BASE58.test(nft.owner) && BASE58.test(nft.proofTx)) {
             [proof, [owner, recorded, holderMint]] = await Promise.all([readProof(), readRest()])
             if (proof.status !== "valid") return judged(proof, "NFT proof", verdictKey)
         } else {

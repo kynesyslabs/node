@@ -405,8 +405,8 @@ function challengeView(tx: BalancedTransaction, recorded: ValidatorNftProof): un
  * proof is judged, and its verdict kept, only when endpoints with two
  * different host names return it alike (fetchAgreedBy, proofView).
  */
-export function proofCached(proof: ValidatorNftProof): boolean {
-    const key = `${proof.proofTx}:${proof.mint}:${proof.owner}`
+export function proofCached(proof: ValidatorNftProof, withTokenAccount = false): boolean {
+    const key = `${proof.proofTx}:${proof.mint}:${proof.owner}${withTokenAccount ? ":ta" : ""}`
     return proofCache.has(key) || (unreachableUntil.get(key)?.until ?? 0) > Date.now()
 }
 
@@ -539,23 +539,24 @@ export async function verifyCurrentOwner(
                 )
             }
             return asked
-        }, options.lane)
+        }, options.lane, asked => asked.failures.length === 0)
     } catch (e) {
         return markUnreachable(key, unreachable(e), options)
     }
     const holding = poll.answers.map(holdsOne)
-    if (holding.every(Boolean)) {
+    // Holding decides a verdict as absence does, so it needs two answers too
+    const needed = Math.min(2, poll.endpoints)
+    if (holding.every(Boolean) && poll.answers.length >= needed) {
         answered(key)
         return { status: "valid", slot: Math.max(...poll.answers.map(a => a.context.slot)) }
     }
-    const needed = Math.min(2, poll.endpoints)
     if (holding.every(held => !held) && poll.answers.length >= needed) {
         answered(key)
         return invalid("nft.owner no longer holds the NFT")
     }
-    const why = holding.some(Boolean)
+    const why = holding.some(Boolean) && holding.some(held => !held)
         ? `endpoints disagree on whether nft.owner holds the NFT (${holding.filter(Boolean).length} of ${holding.length} say it does)`
-        : `only ${poll.answers.length} of ${poll.endpoints} endpoints answered that nft.owner no longer holds the NFT; ${needed} must agree`
+        : `only ${poll.answers.length} of ${poll.endpoints} endpoints answered whether nft.owner holds the NFT; ${needed} must agree`
     return markUnreachable(key, { status: "unreachable", reason: why }, options)
 }
 
@@ -662,9 +663,11 @@ async function readHolderAndMint(tokenAccount: string, mint: string, key: string
     ])
     if (accountRead.status === "rejected" || mintRead.status === "rejected" || "reason" in accountRead.value || "reason" in mintRead.value) {
         const why = [accountRead, mintRead].flatMap(r =>
-            r.status === "rejected" ? [unreachable(r.reason).reason] : "reason" in r.value ? [r.value.reason] : [],
+            r.status === "rejected" ? [unreachable(r.reason)] : "reason" in r.value ? [{ reason: r.value.reason }] : [],
         )
-        return markUnreachable(key, { status: "unreachable", reason: why.join("; ") }, options)
+        // A local busy refusal is not a Solana outage: it must not be kept as one
+        const busy = why.some(w => "busy" in w && w.busy)
+        return markUnreachable(key, { status: "unreachable", reason: why.map(w => w.reason).join("; "), ...(busy ? { busy: true } : {}) }, options)
     }
     answered(key)
     return { account: accountRead.value.state, mintState: mintRead.value.state, slot: Math.max(accountRead.value.slot, mintRead.value.slot) }

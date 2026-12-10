@@ -27,6 +27,9 @@ import {
 } from "@/features/staking/solanaProof"
 import {
     SOLANA_ACCOUNT_MAX_BYTES,
+    SOLANA_INTAKE_CONCURRENT_READS,
+    SOLANA_INTAKE_QUEUED_READS,
+    askEverySolana,
     resetSolanaConnectionsForTesting,
     sharedSolanaRead,
 } from "@/features/staking/solanaRpc"
@@ -374,6 +377,31 @@ describe("current account state across hosts", () => {
     })
 })
 
+describe("local read limits on holder evidence", () => {
+    it("does not keep a full intake lane as a Solana outage for current-holder evidence", async () => {
+        const state = {
+            [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 310),
+            [MINT]: mintAccountResp("1", 0, 310),
+        }
+        acctStubs = { "a.example": state, "b.example": state }
+        let releaseAll!: () => void
+        const gate = new Promise<string>(resolve => {
+            releaseAll = () => resolve("ok")
+        })
+        const fillers = Array.from(
+            { length: SOLANA_INTAKE_CONCURRENT_READS + SOLANA_INTAKE_QUEUED_READS },
+            (_, i) => askEverySolana(`fill-${i}`, () => gate, "intake"),
+        )
+        try {
+            expect(await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).toMatchObject({ status: "unreachable", busy: true })
+        } finally {
+            releaseAll()
+            await Promise.all(fillers)
+        }
+        expect(await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).toEqual({ status: "valid", slot: 310 })
+    })
+})
+
 describe("Burn challenge evidence", () => {
     it("accepts evidence equal to the recorded mint when supply is 0 without reading history", async () => {
         const state = { [MINT]: mintAccountResp("0", 0, 320) }
@@ -599,6 +627,29 @@ describe("D2 cross-owner rebind on current holding", () => {
         } finally {
             nowSpy.mockRestore()
         }
+    })
+
+    it("reads nothing else for a gossiped cross-owner rebind whose proof is already judged", async () => {
+        gcrSpy.mockResolvedValue({
+            address: SEATED,
+            nft_mint: MINT,
+            nft_owner: OWNER,
+            nft_proof_tx: SEAT_PROOF_SIG,
+        } as never)
+        const nft = { mint: MINT, owner: BUYER, proofTx: PROOF_SIG }
+        // Both hosts say the proof does not exist: judged and kept
+        const first = await ValidatorsManagement.checkEntranceNft(nft, VALIDATOR, STAKE_TS, { parallel: true })
+        expect(first.valid).toBe(false)
+
+        // A read that would start asks for a token first; the judged proof needs none
+        let asked = 0
+        const onBeforeRead = () => {
+            asked++
+            return null
+        }
+        const again = await ValidatorsManagement.checkEntranceNft(nft, VALIDATOR, STAKE_TS, { parallel: true, onBeforeRead })
+        expect(again.valid).toBe(false)
+        expect(asked).toBe(0)
     })
 
     it("issues the mint read before the proof read resolves when a merge judges a cross-owner rebind", async () => {

@@ -34,7 +34,6 @@ const askEverySolana = jest.fn(async (what: string, read: (c: unknown) => Promis
     const settled = await Promise.allSettled(asked.map(c => read(c)))
     return {
         answers: settled.flatMap(r => (r.status === "fulfilled" ? [r.value] : [])),
-        hostKeys: settled.flatMap((r, i) => (r.status === "fulfilled" ? [`endpoint-${i}.example`] : [])),
         hostKeys: settled.flatMap((r, i) => (r.status === "fulfilled" ? [`host${i}.example`] : [])),
         failures: settled.flatMap(r => (r.status === "rejected" ? [String(r.reason)] : [])),
         endpoints: settled.length,
@@ -452,6 +451,13 @@ describe("verifyCurrentOwner across endpoints", () => {
     it("is valid when every endpoint that answered sees the NFT held", async () => {
         use(holds, { ...holds, context: { slot: 9 } }, new Error("429"))
         expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 9 })
+    })
+
+    it("is unreachable when only one of several endpoints answered that the NFT is held", async () => {
+        use(holds, new Error("429"))
+        const r = await verifyCurrentOwner(MINT, OWNER)
+        expect(r.status).toBe("unreachable")
+        expect((r as { reason: string }).reason).toContain("only 1 of 2")
     })
 
     it("refuses only when at least two endpoints answered and all say it is gone", async () => {
