@@ -170,6 +170,17 @@ Include:
 - Ask questions in discussions
 - Join our community channels
 
+## 🔒 Never log secret material
+
+Private keys, mnemonics, seed phrases and shard/signing keys must never be
+passed to a `log.*` call by value. Log a redacted placeholder or an identifier
+instead (e.g. a public key or an address). This is enforced by a static gate,
+`src/tests/noSecretLogging.test.ts`, which scans `src` and fails the build if a
+`log.*(...)` call references a secret identifier (`privateKey`,
+`bridgePrivateKey`, `mnemonic`, `signingKey`, `shardKey`, …) as a value rather
+than inside a string literal. If you add a new secret-bearing variable, add its
+name to `SECRET_NAMES` in that test.
+
 ## 📄 License
 
 By contributing to this project, you agree that your contributions will be licensed under the CC BY-NC-ND 4.0 License.

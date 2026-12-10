@@ -33,7 +33,8 @@ async function main() {
     const publicKey = identity.publicKey.toString("hex")
     const privateKey = identity.privateKey.toString("hex")
     log.info("KEYMAKER", "\n\n====\nPublic Key: " + publicKey)
-    log.info("KEYMAKER", "Private Key: " + privateKey)
+    // The private key is written to .demos_identity below; never log its value.
+    log.info("KEYMAKER", "Private Key: [redacted — saved to .demos_identity]")
     log.info("KEYMAKER", "====\n\n")
     // Save to file
     await fs.promises.writeFile("public.key", publicKey)
