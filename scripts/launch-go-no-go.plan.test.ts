@@ -110,21 +110,37 @@ describe("mainnet genesis template", () => {
     it("leaves the owners' decisions as FILL values the node refuses to load", async () => {
         const g = readTemplate()
         for (const v of [
-            g.forks.gasFeeSeparation.treasuryAddress,
             ...g.forks.tlsnVerified.notaryKeys.map((k: { hex: string }) => k.hex),
             g.forks.tlsnVerified.verifierWasmSha256,
-            g.balances,
             g.timestamp,
-            g.validators,
         ]) {
             expect(isFill(v)).toBe(true)
         }
         await expect(launchGenesisExpectations(g)).rejects.toThrow()
     })
 
-    it("pins no identity", () => {
+    it("pins no identity beyond the allocation holders, the launch validators, the treasury and the award key", () => {
+        const g = readTemplate()
+        const known = new Set([
+            g.properties.sudoPubkey,
+            g.forks.gasFeeSeparation.treasuryAddress,
+            ...g.balances.map(([a]: [string, string]) => a),
+            ...g.validators.map((v: { address: string }) => v.address),
+        ])
         const text = readFileSync(TEMPLATE, "utf8")
-        expect(text).not.toMatch(/0x[0-9a-f]{64}/)
+        for (const hex of text.match(/0x[0-9a-f]{64}/g) ?? []) expect(known.has(hex)).toBe(true)
+    })
+
+    it("carries the agreed allocations: one whole-DEM balance per distinct holder, and the treasury last at zero", () => {
+        const g = readTemplate()
+        const holders = g.balances.map(([a]: [string, string]) => a)
+        expect(new Set(holders).size).toBe(holders.length)
+        expect(g.balances.at(-1)).toEqual([g.forks.gasFeeSeparation.treasuryAddress, "0"])
+        for (const [address, amount] of g.balances.slice(0, -1)) {
+            expect(address).toMatch(/^0x[0-9a-f]{64}$/)
+            expect(amount).toMatch(/^[1-9]\d*$/)
+            expect(BigInt(amount) % 1_000_000_000n).toBe(0n)
+        }
     })
 
     it("carries the decided mainnet chain id, which is none of the refused ones", () => {
