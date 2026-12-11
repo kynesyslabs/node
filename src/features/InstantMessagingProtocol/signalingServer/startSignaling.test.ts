@@ -5,7 +5,8 @@ mock.module("src/utilities/logger", () => ({
     default: { debug: () => {}, info: () => {}, warning: () => {}, error: () => {} },
 }))
 
-const { startSignaling } = await import("./startSignaling")
+const { startSignaling, signalingModeProblem } = await import("./startSignaling")
+const { NON_MAINNET_CHAIN_IDS } = await import("@/forks/forkConfig")
 const { DEFAULT_CONFIG } = await import("src/config/defaults")
 
 describe("startSignaling", () => {
@@ -34,5 +35,22 @@ describe("startSignaling", () => {
         })
         expect(res.status).toBe("failed")
         expect((res as { error: Error }).error.message).toBe("EADDRINUSE")
+    })
+
+    it("does not start it on a mainnet chain id in the transitional mode", () => {
+        const problem = signalingModeProblem("transitional", 53)
+        let created = false
+        const res = startSignaling(true, 3005, () => ((created = true), {} as never), problem)
+        expect(res).toEqual({ status: "skipped", reason: expect.stringContaining("SIGNALING_ENABLED=false") })
+        expect(created).toBe(false)
+    })
+
+    it("allows the strict mode on mainnet, and either mode on a test network", () => {
+        expect(signalingModeProblem("strict", 53)).toBeNull()
+        for (const chainId of NON_MAINNET_CHAIN_IDS) {
+            expect(signalingModeProblem("transitional", chainId)).toBeNull()
+        }
+        // No chain id read: not a mainnet genesis
+        expect(signalingModeProblem("transitional", null)).toBeNull()
     })
 })

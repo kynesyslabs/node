@@ -45,6 +45,7 @@ SUITE_FILES=(
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.limits.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.register.test.ts
+    src/features/InstantMessagingProtocol/signalingServer/startSignaling.test.ts
     src/libs/blockchain/blockApplyAtomicity.test.ts
     src/libs/blockchain/blockCommitOutcome.test.ts
     src/libs/blockchain/blockRowStorable.test.ts
