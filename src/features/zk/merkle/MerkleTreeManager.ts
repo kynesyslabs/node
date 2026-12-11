@@ -77,18 +77,26 @@ export class MerkleTreeManager {
      */
     async initialize(): Promise<boolean> {
         try {
-            const state = await this.stateRepo.findOne({
-                where: { treeId: this.treeId },
-            })
-
-            if (state) {
+            // One snapshot for the state row and the commitments: a block
+            // committed between two plain reads would leave more commitments
+            // than the row counts, and the rebuild would refuse the tree.
+            const loaded = await this.dataSource.transaction("REPEATABLE READ", async manager => {
+                const state = await manager.getRepository(MerkleTreeState).findOne({
+                    where: { treeId: this.treeId },
+                })
+                if (!state) return null
                 // Rows written before the leaves moved out of the state row
                 // still carry them; newer rows rebuild from the commitments,
                 // which hold every leaf with its index.
                 const snapshot = state.treeSnapshot as { leaves?: unknown } | null
                 const leaves = Array.isArray(snapshot?.leaves)
                     ? (snapshot.leaves as string[]).map(leaf => BigInt(leaf))
-                    : await this.leavesFromCommitments(state.leafCount)
+                    : await this.leavesFromCommitments(state.leafCount, manager.getRepository(IdentityCommitment))
+                return { state, leaves }
+            })
+
+            if (loaded) {
+                const { state, leaves } = loaded
                 // The @zk-kit/incremental-merkle-tree v1.1.0 library has no
                 // import(): the constructor rebuilds the tree from its leaves.
                 this.tree = new IncrementalMerkleTree(poseidon2, this.depth, BigInt(0), 2, leaves)
@@ -123,8 +131,11 @@ export class MerkleTreeManager {
      * The tree's leaves, from the commitments placed in it, in leaf order.
      * Refuses a gap or a count other than the state row's.
      */
-    private async leavesFromCommitments(leafCount: number): Promise<bigint[]> {
-        const placed = await this.commitmentRepo.find({
+    private async leavesFromCommitments(
+        leafCount: number,
+        commitments: Repository<IdentityCommitment>,
+    ): Promise<bigint[]> {
+        const placed = await commitments.find({
             where: { leafIndex: MoreThanOrEqual(0) },
             order: { leafIndex: "ASC" },
             select: { commitmentHash: true, leafIndex: true },

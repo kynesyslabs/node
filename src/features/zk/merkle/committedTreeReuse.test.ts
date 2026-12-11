@@ -47,7 +47,9 @@ function fakeDatabase() {
     const manager = { getRepository: repo } as any
     const dataSource = {
         getRepository: repo,
-        transaction: async (work: (m: unknown) => Promise<unknown>) => {
+        // Both TypeORM overloads: (work) and (isolationLevel, work).
+        transaction: async (...args: unknown[]) => {
+            const work = args.at(-1) as (m: unknown) => Promise<unknown>
             const before = structuredClone(db)
             try {
                 return await work(manager)
@@ -156,5 +158,26 @@ describe("the identity tree across block commits", () => {
 
         db.commitments[2].commitmentHash = leaf(999)
         await expect(rebuild()).rejects.toThrow("does not match the stored root")
+    })
+})
+
+describe("loading the stored tree", () => {
+    it("reads the state row and the commitments in one repeatable-read snapshot", async () => {
+        const { db, dataSource } = fakeDatabase()
+        enroll(db, 1, 3)
+        await updateMerkleTreeAfterBlock(dataSource, 1)
+        const isolation: unknown[] = []
+        // Repositories taken outside the transaction have no rows to give.
+        const snapshotOnly = {
+            getRepository: () => ({}),
+            transaction: async (...args: unknown[]) => {
+                isolation.push(args.length > 1 ? args[0] : undefined)
+                return (args.at(-1) as (m: unknown) => Promise<unknown>)({ getRepository: dataSource.getRepository })
+            },
+        }
+        const loader = new MerkleTreeManager(snapshotOnly as any, 20, "global")
+        expect(await loader.initialize()).toBe(true)
+        expect(loader.getRoot()).toBe(db.state.rootHash)
+        expect(isolation).toEqual(["REPEATABLE READ"])
     })
 })

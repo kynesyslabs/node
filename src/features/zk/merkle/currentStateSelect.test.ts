@@ -80,7 +80,11 @@ function fakeDatabase(row: Record<string, unknown> | null, commitments: Array<{ 
         }
         return { findOne: async () => null, insert: async () => ({}) }
     }
-    const dataSource = { getRepository: repo } as any
+    const dataSource = {
+        getRepository: repo,
+        transaction: async (...args: unknown[]) =>
+            (args.at(-1) as (m: unknown) => Promise<unknown>)({ getRepository: repo }),
+    } as any
     return { dataSource, manager: { getRepository: repo } as any, reads }
 }
 

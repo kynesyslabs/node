@@ -6,6 +6,7 @@
  * budget as getDomainProof, charged to the transaction's signer.
  */
 import { afterAll, beforeAll, describe, expect, it, jest, mock, spyOn } from "bun:test"
+import dns from "dns"
 import fs from "fs"
 import https from "https"
 import os from "os"
@@ -24,6 +25,7 @@ let dir: string
 let server: https.Server
 let port: number
 let openSockets = 0
+let accepted = 0
 const timers = new Set<ReturnType<typeof setInterval>>()
 
 beforeAll(async () => {
@@ -43,6 +45,7 @@ beforeAll(async () => {
     })
     server.on("connection", socket => {
         openSockets++
+        accepted++
         socket.on("close", () => openSockets--)
     })
     await new Promise<void>(resolve => server.listen(0, resolve))
@@ -65,6 +68,40 @@ describe("domain proof fetch deadline", () => {
         expect(took).toBeLessThan(3_000)
         await new Promise(resolve => setTimeout(resolve, 300))
         expect(openSockets).toBe(0)
+    }, 10_000)
+
+    it("counts the host lookup against the same deadline", async () => {
+        const lookup = dns.promises.lookup
+        const slow = spyOn(dns.promises, "lookup").mockImplementation((async (...args: Parameters<typeof lookup>) => {
+            await new Promise(resolve => setTimeout(resolve, 400))
+            return lookup(...args)
+        }) as never)
+        try {
+            const started = Date.now()
+            await expect(fetchDomainProof(`https://localhost:${port}/.well-known/demos-cci.txt`, 600)).rejects.toThrow("cancel")
+            const took = Date.now() - started
+            expect(took).toBeGreaterThanOrEqual(550)
+            expect(took).toBeLessThan(900)
+        } finally {
+            slow.mockRestore()
+        }
+    }, 10_000)
+
+    it("does not start the request when the lookup used up the deadline", async () => {
+        const lookup = dns.promises.lookup
+        const slow = spyOn(dns.promises, "lookup").mockImplementation((async (...args: Parameters<typeof lookup>) => {
+            await new Promise(resolve => setTimeout(resolve, 300))
+            return lookup(...args)
+        }) as never)
+        const before = accepted
+        try {
+            await expect(fetchDomainProof(`https://localhost:${port}/.well-known/demos-cci.txt`, 200)).rejects.toThrow(
+                "Could not resolve host",
+            )
+            expect(accepted).toBe(before)
+        } finally {
+            slow.mockRestore()
+        }
     }, 10_000)
 })
 

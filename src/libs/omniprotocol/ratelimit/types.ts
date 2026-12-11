@@ -116,6 +116,9 @@ export interface RateLimitResult {
      * Time until reset (milliseconds)
      */
     resetIn?: number
+
+    /** Refused by the daily budget alone: the per-second window allowed it. */
+    daily?: boolean
 }
 
 export enum RateLimitType {

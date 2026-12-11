@@ -38,6 +38,7 @@ const DEV_ALLOWED_RANGES = new Set(["loopback", "private", "uniqueLocal"])
 async function resolveAndValidateHost(
     hostname: string,
     allowLocal: boolean,
+    lookupDeadlineMs = DNS_LOOKUP_DEADLINE_MS,
 ): Promise<{ address: string; family: number }> {
     let resolved: { address: string; family: number }[]
     let deadline: ReturnType<typeof setTimeout> | undefined
@@ -45,7 +46,7 @@ async function resolveAndValidateHost(
         resolved = await Promise.race([
             dns.promises.lookup(hostname, { all: true }),
             new Promise<never>((_, reject) => {
-                deadline = setTimeout(() => reject(new Error("lookup deadline")), DNS_LOOKUP_DEADLINE_MS)
+                deadline = setTimeout(() => reject(new Error("lookup deadline")), lookupDeadlineMs)
             }),
         ])
     } catch {
@@ -103,10 +104,18 @@ export async function fetchDomainProof(
     }
 
     const isProd = SharedState.getInstance().PROD
+    // The deadline covers the lookup too: the request gets only what is left.
+    const started = Date.now()
 
     // SSRF guard: block internal / metadata targets. Loopback/private hosts are
     // permitted only in dev so local test servers (localhost) remain reachable.
-    const pinned = await resolveAndValidateHost(parsed.hostname, !isProd)
+    const pinned = await resolveAndValidateHost(
+        parsed.hostname,
+        !isProd,
+        Math.min(DNS_LOOKUP_DEADLINE_MS, deadlineMs),
+    )
+    const remainingMs = deadlineMs - (Date.now() - started)
+    if (remainingMs <= 0) throw new Error("Domain proof fetch deadline passed during the host lookup")
 
     // Pin the socket to the validated IP so DNS cannot rebind to an internal
     // address between the check above and connect time. The URL still carries
@@ -133,7 +142,7 @@ export async function fetchDomainProof(
     // reply holds the socket for as long as it likes: one deadline for the
     // whole fetch aborts it and closes the socket.
     const abort = new AbortController()
-    const deadline = setTimeout(() => abort.abort(), deadlineMs)
+    const deadline = setTimeout(() => abort.abort(), remainingMs)
     let response: AxiosResponse<string>
     try {
         response = await axios.get<string>(url, {

@@ -294,6 +294,27 @@ function bootPeer(
     return peer
 }
 
+/** A block at HEIGHT carrying a whole batch of transactions. */
+function fullBatch() {
+    const blockTxs = Array.from({ length: 25 }, (_, i) =>
+        makeSignedTx(alice, bob, { height: HEIGHT, nonce: i + 1 }),
+    )
+    return { blockTxs, block: makeBlock(HEIGHT, canonicalHashes(blockTxs), "parent-hash") }
+}
+
+/** Every block applies all of `blockTxs` and is stored, moving the head. */
+function acceptBlocks(blockTxs: Array<{ hash: string }>) {
+    spyOn(HandleGCR, "applyTransactions").mockResolvedValue({
+        successfulTxs: blockTxs.map(tx => tx.hash),
+        failedTxs: [],
+        skippedTxs: [],
+    } as any)
+    spyOn(Chain, "insertBlock").mockImplementation((async (inserted: any) => {
+        getSharedState.lastBlockNumber = inserted.number
+        return {}
+    }) as any)
+}
+
 describe("boot fast sync peer selection", () => {
     it("asks an unstaked, non-signer peer for the batch's transactions and lets it spend the whole 10-minute budget", async () => {
         const hashes = Array.from(
@@ -322,14 +343,7 @@ describe("boot fast sync peer selection", () => {
     })
 
     it("does not pick a source that ran out a batch's budget again while an unexhausted candidate exists", async () => {
-        const blockTxs = Array.from({ length: 25 }, (_, i) =>
-            makeSignedTx(alice, bob, { height: HEIGHT, nonce: i + 1 }),
-        )
-        const block = makeBlock(
-            HEIGHT,
-            canonicalHashes(blockTxs),
-            "parent-hash",
-        )
+        const { blockTxs, block } = fullBatch()
         const order: string[] = []
         const track = (id: string) => () => {
             order.push(id)
@@ -359,17 +373,7 @@ describe("boot fast sync peer selection", () => {
         })
         peers.push(b)
         spyOn(PeerManager.getInstance(), "getAll").mockReturnValue(peers)
-        spyOn(HandleGCR, "applyTransactions").mockResolvedValue({
-            successfulTxs: blockTxs.map(tx => tx.hash),
-            failedTxs: [],
-            skippedTxs: [],
-        } as any)
-        spyOn(Chain, "insertBlock").mockImplementation((async (
-            inserted: any,
-        ) => {
-            getSharedState.lastBlockNumber = inserted.number
-            return {}
-        }) as any)
+        acceptBlocks(blockTxs)
 
         await fastSync([], "index.ts")
 
@@ -379,10 +383,7 @@ describe("boot fast sync peer selection", () => {
     })
 
     it("asks a staked validator before any free key at boot", async () => {
-        const blockTxs = Array.from({ length: 25 }, (_, i) =>
-            makeSignedTx(alice, bob, { height: HEIGHT, nonce: i + 1 }),
-        )
-        const block = makeBlock(HEIGHT, canonicalHashes(blockTxs), "parent-hash")
+        const { blockTxs, block } = fullBatch()
         const order: string[] = []
         const free = Array.from({ length: 6 }, (_, i) =>
             bootPeer(`free${i}`, [block], [], {
@@ -402,15 +403,7 @@ describe("boot fast sync peer selection", () => {
         spyOn(PeerManager.getInstance(), "isKnownValidator").mockImplementation(
             (identity: string) => identity === "validator",
         )
-        spyOn(HandleGCR, "applyTransactions").mockResolvedValue({
-            successfulTxs: blockTxs.map(tx => tx.hash),
-            failedTxs: [],
-            skippedTxs: [],
-        } as any)
-        spyOn(Chain, "insertBlock").mockImplementation((async (inserted: any) => {
-            getSharedState.lastBlockNumber = inserted.number
-            return {}
-        }) as any)
+        acceptBlocks(blockTxs)
 
         await fastSync([], "index.ts")
 
@@ -419,14 +412,7 @@ describe("boot fast sync peer selection", () => {
     })
 
     it("puts exhausted sources at the back of the order, rotating oldest first when none is unexhausted", async () => {
-        const blockTxs = Array.from({ length: 25 }, (_, i) =>
-            makeSignedTx(alice, bob, { height: HEIGHT, nonce: i + 1 }),
-        )
-        const block = makeBlock(
-            HEIGHT,
-            canonicalHashes(blockTxs),
-            "parent-hash",
-        )
+        const { blockTxs, block } = fullBatch()
         const order: string[] = []
         const a = bootPeer("a", [block], [], {
             trickle: true,
@@ -450,17 +436,7 @@ describe("boot fast sync peer selection", () => {
             },
         })
         spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([a, b])
-        spyOn(HandleGCR, "applyTransactions").mockResolvedValue({
-            successfulTxs: blockTxs.map(tx => tx.hash),
-            failedTxs: [],
-            skippedTxs: [],
-        } as any)
-        spyOn(Chain, "insertBlock").mockImplementation((async (
-            inserted: any,
-        ) => {
-            getSharedState.lastBlockNumber = inserted.number
-            return {}
-        }) as any)
+        acceptBlocks(blockTxs)
 
         await fastSync([], "index.ts")
 
@@ -470,14 +446,7 @@ describe("boot fast sync peer selection", () => {
     })
 
     it("still uses an exhausted slow source when it is the only one", async () => {
-        const blockTxs = Array.from({ length: 25 }, (_, i) =>
-            makeSignedTx(alice, bob, { height: HEIGHT, nonce: i + 1 }),
-        )
-        const block = makeBlock(
-            HEIGHT,
-            canonicalHashes(blockTxs),
-            "parent-hash",
-        )
+        const { blockTxs, block } = fullBatch()
         const peer = bootPeer("slow-only", [block], [], {
             trickle: true,
         })
@@ -492,17 +461,7 @@ describe("boot fast sync peer selection", () => {
             return { result: 200, response: clone(blockTxs) }
         })
         spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
-        spyOn(HandleGCR, "applyTransactions").mockResolvedValue({
-            successfulTxs: blockTxs.map(tx => tx.hash),
-            failedTxs: [],
-            skippedTxs: [],
-        } as any)
-        spyOn(Chain, "insertBlock").mockImplementation((async (
-            inserted: any,
-        ) => {
-            getSharedState.lastBlockNumber = inserted.number
-            return {}
-        }) as any)
+        acceptBlocks(blockTxs)
         const t0 = clock.now
 
         await fastSync([], "index.ts")

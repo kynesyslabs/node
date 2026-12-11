@@ -186,6 +186,7 @@ export class RateLimiter {
                 currentCount: day.count,
                 limit,
                 resetIn,
+                daily: true,
             }
         }
         day.count++
