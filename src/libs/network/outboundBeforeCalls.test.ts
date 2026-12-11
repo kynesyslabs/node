@@ -71,6 +71,7 @@ mock.module("./routines/transactions/handleNativeBridgeTx", () => ({ __esModule:
 mock.module("./routines/transactions/handleL2PS", () => ({ __esModule: true, default: jest.fn() }))
 
 const { handleExecuteTransaction, OUTBOUND_ALREADY_RUN } = await import("./endpointExecution")
+const { resetXmRunBudget, XM_RUN_BURST } = await import("src/features/multichain/xmRunBudget")
 
 function tx(type: string, payload: unknown, hash = "0x" + "11".repeat(32)): any {
     return {
@@ -91,6 +92,7 @@ const OUTBOUND = [
 ] as const
 
 beforeEach(() => {
+    resetXmRunBudget()
     realAdmission.__resetOutboundClaims()
     admissionRefusal = null
     simulateOk = true
@@ -105,6 +107,36 @@ beforeEach(() => {
     web2Status = 200
     attestedReply = null
     attestedWeb2Response.mockClear()
+})
+
+describe("an account's XM runs", () => {
+    it("are refused past the burst, before any call, until the budget refills", async () => {
+        // Every run fails, so none charges a fee
+        digestReply = { success: false, message: "all_ops_failed", results: { read: { result: "error" } } }
+        const replies = []
+        for (let i = 0; i <= XM_RUN_BURST; i++) {
+            const hash = "0x" + i.toString(16).padStart(64, "0")
+            replies.push(await handleExecuteTransaction(tx("crosschainOperation", { operations: {} }, hash), "s"))
+        }
+
+        expect(digest).toHaveBeenCalledTimes(XM_RUN_BURST)
+        expect(replies[XM_RUN_BURST].success).toBe(false)
+        expect(replies[XM_RUN_BURST].extra).toMatchObject({ error: "XM_RATE_LIMITED" })
+    })
+
+    it("are counted per account", async () => {
+        for (let i = 0; i < XM_RUN_BURST; i++) {
+            const hash = "0x" + i.toString(16).padStart(64, "0")
+            await handleExecuteTransaction(tx("crosschainOperation", { operations: {} }, hash), "s")
+        }
+        const other = tx("crosschainOperation", { operations: {} }, "0x" + "ff".repeat(32))
+        other.data.transaction.content.from = "0xbb"
+
+        const reply = await handleExecuteTransaction(other, "s")
+
+        expect(reply.extra?.error).not.toBe("XM_RATE_LIMITED")
+        expect(digest).toHaveBeenCalledTimes(XM_RUN_BURST + 1)
+    })
 })
 
 describe("refusals run before outbound calls", () => {

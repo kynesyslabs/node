@@ -82,7 +82,10 @@ import {
     freeDiskBytes,
     lowDiskRefusal,
 } from "./utilities/diskSpace"
-import { startSignaling } from "./features/InstantMessagingProtocol/signalingServer/startSignaling"
+import {
+    signalingModeProblem,
+    startSignaling,
+} from "./features/InstantMessagingProtocol/signalingServer/startSignaling"
 import log, { TUIManager, CategorizedLogger } from "src/utilities/logger"
 import loadGenesisIdentities from "./libs/blockchain/routines/loadGenesisIdentities"
 import { genesisFilePath } from "./libs/blockchain/genesis/genesisFile"
@@ -1080,6 +1083,10 @@ async function main() {
             // Clients reach signaling through the node's Caddy: count each by
             // its forwarded address, as the RPC rate limiter does
             port => new SignalingServer(port, (req, server) => RateLimiter.getInstance().getClientIP(req, server)),
+            signalingModeProblem(
+                Config.getInstance().core.signalingRegisterMode,
+                getSharedState.chainId,
+            ),
         )
         if (signaling.status === "ready") {
             indexState.signalingServer = signaling.server
@@ -1091,7 +1098,7 @@ async function main() {
         } else if (signaling.status === "skipped") {
             bootTracker.skip("signaling", "disabled")
             markSubsystem(getSharedState.subsystems, "signaling", "skipped", {
-                reason: "SIGNALING_ENABLED=false",
+                reason: signaling.reason,
             })
         } else {
             bootTracker.fail("signaling", signaling.error)

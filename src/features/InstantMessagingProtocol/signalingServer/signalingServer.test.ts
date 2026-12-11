@@ -141,6 +141,7 @@ function online(clientId: string): unknown[] {
         publicKey: new Uint8Array([1, 2, 3]),
         signingPublicKey: new Uint8Array(32),
         deliverQueued: false,
+        keyBound: false,
     })
     return received
 }
@@ -313,7 +314,11 @@ describe("SignalingServer public key request", () => {
         const client = await registered("alice")
         await registered(ACCOUNT)
         client.send({ type: "request_public_key", payload: { targetId: ACCOUNT } })
-        expect(await client.next()).toMatchObject({ type: "public_key_response", payload: { peerId: ACCOUNT, publicKey: [1, 2, 3] } })
+        // Registered under an ID its signing key does not prove: marked so
+        expect(await client.next()).toMatchObject({
+            type: "public_key_response",
+            payload: { peerId: ACCOUNT, publicKey: [1, 2, 3], keyBound: false },
+        })
     })
 })
 

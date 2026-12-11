@@ -38,12 +38,14 @@ SUITE_FILES=(
     src/features/tlsnotary/notaryUnreachable.test.ts
     src/features/tlsnotary/tokenCreate.test.ts
     src/features/web2/proxy/Proxy.contentType.test.ts
+    src/features/web2/proxy/Proxy.concurrency.test.ts
     src/features/metrics/dbProbe.test.ts
     src/features/metrics/MetricsCollector.dbProbe.test.ts
     src/features/InstantMessagingProtocol/signalingServer/chainWriteBudget.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.limits.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.register.test.ts
+    src/features/InstantMessagingProtocol/signalingServer/startSignaling.test.ts
     src/libs/blockchain/blockApplyAtomicity.test.ts
     src/libs/blockchain/blockCommitOutcome.test.ts
     src/libs/blockchain/blockRowStorable.test.ts
@@ -247,9 +249,12 @@ SUITE_FILES=(
     src/features/zk/proof/attestationAdmission.test.ts
     src/libs/blockchain/genesis/genesisSeedingTime.test.ts
     src/libs/identity/humanPassportClaimGate.test.ts
+    src/libs/network/manageGCRRoutines.scoreGate.test.ts
     src/libs/identity/providers/scoreRefresh.test.ts
     src/libs/network/authReplayCache.test.ts
     src/libs/network/httpBodyBinding.test.ts
+    src/libs/network/manageNodeCall.message.test.ts
+    src/features/storageprogram/readAuth.test.ts
     src/libs/network/manageGCRRoutines.humanPassportClaim.test.ts
     src/libs/network/manageGCRRoutines.readOnly.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts

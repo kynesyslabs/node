@@ -286,3 +286,58 @@ describe("contract_read arguments and method", () => {
         expect(connect).not.toHaveBeenCalled()
     })
 })
+
+describe("contract_read output size", () => {
+    const { MAX_READ_ABI_WORDS, MAX_READ_ABI_DEPTH } = require("./contract_read")
+
+    it.each([
+        ["a huge fixed array", "function f() view returns (uint256[10000000])"],
+        ["a fixed array of fixed arrays over the cap", "function f() view returns (uint256[100][100])"],
+        ["a tuple of large fixed arrays", "function f() view returns ((uint256[3000],uint256[3000]))"],
+        [
+            "arrays nested past the depth",
+            `function f() view returns (uint256${"[]".repeat(MAX_READ_ABI_DEPTH + 2)})`,
+        ],
+        ["a huge fixed array input", "function f(uint256[10000000]) view returns (uint256)"],
+    ])("refuses %s before connecting", async (_label, signature) => {
+        const op = read("eth", "sepolia")
+        op.task.params = { ...op.task.params, abi: [signature], method: "f", params: "[]" }
+        const started = Date.now()
+
+        const res = await handleContractRead(op, 11155111)
+
+        expect(res).toEqual({ result: "error", error: expect.stringContaining(`${MAX_READ_ABI_WORDS} words`) })
+        expect(connect).not.toHaveBeenCalled()
+        expect(Date.now() - started).toBeLessThan(1000)
+    })
+
+    it("reads outputs within the cap, several of them as a list", async () => {
+        provider.call.mockImplementation(async () =>
+            AbiCoder.defaultAbiCoder().encode(["uint256[2]", "bool"], [[1n, 2n], true]),
+        )
+        const op = read("eth", "sepolia")
+        op.task.params = {
+            ...op.task.params,
+            abi: ["function f() view returns (uint256[2], bool)"],
+            method: "f",
+            params: "[]",
+        }
+
+        const res: any = await handleContractRead(op, 11155111)
+
+        expect(res.status).toBe(true)
+        expect([...res.result[0]]).toEqual([1n, 2n])
+        expect(res.result[1]).toBe(true)
+    })
+
+    it("refuses an empty reply without decoding it", async () => {
+        provider.call.mockImplementation(async () => "0x")
+        const decode = spyOn(Interface.prototype, "decodeFunctionResult")
+
+        const res = await handleContractRead(read("eth", "sepolia"), 11155111)
+
+        expect(res).toEqual({ result: "error", error: expect.stringContaining("returned no data") })
+        expect(decode).not.toHaveBeenCalled()
+        expect(provider.destroy).toHaveBeenCalledTimes(1)
+    })
+})

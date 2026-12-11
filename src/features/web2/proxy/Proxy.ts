@@ -48,6 +48,13 @@ export class Proxy {
     private _isInitialized = false
     private _currentTargetUrl = ""
     private _agent: http.Agent | null = null
+    /**
+     * Relay starts of this session, one at a time. Two at once would each
+     * create a listening server, and only the last one is ever closed.
+     */
+    private _queue: Promise<void> = Promise.resolve()
+    /** Set by stopProxy: the session is over, and no relay is kept again. */
+    private _stopped = false
 
     constructor(
         private readonly _dahrSessionId: string,
@@ -97,19 +104,18 @@ export class Proxy {
         const targetUrl = web2Request.raw.url
         required(web2Request.raw, "web2Request.raw")
 
-        // Only initialize the proxy server if it's not already running or the target URL has changed
-        if (!this._isInitialized || this._currentTargetUrl !== targetUrl) {
-            try {
-                await this.startProxyServer(targetUrl)
-                this._isInitialized = true
-                this._currentTargetUrl = targetUrl
-            } catch (error) {
-                log.error("[Web2API] Error starting proxy server:", error)
-                throw error
-            }
+        // Held until this request is connected to its relay, so the next
+        // start cannot close it first and put another target on its port
+        const release = await this.relayLock()
+        let proxyPort: number
+        try {
+            proxyPort = await this.relayFor(targetUrl)
+        } catch (error) {
+            release()
+            throw error
         }
 
-        return new Promise((resolve, reject) => {
+        return new Promise<IWeb2Result>((resolve, reject) => {
             const headers = this.createHeaders(
                 targetMethod,
                 targetHeaders,
@@ -118,7 +124,7 @@ export class Proxy {
 
             const req = http.request({
                 hostname: this._proxyHost,
-                port: this._proxyPort,
+                port: proxyPort,
                 method: targetMethod,
                 path: "/",
                 headers,
@@ -138,6 +144,10 @@ export class Proxy {
                     clearTimeout(deadline)
                     fn(...a)
                 }
+            req.once("socket", socket => {
+                if (socket.connecting) socket.once("connect", release)
+                else release()
+            })
             resolve = settle(resolve)
             reject = settle(reject)
             req.on("timeout", () => {
@@ -243,7 +253,44 @@ export class Proxy {
             }
 
             req.end()
-        })
+        }).finally(release)
+    }
+
+    /** Waits for the relay lock; the returned function releases it, once. */
+    private async relayLock(): Promise<() => void> {
+        let release!: () => void
+        const held = new Promise<void>(r => (release = r))
+        const before = this._queue
+        this._queue = before.then(() => held)
+        await before
+        return release
+    }
+
+    /**
+     * The port of a relay to `targetUrl`, started unless the one running
+     * already relays there. Called under the relay lock.
+     */
+    private async relayFor(targetUrl: string): Promise<number> {
+        if (this._stopped) {
+            throw new Error("The web2 session's proxy is stopped")
+        }
+        if (this._isInitialized && this._currentTargetUrl === targetUrl) {
+            return this._proxyPort
+        }
+        try {
+            await this.startProxyServer(targetUrl)
+        } catch (error) {
+            log.error("[Web2API] Error starting proxy server:", error)
+            throw error
+        }
+        // Stopped while it started: what it started is closed here
+        if (this._stopped) {
+            await this.closeRelay()
+            throw new Error("The web2 session's proxy is stopped")
+        }
+        this._isInitialized = true
+        this._currentTargetUrl = targetUrl
+        return this._proxyPort
     }
 
     /**
@@ -253,6 +300,11 @@ export class Proxy {
      * @returns void
      */
     async stopProxy(): Promise<void> {
+        this._stopped = true
+        await this.closeRelay()
+    }
+
+    private async closeRelay(): Promise<void> {
         this._agent?.destroy()
         this._agent = null
         const srv = this._server
@@ -273,8 +325,9 @@ export class Proxy {
     }
 
     private async startProxyServer(targetUrl: string): Promise<void> {
-        if (this._isInitialized) {
-            await this.stopProxy()
+        // Whatever relay exists goes first, started for this session or not
+        if (this._server || this._agent) {
+            await this.closeRelay()
         }
         await this.createNewServer(targetUrl)
     }
@@ -340,6 +393,8 @@ export class Proxy {
                           rejectUnauthorized: this._sslConfig.verifyCertificates,
                       })
                     : new http.Agent({ lookup: publicOnlyLookup })
+            // One relay per session, whatever order the calls come in
+            this._agent?.destroy()
             this._agent = agent
 
             // Create the proxy server (defaults; per-request options are supplied in proxyServer.web)
@@ -447,6 +502,7 @@ export class Proxy {
             })
 
             // Create the main HTTP server
+            this._server?.close()
             this._server = http.createServer(async (req, res) => {
                 let origin: http.ClientRequest | null = null
                 let closed = false

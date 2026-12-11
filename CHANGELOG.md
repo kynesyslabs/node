@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `SIGNALING_REGISTER_MODE` selects `transitional` (default) or `strict`.
 - Clients request a `register_challenge` by sending `{type:"register_challenge",payload:{}}`; in `strict`, registration requires an ed25519-signed proof over that challenge, and the client ID must be the `0x`-prefixed hex of the signing key.
 - A connection may register one client ID.
+- Signaling marks a client ID that is not the hex of its registering key: `public_key_response` carries `keyBound: false` and a relayed `message` carries `fromKeyBound: false`. Such an ID was chosen by whoever registered it first; clients should not take its key as the key of an account the ID names.
+- On a mainnet chain id, a node with `SIGNALING_ENABLED=true` and `SIGNALING_REGISTER_MODE=transitional` does not start signaling: it logs why and `/health` lists `signaling` as skipped with that reason. Mainnet runs `SIGNALING_ENABLED=false`, or `strict` once the SDK sends the challenge.
 - Signaling client IDs longer than 256 characters must be the hex of the registering key.
 - A registration proof without a challenge must sign exactly the advertised public key bytes.
 - Queued offline messages are delivered only to a client ID registered with a challenge-bound proof from its own signing key; clients using the legacy registration proof do not receive them.

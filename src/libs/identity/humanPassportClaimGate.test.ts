@@ -34,6 +34,16 @@ const D = "0x" + "dd".repeat(20)
 const E = "0x" + "ee".repeat(20)
 
 describe("Human Passport claim cache", () => {
+    it("fetches an address again once it is forgotten, whatever its case", async () => {
+        const t = gate()
+        await t.g.get("x", A)
+        await t.g.get("x", B)
+        t.g.forget(A.toUpperCase().replace("0X", "0x"))
+        await t.g.get("x", A)
+        await t.g.get("x", B)
+        expect(t.fetched).toEqual([A, B, A])
+    })
+
     it("serves an address from the cache for 60 s, whatever its case, then fetches again", async () => {
         const t = gate()
         expect(await t.g.get("x", A)).toEqual({ claim: claimFor(A) })

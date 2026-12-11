@@ -33,6 +33,7 @@ import {
     IDENTITIES_ACQUIRE_TIMEOUT_MS,
 } from "src/utilities/constants"
 import { nftGatingScheduled } from "@/forks/nftValidatorGatingGate"
+import { isAclStorageRead, provesReader } from "@/features/storageprogram/readerAuth"
 
 /** How long /health reuses one mempool count. */
 const HEALTH_MEMPOOL_COUNT_TTL_MS = 1_000
@@ -557,6 +558,19 @@ export async function serverRpcBun() {
 
             const nodeCallMessage =
                 payload.method === "nodeCall" ? (payload.params?.[0] as any)?.message : undefined
+            // The dispatcher would read any other value as a method name too,
+            // one this check could not see
+            if (nodeCallMessage !== undefined && typeof nodeCallMessage !== "string") {
+                return jsonResponse(
+                    {
+                        result: 400,
+                        response: "nodeCall message must be a string",
+                        require_reply: false,
+                        extra: null,
+                    },
+                    400,
+                )
+            }
             if (
                 typeof nodeCallMessage === "string" &&
                 BODY_BOUND_NODE_CALLS.has(nodeCallMessage) &&
@@ -602,7 +616,10 @@ export async function serverRpcBun() {
             const boundAuth = Boolean(authCtx.verified && authCtx.bodyHash && authCtx.audienceBound)
             const local = isOperatorRequest({ auth: { ...authCtx, verified: boundAuth }, sudoPubkey: getSharedState.genesisSudoPubkey, socketAddress: server.server?.requestIP(req)?.address, headers: req.headers }) ||
                 Boolean(boundAuth && authCtx.publicKey && authCtx.publicKey === getSharedState.publicKeyHex)
-            const response = await processPayload(payload, sender, clientIP, local)
+            // A storage read under the replayable timestamp form is anonymous
+            const dispatchSender =
+                isAclStorageRead(payload) && !provesReader(authCtx) ? "" : sender
+            const response = await processPayload(payload, dispatchSender, clientIP, local)
 
             // Surface current rate-limit window so SDK clients can
             // self-throttle (best-effort: skip when no IP data yet).

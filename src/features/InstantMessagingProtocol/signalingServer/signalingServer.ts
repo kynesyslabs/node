@@ -526,6 +526,7 @@ export class SignalingServer {
                 publicKey: publicKeyUint8Array,
                 signingPublicKey,
                 deliverQueued: newProof,
+                keyBound: matchesSigningKey,
             })
             log.info(`Peer registered with ID: ${clientId}`)
 
@@ -637,6 +638,8 @@ export class SignalingServer {
                     payload: {
                         message: payload.message,
                         fromId: senderId,
+                        // False: the sender chose its ID, it is not its key
+                        fromKeyBound: this.peers.get(senderId)?.keyBound === true,
                     },
                 }),
             )
@@ -674,6 +677,9 @@ export class SignalingServer {
                     payload: {
                         peerId: targetId,
                         publicKey: Array.from(targetPeer.publicKey),
+                        // False: whoever registered the ID first chose it,
+                        // so this key need not be its holder's
+                        keyBound: targetPeer.keyBound,
                     },
                 }),
             )
