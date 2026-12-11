@@ -1233,14 +1233,7 @@ export default class Mempool {
                 error: "Error: Transaction content has no valid reference_block",
             }
         }
-        // A pooled row is pending, whatever status a gossiped envelope gave
-        // it, and keeps no unsigned extra: see mergeRowValues.
-        transaction = {
-            ...transaction,
-            reference_block: signedReference,
-            status: TRANSACTION_STATUS.PENDING,
-            extra: null,
-        } as typeof transaction
+        transaction = { ...transaction, reference_block: signedReference }
         // Node-built L2PS batches and hash updates come here directly, so the
         // feature gates hold here too, not only at RPC and gossip intake.
         const featureOff =
@@ -1255,6 +1248,14 @@ export default class Mempool {
         if (oversize !== null) {
             return { confirmationBlock: null, error: oversize }
         }
+        // Judged as it arrived; pooled, the row is pending whatever status a
+        // gossiped envelope gave it, and keeps no unsigned extra (see
+        // mergeRowValues).
+        transaction = {
+            ...transaction,
+            status: TRANSACTION_STATUS.PENDING,
+            extra: null,
+        } as typeof transaction
         // The producer pools its batch on the verdict the merge gives it on
         // every peer: one only its producer holds keeps blocks from agreeing.
         const uncheckedBatch = (transaction.content?.type as string) === "l2psBatch" && !l2psSettlementActive()

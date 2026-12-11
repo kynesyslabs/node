@@ -757,7 +757,8 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                         ed25519_signature: null,
                         status: "pending",
                         blockNumber: tx.blockNumber,
-                        extra: tx.extra,
+                        // A peer's unsigned extra is not stored
+                        extra: null,
                         nonce: "0",
                         reference_block: tx.reference_block,
                     })
@@ -769,13 +770,13 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                         delete tx.status
                         tx.signature = { type: "ed25519", data: "ab".repeat(64) }
                         tx.content.timestamp = 1_800_000_000_000
-                        tx.extra = { pad: "" }
-                        tx.extra.pad = "0".repeat(bytes - measure(tx))
+                        tx.content.pad = ""
+                        tx.content.pad = "0".repeat(bytes - measure(tx))
                         return tx
                     }
                     const rowBytes = (tx: any) => txWireBytes(mergedRow(tx))
-                    // status, timestamp, nonce and ed25519_signature, as JSON members.
-                    const FILLED_IN = 84
+                    // status, timestamp, nonce, ed25519_signature and extra, as JSON members.
+                    const FILLED_IN = 97
 
                     it("refuses one at the limit as sent whose row is larger, which no request then vouches for", async () => {
                         const grows = bare("0xs-grows", MOST, txWireBytes)
