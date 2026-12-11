@@ -9,7 +9,7 @@ import { Connection } from "@solana/web3.js"
 import { Config } from "src/config"
 import { resetSolanaProofCacheForTesting } from "@/features/staking/solanaProof"
 import { resetSolanaConnectionsForTesting } from "@/features/staking/solanaRpc"
-import { backfillSeatProofSlots } from "@/features/staking/seatProofSlots"
+import { backfillSeatProofSlots, nextRetryDelay } from "@/features/staking/seatProofSlots"
 import Datasource from "@/model/datasource"
 
 const SIG = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
@@ -68,5 +68,18 @@ describe("backfillSeatProofSlots", () => {
         expect(updates[0].set).toEqual({ nft_proof_slot: 777 })
         expect(updates[0].where).toMatchObject({ address: "0xa", nft_proof_tx: SIG })
         expect(Object.keys(updates[0].where)).toContain("nft_proof_slot")
+    })
+})
+
+describe("retrying unread proof slots", () => {
+    it("retries while any slot is unread, doubling the wait up to ten minutes", () => {
+        expect(nextRetryDelay(1, 5_000)).toBe(10_000)
+        expect(nextRetryDelay(3, 10_000)).toBe(20_000)
+        expect(nextRetryDelay(1, 8 * 60_000)).toBe(10 * 60_000)
+        expect(nextRetryDelay(1, 10 * 60_000)).toBe(10 * 60_000)
+    })
+
+    it("stops retrying once every slot is read", () => {
+        expect(nextRetryDelay(0, 40_000)).toBeNull()
     })
 })
