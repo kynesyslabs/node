@@ -157,8 +157,11 @@ export async function serverRpcBun() {
     }
 
     // Shared body for /health (readiness) and /health/live (liveness); only
-    // the HTTP status differs.
-    const healthReport = async () => {
+    // the HTTP status differs. Error text (last_uncaught, each subsystem's
+    // lastError.message, main_loop.exit_reason) is included only for
+    // operators: it can carry paths, peer addresses or the input that failed.
+    // Other callers get the same keys with null in its place.
+    const healthReport = async (operator: boolean) => {
         // PR #797 contract — preserve every field so SDK probes do not
         // break. New blocks are additive (Epic 13 T7):
         //   - `status`: ok | degraded | dormant | failing
@@ -167,17 +170,14 @@ export async function serverRpcBun() {
         //   - `subsystems`: per-subsystem registry snapshot
         //   - `ports`: requested vs actual for drift visibility
         //   - `errors`: counters from the uncaughtException hooks
-        const {
-            snapshotSubsystems,
-            KNOWN_SUBSYSTEMS,
-        } = await import("@/utilities/subsystemRegistry")
+        const { KNOWN_SUBSYSTEMS } = await import("@/utilities/subsystemRegistry")
 
         const accepting =
             getSharedState.syncStatus && !getSharedState.inSyncLoop
 
         const mempoolSize = await recentMempoolSize()
 
-        const subsystems = snapshotSubsystems(getSharedState.subsystems)
+        const subsystems = await subsystemsFor(operator)
         const bootSummary = getSharedState.bootTracker.summary()
 
         // mainLoop heartbeat staleness — if it's been over 3× the
@@ -267,13 +267,15 @@ export async function serverRpcBun() {
                         : Math.round(heartbeatAgeMs / 1000),
                 iterations_total: getSharedState.mainLoopIterations,
                 exited: getSharedState.mainLoopExited,
-                exit_reason: getSharedState.mainLoopExitReason,
+                exit_reason: operator ? getSharedState.mainLoopExitReason : null,
             },
             errors: {
                 uncaught_total: getSharedState.uncaughtExceptionTotal,
                 unhandled_rejection_total:
                     getSharedState.unhandledRejectionTotal,
-                last_uncaught: getSharedState.lastUncaughtException,
+                last_uncaught: operator
+                    ? getSharedState.lastUncaughtException
+                    : null,
             },
         }
 
@@ -284,33 +286,54 @@ export async function serverRpcBun() {
         return { body, status, ready: notReady.length === 0, extraHeaders }
     }
 
+    // The subsystem registry as /health and /health/subsystems serve it:
+    // each lastError's message only for an operator. A snapshot is a copy,
+    // so the registry keeps its text.
+    async function subsystemsFor(operator: boolean) {
+        const { snapshotSubsystems } = await import("@/utilities/subsystemRegistry")
+        const subsystems = snapshotSubsystems(getSharedState.subsystems)
+        if (!operator) {
+            for (const info of Object.values(subsystems)) {
+                if (info.lastError) {
+                    info.lastError = { ...info.lastError, message: null as never }
+                }
+            }
+        }
+        return subsystems
+    }
+
+    const isOperator = (req: Request): boolean =>
+        isOperatorRequest({
+            auth: getAuthContext(req),
+            sudoPubkey: getSharedState.genesisSudoPubkey,
+            socketAddress: server.server?.requestIP(req)?.address,
+            headers: req.headers,
+        })
+
     // Readiness: 200 only for a node that can serve the chain. A dormant,
     // booting or unsynced node answers RPC from stale state, so a load
     // balancer or orchestrator must not route traffic to it.
-    server.get("/health", async () => {
-        const { body, ready, extraHeaders } = await healthReport()
+    server.get("/health", async req => {
+        const { body, ready, extraHeaders } = await healthReport(isOperator(req))
         return jsonResponse(body, ready ? 200 : 503, extraHeaders)
     })
 
     // Liveness: 503 only when the node is failing. The container
     // healthcheck uses this one, so a node catching up for hours is not
     // reported unhealthy.
-    server.get("/health/live", async () => {
-        const { body, status, extraHeaders } = await healthReport()
+    server.get("/health/live", async req => {
+        const { body, status, extraHeaders } = await healthReport(isOperator(req))
         return jsonResponse(body, status === "failing" ? 503 : 200, extraHeaders)
     })
 
     // Slim sibling endpoint for ops dashboards that only need the
     // subsystem state. Same data as /health.subsystems, smaller body.
-    server.get("/health/subsystems", async () => {
-        const { snapshotSubsystems } = await import(
-            "@/utilities/subsystemRegistry"
-        )
-        return jsonResponse({
+    server.get("/health/subsystems", async req =>
+        jsonResponse({
             dormant: getSharedState.dormantMode,
-            subsystems: snapshotSubsystems(getSharedState.subsystems),
-        })
-    })
+            subsystems: await subsystemsFor(isOperator(req)),
+        }),
+    )
 
     server.get("/version", () =>
         jsonResponse({

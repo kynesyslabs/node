@@ -100,6 +100,72 @@ function hit(
     return mw(new Request(`http://node${path}`, { method }), ok, from === IP ? server : peer)
 }
 
+describe("probe routes", () => {
+    afterEach(() => {
+        signer = null
+        mock.restore()
+    })
+
+    it("serve an unsigned probe without verifying or limiting it", async () => {
+        const limiter = makeLimiter()
+        try {
+            const before = verifyCalls
+            for (let i = 0; i < 20; i++) {
+                for (const path of ["/health", "/health/live", "/health/subsystems", "/version"]) {
+                    expect((await hit(limiter, path)).status).toBe(200)
+                }
+            }
+            expect(verifyCalls).toBe(before)
+        } finally {
+            limiter.destroy()
+        }
+    })
+
+    it("verify a signed probe, so the route sees the operator's key, and refuse a bad signature", async () => {
+        const limiter = makeLimiter({ defaultLimit: { maxRequests: 10, windowMs: 1_000 } })
+        try {
+            const mw = limiter.createMiddleware()
+            const signed = (path: string) =>
+                new Request(`http://node${path}`, {
+                    headers: { identity: "ed25519:0xsudo", signature: "0xsig", timestamp: "1" },
+                })
+            signer = "0xsudo"
+            for (const path of ["/health", "/health/live", "/health/subsystems"]) {
+                const req = signed(path)
+                let seen: any = null
+                const res = await mw(req, async () => {
+                    seen = authContexts.get(req)
+                    return new Response("ok")
+                }, server)
+                expect(res.status).toBe(200)
+                expect(seen).toMatchObject({ verified: true, publicKey: "0xsudo" })
+            }
+            signer = null
+            expect((await mw(signed("/health"), ok, server)).status).toBe(401)
+        } finally {
+            limiter.destroy()
+        }
+    })
+
+    it("limit signed probes as any signed request", async () => {
+        const limiter = makeLimiter()
+        try {
+            const mw = limiter.createMiddleware()
+            signer = "0xsudo"
+            const codes: number[] = []
+            for (let i = 0; i < 5; i++) {
+                const req = new Request("http://node/health", {
+                    headers: { identity: "ed25519:0xsudo", signature: "0xsig", timestamp: "1" },
+                })
+                codes.push((await mw(req, ok, server)).status)
+            }
+            expect(codes).toContain(429)
+        } finally {
+            limiter.destroy()
+        }
+    })
+})
+
 describe("RateLimiter blocking", () => {
     let limiter: InstanceType<typeof RateLimiter>
 
