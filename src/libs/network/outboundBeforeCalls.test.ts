@@ -61,11 +61,12 @@ let web2Status = 200
 const handleWeb2ProxyRequest = jest.fn(async (..._args: unknown[]) => ({ result: web2Status, response: {} }))
 mock.module("./routines/transactions/handleWeb2ProxyRequest", () => ({ handleWeb2ProxyRequest }))
 mock.module("../utils/web2RequestUtils", () => ({
-    parseWeb2ProxyRequest: () => ({ web2Request: { raw: { headers: {} } } }),
+    parseWeb2ProxyRequest: () => ({ web2Request: { raw: { action: "startProxy", headers: {} } } }),
 }))
 let attestedReply: any = null
 const attestedWeb2Response = jest.fn((..._args: unknown[]) => attestedReply)
-mock.module("./routines/transactions/web2AttestedResponse", () => ({ attestedWeb2Response }))
+const realAttested = await import("./routines/transactions/web2AttestedResponse")
+mock.module("./routines/transactions/web2AttestedResponse", () => ({ ...realAttested, attestedWeb2Response }))
 mock.module("./routines/transactions/handleIdentityRequest", () => ({ __esModule: true, default: jest.fn() }))
 mock.module("./routines/transactions/handleNativeBridgeTx", () => ({ __esModule: true, default: jest.fn() }))
 mock.module("./routines/transactions/handleL2PS", () => ({ __esModule: true, default: jest.fn() }))
@@ -232,14 +233,14 @@ describe("XM verdict", () => {
 describe("an outbound call's result decides submission", () => {
     it("web2Request: a fetch with no response to record is not submitted", async () => {
         web2Status = 502
-        const reply = await handleExecuteTransaction(tx("web2Request", { message: {} }), "s")
+        const reply = await handleExecuteTransaction(tx("web2Request", { message: { web2Request: { raw: { action: "startProxy" } } } }), "s")
         expect(reply.success).toBe(false)
         expect(handleWeb2ProxyRequest).toHaveBeenCalledTimes(1)
         expect(submitValidatedTx).not.toHaveBeenCalled()
     })
 
     it("web2Request: a 200 fetch is submitted", async () => {
-        const reply = await handleExecuteTransaction(tx("web2Request", { message: {} }), "s")
+        const reply = await handleExecuteTransaction(tx("web2Request", { message: { web2Request: { raw: { action: "startProxy" } } } }), "s")
         expect(reply.success).toBe(true)
         expect(submitValidatedTx).toHaveBeenCalledTimes(1)
     })
@@ -265,7 +266,7 @@ describe("an outbound call's result decides submission", () => {
 })
 
 describe("web2Request broadcast reuses the attested response", () => {
-    const recorded = { raw: { url: "https://example.com/a", method: "GET" }, result: { responseHash: "aa" } }
+    const recorded = { raw: { action: "startProxy", url: "https://example.com/a", method: "GET" }, result: { status: 200, responseHash: "aa" } }
 
     it("does not fetch again when the session attested the recorded response", async () => {
         attestedReply = { result: 200, response: { responseHash: "aa" }, require_reply: false, extra: null }
@@ -280,6 +281,11 @@ describe("web2Request broadcast reuses the attested response", () => {
     })
 
     it("fetches again when there is no attested response", async () => {
+        // The fetch returns the response the tx records
+        handleWeb2ProxyRequest.mockImplementationOnce(async () => ({
+            result: 200,
+            response: { status: 200, responseHash: "aa" },
+        }))
         const reply = await handleExecuteTransaction(
             tx("web2Request", { message: { sessionId: "s1", web2Request: recorded } }),
             "s",

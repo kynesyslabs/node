@@ -1,5 +1,6 @@
-import { parseSettlement, type ParsedSettlement } from "./validation"
-import { readTipAccounts } from "./tipState"
+// The validator and the tip reader load on first use: block judgement imports
+// this module, and their import graph would otherwise load with consensus.
+import type { ParsedSettlement } from "./validation"
 
 /** The L2PS nonce each signer holds in `l2psUid` at the tip. */
 export type TipL2PSNonces = (signers: string[], l2psUid: string) => Promise<Map<string, bigint>>
@@ -12,6 +13,7 @@ export interface UnseatableBatches {
 }
 
 export async function tipL2PSNonces(signers: string[], l2psUid: string): Promise<Map<string, bigint>> {
+    const { readTipAccounts } = await import("./tipState")
     const accounts = await readTipAccounts(signers, l2psUid)
     return new Map([...accounts].map(([key, account]) => [key, account.nonce]))
 }
@@ -28,6 +30,7 @@ export async function unseatableBatches(
     ordered: readonly { hash: string; content?: unknown }[],
     readNonces: TipL2PSNonces = tipL2PSNonces,
 ): Promise<UnseatableBatches> {
+    const { parseSettlement } = await import("./validation")
     const parsed = ordered.flatMap(tx => {
         const verdict = parseSettlement(tx as never)
         return verdict.ok ? [{ hash: tx.hash, settlement: verdict.value }] : []

@@ -7,7 +7,7 @@
 
 import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
 
-jest.mock("src/utilities/logger", () => ({
+mock.module("src/utilities/logger", () => ({
     __esModule: true,
     default: { debug: jest.fn(), info: jest.fn(), warning: jest.fn(), error: jest.fn(), only: jest.fn(), custom: jest.fn() },
 }))
