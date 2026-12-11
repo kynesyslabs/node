@@ -557,6 +557,19 @@ export async function serverRpcBun() {
 
             const nodeCallMessage =
                 payload.method === "nodeCall" ? (payload.params?.[0] as any)?.message : undefined
+            // The dispatcher would read any other value as a method name too,
+            // one this check could not see
+            if (nodeCallMessage !== undefined && typeof nodeCallMessage !== "string") {
+                return jsonResponse(
+                    {
+                        result: 400,
+                        response: "nodeCall message must be a string",
+                        require_reply: false,
+                        extra: null,
+                    },
+                    400,
+                )
+            }
             if (
                 typeof nodeCallMessage === "string" &&
                 BODY_BOUND_NODE_CALLS.has(nodeCallMessage) &&

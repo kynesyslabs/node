@@ -789,6 +789,23 @@ describe("calls that hand the signer a TLSNotary proxy session", () => {
         expect(dispatched).toEqual([])
     })
 
+    it("refuses its name sent as anything but a string, signed in the old form", async () => {
+        for (const message of [["requestTLSNproxy"], { toString: "requestTLSNproxy" }, 1]) {
+            const timestamp = String(Date.now())
+            const signature = Buffer.from(
+                forge.pki.ed25519.sign({
+                    message: Buffer.from(Hashing.sha256(`${IDENTITY}:${timestamp}`)),
+                    privateKey: pair.privateKey,
+                }),
+            ).toString("hex")
+            const call = proxyCall("ab".repeat(32))
+            const body = JSON.stringify({ ...call, params: [{ ...call.params[0], message }] })
+            const res = await deliver(body, { identity: IDENTITY, signature, timestamp })
+            expect(res.status).toBe(400)
+        }
+        expect(dispatched).toEqual([])
+    })
+
     it("refuses an exact replay", async () => {
         const body = JSON.stringify(proxyCall("12".repeat(32)))
         const headers = await clientHeaders(body)

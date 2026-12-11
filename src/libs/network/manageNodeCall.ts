@@ -26,7 +26,13 @@ export async function manageNodeCall(
     response.require_reply = false
     response.extra = null
 
-    const handler = handlerRegistry[content.message]
+    // Own string keys only: an array or an inherited name ("constructor")
+    // must not reach a handler under a name the callers' gates did not check
+    const message: unknown = content.message
+    const handler =
+        typeof message === "string" && Object.hasOwn(handlerRegistry, message)
+            ? handlerRegistry[message]
+            : undefined
     if (handler) {
         return await handler(data, response, sender, clientIP)
     }
