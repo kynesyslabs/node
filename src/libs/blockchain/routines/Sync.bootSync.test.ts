@@ -378,6 +378,46 @@ describe("boot fast sync peer selection", () => {
         expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
     })
 
+    it("asks a staked validator before any free key at boot", async () => {
+        const blockTxs = Array.from({ length: 25 }, (_, i) =>
+            makeSignedTx(alice, bob, { height: HEIGHT, nonce: i + 1 }),
+        )
+        const block = makeBlock(HEIGHT, canonicalHashes(blockTxs), "parent-hash")
+        const order: string[] = []
+        const free = Array.from({ length: 6 }, (_, i) =>
+            bootPeer(`free${i}`, [block], [], {
+                trickle: true,
+                onBatch: () => {
+                    order.push(`free${i}`)
+                    getSharedState.isShuttingDown = true
+                },
+            }),
+        )
+        const validator = bootPeer("validator", [block], blockTxs, {
+            onBatch: () => {
+                order.push("validator")
+            },
+        })
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([...free, validator])
+        spyOn(PeerManager.getInstance(), "isKnownValidator").mockImplementation(
+            (identity: string) => identity === "validator",
+        )
+        spyOn(HandleGCR, "applyTransactions").mockResolvedValue({
+            successfulTxs: blockTxs.map(tx => tx.hash),
+            failedTxs: [],
+            skippedTxs: [],
+        } as any)
+        spyOn(Chain, "insertBlock").mockImplementation((async (inserted: any) => {
+            getSharedState.lastBlockNumber = inserted.number
+            return {}
+        }) as any)
+
+        await fastSync([], "index.ts")
+
+        expect(order).toEqual(["validator"])
+        expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
+    })
+
     it("puts exhausted sources at the back of the order, rotating oldest first when none is unexhausted", async () => {
         const blockTxs = Array.from({ length: 25 }, (_, i) =>
             makeSignedTx(alice, bob, { height: HEIGHT, nonce: i + 1 }),

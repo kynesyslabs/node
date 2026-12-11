@@ -198,14 +198,19 @@ const isCoolingDown = (p: Peer) =>
 
 // Boot sync has no overall deadline, so a source that spent a batch's whole
 // transaction-fetch budget goes behind every source that has not; when all
-// have, the one that ran out longest ago goes first.
+// have, the one that ran out longest ago goes first. Kept until a sync
+// completes, so a boot sync entered again keeps the order it learned.
 const BOOT_EXHAUSTED_MAX = 1024
 const bootExhausted = new Map<string, number>()
 let bootExhaustionSeq = 0
 
 function rememberExhaustedBootSource(identity: string): void {
-    if (bootExhausted.size >= BOOT_EXHAUSTED_MAX) bootExhausted.clear()
+    // Map order is the order sources ran out: the first is the oldest.
+    bootExhausted.delete(identity)
     bootExhausted.set(identity, ++bootExhaustionSeq)
+    while (bootExhausted.size > BOOT_EXHAUSTED_MAX) {
+        bootExhausted.delete(bootExhausted.keys().next().value as string)
+    }
     log.warning(
         `[sync] moving boot sync source ${identity} to the back of the order: spent its transaction fetch budget`,
     )
@@ -237,10 +242,15 @@ function selectSyncPeer(
     }
     const tier =
         fullBatch.length > 0 ? preferWarm(fullBatch) : preferWarm(candidates)
-    if (getSharedState.fastSyncCount === 0 && bootExhausted.size > 0) {
+    if (getSharedState.fastSyncCount === 0) {
         const fresh = tier.filter(p => !bootExhausted.has(p.identity))
-        if (fresh.length > 0) {
-            return fresh[Math.floor(Math.random() * fresh.length)]
+        // A free key costs nothing to make, so a booting node asks staked
+        // validators first: keys made by the thousand cannot each spend a
+        // batch budget before an honest source is tried.
+        const validators = fresh.filter(p => peerManager.isKnownValidator(p.identity))
+        const pool = validators.length > 0 ? validators : fresh
+        if (pool.length > 0) {
+            return pool[Math.floor(Math.random() * pool.length)]
         }
         return [...tier].sort(
             (a, b) =>
@@ -2447,10 +2457,6 @@ export async function fastSync(
     let abortedRunPending = false
     try {
         getSharedState.inSyncLoop = true
-        if (getSharedState.fastSyncCount === 0) {
-            bootExhausted.clear()
-            bootExhaustionSeq = 0
-        }
         // fastSyncAborted is not cleared here: a run that timed out may
         // still hold syncLock, and its abort is cleared once it settles
 
