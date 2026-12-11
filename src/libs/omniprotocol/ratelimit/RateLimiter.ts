@@ -15,13 +15,19 @@ import {
 import {
     RATE_LIMIT_BLOCK_DURATION_MS,
     DEFAULT_MANUAL_BLOCK_DURATION_MS,
+    OMNI_DAILY_MAX_TRACKED_CLIENTS,
+    OMNI_DAILY_REQUESTS_PER_CLIENT,
+    OMNI_DAILY_WINDOW_MS,
 } from "../constants"
+import { rateLimitSubject } from "@/libs/network/middleware/rateLimitSubject"
 
 export class RateLimiter {
     private static instance: RateLimiter | null = null
     private config: RateLimitConfig
     private ipLimits: Map<string, RateLimitEntry> = new Map()
     private identityLimits: Map<string, RateLimitEntry> = new Map()
+    // Insertion order is the order windows opened: the first is the oldest.
+    private dailyCounts: Map<string, { count: number; windowStart: number }> = new Map()
     private cleanupTimer?: NodeJS.Timeout
 
     constructor() {
@@ -144,11 +150,46 @@ export class RateLimiter {
             return { allowed: true, currentCount: 0, limit: Infinity }
         }
 
-        return this.checkRequest(
+        const perSecond = this.checkRequest(
             ipAddress,
             RateLimitType.IP,
             this.config.maxRequestsPerSecondPerIP,
         )
+        if (!perSecond.allowed) return perSecond
+        return this.checkDaily(ipAddress) ?? perSecond
+    }
+
+    /**
+     * The daily budget the HTTP RPC also enforces: the one-second window
+     * alone lets one client send millions of requests a day to handlers
+     * that call out or do heavy work. Counted per client, as HTTP counts
+     * it; null when the request fits.
+     */
+    private checkDaily(ipAddress: string): RateLimitResult | null {
+        const limit = this.config.maxRequestsPerDayPerIP ?? OMNI_DAILY_REQUESTS_PER_CLIENT
+        const key = rateLimitSubject(ipAddress)
+        const now = Date.now()
+        let day = this.dailyCounts.get(key)
+        if (!day || now - day.windowStart >= OMNI_DAILY_WINDOW_MS) {
+            this.dailyCounts.delete(key)
+            day = { count: 0, windowStart: now }
+            this.dailyCounts.set(key, day)
+            while (this.dailyCounts.size > OMNI_DAILY_MAX_TRACKED_CLIENTS) {
+                this.dailyCounts.delete(this.dailyCounts.keys().next().value as string)
+            }
+        }
+        const resetIn = day.windowStart + OMNI_DAILY_WINDOW_MS - now
+        if (day.count >= limit) {
+            return {
+                allowed: false,
+                reason: `Daily request limit exceeded for ip (max ${limit} per day)`,
+                currentCount: day.count,
+                limit,
+                resetIn,
+            }
+        }
+        day.count++
+        return null
     }
 
     /**
@@ -267,6 +308,11 @@ export class RateLimiter {
             if (entry.lastAccess < expiry && entry.connections === 0) {
                 this.ipLimits.delete(ip)
             }
+        }
+
+        for (const [key, day] of this.dailyCounts.entries()) {
+            if (now - day.windowStart < OMNI_DAILY_WINDOW_MS) break
+            this.dailyCounts.delete(key)
         }
 
         // Clean identity limits

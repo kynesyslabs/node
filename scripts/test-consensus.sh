@@ -170,6 +170,8 @@ SUITE_FILES=(
     src/libs/omniprotocol/protocol/handlers/identityConfirmLimit.test.ts
     src/libs/omniprotocol/protocol/handlers/sync.mempoolSync.test.ts
     src/libs/omniprotocol/protocol/handlers/control.nodeCall.test.ts
+    src/libs/omniprotocol/protocol/handlers/l2psGeneric.test.ts
+    src/libs/omniprotocol/ratelimit/dailyBudget.test.ts
     src/libs/peer/peerReplyLimit.test.ts
     src/libs/peer/routines/anchorPairing.test.ts
     src/libs/omniprotocol/server/preauthLimits.test.ts

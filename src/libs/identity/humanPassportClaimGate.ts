@@ -65,12 +65,13 @@ export class HumanPassportClaimGate {
 
     /**
      * The claim for `address`, from the cache when it is fresh. Only a
-     * provider fetch is charged to `caller`; a failed fetch is not cached.
-     * Callers without a verified key share one bucket (""). A malformed
-     * address throws before any token is taken: the provider refuses it
-     * without a request, so it must not use up the caller's fetches.
+     * provider fetch is charged, to every bucket in `caller`: a signed call
+     * names its key and its address, so a fresh key per call still draws on
+     * the address. A failed fetch is not cached. A malformed address throws
+     * before any token is taken: the provider refuses it without a request,
+     * so it must not use up the caller's fetches.
      */
-    async get(caller: string, address: string): Promise<ClaimGateResult> {
+    async get(caller: string | readonly string[], address: string): Promise<ClaimGateResult> {
         if (!HUMAN_PASSPORT_EVM_ADDRESS_REGEX.test(address)) {
             throw new Error(HUMAN_PASSPORT_INVALID_ADDRESS_MESSAGE)
         }
@@ -88,7 +89,7 @@ export class HumanPassportClaimGate {
         const pending = this.inFlight.get(key)
         if (pending !== undefined) return { claim: await pending }
 
-        const retryAfterMs = this.take(caller, now)
+        const retryAfterMs = this.take(typeof caller === "string" ? [caller] : caller, now)
         if (retryAfterMs > 0) return { retryAfterMs }
 
         const fetching = this.fetchClaim(address)
@@ -115,23 +116,32 @@ export class HumanPassportClaimGate {
         return this.buckets.size
     }
 
-    /** 0 when the caller may fetch now, else the wait in ms. */
-    private take(caller: string, now: number): number {
-        const bucket = this.buckets.get(caller) ?? { tokens: this.burst, updatedAt: now }
-        const elapsedSec = Math.max(0, now - bucket.updatedAt) / 1000
-        bucket.tokens = Math.min(this.burst, bucket.tokens + elapsedSec * this.ratePerSec)
-        bucket.updatedAt = now
-        this.buckets.delete(caller)
-        this.buckets.set(caller, bucket)
+    /**
+     * 0 when every one of `callers` may fetch now, and one fetch is taken
+     * from each; else the longest wait in ms, and nothing is taken.
+     */
+    private take(callers: readonly string[], now: number): number {
+        const buckets = [...new Set(callers)].map(caller => {
+            const bucket = this.buckets.get(caller) ?? { tokens: this.burst, updatedAt: now }
+            const elapsedSec = Math.max(0, now - bucket.updatedAt) / 1000
+            bucket.tokens = Math.min(this.burst, bucket.tokens + elapsedSec * this.ratePerSec)
+            bucket.updatedAt = now
+            this.buckets.delete(caller)
+            this.buckets.set(caller, bucket)
+            return bucket
+        })
         // Dropping the least recently seen caller hands it a full bucket
         // later; the cap only keeps the table from growing with every key.
         while (this.buckets.size > this.maxCallers) {
             this.buckets.delete(this.buckets.keys().next().value as string)
         }
-        if (bucket.tokens < 1) {
-            return Math.ceil(((1 - bucket.tokens) / this.ratePerSec) * 1000)
+        const short = buckets.filter(bucket => bucket.tokens < 1)
+        if (short.length > 0) {
+            return Math.max(
+                ...short.map(bucket => Math.ceil(((1 - bucket.tokens) / this.ratePerSec) * 1000)),
+            )
         }
-        bucket.tokens -= 1
+        for (const bucket of buckets) bucket.tokens -= 1
         return 0
     }
 }

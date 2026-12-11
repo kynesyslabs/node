@@ -46,13 +46,16 @@ interface GCRRoutinePayload {
     params: any[] // ? Define the params type or nah
 }
 
-// Unsigned calls are limited per client, counted like the HTTP limiter does
-// (an IPv6 /64 is one client): one shared bucket would let a single client
-// starve every wallet on this node, and one bucket per IPv6 address would
-// hand a /64 holder a fresh quota per address.
-function claimCaller(sender: string, clientIP?: string): string {
-    if (sender) return foldAddress(sender)
-    return clientIP ? `ip:${rateLimitSubject(clientIP)}` : ""
+// Calls are limited per client, counted like the HTTP limiter does (an IPv6
+// /64 is one client): one shared bucket would let a single client starve
+// every wallet on this node, and one bucket per IPv6 address would hand a
+// /64 holder a fresh quota per address. A signed call is charged to its key
+// and to its client too, so signing each call with a fresh key gains nothing.
+function claimCaller(sender: string, clientIP?: string): string[] {
+    const callers: string[] = []
+    if (sender) callers.push(foldAddress(sender))
+    if (clientIP) callers.push(`ip:${rateLimitSubject(clientIP)}`)
+    return callers.length > 0 ? callers : [""]
 }
 
 /**
@@ -62,7 +65,7 @@ function claimCaller(sender: string, clientIP?: string): string {
 async function answerHumanPassport(
     response: RPCResponse,
     options: unknown,
-    caller: string,
+    caller: string[],
     pick: (claim: HumanPassportClaim) => unknown,
 ): Promise<void> {
     // Positional (string) and object ({ address }) params are both accepted.

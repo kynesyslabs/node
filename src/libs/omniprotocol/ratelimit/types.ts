@@ -35,6 +35,12 @@ export interface RateLimitConfig {
     windowMs: number
 
     /**
+     * Requests per client (IPv4 address or IPv6 /64) per day
+     * Default: OMNI_DAILY_REQUESTS_PER_CLIENT
+     */
+    maxRequestsPerDayPerIP?: number
+
+    /**
      * How long to keep rate limit entries in memory (milliseconds)
      * Default: 60000 (1 minute)
      */
