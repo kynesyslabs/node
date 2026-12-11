@@ -153,16 +153,18 @@ async function updateMerkleTreeWithManager(
  * Get current Merkle tree statistics
  *
  * @param dataSource - TypeORM DataSource
- * @returns Current tree state or null if tree not initialized
+ * @returns Current tree summary (without the leaf snapshot) or null if tree not initialized
  */
 export async function getCurrentMerkleTreeState(
     dataSource: DataSource,
-): Promise<MerkleTreeState | null> {
+): Promise<Pick<MerkleTreeState, "treeId" | "rootHash" | "leafCount" | "blockNumber"> | null> {
     const merkleStateRepo = dataSource.getRepository(MerkleTreeState)
 
     const currentState = await merkleStateRepo.findOne({
         where: { treeId: GLOBAL_TREE_ID },
         order: { blockNumber: "DESC" },
+        // Only the summary: the row also holds every leaf in tree_snapshot
+        select: { treeId: true, rootHash: true, leafCount: true, blockNumber: true },
     })
 
     return currentState
