@@ -77,7 +77,7 @@ jest.mock("@/forks/blockCapsGate", () => ({
 }))
 
 let releasedListOn = true
-jest.mock("@/forks/releasedTxSetGate", () => ({
+mock.module("@/forks/releasedTxSetGate", () => ({
     releasedTxSetActive: () => releasedListOn,
 }))
 
