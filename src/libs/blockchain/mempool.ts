@@ -1935,7 +1935,7 @@ export default class Mempool {
     }
 
     /**
-     * The leading txs of a peer's merge that keep the pool within
+     * The leading txs of a peer's merge request or reply that keep the pool within
      * MERGE_POOL_CEILING_BYTES, each counted as its row would be stored
      * (held ones too, so the count never runs short). An honest round stays
      * far below it; past it a merge adds nothing, whoever sends it.
@@ -2334,6 +2334,11 @@ export default class Mempool {
             options.rebuild !== true &&
             lockedCandidate !== true &&
             isForkActive("mempoolBalanceCheck", balanceTip)
+        // Whatever peers send in a round, as request or reply, adds rows only
+        // up to the ceiling; a rebuild restores a block's own txs. Judged
+        // under the pool lock with the insert, so concurrent merges cannot
+        // each spend the same room.
+        const heldToCeiling = options.rebuild !== true
         const store = async () => {
             if (judgeBalances && validTransactions.length > 0) {
                 const balances = new Map<string, bigint>()
@@ -2366,7 +2371,7 @@ export default class Mempool {
                 validTransactions.push(...kept)
             }
 
-            if (options.mergePeer && !options.rebuild && validTransactions.length > 0) {
+            if (heldToCeiling && validTransactions.length > 0) {
                 const kept = await this.withinMergeCeiling(validTransactions)
                 validTransactions.length = 0
                 validTransactions.push(...kept)
@@ -2413,7 +2418,7 @@ export default class Mempool {
             for (const tx of validTransactions) if (options.lockedCandidate && (tx.content?.type as string) === "l2psBatch") this.unprovenLocked.add(tx.hash)
             if (validTransactions.some(tx => (tx.content?.type as string) === "l2psBatch") && !(await reads.state()).settling) this.pooledBatchesChecked = null
         }
-        if (capped || judgeBalances) await this.lock.runExclusive(store)
+        if (capped || judgeBalances || heldToCeiling) await this.lock.runExclusive(store)
         else await store()
 
         if (!returnDiff) {
