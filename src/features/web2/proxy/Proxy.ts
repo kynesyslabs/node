@@ -393,6 +393,8 @@ export class Proxy {
                           rejectUnauthorized: this._sslConfig.verifyCertificates,
                       })
                     : new http.Agent({ lookup: publicOnlyLookup })
+            // One relay per session, whatever order the calls come in
+            this._agent?.destroy()
             this._agent = agent
 
             // Create the proxy server (defaults; per-request options are supplied in proxyServer.web)
@@ -500,6 +502,7 @@ export class Proxy {
             })
 
             // Create the main HTTP server
+            this._server?.close()
             this._server = http.createServer(async (req, res) => {
                 let origin: http.ClientRequest | null = null
                 let closed = false
