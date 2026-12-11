@@ -61,21 +61,26 @@ Watch for:
 
 ## 3. WebSocket Protocol
 
-Connect to `ws://localhost:3006` (or your configured port). Use `wss://` for any remote node.
+Connect to `ws://localhost:3006/?hello=<nonce>` (or your configured port), where `<nonce>` is 32 fresh random lowercase hex digits. Use `wss://` for any remote node.
 
 ### 3.0 Hello
 
-On connect the node sends what every proof on this connection must name:
+On connect the node sends what every proof on this connection must name, signed with its identity key over your nonce:
 
 ```json
 {
   "type": "hello",
-  "payload": { "nodeKey": "<node_identity_key_hex>", "session": "<64_hex_random_per_process>", "proofDomain": "l2ps-im:v2" },
+  "payload": {
+    "nodeKey": "<node_identity_key_hex>",
+    "session": "<64_hex_random_per_process>",
+    "proofDomain": "l2ps-im:v2",
+    "signature": { "type": "ed25519", "data": "<signature_of_'l2ps-im:v2:hello:{nodeKey}:{session}:{nonce}'>" }
+  },
   "timestamp": 1709312400000
 }
 ```
 
-Wait for it before registering. Check `nodeKey` against the node you meant to reach.
+Wait for it before registering. Verify `signature` against `nodeKey` over your nonce, and check `nodeKey` against the node you meant to reach; sign nothing for a hello that fails either check. A connection without a nonce gets an unsigned hello, which proves nothing about the key it names.
 
 ### 3.1 Register
 

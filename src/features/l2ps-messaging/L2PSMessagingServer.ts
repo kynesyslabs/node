@@ -22,7 +22,15 @@ import {
     type ProcessMessageResult,
 } from "./L2PSMessagingService"
 import { canonicalizeKey } from "./keys"
-import { historyProofMessage, PROOF_DOMAIN, registerProofMessage } from "./proofs"
+import {
+    HELLO_NONCE_PARAM,
+    helloProofMessage,
+    historyProofMessage,
+    isHelloNonce,
+    PROOF_DOMAIN,
+    registerProofMessage,
+} from "./proofs"
+import TxValidatorPool from "@/libs/blockchain/validation/txValidatorPool"
 import { SendRateLimiter } from "./sendRateLimiter"
 import type {
     ConnectedPeer,
@@ -97,6 +105,17 @@ interface WSData {
     /** Last hop named by x-forwarded-for; only read when the relay is told it sits behind a trusted proxy. */
     forwardedFor: string | null
     registerWindow: { count: number; resetAt: number }
+    /** The client's nonce for our signed `hello`, from the upgrade URL. */
+    helloNonce: string | null
+}
+
+function helloNonceOf(url: string): string | null {
+    try {
+        const nonce = new URL(url).searchParams.get(HELLO_NONCE_PARAM)
+        return isHelloNonce(nonce) ? nonce : null
+    } catch {
+        return null
+    }
 }
 
 /**
@@ -311,6 +330,7 @@ export class L2PSMessagingServer {
                     l2psUid: null,
                     forwardedFor: trustsProxy() ? lastForwardedHop(req.headers.get("x-forwarded-for")) : null,
                     registerWindow: { count: 0, resetAt: 0 },
+                    helloNonce: helloNonceOf(req.url),
                 }
                 if (server.upgrade(req, { data })) {
                     return undefined
@@ -343,14 +363,44 @@ export class L2PSMessagingServer {
         log.info("[L2PS-IM] Messaging server stopped")
     }
 
-    /** The node identity key and session each proof on this connection must name. */
-    private handleOpen(ws: ServerWebSocket<WSData>): void {
+    /**
+     * The node identity key and session each proof on this connection must
+     * name, signed over the client's nonce when it sent one.
+     */
+    private async handleOpen(ws: ServerWebSocket<WSData>): Promise<void> {
         log.debug("[L2PS-IM] New connection")
+        const nodeKey = getSharedState.publicKeyHex
+        const signature = await this.signHello(nodeKey, ws.data.helloNonce)
         this.send(ws, {
             type: "hello",
-            payload: { nodeKey: getSharedState.publicKeyHex, session: this.session, proofDomain: PROOF_DOMAIN },
+            payload: {
+                nodeKey,
+                session: this.session,
+                proofDomain: PROOF_DOMAIN,
+                ...(signature ? { signature } : {}),
+            },
             timestamp: Date.now(),
         })
+    }
+
+    private async signHello(
+        nodeKey: string,
+        nonce: string | null,
+    ): Promise<{ type: string; data: string } | null> {
+        if (nonce === null) return null
+        try {
+            const signed = await TxValidatorPool.getInstance().sign(
+                getSharedState.signingAlgorithm,
+                new TextEncoder().encode(helloProofMessage(nodeKey, this.session, nonce)),
+            )
+            return {
+                type: getSharedState.signingAlgorithm,
+                data: Buffer.from(signed.signature).toString("hex"),
+            }
+        } catch (error) {
+            log.error(`[L2PS-IM] Could not sign hello: ${error}`)
+            return null
+        }
     }
 
     // ─── Message Router ──────────────────────────────────────────

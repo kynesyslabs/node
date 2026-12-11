@@ -5,7 +5,7 @@
  * Importing this module registers the module mocks, so it has to be imported
  * before anything that loads the service.
  */
-import { jest } from "bun:test"
+import { jest, mock } from "bun:test"
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto"
 
 // ─── In-memory l2ps_messages ─────────────────────────────────────
@@ -107,8 +107,24 @@ jest.mock("@/libs/l2ps/parallelNetworks", () => ({
 jest.mock("@/libs/blockchain/transaction", () => ({ __esModule: true, default: class {} }))
 jest.mock("@/libs/blockchain/l2ps_mempool", () => ({ __esModule: true, default: {} }))
 jest.mock("@/libs/l2ps/L2PSTransactionExecutor", () => ({ __esModule: true, default: {} }))
+/** The node's identity key; it signs the relay's `hello`. */
+export const nodeIdentity = (() => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519")
+    const raw = Buffer.from(publicKey.export({ format: "jwk" }).x as string, "base64url")
+    return { publicKey: raw.toString("hex"), privateKey }
+})()
+mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({
+    __esModule: true,
+    default: {
+        getInstance: () => ({
+            sign: async (_algorithm: string, message: Uint8Array) => ({
+                signature: new Uint8Array(sign(null, Buffer.from(message), nodeIdentity.privateKey)),
+            }),
+        }),
+    },
+}))
 /** The node's shared state; a test sets `forkConfig` and `lastBlockNumber` to put the relay under a fork. */
-export const sharedState: Record<string, any> = { signingAlgorithm: "ed25519", publicKeyHex: "ee".repeat(32) }
+export const sharedState: Record<string, any> = { signingAlgorithm: "ed25519", publicKeyHex: nodeIdentity.publicKey }
 jest.mock("@/utilities/sharedState", () => ({ getSharedState: sharedState }))
 
 const { L2PSMessagingService } = await import("../L2PSMessagingService")
@@ -190,8 +206,9 @@ export class Client {
         })
     }
 
-    static async open(): Promise<Client> {
-        const ws = new WebSocket(`ws://localhost:${relay.port}`)
+    /** A socket to the relay; `query` is appended to its URL, e.g. `?hello=<nonce>`. */
+    static async open(query = ""): Promise<Client> {
+        const ws = new WebSocket(`ws://localhost:${relay.port}/${query}`)
         await new Promise((resolve, reject) => {
             ws.addEventListener("open", resolve)
             ws.addEventListener("error", reject)
