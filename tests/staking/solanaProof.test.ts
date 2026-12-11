@@ -506,6 +506,10 @@ describe("verifyCurrentOwner across endpoints", () => {
         expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
         use({ ...holds, context: { slot: 1200 } }, { ...holds, context: { slot: 1200 } }, { context: { slot: 1300 }, value: [] })
         expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1200 })
+        // Asked again on the same answers, it still outvotes the host
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1200 })
+        use({ ...holds, context: { slot: 1400 } }, { ...holds, context: { slot: 1400 } }, { context: { slot: 1500 }, value: [] })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1400 })
     })
 
     it("does not believe a slot far past every other host", async () => {

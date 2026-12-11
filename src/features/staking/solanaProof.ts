@@ -562,9 +562,10 @@ export const OWNER_SLOT_MAX_LEAD = 9_000
 /**
  * A minority answer read at a later slot than every answer of the majority
  * is held back once: the majority may not have seen a transfer yet. The
- * slot it was read at is kept here, so a later read whose majority is
- * already past that slot outvotes the host, which would otherwise hold
- * every read back by naming a slot just ahead of the others.
+ * slot it was first read at is kept here for as long as the host keeps
+ * disagreeing, so a later read whose majority is already past that slot
+ * outvotes the host, which would otherwise hold every read back by naming
+ * a slot just ahead of the others.
  */
 const heldBackAt = new Map<string, number>()
 
@@ -609,7 +610,8 @@ function ownerVerdict(key: string, poll: SolanaPoll<Holding>): OwnerVerdict {
             reason: `${newer.length} host(s) read whether nft.owner holds the NFT at a later slot than the ${major.length} that agree; judged again later`,
         }
     }
-    for (const h of minor) heldBackAt.delete(`${key}:${h.host}`)
+    // A host that agrees again may be held back afresh when it next disagrees
+    for (const h of major) heldBackAt.delete(`${key}:${h.host}`)
     return major === held
         ? { status: "valid", slot: majorSlot }
         : { status: "invalid" }
