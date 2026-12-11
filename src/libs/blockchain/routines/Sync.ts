@@ -556,12 +556,31 @@ async function verifyLastBlockIntegrity(
 export async function signerFetchList(
     block: Block,
     servedBy?: Peer,
+    deadline?: number,
 ): Promise<Peer[]> {
+    // The callers hold syncLock: the signature checks queue behind other
+    // work in the verify pool, and are not waited for past the deadline
+    if (deadline !== undefined && Date.now() >= deadline) return []
     let counted: { signers: string[]; reason?: string }
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-        counted = await countedSignersOf(block)
+        const tally = countedSignersOf(block)
+        counted =
+            deadline === undefined
+                ? await tally
+                : await Promise.race([
+                      tally,
+                      new Promise<{ signers: string[]; reason: string }>(resolve => {
+                          timer = setTimeout(
+                              () => resolve({ signers: [], reason: "signature checks outlasted the fetch deadline" }),
+                              deadline - Date.now(),
+                          )
+                      }),
+                  ])
     } catch (e) {
         counted = { signers: [], reason: getErrorMessage(e) }
+    } finally {
+        clearTimeout(timer)
     }
     if (counted.reason !== undefined) {
         log.warning(
@@ -595,7 +614,7 @@ export async function fetchMissingFromSigners(
     const missingTxs = new Set(block.content.ordered_transactions).difference(
         new Set(txs.map(tx => tx.hash)),
     )
-    const queue = await signerFetchList(block, servedBy)
+    const queue = await signerFetchList(block, servedBy, deadline)
     const worker = async () => {
         while (missingTxs.size > 0 && Date.now() < deadline) {
             const peer = queue.shift()

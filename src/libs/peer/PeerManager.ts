@@ -603,10 +603,14 @@ export default class PeerManager {
     /**
      * Records which keys are staked validators: they are never refused or
      * evicted. Online keys of others past their room, which a table filled
-     * before the set was known can hold, are dropped newest first.
+     * before the set was known can hold, are dropped newest first. An empty
+     * set is ignored: it says the chain is not loaded yet, not that no key is
+     * a validator, and taking it would turn every key into an outsider.
      */
     setValidatorKeys(keys: Iterable<string>): void {
-        this.validatorKeys = new Set([...keys].map(audienceKey))
+        const next = new Set([...keys].map(audienceKey))
+        if (next.size === 0) return
+        this.validatorKeys = next
         const others = Object.keys(this.peerList).filter(
             key => key !== getSharedState.publicKeyHex && !this.isKnownValidator(key),
         )
@@ -624,8 +628,7 @@ export default class PeerManager {
             const validators = await GCR.getGCRValidatorsAtBlockOrThrow(
                 height ?? getSharedState.lastBlockNumber ?? 0,
             )
-            const keys = validators.map(v => v.address).filter(Boolean)
-            if (keys.length > 0) this.setValidatorKeys(keys)
+            this.setValidatorKeys(validators.map(v => v.address).filter(Boolean))
         } catch (e) {
             log.warning(
                 `[PEERMANAGER] cannot read the validator set for the peer table bounds: ${

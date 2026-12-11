@@ -95,6 +95,16 @@ describe("signerFetchList", () => {
         expect(list.map(p => p.identity)).toEqual(["0xaa"])
     })
 
+    it("gives up on signature checks that outlast the deadline, and starts none past it", async () => {
+        members = MEMBERS
+        peers(async () => ({ result: 404 }))
+        spyOn(TxValidatorPool.getInstance(), "verify").mockImplementation((() => new Promise(() => {})) as never)
+        const started = Date.now()
+        expect(await signerFetchList(block(MEMBERS), undefined, Date.now() + 100)).toEqual([])
+        expect(Date.now() - started).toBeLessThan(1000)
+        expect(await signerFetchList(block(MEMBERS), undefined, Date.now() - 1)).toEqual([])
+    })
+
     it("asks nobody when the signer set cannot be read", async () => {
         ruleError = new Error("db down")
         peers(async () => ({ result: 404 }))

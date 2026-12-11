@@ -225,17 +225,16 @@ export class BroadcastManager {
         // and the fetch has the height probe's budget: both paths hold
         // syncLock, which every apply and our own commit wait on.
         const pushedBy = peerman.getPeer(sender) ?? peerman.getOfflinePeer(sender)
-        const peer = await blockTxSource(block, pushedBy)
+        // The source's signature checks and its fetch share one budget: the
+        // syncNewBlock handler runs this under syncLock
+        const deadline = Date.now() + ADOPT_LOCK_BUDGET_MS
+        const peer = await blockTxSource(block, pushedBy, deadline)
         if (!peer && (block.content?.ordered_transactions?.length ?? 0) > 0) {
             // No signer of the block online to fetch its transactions from:
             // a probe of the sender adopts it once one is, or sync does
             scheduleHeightProbe(pushedBy, block.number)
         }
-        const outcome = await adoptCommittedBlock(
-            block,
-            peer,
-            Date.now() + ADOPT_LOCK_BUDGET_MS,
-        )
+        const outcome = await adoptCommittedBlock(block, peer, deadline)
         const res = outcome === "adopted" || outcome === "already-held"
 
         void this.broadcastOurSyncData()

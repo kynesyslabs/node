@@ -86,6 +86,15 @@ describe("reading the validator set", () => {
         await peerman.refreshValidatorKeys(6)
         expect(peerman.isKnownValidator(key(VALIDATOR))).toBe(true)
     })
+
+    it("keeps the set and every online validator when any path hands it an empty set", () => {
+        peerman.setValidatorKeys([key(VALIDATOR)])
+        peerman.addPeer(peerAt(VALIDATOR))
+        for (let i = 1; i <= ONLINE_NON_VALIDATOR_MAX; i++) peerman.addPeer(peerAt(i))
+        peerman.setValidatorKeys([])
+        expect(peerman.isKnownValidator(key(VALIDATOR))).toBe(true)
+        expect(Object.keys(peerman.peerList)).toContain(key(VALIDATOR))
+    })
 })
 
 describe("the offline table", () => {

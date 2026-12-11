@@ -45,8 +45,9 @@ export const COMMIT_POLL_TIMEOUT_MS = 3_000
 export async function blockTxSource(
     block: Block,
     sender: Peer | undefined,
+    deadline?: number,
 ): Promise<Peer | undefined> {
-    const admitted = await signerFetchList(block)
+    const admitted = await signerFetchList(block, undefined, deadline)
     const senderId = sender?.identity?.toLowerCase()
     if (senderId && admitted.some(p => p.identity?.toLowerCase() === senderId)) {
         return sender
