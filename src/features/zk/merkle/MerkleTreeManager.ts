@@ -44,6 +44,12 @@ function parseCommitmentValue(value: string): bigint {
     throw new Error(`Invalid commitment format: ${value}`)
 }
 
+/** The root of the tree these commitments form, in this order. */
+export function merkleRootOf(commitments: string[], depth: number): string {
+    const leaves = commitments.map(parseCommitmentValue)
+    return new IncrementalMerkleTree(poseidon2, depth, BigInt(0), 2, leaves).root.toString()
+}
+
 export class MerkleTreeManager {
     private tree: IncrementalMerkleTree
     private dataSource: DataSource

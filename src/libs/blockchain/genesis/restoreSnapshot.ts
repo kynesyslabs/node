@@ -31,6 +31,7 @@ import { GCRMain } from "src/model/entities/GCRv2/GCR_Main"
 import { GCRAssignedTx } from "src/model/entities/GCRv2/GCRAssignedTx"
 import { GCRStorageProgram } from "src/model/entities/GCRv2/GCR_StorageProgram"
 import { IdentityCommitment } from "src/model/entities/GCRv2/IdentityCommitment"
+import { placeCarriedCommitments } from "src/features/zk/merkle/carriedCommitments"
 import { Validators } from "src/model/entities/Validators"
 import { GenesisImportedIdentity } from "src/model/entities/GenesisImportedIdentity"
 import {
@@ -381,6 +382,10 @@ export async function restoreSnapshot(
         log.info(
             `[GENESIS][SNAPSHOT] identity_commitments: inserted 0/${expectedIdentity}`,
         )
+    }
+    if (identityInserted > 0) {
+        const placed = await placeCarriedCommitments(em)
+        log.info(`[GENESIS][SNAPSHOT] identity_commitments: placed ${placed} in the identity tree at block 0`)
     }
 
     // validators: only present in schemaVersion 2 snapshots. When the manifest
