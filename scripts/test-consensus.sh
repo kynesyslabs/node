@@ -113,6 +113,7 @@ SUITE_FILES=(
     src/libs/communications/broadcastManager.syncData.test.ts
     src/libs/consensus/v2/types/secretaryManager.timeout.test.ts
     src/libs/consensus/v2/types/secretaryManager.silentSecretary.test.ts
+    src/libs/consensus/v2/types/secretaryManager.phaseReply.test.ts
     src/libs/crypto/canonicalJson.test.ts
     src/libs/debug/nonceTrace.test.ts
     src/libs/gossip/GossipManager.lifecycle.test.ts
@@ -147,6 +148,7 @@ SUITE_FILES=(
     src/libs/network/manageConsensusRoutines.commitLock.test.ts
     src/libs/network/manageConsensusRoutines.committed.test.ts
     src/libs/network/manageConsensusRoutines.txSet.test.ts
+    src/libs/network/manageConsensusRoutines.phaseReply.test.ts
     src/libs/network/mempoolRpcAdmission.test.ts
     src/libs/network/outboundEntryGate.test.ts
     src/features/multichain/XMDispatcher.test.ts

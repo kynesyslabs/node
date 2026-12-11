@@ -17,7 +17,20 @@ import _ from "lodash"
 import { forgeToHex } from "src/libs/crypto/forgeUtils"
 import { Waiter } from "src/utilities/waiter"
 import { _required as required } from "@kynesyslabs/demosdk/websdk"
-import { RPCRequest, RPCResponse } from "@kynesyslabs/demosdk/types"
+import {
+    RPCRequest,
+    RPCResponse,
+    SigningAlgorithm,
+} from "@kynesyslabs/demosdk/types"
+import { hexToUint8Array } from "@kynesyslabs/demosdk/encryption"
+import { randomBytes } from "crypto"
+import TxValidatorPool from "src/libs/blockchain/validation/txValidatorPool"
+import {
+    phaseReplyMessage,
+    phaseReplyProof,
+    phaseReplyVerdict,
+    type PhaseReport,
+} from "./phaseReplyAuth"
 import log from "src/utilities/logger"
 import { TimeoutError, AbortError, NotInShardError } from "@/errors"
 import getCommonValidatorSeed from "../routines/getCommonValidatorSeed"
@@ -61,6 +74,63 @@ function describeRelease(value: unknown): string {
 // and how many times it reports again.
 const GREENLIGHT_CALL_WAIT_MS = 1_500
 const GREENLIGHT_CALL_REREPORTS = 2
+// An answer the secretary did not sign counts as none: report again, this
+// many times in all, before the secretary counts as unreachable.
+const PHASE_REPLY_ATTEMPTS = 3
+const UNSIGNED_PHASE_REPLY = Symbol("unsignedPhaseReply")
+
+/**
+ * Whether we may act on this answer only once the secretary's signature over
+ * it checks out. Transport failures are ours, not the secretary's: whoever
+ * could forge them could as well drop the report, which they read as. The
+ * failure is told by its status and text together, which a forger could copy;
+ * only the 400 form is exempt, since it reads as a dropped report and nothing
+ * more.
+ */
+export function phaseReplyNeedsProof(
+    res: RPCResponse,
+    secretary: Peer,
+    blockRef: number,
+): boolean {
+    return (
+        isForkActive("phaseReplySigning", blockRef) &&
+        !secretary.isLocalNode &&
+        [200, 400, 401].includes(res.result) &&
+        !(res.result === 400 && res.response === "Max retries reached")
+    )
+}
+
+export async function phaseReplySignedBy(
+    secretaryKey: string,
+    report: PhaseReport,
+    res: RPCResponse,
+): Promise<boolean> {
+    const proof = phaseReplyProof(res)
+    // Every validator signs with the network's algorithm; the answer does not choose it
+    if (!proof || proof.signature.type !== getSharedState.signingAlgorithm) {
+        return false
+    }
+    let signature: Uint8Array
+    let publicKey: Uint8Array
+    try {
+        signature = hexToUint8Array(proof.signature.data)
+        publicKey = hexToUint8Array(secretaryKey)
+    } catch {
+        return false
+    }
+    try {
+        return await TxValidatorPool.getInstance().verify({
+            algorithm: getSharedState.signingAlgorithm as SigningAlgorithm,
+            message: phaseReplyMessage(
+                phaseReplyVerdict(report, res),
+            ),
+            signature,
+            publicKey,
+        }, "consensus")
+    } catch {
+        return false
+    }
+}
 // How long a round waits for the head of the draw to report our tip before
 // passing it over: long enough for a status report in flight, short against
 // the block time.
@@ -1682,12 +1752,39 @@ export default class SecretaryManager {
         log.debug(`Waiter key: ${waiterKey}`)
 
         const sendStatus = async () => {
+            for (let attempt = 1; ; attempt++) {
+                const res = await sendStatusOnce()
+                if (res !== UNSIGNED_PHASE_REPLY) return res
+                if (attempt >= PHASE_REPLY_ATTEMPTS) {
+                    return {
+                        result: 500,
+                        response: "Max retries reached",
+                        require_reply: false,
+                        extra: null,
+                    } as RPCResponse
+                }
+            }
+        }
+
+        const sendStatusOnce = async (): Promise<
+            RPCResponse | typeof UNSIGNED_PHASE_REPLY
+        > => {
             const phase = this.ourValidatorPhase.currentPhase
+            const blockRef = this.shard.blockRef
+            const nonce = randomBytes(16).toString("hex")
+            // What the secretary's signed answer must name: this report, from us
+            const report: PhaseReport = {
+                nonce,
+                member: getSharedState.publicKeyHex,
+                phase,
+                seed: this.shard.CVSA,
+                blockRef,
+            }
             // The last report names what we could not forge of the list.
             const untaken =
                 phase === LAST_PHASE && this.untakenTxs.length > 0
-                    ? [this.untakenTxs]
-                    : []
+                    ? this.untakenTxs
+                    : null
             const request: RPCRequest = {
                 method: "consensus_routine",
                 params: [
@@ -1695,9 +1792,10 @@ export default class SecretaryManager {
                         method: "setValidatorPhase",
                         params: [
                             phase,
-                            this.shard.CVSA,
-                            this.shard.blockRef,
-                            ...untaken,
+                            report.seed,
+                            blockRef,
+                            untaken,
+                            nonce,
                         ],
                     },
                 ],
@@ -1731,11 +1829,22 @@ export default class SecretaryManager {
 
             log.debug("Sending setValidatorPhase request to the secretary")
             log.debug(`Secretary is: ${this.secretary.connection.string}`)
-            return await this.secretary.longCall(request, true, {
+            const secretary = this.secretary
+            const res = await secretary.longCall(request, true, {
                 retries,
                 sleepTime: 250,
                 allowedCodes: [400, 401],
             })
+            if (
+                !phaseReplyNeedsProof(res, secretary, blockRef) ||
+                (await phaseReplySignedBy(secretary.identity, report, res))
+            ) {
+                return res
+            }
+            log.warning(
+                `[SEND OUR VALIDATOR PHASE] Answer (result=${res.result}) is not signed by secretary ${secretary.identity}; reporting again`,
+            )
+            return UNSIGNED_PHASE_REPLY
         }
 
         let reReports = 0

@@ -421,6 +421,19 @@ export type L2psSubnetCapConfig = BaseForkConfig
 export type CanonicalTxAmountsConfig = BaseForkConfig
 
 /**
+ * `phaseReplySigning` fork: a member trusts its secretary's answer to a phase
+ * report (a refusal, a seed or committee mismatch, a newer round's
+ * timestamp) only when the secretary signed it over the member's nonce.
+ * Unsigned, such an answer is anyone's on the path between the two, and each
+ * of them ends the member's attempt. An answer that fails the check counts
+ * as no answer.
+ *
+ * Activation at H binds from block H. Dormant by default: secretaries older
+ * than the signing would read as unreachable. A mainnet genesis sets 0.
+ */
+export type PhaseReplySigningConfig = BaseForkConfig
+
+/**
  * `nativeSendBinding` fork: a native send pays the recipient and the amount
  * its signed body names. The payment is applied from the native payload's
  * args, while explorers, receipts and the RPC balance check read
@@ -1184,6 +1197,7 @@ export type ForkName =
     | "seatHolderChallenge"
     | "l2psSubnetCap"
     | "canonicalTxAmounts"
+    | "phaseReplySigning"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1247,6 +1261,7 @@ export interface ForkConfigByName {
     seatHolderChallenge: SeatHolderChallengeConfig
     l2psSubnetCap: L2psSubnetCapConfig
     canonicalTxAmounts: CanonicalTxAmountsConfig
+    phaseReplySigning: PhaseReplySigningConfig
 }
 
 /**
@@ -1800,6 +1815,11 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         description:
             "After osDenomination, a transaction's amounts and fees must already be canonical OS decimal strings (or 0), so one hash maps to one applied amount.",
     },
+    phaseReplySigning: {
+        activationHeight: null,
+        description:
+            "A member acts on its secretary's refusal, mismatch or newer-round answer to a phase report only when the secretary signed it over the member's nonce.",
+    },
 }
 
 /**
@@ -1867,5 +1887,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         seatHolderChallenge: { ...DEFAULT_FORK_CONFIG.seatHolderChallenge },
         l2psSubnetCap: { ...DEFAULT_FORK_CONFIG.l2psSubnetCap },
         canonicalTxAmounts: { ...DEFAULT_FORK_CONFIG.canonicalTxAmounts },
+        phaseReplySigning: { ...DEFAULT_FORK_CONFIG.phaseReplySigning },
     }
 }

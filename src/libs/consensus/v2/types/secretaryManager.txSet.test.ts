@@ -298,6 +298,8 @@ describe("a member's phase 4 greenlight", () => {
     })
 })
 
+const NONCE = expect.stringMatching(/^[0-9a-f]{32}$/)
+
 describe("a member's last phase report", () => {
     const reportParams = async (manager: InstanceType<typeof SecretaryManager>, reportedPhase: number) => {
         const secretary = manager.shard.members[0] as unknown as Member
@@ -319,20 +321,21 @@ describe("a member's last phase report", () => {
         const manager = memberRound()
         manager.untakenTxs = ["hash-2"]
 
-        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101, ["hash-2"]])
+        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101, ["hash-2"], NONCE])
     })
 
     test("has the fields it always had when the member forged the list", async () => {
         const manager = memberRound()
 
-        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101])
+        // The untaken list's place stays empty, before the nonce the answer is signed over
+        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101, null, NONCE])
     })
 
     test("is the only report that names them", async () => {
         const manager = memberRound()
         manager.untakenTxs = ["hash-2"]
 
-        expect(await reportParams(manager, TX_SET_PHASE)).toEqual([TX_SET_PHASE, "seed", 101])
+        expect(await reportParams(manager, TX_SET_PHASE)).toEqual([TX_SET_PHASE, "seed", 101, null, NONCE])
     })
 })
 

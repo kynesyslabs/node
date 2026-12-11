@@ -130,6 +130,11 @@ export interface HelloFrame extends ProtocolFrame<"hello"> {
         session: string
         /** "l2ps-im:v2" */
         proofDomain: string
+        /**
+         * The node key's signature of `l2ps-im:v2:hello:{nodeKey}:{session}:{nonce}`,
+         * hex, present when the client put a 32-hex-digit `hello` nonce in the URL.
+         */
+        signature?: { type: string; data: string }
     }
 }
 
