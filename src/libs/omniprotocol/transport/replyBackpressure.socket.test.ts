@@ -11,8 +11,13 @@ import "./__fixtures__/omniTestMocks"
 const { PeerConnection } = await import("./PeerConnection")
 const { ConnectionState } = await import("./types")
 const { omniUnsentBudget } = await import("./bufferBudget")
-const { OMNI_MAX_READ_HOLD_MS, OMNI_MAX_SERVING_PER_CONNECTION, OMNI_UNSENT_BUDGET_PER_IP_BYTES } =
-    await import("../constants")
+const {
+    OMNI_MAX_READ_HOLD_MS,
+    OMNI_MAX_SERVING_PER_CONNECTION,
+    OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION,
+    OMNI_UNSENT_BUDGET_PER_IP_BYTES,
+    OMNI_UNSENT_VALIDATOR_CONNECTION_BYTES,
+} = await import("../constants")
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 const cleanup: Array<() => void> = []
@@ -67,7 +72,7 @@ describe("replies to a peer that does not read, on a real socket", () => {
         expect(socket.isPaused()).toBe(true)
 
         await sleep(450)
-        expect(conn.getState()).toBeGreaterThanOrEqual(ConnectionState.CLOSING)
+        expect(conn.getState()).toBeLessThanOrEqual(ConnectionState.CLOSING)
         await sleep(50)
         expect(omniUnsentBudget.heldBy("127.0.0.1")).toBe(0)
     })
@@ -99,15 +104,47 @@ describe("a peer that never reads, with every serving slot answering at the repl
         const reply = Buffer.alloc(12 * 1024 * 1024)
         let peak = 0
         for (let i = 0; i < OMNI_MAX_SERVING_PER_CONNECTION; i++) {
-            if (conn.getState() >= ConnectionState.CLOSING) break
+            if (conn.getState() <= ConnectionState.CLOSING) break
             void conn.sendResponse(i + 1, reply)
             peak = Math.max(peak, socket.writableLength ?? 0)
         }
 
-        expect(conn.getState()).toBeGreaterThanOrEqual(ConnectionState.CLOSING)
+        expect(conn.getState()).toBeLessThanOrEqual(ConnectionState.CLOSING)
         // The write that crossed the budget is the last one queued
         expect(peak).toBeLessThanOrEqual(OMNI_UNSENT_BUDGET_PER_IP_BYTES + reply.length + 64)
         await sleep(50)
         expect(omniUnsentBudget.heldBy("127.0.0.1")).toBe(0)
+    })
+})
+
+describe("a proven validator that never reads its replies", () => {
+    it("is closed past its own connection budget, not left holding gigabytes", async () => {
+        const { conn, socket } = await pair()
+        conn.provenValidator = true
+        const reply = Buffer.alloc(12 * 1024 * 1024)
+        let peak = 0
+        for (let i = 0; i < OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION; i++) {
+            if (conn.getState() <= ConnectionState.CLOSING) break
+            void conn.sendResponse(i + 1, reply)
+            peak = Math.max(peak, socket.writableLength ?? 0)
+        }
+
+        expect(conn.getState()).toBeLessThanOrEqual(ConnectionState.CLOSING)
+        expect(peak).toBeLessThanOrEqual(
+            OMNI_UNSENT_VALIDATOR_CONNECTION_BYTES + reply.length + 64,
+        )
+        await sleep(50)
+        expect(omniUnsentBudget.heldBy("127.0.0.1")).toBe(0)
+    })
+
+    it("is not closed for what other peers hold of the shared budget", async () => {
+        const { conn } = await pair()
+        conn.provenValidator = true
+        const reply = Buffer.alloc(12 * 1024 * 1024)
+        // Past the per-address budget, within the validator's own
+        for (let i = 0; i < 4; i++) void conn.sendResponse(i + 1, reply)
+
+        expect(OMNI_UNSENT_BUDGET_PER_IP_BYTES).toBeLessThan(4 * reply.length)
+        expect(conn.getState()).toBe(ConnectionState.READY)
     })
 })

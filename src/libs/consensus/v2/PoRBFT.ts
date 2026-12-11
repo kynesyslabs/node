@@ -115,6 +115,7 @@ import {
     gatherRetryCandidates,
     rebuildSources,
     rebuildTransactions,
+    LOCK_REBUILD_FETCH_MS,
     type RebuiltTransactions,
 } from "./commitLock/candidate"
 import { broadcastPrecommit, committeePeers, lockAndPrecommit } from "./commitLock/precommit"
@@ -1405,6 +1406,8 @@ export async function forgeLockedCandidate(
     }
 
     const members = committeePeers(committee)
+    // One fetch budget for every candidate this attempt tries
+    const fetchDeadline = Date.now() + LOCK_REBUILD_FETCH_MS
     for (const option of gathered.options) {
         const sources = rebuildSources(option.sources, members)
         for (const inputs of option.variants) {
@@ -1413,6 +1416,7 @@ export async function forgeLockedCandidate(
                 inputs,
                 sources,
                 option.hash,
+                fetchDeadline,
             ).catch((e: unknown) => {
                 // Commitments this node cannot derive end the round, as in forgeBlock.
                 throw e instanceof FinalityCommitmentError ? new AbortConsensusError(e.message) : e

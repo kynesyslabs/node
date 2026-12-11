@@ -52,6 +52,28 @@ let lastInitializationError: { timestamp: number; error: Error } | null = null
 const INITIALIZATION_BACKOFF_MS = 5000
 const INIT_TIMEOUT_MS = 30000
 
+let refreshPromise: Promise<MerkleTreeManager> | null = null
+
+/** A manager loaded from the stored tree, within INIT_TIMEOUT_MS. */
+function buildManager(): Promise<MerkleTreeManager> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    return Promise.race([
+        (async () => {
+            const db = await Datasource.getInstance()
+            const manager = new MerkleTreeManager(
+                db.getDataSource(),
+                ZK_MERKLE_TREE_DEPTH,
+                ZK_MERKLE_TREE_ID,
+            )
+            await manager.initialize()
+            return manager
+        })(),
+        new Promise<MerkleTreeManager>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Initialization timeout")), INIT_TIMEOUT_MS)
+        }),
+    ]).finally(() => clearTimeout(timer))
+}
+
 /**
  * Get or create the global MerkleTreeManager singleton instance.
  * Lazily initializes on first call to avoid startup overhead.
@@ -77,24 +99,11 @@ export async function getMerkleTreeManager(): Promise<MerkleTreeManager> {
         lastInitializationError = null
     }
 
-    initializationPromise = Promise.race([
-        (async () => {
-            const db = await Datasource.getInstance()
-            const dataSource = db.getDataSource()
-            const manager = new MerkleTreeManager(
-                dataSource,
-                ZK_MERKLE_TREE_DEPTH,
-                ZK_MERKLE_TREE_ID,
-            )
-            await manager.initialize()
-            log.info("✅ Global MerkleTreeManager initialized")
-            globalMerkleManager = manager
-            return globalMerkleManager
-        })(),
-        new Promise<MerkleTreeManager>((_, reject) =>
-            setTimeout(() => reject(new Error("Initialization timeout")), INIT_TIMEOUT_MS),
-        ),
-    ])
+    initializationPromise = buildManager().then(manager => {
+        log.info("✅ Global MerkleTreeManager initialized")
+        globalMerkleManager = manager
+        return manager
+    })
 
     try {
         const result = await initializationPromise
@@ -130,22 +139,48 @@ export async function getFreshMerkleTreeManager(): Promise<MerkleTreeManager> {
         return manager
     }
 
-    log.warn(
-        `[ZK RPC] Refreshing stale MerkleTreeManager singleton: in-memory leafCount=${stats.leafCount}, db leafCount=${currentState.leafCount}`,
-    )
+    // One rebuild at a time: every stale read waits for the one running.
+    // Each read starting its own would rebuild the tree once per request.
+    if (!refreshPromise) {
+        log.warn(
+            `[ZK RPC] Refreshing stale MerkleTreeManager singleton: in-memory leafCount=${stats.leafCount}, db leafCount=${currentState.leafCount}`,
+        )
+        refreshPromise = (async () => {
+            const fresh = await buildManager()
+            globalMerkleManager = fresh
+            return fresh
+        })().finally(() => {
+            refreshPromise = null
+        })
+    }
+    return await refreshPromise
+}
 
-    globalMerkleManager = null
-    initializationPromise = null
-    lastInitializationError = null
+/**
+ * Requests the /zk routes serve at once; past it a request is answered 503.
+ * A proof read can wait on a tree rebuild, so without a limit a burst of
+ * them holds as many connections and DB reads as it likes.
+ */
+export const ZK_ROUTES_IN_FLIGHT = 16
+let zkInFlight = 0
 
-    return await getMerkleTreeManager()
+async function limited(serve: () => Promise<Response>): Promise<Response> {
+    if (zkInFlight >= ZK_ROUTES_IN_FLIGHT) {
+        return jsonResponse({ error: "busy", retryAfterSeconds: 1 }, 503)
+    }
+    zkInFlight++
+    try {
+        return await serve()
+    } finally {
+        zkInFlight--
+    }
 }
 
 /**
  * Register ZK HTTP GET routes on the server.
  */
 export function registerZkRoutes(server: BunServer): void {
-    server.get("/zk/merkle-root", async () => {
+    server.get("/zk/merkle-root", () => limited(async () => {
         try {
             const manager = await getFreshMerkleTreeManager()
             const stats = manager.getStats()
@@ -162,9 +197,9 @@ export function registerZkRoutes(server: BunServer): void {
             log.error("[ZK RPC] Error getting Merkle root:", error)
             return jsonResponse({ error: "Internal server error" }, 500)
         }
-    })
+    }))
 
-    server.get("/zk/merkle/proof/:commitment", async req => {
+    server.get("/zk/merkle/proof/:commitment", req => limited(async () => {
         try {
             const commitment = req.params.commitment
 
@@ -204,9 +239,9 @@ export function registerZkRoutes(server: BunServer): void {
             log.error("[ZK RPC] Error getting Merkle proof:", error)
             return jsonResponse({ error: "Internal server error" }, 500)
         }
-    })
+    }))
 
-    server.get("/zk/nullifier/:hash", async req => {
+    server.get("/zk/nullifier/:hash", req => limited(async () => {
         try {
             if (!req.params.hash) {
                 return jsonResponse({ error: "Nullifier hash required" }, 400)
@@ -242,5 +277,5 @@ export function registerZkRoutes(server: BunServer): void {
             log.error("[ZK RPC] Error checking nullifier:", error)
             return jsonResponse({ error: "Internal server error" }, 500)
         }
-    })
+    }))
 }

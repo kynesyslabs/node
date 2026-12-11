@@ -53,6 +53,7 @@ SUITE_FILES=(
     src/libs/blockchain/chainTransactions.insert.test.ts
     src/libs/blockchain/chainTransactions.status.test.ts
     src/libs/blockchain/droppedTransactions.test.ts
+    src/libs/blockchain/readPage.test.ts
     src/libs/blockchain/finality/commitments.test.ts
     src/libs/blockchain/finality/requesterFixtures.test.ts
     src/libs/blockchain/finality/storageHistory.test.ts
@@ -152,6 +153,7 @@ SUITE_FILES=(
     src/libs/network/manageConsensusRoutines.txSet.test.ts
     src/libs/network/manageConsensusRoutines.phaseReply.test.ts
     src/libs/network/mempoolRpcAdmission.test.ts
+    src/libs/network/zkMerkle.refresh.test.ts
     src/libs/network/outboundEntryGate.test.ts
     src/features/multichain/XMDispatcher.test.ts
     src/features/multichain/XMDispatcher.logs.test.ts
@@ -163,6 +165,7 @@ SUITE_FILES=(
     src/libs/network/routines/nodecalls/finalityProofCalls.test.ts
     src/libs/network/routines/nodecalls/getFinalizedHead.test.ts
     src/libs/network/routines/nodecalls/getTxsByHashes.test.ts
+    src/libs/network/routines/nodecalls/pageReads.test.ts
     src/libs/network/routines/nodecalls/readApi.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.head.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.status.test.ts

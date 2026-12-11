@@ -129,6 +129,13 @@ export const OMNI_UNSENT_BUDGET_BYTES = 256 * 1024 * 1024
 export const OMNI_UNSENT_BUDGET_PER_IP_BYTES = 32 * 1024 * 1024
 
 /**
+ * Unsent reply bytes one proven validator's connection may hold. It is
+ * outside the shared budgets above so other peers cannot get it closed, but
+ * a validator that stops reading its replies is closed past this.
+ */
+export const OMNI_UNSENT_VALIDATOR_CONNECTION_BYTES = 64 * 1024 * 1024
+
+/**
  * A frame that has started arriving must finish within this time, or at
  * this rate for a large frame (whichever is longer), or the connection is
  * closed: a partial frame is held in memory until it completes.

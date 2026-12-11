@@ -159,7 +159,7 @@ export default class ServerHandlers {
             }
         }
 
-        const overBudget = chargeMerge(sender, txs.length)
+        const overBudget = chargeMerge(sender, txs)
         if (overBudget) {
             log.debug(
                 `[handleMempool] merge from ${sender} over budget (${overBudget}); not merged`,

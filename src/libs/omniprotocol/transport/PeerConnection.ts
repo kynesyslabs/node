@@ -42,6 +42,7 @@ import {
     OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION,
     OMNI_MAX_READ_HOLD_MS,
     OMNI_MAX_UNSENT_REPLY_BYTES,
+    OMNI_UNSENT_VALIDATOR_CONNECTION_BYTES,
     PEER_CLOSE_GRACE_MS,
     PREAUTH_MAX_PAYLOAD_SIZE,
 } from "../constants"
@@ -798,7 +799,13 @@ export class PeerConnection extends EventEmitter {
         const unsent = typeof socket.writableLength === "number" ? socket.writableLength : 0
         const over = omniUnsentBudget.update(this.remoteIp(), this.unsentCounted, unsent)
         this.unsentCounted = unsent
-        if (!over || this.provenValidator) return false
+        if (
+            this.provenValidator
+                ? unsent <= OMNI_UNSENT_VALIDATOR_CONNECTION_BYTES
+                : !over
+        ) {
+            return false
+        }
         log.warning(
             `[PeerConnection] ${this._peerIdentity} closed: unsent replies past the budget`,
         )

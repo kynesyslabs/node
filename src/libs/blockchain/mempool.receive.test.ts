@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test"
 
 const logError = jest.fn()
 
@@ -56,9 +56,12 @@ let roomFork = false
 let identityQuorumOff = false
 let smallOrderFork = true
 let canonicalFork = true
+let balanceCheckFork = true
 jest.mock("@/forks", () => ({
     isForkActive: jest.fn((name: string) =>
-        name === "identityQuorum"
+        name === "mempoolBalanceCheck"
+            ? balanceCheckFork
+            : name === "identityQuorum"
             ? !identityQuorumOff
             : name === "ed25519SmallOrderRefusal"
               ? smallOrderFork
@@ -71,6 +74,11 @@ jest.mock("@/forks", () => ({
 let blockCapsOn = false
 jest.mock("@/forks/blockCapsGate", () => ({
     blockCapsActiveForPendingBlock: () => blockCapsOn,
+}))
+
+let releasedListOn = true
+mock.module("@/forks/releasedTxSetGate", () => ({
+    releasedTxSetActive: () => releasedListOn,
 }))
 
 let nftGatingOn = false
@@ -214,15 +222,19 @@ function resetReceiveState() {
     logError.mockClear()
     getExistingTransactionHashes.mockClear()
     blockCapsOn = false
+    releasedListOn = true
     roomFork = false
     identityQuorumOff = false
+    balanceCheckFork = true
     heldBySender = []
     deletedHashes = []
     rejections = []
     __clearDroppedTxs()
     ;(Mempool as any).repo = {
         find: jest.fn(async () => mempoolRows),
-        query: jest.fn(async () => {
+        query: jest.fn(async (sql?: string) => {
+            // The pool's usage, which merges are held under (Mempool.getUsage)
+            if (typeof sql === "string" && sql.includes("AS bytes")) return [{ count: 0, bytes: 0 }]
             // A read that takes time, as a database round trip does.
             const snapshot = [...heldBySender]
             await new Promise(resolve => setTimeout(resolve, 5))
@@ -394,6 +406,88 @@ describe("Mempool.receive admission", () => {
         expect(insertedRows).toHaveLength(0)
     })
 
+    it("stores no unsigned extra a peer put beside the tx", async () => {
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({ count: 0, bytes: 0 })
+        try {
+            const relayed = { ...tx("0xa", 100), extra: { padding: "x".repeat(1000) } }
+            await Mempool.receive([relayed], true, { mergePeer: "0xpeer" })
+            expect(insertedRows).toHaveLength(1)
+            expect(insertedRows[0].extra).toBeNull()
+        } finally {
+            usage.mockRestore()
+        }
+    })
+
+    it("adds a peer's merge only up to the pool's merge ceiling", async () => {
+        const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
+        const { txStoredBytes } = await import("./mempoolLimits")
+        const { mergeRowValues } = await import("./mempoolRow")
+        const rowBytes = txStoredBytes(mergeRowValues(tx("0xa", 100)) as any)
+        // Room for two more rows
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({
+            count: 1,
+            bytes: MERGE_POOL_CEILING_BYTES - 2 * rowBytes - 1,
+        })
+        try {
+            await Mempool.receive(
+                ["0xa", "0xb", "0xc", "0xd"].map(h => tx(h, 100)),
+                true,
+                { mergePeer: "0xpeer" },
+            )
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xa", "0xb"])
+
+            // Nor do the peers' replies to this node's own merge request
+            insertedRows = []
+            await Mempool.receive(["0xe", "0xf", "0x10"].map(h => tx(h, 100)))
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xe", "0xf"])
+
+            // A rebuild restores a block's txs past it
+            insertedRows = []
+            await Mempool.receive([tx("0x11", 100)], false, { rebuild: true })
+            expect(insertedRows.map(r => r.hash)).toEqual(["0x11"])
+        } finally {
+            usage.mockRestore()
+        }
+    })
+
+    it("holds no merge to the ceiling where each member forges its own pool", async () => {
+        releasedListOn = false
+        const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({ count: 1, bytes: MERGE_POOL_CEILING_BYTES })
+        try {
+            // A cut here would leave members with different pools, so different blocks
+            await Mempool.receive(["0xa", "0xb"].map(h => tx(h, 100)), true, { mergePeer: "0xpeer" })
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xa", "0xb"])
+        } finally {
+            usage.mockRestore()
+        }
+    })
+
+    it("does not let concurrent merges each spend the same room under the ceiling", async () => {
+        // No other check takes the pool lock
+        balanceCheckFork = false
+        const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
+        const { txStoredBytes } = await import("./mempoolLimits")
+        const { mergeRowValues } = await import("./mempoolRow")
+        const rowBytes = txStoredBytes(mergeRowValues(tx("0xa", 100)) as any)
+        // Room for two rows, counting what earlier merges inserted; read as a
+        // database round trip is, so both merges can read before either inserts
+        const usage = spyOn(Mempool, "getUsage").mockImplementation(async () => {
+            const inserted = insertedRows.length
+            await new Promise(resolve => setTimeout(resolve, 5))
+            return { count: inserted, bytes: MERGE_POOL_CEILING_BYTES - 2 * rowBytes - 1 + inserted * rowBytes }
+        })
+        try {
+            await Promise.all([
+                Mempool.receive(["0xa", "0xb"].map(h => tx(h, 100)), false, { mergePeer: "0xp1" }),
+                Mempool.receive(["0xc", "0xd"].map(h => tx(h, 100)), false, { mergePeer: "0xp2" }),
+            ])
+            expect(insertedRows).toHaveLength(2)
+        } finally {
+            usage.mockRestore()
+        }
+    })
+
     it("answers an empty request with nothing when no diff is wanted", async () => {
         mempoolRows = [tx("0xa", 100)]
         expect((await Mempool.receive([], false)).mempool).toEqual([])
@@ -451,6 +545,8 @@ function seatPool(rows: any[]) {
     const deleted: string[] = []
     ;(Mempool as any).repo = {
         find: jest.fn(async () => rows.filter(r => !deleted.includes(r.hash))),
+        // The pool's usage, which merges are held under (Mempool.getUsage)
+        query: jest.fn(async () => [{ count: rows.length, bytes: 0 }]),
         createQueryBuilder: deleteBuilder(({ hashes, cutoff }) => {
             const removed = rows
                 .filter(r => !deleted.includes(r.hash))

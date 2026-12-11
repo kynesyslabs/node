@@ -167,9 +167,23 @@ describe("handleMempool sender budget", () => {
 
     it("counts one validator the same however its key is spelled", () => {
         const key = "0x" + "ab".repeat(32)
-        for (let i = 0; i < 32; i++) expect(chargeMerge(key, 1)).toBeNull()
-        expect(chargeMerge(key.slice(2).toUpperCase(), 1)).toBe("publisher_rate")
-        expect(chargeMerge("0x" + "cd".repeat(32), 1)).toBeNull()
+        for (let i = 0; i < 32; i++) expect(chargeMerge(key, [{}])).toBeNull()
+        expect(chargeMerge(key.slice(2).toUpperCase(), [{}])).toBe("publisher_rate")
+        expect(chargeMerge("0x" + "cd".repeat(32), [{}])).toBeNull()
+    })
+
+    it("refuses a validator whose merges carry more bytes than its budget, however few txs", () => {
+        const key = "0x" + "ef".repeat(32)
+        // Ten 1 MB txs a merge: well inside the tx and request budgets
+        const big = Array.from({ length: 10 }, (_, i) => ({ hash: `0x${i}`, data: "x".repeat(1_000_000) }))
+        expect(chargeMerge(key, big)).toBeNull()
+        expect(chargeMerge(key, big)).toBeNull()
+        expect(chargeMerge(key, big)).toBeNull()
+        expect(chargeMerge(key, big)).toBe("publisher_merge_bytes")
+        // A refused merge charges nothing: small merges still go through
+        expect(chargeMerge(key, [{ hash: "0xsmall" }])).toBeNull()
+        // Other validators keep their own budget
+        expect(chargeMerge("0x" + "12".repeat(32), big)).toBeNull()
     })
 
     it("refuses a validator that hands over more txs than its budget", async () => {

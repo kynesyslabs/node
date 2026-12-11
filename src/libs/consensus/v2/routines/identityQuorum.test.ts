@@ -1287,7 +1287,8 @@ describe("identityQuorum round", () => {
                 ed25519_signature: "7",
                 status: "pending",
                 blockNumber: 100,
-                extra: { b: 1 },
+                // A peer's unsigned extra is not stored
+                extra: null,
                 nonce: "3",
                 reference_block: 99,
             })

@@ -1814,6 +1814,23 @@ function rememberShrunkBatch(peer: Peer, size: number): void {
     shrunkBatchSize.set(peer.identity, size)
 }
 
+/**
+ * Whether `received` is the newest end of the run asked for, cut short by
+ * the server's page byte cap: fewer blocks, all inside the run, none of them
+ * its first.
+ */
+function pageShortened(received: readonly Block[], startBlock: number, limit: number): boolean {
+    return (
+        received.length < limit &&
+        received.every(
+            block =>
+                typeof block?.number === "number" &&
+                block.number > startBlock &&
+                block.number < startBlock + limit,
+        )
+    )
+}
+
 async function batchDownloadBlocks(
     peer: Peer,
     startBlock: number,
@@ -1888,6 +1905,16 @@ async function batchDownloadBlocks(
     if (!Array.isArray(received) || received.length === 0) {
         log.error("[batchDownloadBlocks] No blocks received")
         return false
+    }
+    // A page ends at the peer's byte cap from its newest end: the blocks it
+    // holds fit, so the same peer is asked for that many from startBlock.
+    if (limit > 1 && pageShortened(received, startBlock, limit)) {
+        const smaller = received.length
+        log.warning(
+            `[batchDownloadBlocks] ${peer.identity} served ${smaller} of ${limit} blocks, not from ${startBlock}; asking for ${smaller}`,
+        )
+        rememberShrunkBatch(peer, smaller)
+        return batchDownloadBlocks(peer, startBlock, endBlock)
     }
     // Only the first block is verified before the transactions are fetched,
     // so the rest must be the run asked for: extra or unlinked blocks would

@@ -48,6 +48,7 @@ import {
     signedReferenceBlock,
 } from "./referenceBlockWindow"
 import { blockCapsActiveForPendingBlock } from "@/forks/blockCapsGate"
+import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
 import { identityQuorumActive } from "@/forks/identityQuorumGate"
 import { l2psGateRefusal, l2psOff } from "@/forks/l2psGate"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
@@ -77,7 +78,11 @@ import { lockedTransactionHashes } from "../consensus/v2/commitLock/lockStore"
 import type { StakingTxResult } from "src/libs/network/routines/transactions/handleStakingTx"
 import { roundTxHashes } from "../consensus/v2/routines/roundTxs"
 import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
-import { MEMPOOL_MAX_NONCE_AHEAD, TRANSACTION_STATUS } from "@/utilities/constants"
+import {
+    MEMPOOL_MAX_NONCE_AHEAD,
+    MERGE_POOL_CEILING_BYTES,
+    TRANSACTION_STATUS,
+} from "@/utilities/constants"
 import {
     EvictionCandidate,
     MempoolRejectReason,
@@ -1244,6 +1249,14 @@ export default class Mempool {
         if (oversize !== null) {
             return { confirmationBlock: null, error: oversize }
         }
+        // Judged as it arrived; pooled, the row is pending whatever status a
+        // gossiped envelope gave it, and keeps no unsigned extra (see
+        // mergeRowValues).
+        transaction = {
+            ...transaction,
+            status: TRANSACTION_STATUS.PENDING,
+            extra: null,
+        } as typeof transaction
         // The producer pools its batch on the verdict the merge gives it on
         // every peer: one only its producer holds keeps blocks from agreeing.
         const uncheckedBatch = (transaction.content?.type as string) === "l2psBatch" && !l2psSettlementActive()
@@ -1922,6 +1935,30 @@ export default class Mempool {
         return evict
     }
 
+    /**
+     * The leading txs of a peer's merge request or reply that keep the pool within
+     * MERGE_POOL_CEILING_BYTES, each counted as its row would be stored
+     * (held ones too, so the count never runs short). An honest round stays
+     * far below it; past it a merge adds nothing, whoever sends it.
+     */
+    private static async withinMergeCeiling(
+        txs: Transaction[],
+    ): Promise<Transaction[]> {
+        let bytes = (await this.getUsage()).bytes
+        const kept: Transaction[] = []
+        for (const tx of txs) {
+            bytes += txStoredBytes(mergeRowValues(tx) as Transaction)
+            if (bytes > MERGE_POOL_CEILING_BYTES) break
+            kept.push(tx)
+        }
+        if (kept.length < txs.length) {
+            log.warning(
+                `[Mempool.receive] Pool at its merge ceiling: ${txs.length - kept.length} merged tx(s) not added`,
+            )
+        }
+        return kept
+    }
+
     public static async receive(
         incoming: Transaction[],
         returnDiff = true,
@@ -2298,6 +2335,17 @@ export default class Mempool {
             options.rebuild !== true &&
             lockedCandidate !== true &&
             isForkActive("mempoolBalanceCheck", balanceTip)
+        // Whatever peers send in a round, as request or reply, adds rows only
+        // up to the ceiling; a rebuild restores a block's own txs. Judged
+        // under the pool lock with the insert, so concurrent merges cannot
+        // each spend the same room. Only where the block is forged from the
+        // secretary's released list: members whose pools the ceiling cut
+        // differently still forge one list, fetching what they lack as a
+        // rebuild. Without it each forges its own pool, so a cut would split
+        // the committee.
+        const heldToCeiling =
+            options.rebuild !== true &&
+            releasedTxSetActive((getSharedState.lastBlockNumber ?? 0) + 1)
         const store = async () => {
             if (judgeBalances && validTransactions.length > 0) {
                 const balances = new Map<string, bigint>()
@@ -2326,6 +2374,12 @@ export default class Mempool {
             }
             if (capped && !options.rebuild && validTransactions.length > 0) {
                 const kept = await this.enforceSenderCap(validTransactions)
+                validTransactions.length = 0
+                validTransactions.push(...kept)
+            }
+
+            if (heldToCeiling && validTransactions.length > 0) {
+                const kept = await this.withinMergeCeiling(validTransactions)
                 validTransactions.length = 0
                 validTransactions.push(...kept)
             }
@@ -2371,7 +2425,7 @@ export default class Mempool {
             for (const tx of validTransactions) if (options.lockedCandidate && (tx.content?.type as string) === "l2psBatch") this.unprovenLocked.add(tx.hash)
             if (validTransactions.some(tx => (tx.content?.type as string) === "l2psBatch") && !(await reads.state()).settling) this.pooledBatchesChecked = null
         }
-        if (capped || judgeBalances) await this.lock.runExclusive(store)
+        if (capped || judgeBalances || heldToCeiling) await this.lock.runExclusive(store)
         else await store()
 
         if (!returnDiff) {

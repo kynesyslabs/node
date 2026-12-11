@@ -1,4 +1,6 @@
-import { In, LessThan, EntityManager, FindManyOptions } from "typeorm"
+import { In, EntityManager, FindManyOptions } from "typeorm"
+import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
+import { leadingWithinBytes } from "./readPage"
 import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import log from "src/utilities/logger"
 import Transaction, { toTransactionsEntity } from "./transaction"
@@ -311,15 +313,21 @@ export async function getTransactions(
     const maxLimit = 100
     const calculatedLimit = Math.min(limit, maxLimit)
 
-    let options: FindManyOptions<Transactions> = {
+    // Sizes first, so rows past the page's byte cap are never loaded
+    const query = getTransactionsRepo()
+        .createQueryBuilder("tx")
+        .select("tx.id", "key")
+        .addSelect("octet_length(tx::text)", "bytes")
+        .orderBy("tx.id", "DESC")
+        .limit(calculatedLimit)
+    if (start !== "latest") query.where("tx.id <= :start", { start })
+    const ids = leadingWithinBytes(await query.getRawMany(), READ_PAGE_MAX_BYTES)
+    if (ids.length === 0) return []
+
+    const options: FindManyOptions<Transactions> = {
         order: { id: "DESC" },
-        take: calculatedLimit,
+        where: { id: In(ids) },
     }
-
-    if (start !== "latest") {
-        options = { ...options, where: { id: LessThan(start + 1) } }
-    }
-
     return await getTransactionsRepo().find(options)
 }
 

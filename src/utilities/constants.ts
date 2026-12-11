@@ -80,6 +80,19 @@ export const MERGE_REQUESTS_PER_SEC = 2
 /** Merged txs one validator may hand us: two full pools per block time. */
 export const MERGE_TXS_BURST = 4 * MEMPOOL_MAX_TXS
 export const MERGE_TXS_PER_SEC = MEMPOOL_MAX_TXS / 5
+/**
+ * Merged tx bytes one validator may hand us, as sent: two full pools per
+ * block time, like the tx budget.
+ */
+export const MERGE_BYTES_BURST = 4 * MEMPOOL_MAX_BYTES
+export const MERGE_BYTES_PER_SEC = MEMPOOL_MAX_BYTES / 5
+/**
+ * Pool bytes past which a peer's merge adds nothing. The merge skips the
+ * admission caps so members converge, and an honest pool stays near
+ * MEMPOOL_MAX_BYTES (the node's own relay and the txs it merged are exempt
+ * from it); four times that is a pool no honest round builds.
+ */
+export const MERGE_POOL_CEILING_BYTES = 4 * MEMPOOL_MAX_BYTES
 /** Merge requests from all validators together. */
 export const MERGE_REQUESTS_GLOBAL_BURST = 2_000
 export const MERGE_REQUESTS_GLOBAL_PER_SEC = 200
@@ -159,6 +172,12 @@ export const BATCH_SYNC_BLOCK_LIMIT = 100
 export const TX_REPLY_MAX_BYTES = 12 * 1024 * 1024
 /** Bytes counted per row on top of its content and signatures. */
 export const TX_REPLY_ROW_OVERHEAD_BYTES = 1024
+/**
+ * Stored bytes of the rows one getBlocks or getTransactions page carries.
+ * Past it the page ends early (it always holds one row), as getTxsByHashes
+ * does at TX_REPLY_MAX_BYTES; the caller asks again from where it ended.
+ */
+export const READ_PAGE_MAX_BYTES = 12 * 1024 * 1024
 
 // --- Rate limiting defaults ---
 export const RATE_LIMIT_DEFAULT_MAX_REQUESTS = 2000

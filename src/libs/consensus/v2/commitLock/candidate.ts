@@ -10,6 +10,7 @@ import log from "src/utilities/logger"
 import type { CommittedReport } from "../routines/committedBlock"
 import {
     filterMempoolByNonce,
+    asPending,
     filterMempoolByRefBlock,
     type FailedTranscation,
     type MempoolTransaction,
@@ -193,17 +194,38 @@ export async function gatherRetryCandidates(
     return { locked, bound, options, committed }
 }
 
+/**
+ * How long one attempt to forge a locked block may spend fetching the txs it
+ * lacks, across every candidate and source, and how much of it one source
+ * may take. A source serving a row a reply would otherwise hold the height
+ * for one call timeout per tx; past these the attempt gives the lock up and
+ * the round passes over it.
+ */
+export const LOCK_REBUILD_FETCH_MS = 20_000
+/** Tests shorten `sourceMs`; production keeps 8 s. */
+export const lockRebuildTiming = { sourceMs: 8_000 }
+const LOCK_REBUILD_CALL_MS = 3_000
+const LOCK_REBUILD_MIN_CALL_MS = 500
+
 async function fetchMissingTransactions(
     hashes: string[],
     sources: Peer[],
     held: Map<string, MempoolTransaction> | null,
+    deadline: number,
 ): Promise<void> {
     for (const source of sources) {
+        if (deadline - Date.now() < LOCK_REBUILD_MIN_CALL_MS) {
+            log.warning(
+                `[commitLock] Out of time fetching ${hashes.length} locked txs; giving the rebuild up`,
+            )
+            return
+        }
         const have = new Set(
             (await Mempool.getTransactionsByHashes(hashes)).map(t => t.hash),
         )
         const missing = hashes.filter(h => !have.has(h) && !held?.has(h))
         if (missing.length === 0) return
+        const sourceDeadline = Math.min(deadline, Date.now() + lockRebuildTiming.sourceMs)
         // getTxsByHashes serves at most batchSyncTxLimit hashes, and a
         // byte-capped share of them, per call, so a large block is asked
         // for in batches, as sync does.
@@ -211,6 +233,8 @@ async function fetchMissingTransactions(
             missing,
             getSharedState.batchSyncTxSize,
             async batch => {
+                const left = sourceDeadline - Date.now()
+                if (left < LOCK_REBUILD_MIN_CALL_MS) return null
                 let response: RPCResponse
                 try {
                     response = await source.call(
@@ -225,6 +249,12 @@ async function fetchMissingTransactions(
                             ],
                         },
                         false,
+                        // A timeout here is this attempt's budget running
+                        // out, no verdict on the member asked.
+                        {
+                            timeoutMs: Math.min(left, LOCK_REBUILD_CALL_MS),
+                            offlineOnTimeout: false,
+                        },
                     )
                 } catch (e) {
                     log.warning(
@@ -259,6 +289,7 @@ async function fetchMissingTransactions(
                 )
                 return served.map(tx => tx.hash)
             },
+            { deadline: sourceDeadline },
         )
     }
 }
@@ -302,6 +333,8 @@ export async function rebuildTransactions(
     inputs: LockInputs,
     sources: Peer[],
     lockedHash: string,
+    /** When fetching missing txs stops (epoch ms); see LOCK_REBUILD_FETCH_MS. */
+    fetchDeadline: number = Date.now() + LOCK_REBUILD_FETCH_MS,
 ): Promise<RebuiltTransactions | null> {
     if (inputs.previousHash !== getSharedState.lastBlockHash) {
         log.warning(
@@ -330,7 +363,7 @@ export async function rebuildTransactions(
         ? new Map<string, MempoolTransaction>()
         : null
     if (hashes.length > 0) {
-        await fetchMissingTransactions(hashes, sources, served)
+        await fetchMissingTransactions(hashes, sources, served, fetchDeadline)
     }
 
     const stored =
@@ -366,7 +399,7 @@ export async function rebuildTransactions(
         }
     }
 
-    const identity = await leaveOutRefusedPqcTxs(ordered, height)
+    const identity = await leaveOutRefusedPqcTxs(asPending(ordered), height)
     const ref = filterMempoolByRefBlock(identity.kept, true)
     const nonce = await filterMempoolByNonce(ref.validTxs)
     const kept = nonce.validTxs.map(t => t.hash)
