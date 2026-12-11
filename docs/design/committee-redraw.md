@@ -113,6 +113,11 @@ ordered by (draw, round), rebuilt from its inputs. Members of
 `C(h, d + 1)` take it as their lock, as they take a `getLock` reply today,
 and move off it only for a POL that is higher in the same order.
 
+Two valid certificates for one draw can hold different statements and so
+name different locks, and a member can learn a higher POL from an earlier
+draw later, through `getLock`. The certificate a member holds is therefore
+not the last word on its lock; the block carries the proof (below).
+
 ### Block and sync
 
 - `validation_data.draw` carries `d`; absent means 0.
@@ -122,8 +127,16 @@ and move off it only for a POL that is higher in the same order.
   signature given in one draw cannot count in another. Two draws from one
   pool share most of their members.
 - Sync recomputes the pool, checks every skip certificate against it,
-  recomputes `C(h, d)`, and counts `q` precommits of that committee. If the
-  certificates name a lock, the block's hash must be the highest lock's.
+  recomputes `C(h, d)`, and counts `q` precommits of that committee.
+- If the carried certificates name a lock, the block must be the block of
+  a lock from a draw below `d` that is at least as high as every lock they
+  name. Either a certificate names that lock, or the block carries its POL
+  in `validation_data.lock` (draw, round, prevotes), which sync checks
+  against the committee of that draw. So a member that started from a
+  certificate naming X at (0, 100) and moved to Y at (0, 101) produces a
+  block that verifies with that certificate and Y's POL. A POL of draw `d`
+  itself does not satisfy the rule: a fresh block cannot displace a named
+  lock by reaching a POL in its own draw.
 
 ## Handover: where the safety argument changes
 
