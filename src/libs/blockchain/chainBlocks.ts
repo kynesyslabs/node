@@ -1,4 +1,6 @@
-import { Between, LessThan, MoreThan } from "typeorm"
+import { Between, In, MoreThan } from "typeorm"
+import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
+import { leadingWithinBytes } from "./readPage"
 import {
     boundedBlockAttrs,
     boundedValidationData,
@@ -171,15 +173,21 @@ export async function getBlocks(
     const blocks = getBlocksRepo()
     const calculatedLimit = Math.min(limit, getSharedState.batchSyncBlockLimit)
 
-    let options: FindManyOptions<Blocks> = {
+    // Sizes first, so rows past the page's byte cap are never loaded
+    const query = blocks
+        .createQueryBuilder("b")
+        .select("b.number", "key")
+        .addSelect("octet_length(b::text)", "bytes")
+        .orderBy("b.number", "DESC")
+        .limit(calculatedLimit)
+    if (start !== "latest") query.where("b.number <= :start", { start })
+    const numbers = leadingWithinBytes(await query.getRawMany(), READ_PAGE_MAX_BYTES)
+    if (numbers.length === 0) return []
+
+    const options: FindManyOptions<Blocks> = {
         order: { number: "DESC" },
-        take: calculatedLimit,
+        where: { number: In(numbers) },
     }
-
-    if (start !== "latest") {
-        options = { ...options, where: { number: LessThan(start + 1) } }
-    }
-
     return await blocks.find(options)
 }
 

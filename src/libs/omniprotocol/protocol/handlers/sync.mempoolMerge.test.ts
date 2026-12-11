@@ -9,7 +9,8 @@ import "src/libs/blockchain/mempoolLimits"
 const STAKED = "0x" + "11".repeat(32)
 
 let batch: Buffer[] = [Buffer.from(JSON.stringify({ hash: "0x1" }))]
-const receive = jest.fn(async (..._args: unknown[]) => ({ success: true, mempool: [] as unknown[] }))
+let pool: unknown[] = []
+const receive = jest.fn(async (..._args: unknown[]) => ({ success: true, mempool: pool }))
 
 mock.module("src/libs/consensus/mergePeerEligibility", () => ({
     isMergePeerEligible: async (key: string) => key === STAKED,
@@ -31,11 +32,13 @@ mock.module("../../serialization/sync", () => ({
 }))
 mock.module("../../serialization/transaction", () => ({
     decodeTransaction: jest.fn(),
-    encodeTransaction: jest.fn(),
+    encodeTransaction: (tx: unknown) => tx,
     encodeTransactionEnvelope: jest.fn(),
 }))
 
 const { handleMempoolMerge } = await import("./sync")
+const { __resetMergeBudget } = await import("src/libs/network/mergeBudget")
+const { getMempoolLimits } = await import("src/libs/blockchain/mempoolLimits")
 
 const call = (peerIdentity: string | undefined) =>
     (handleMempoolMerge as any)({
@@ -44,6 +47,8 @@ const call = (peerIdentity: string | undefined) =>
     })
 
 beforeEach(() => {
+    __resetMergeBudget()
+    pool = []
     receive.mockClear()
     batch = [Buffer.from(JSON.stringify({ hash: "0x1" }))]
 })
@@ -72,5 +77,24 @@ describe("handleMempoolMerge sender gate", () => {
         batch = Array.from({ length: 10_001 }, () => Buffer.from("{}"))
         expect(await call(STAKED)).toEqual({ status: 400, transactions: [] })
         expect(receive).not.toHaveBeenCalled()
+    })
+})
+
+describe("handleMempoolMerge budget and reply", () => {
+    it("charges the same per-validator budget as the HTTP merge", async () => {
+        const codes: number[] = []
+        for (let i = 0; i < 40; i++) codes.push((await call(STAKED)).status)
+        expect(codes.slice(0, 32).every(code => code === 200)).toBe(true)
+        expect(codes.slice(32).every(code => code === 429)).toBe(true)
+        expect(receive).toHaveBeenCalledTimes(32)
+    })
+
+    it("answers with one merge request's worth of the pool, not all of it", async () => {
+        const { maxTxs } = getMempoolLimits()
+        pool = Array.from({ length: maxTxs + 500 }, (_, i) => ({ hash: `0x${i}` }))
+        const reply = await call(STAKED)
+        expect(reply.status).toBe(200)
+        expect(reply.transactions.length).toBeLessThanOrEqual(maxTxs)
+        expect(reply.transactions.length).toBeGreaterThan(0)
     })
 })

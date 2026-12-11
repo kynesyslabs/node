@@ -23,6 +23,21 @@ export interface FailedTranscation {
 export type MempoolTransaction = Transaction & { reference_block: number }
 
 /**
+ * The txs as the block's judgement starts from them: pending. A status is
+ * this node's verdict, set by the filters below while it judges; one carried
+ * on a pooled row or a copy a peer served came from whoever sent it, and a
+ * "failed" kept from there would list a valid tx as failed, which every node
+ * that later syncs the block refuses.
+ */
+export function asPending(txs: MempoolTransaction[]): MempoolTransaction[] {
+    return txs.map(tx =>
+        tx.status === TRANSACTION_STATUS.PENDING
+            ? tx
+            : { ...tx, status: TRANSACTION_STATUS.PENDING },
+    )
+}
+
+/**
  * Filter mempool transactions by reference block.
  *
  * When `includeExpiredAsFailed` is false: removes transactions that will

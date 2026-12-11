@@ -10,6 +10,7 @@ import log from "src/utilities/logger"
 import type { CommittedReport } from "../routines/committedBlock"
 import {
     filterMempoolByNonce,
+    asPending,
     filterMempoolByRefBlock,
     type FailedTranscation,
     type MempoolTransaction,
@@ -366,7 +367,7 @@ export async function rebuildTransactions(
         }
     }
 
-    const identity = await leaveOutRefusedPqcTxs(ordered, height)
+    const identity = await leaveOutRefusedPqcTxs(asPending(ordered), height)
     const ref = filterMempoolByRefBlock(identity.kept, true)
     const nonce = await filterMempoolByNonce(ref.validTxs)
     const kept = nonce.validTxs.map(t => t.hash)

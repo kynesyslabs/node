@@ -1,4 +1,5 @@
 import {
+    asPending,
     filterMempoolByNonce,
     filterMempoolByRefBlock,
     type FailedTranscation,
@@ -107,7 +108,7 @@ async function judgeWithinCaps(
     options: BlockCapsOptions,
     seatBatches = false,
 ): Promise<BlockTransactions> {
-    const identity = await leaveOutRefusedPqcTxs(merged, height)
+    const identity = await leaveOutRefusedPqcTxs(asPending(merged), height)
     const ref = filterMempoolByRefBlock(identity.kept, true)
     const nonce = await filterMempoolByNonce(ref.validTxs)
     const failedTxs = [...identity.failedTxs, ...ref.failedTxs, ...nonce.failedTxs]

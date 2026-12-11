@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test"
 
 const logError = jest.fn()
 
@@ -392,6 +392,45 @@ describe("Mempool.receive admission", () => {
         expect(res.success).toBe(true)
         expect(res.mempool.map(t => t.hash)).toEqual(["0xa"])
         expect(insertedRows).toHaveLength(0)
+    })
+
+    it("stores no unsigned extra a peer put beside the tx", async () => {
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({ count: 0, bytes: 0 })
+        try {
+            const relayed = { ...tx("0xa", 100), extra: { padding: "x".repeat(1000) } }
+            await Mempool.receive([relayed], true, { mergePeer: "0xpeer" })
+            expect(insertedRows).toHaveLength(1)
+            expect(insertedRows[0].extra).toBeNull()
+        } finally {
+            usage.mockRestore()
+        }
+    })
+
+    it("adds a peer's merge only up to the pool's merge ceiling", async () => {
+        const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
+        const { txStoredBytes } = await import("./mempoolLimits")
+        const { mergeRowValues } = await import("./mempoolRow")
+        const rowBytes = txStoredBytes(mergeRowValues(tx("0xa", 100)) as any)
+        // Room for two more rows
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({
+            count: 1,
+            bytes: MERGE_POOL_CEILING_BYTES - 2 * rowBytes - 1,
+        })
+        try {
+            await Mempool.receive(
+                ["0xa", "0xb", "0xc", "0xd"].map(h => tx(h, 100)),
+                true,
+                { mergePeer: "0xpeer" },
+            )
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xa", "0xb"])
+
+            // A node's own intake is not held to it
+            insertedRows = []
+            await Mempool.receive([tx("0xe", 100)])
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xe"])
+        } finally {
+            usage.mockRestore()
+        }
     })
 
     it("answers an empty request with nothing when no diff is wanted", async () => {

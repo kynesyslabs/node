@@ -77,7 +77,11 @@ import { lockedTransactionHashes } from "../consensus/v2/commitLock/lockStore"
 import type { StakingTxResult } from "src/libs/network/routines/transactions/handleStakingTx"
 import { roundTxHashes } from "../consensus/v2/routines/roundTxs"
 import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
-import { MEMPOOL_MAX_NONCE_AHEAD, TRANSACTION_STATUS } from "@/utilities/constants"
+import {
+    MEMPOOL_MAX_NONCE_AHEAD,
+    MERGE_POOL_CEILING_BYTES,
+    TRANSACTION_STATUS,
+} from "@/utilities/constants"
 import {
     EvictionCandidate,
     MempoolRejectReason,
@@ -1229,7 +1233,14 @@ export default class Mempool {
                 error: "Error: Transaction content has no valid reference_block",
             }
         }
-        transaction = { ...transaction, reference_block: signedReference }
+        // A pooled row is pending, whatever status a gossiped envelope gave
+        // it, and keeps no unsigned extra: see mergeRowValues.
+        transaction = {
+            ...transaction,
+            reference_block: signedReference,
+            status: TRANSACTION_STATUS.PENDING,
+            extra: null,
+        } as typeof transaction
         // Node-built L2PS batches and hash updates come here directly, so the
         // feature gates hold here too, not only at RPC and gossip intake.
         const featureOff =
@@ -1922,6 +1933,30 @@ export default class Mempool {
         return evict
     }
 
+    /**
+     * The leading txs of a peer's merge that keep the pool within
+     * MERGE_POOL_CEILING_BYTES, each counted as its row would be stored
+     * (held ones too, so the count never runs short). An honest round stays
+     * far below it; past it a merge adds nothing, whoever sends it.
+     */
+    private static async withinMergeCeiling(
+        txs: Transaction[],
+    ): Promise<Transaction[]> {
+        let bytes = (await this.getUsage()).bytes
+        const kept: Transaction[] = []
+        for (const tx of txs) {
+            bytes += txStoredBytes(mergeRowValues(tx) as Transaction)
+            if (bytes > MERGE_POOL_CEILING_BYTES) break
+            kept.push(tx)
+        }
+        if (kept.length < txs.length) {
+            log.warning(
+                `[Mempool.receive] Pool at its merge ceiling: ${txs.length - kept.length} merged tx(s) not added`,
+            )
+        }
+        return kept
+    }
+
     public static async receive(
         incoming: Transaction[],
         returnDiff = true,
@@ -2326,6 +2361,12 @@ export default class Mempool {
             }
             if (capped && !options.rebuild && validTransactions.length > 0) {
                 const kept = await this.enforceSenderCap(validTransactions)
+                validTransactions.length = 0
+                validTransactions.push(...kept)
+            }
+
+            if (options.mergePeer && !options.rebuild && validTransactions.length > 0) {
+                const kept = await this.withinMergeCeiling(validTransactions)
                 validTransactions.length = 0
                 validTransactions.push(...kept)
             }

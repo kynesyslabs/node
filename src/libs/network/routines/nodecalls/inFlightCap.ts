@@ -33,6 +33,105 @@ export class InFlightCap {
     }
 }
 
+/**
+ * In-flight limits per caller and node-wide, for replies of megabytes each.
+ * A caller is its authenticated key, else its address; a validator is a
+ * caller like any other, so one validator's burst cannot hold the memory of
+ * many replies at once. A call past a limit waits its turn (a waiting call
+ * holds no reply), so a node reading us from several routines at once is
+ * served in order; past the waiting room, or after `waitMs`, it is answered
+ * 503 busy.
+ */
+export class KeyedInFlightCap {
+    private running = 0
+    private readonly byKey = new Map<string, number>()
+    private readonly waiting: Array<{ key: string; go: () => void }> = []
+    private readonly waitingByKey = new Map<string, number>()
+
+    constructor(
+        readonly perKey: number,
+        readonly max: number,
+        readonly waitPerKey: number,
+        readonly waitMax: number,
+        readonly waitMs: number,
+    ) {}
+
+    private fits(key: string): boolean {
+        return this.running < this.max && (this.byKey.get(key) ?? 0) < this.perKey
+    }
+
+    private take(key: string): void {
+        this.running++
+        this.byKey.set(key, (this.byKey.get(key) ?? 0) + 1)
+    }
+
+    private release(key: string): void {
+        this.running--
+        const left = (this.byKey.get(key) ?? 1) - 1
+        if (left > 0) this.byKey.set(key, left)
+        else this.byKey.delete(key)
+        // Wake the first waiter that now fits, in arrival order
+        const next = this.waiting.findIndex(w => this.fits(w.key))
+        if (next >= 0) this.waiting.splice(next, 1)[0].go()
+    }
+
+    private async turn(key: string): Promise<boolean> {
+        if (this.fits(key)) {
+            this.take(key)
+            return true
+        }
+        const queued = this.waitingByKey.get(key) ?? 0
+        if (this.waiting.length >= this.waitMax || queued >= this.waitPerKey) {
+            return false
+        }
+        this.waitingByKey.set(key, queued + 1)
+        try {
+            return await new Promise<boolean>(resolve => {
+                const entry = {
+                    key,
+                    go: () => {
+                        clearTimeout(timer)
+                        this.take(key)
+                        resolve(true)
+                    },
+                }
+                const timer = setTimeout(() => {
+                    const at = this.waiting.indexOf(entry)
+                    if (at >= 0) this.waiting.splice(at, 1)
+                    resolve(false)
+                }, this.waitMs)
+                this.waiting.push(entry)
+            })
+        } finally {
+            const left = (this.waitingByKey.get(key) ?? 1) - 1
+            if (left > 0) this.waitingByKey.set(key, left)
+            else this.waitingByKey.delete(key)
+        }
+    }
+
+    async run(key: string, work: () => Promise<RPCResponse>): Promise<RPCResponse> {
+        if (!(await this.turn(key))) return { ...BUSY }
+        try {
+            return await work()
+        } finally {
+            this.release(key)
+        }
+    }
+}
+
+/** The caller a keyed cap counts: the proven sender, else the address. */
+export function callerKey(sender: string, clientIP?: string): string {
+    return sender ? `key:${sender.toLowerCase().replace(/^0x/, "")}` : `ip:${clientIP ?? "unknown"}`
+}
+
+/**
+ * Block and transaction readers (getBlocks, getTransactions, getTxsByHashes,
+ * the block lookups): each reply up to READ_PAGE_MAX_BYTES or
+ * TX_REPLY_MAX_BYTES. Two per caller and 16 in all bound what they hold to
+ * about 200 MiB; up to 8 more per caller wait up to 10 s for their turn.
+ */
+export const pageReads = new KeyedInFlightCap(2, 16, 8, 256, 10_000)
+
 /** getBlockSegment: up to 8 MiB of block content each. */
 export const segmentBuilds = new InFlightCap(4)
 /** getTransactionProof: every result leaf of a block each. */
