@@ -43,15 +43,45 @@ export async function judgeBlockTransactions(
     height: number,
     options: BlockCapsOptions,
 ): Promise<BlockTransactions> {
+    if (!l2psSettlementActive()) return await judgeWithinCaps(merged, height, options)
+    // Under l2psBatchSeats the batches a block cannot seat are left out
+    // before the block's share is chosen, so they take no slot or byte of it.
+    if (l2psBatchSeatsActive(height)) {
+        const seats = await batchSeats(merged.filter(isBatch), true)
+        const judged = await judgeWithinCaps(
+            merged.filter(tx => !seats.leftOut(tx.hash)),
+            height,
+            options,
+        )
+        return { ...judged, failedTxs: [...judged.failedTxs, ...seats.failedTxs] }
+    }
     const judged = await judgeWithinCaps(merged, height, options)
-    if (!l2psSettlementActive()) return judged
-    // Apply fails every settlement batch past the per-block cap, so forging
-    // leaves them pooled for a later block instead. A batch spends no
-    // account nonce, so leaving one out changes no other tx's verdict. Only
-    // batches count toward the cap, so only they are ordered; one the order
-    // cannot place is left out rather than stalling this forger.
-    // The SDK's type union has no node-only system type.
-    const batches = judged.txs.filter(tx => (tx.content?.type as string) === "l2psBatch")
+    const seats = await batchSeats(judged.txs.filter(isBatch), false)
+    if (seats.none) return judged
+    return {
+        ...judged,
+        txs: judged.txs.filter(tx => !seats.leftOut(tx.hash)),
+    }
+}
+
+// The SDK's type union has no node-only system type.
+const isBatch = (tx: MempoolTransaction) => (tx.content?.type as string) === "l2psBatch"
+
+/**
+ * Apply fails every settlement batch past the per-block cap, so forging
+ * leaves them pooled for a later block instead. A batch spends no account
+ * nonce, so leaving one out changes no other tx's verdict. Only batches count
+ * toward the cap, so only they are ordered; one the order cannot place is
+ * left out rather than stalling this forger. Under l2psBatchSeats the cap's
+ * seats go only to batches that can settle: a batch whose transfers the tip
+ * settled fails, and a later copy of a seated batch's transfers stays pooled
+ * until it is settled too.
+ */
+async function batchSeats(batches: MempoolTransaction[], seatsOnly: boolean): Promise<{
+    leftOut: (hash: string) => boolean
+    failedTxs: FailedTranscation[]
+    none: boolean
+}> {
     const unorderable = new Set(
         batches.filter(tx => !canonicallyOrderable(tx)).map(tx => tx.hash),
     )
@@ -59,31 +89,22 @@ export async function judgeBlockTransactions(
         log.warning(`[judgeBlockTransactions] Leaving out ${unorderable.size} l2psBatch tx(s) with no sender address`)
     }
     const ordered = orderDeterministically(batches.filter(tx => !unorderable.has(tx.hash)))
-    // Under l2psBatchSeats the cap's seats go only to batches that can
-    // settle: a batch whose transfers the tip settled fails, and a later copy
-    // of a seated batch's transfers stays pooled until it is settled too.
-    const { settled, repeated } = l2psBatchSeatsActive(height)
-        ? await unseatableBatches(ordered)
-        : { settled: new Map<string, string>(), repeated: new Set<string>() }
+    const { settled, repeated } =
+        seatsOnly && ordered.length > 0
+            ? await unseatableBatches(ordered)
+            : { settled: new Map<string, string>(), repeated: new Set<string>() }
     const over = settlementBatchesOverCap(
         ordered.filter(tx => !settled.has(tx.hash) && !repeated.has(tx.hash)),
     )
-    if (over.size === 0 && unorderable.size === 0 && settled.size === 0 && repeated.size === 0) {
-        return judged
-    }
-    const leftOut = (hash: string) =>
-        over.has(hash) || unorderable.has(hash) || settled.has(hash) || repeated.has(hash)
     return {
-        ...judged,
-        txs: judged.txs.filter(tx => !leftOut(tx.hash)),
-        failedTxs: [
-            ...judged.failedTxs,
-            ...[...settled].map(([txhash, message]) => ({
-                txhash,
-                code: ErrorCode.TX_NONCE_INVALID_LOW,
-                message,
-            })),
-        ],
+        leftOut: hash =>
+            over.has(hash) || unorderable.has(hash) || settled.has(hash) || repeated.has(hash),
+        failedTxs: [...settled].map(([txhash, message]) => ({
+            txhash,
+            code: ErrorCode.TX_NONCE_INVALID_LOW,
+            message,
+        })),
+        none: over.size === 0 && unorderable.size === 0 && settled.size === 0 && repeated.size === 0,
     }
 }
 

@@ -130,6 +130,19 @@ describe("block judgement under l2psBatchSeats", () => {
         expect(judged.failedTxs.map(f => f.txhash).sort()).toEqual(copies.map(c => c.hash).sort())
     })
 
+    it("leaves the batches it cannot seat out before the block's share is chosen", async () => {
+        const { copies, honest, merged } = pool()
+        const caps = { maxTxs: 2, maxContentBytes: Number.MAX_SAFE_INTEGER }
+
+        const judged = await judgeBlockTransactions(merged, 101, { capped: true, osDenominationActive: true, caps })
+
+        // Both slots go to batches that can settle: one copy and the other producer's batch
+        const taken = judged.txs.map(tx => tx.hash)
+        expect(taken).toHaveLength(2)
+        expect(taken).toContain(honest.hash)
+        expect(taken.filter(h => copies.some(c => c.hash === h))).toHaveLength(1)
+    })
+
     it("seats as before while the fork is dormant", async () => {
         seatsAt(null)
         const { honest, merged } = pool()
