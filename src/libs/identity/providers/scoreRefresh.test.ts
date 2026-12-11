@@ -28,10 +28,13 @@ const { default: manageGCRRoutines } = await import("@/libs/network/manageGCRRou
 const IdentityManager = (await import("@/libs/blockchain/gcr/gcr_routines/identityManager")).default
 const { NomisApiClient } = await import("@/libs/identity/tools/nomis")
 const { EthosApiClient } = await import("@/libs/identity/tools/ethos")
+const { resetScoreFetchGates } = await import("@/libs/identity/scoreFetchGates")
+const { PROVIDER_FETCH_BURST } = await import("@/libs/identity/providerFetchGate")
 
 describe("score fetch for a wallet already linked", () => {
     const spies: { mockRestore(): void }[] = []
     beforeEach(() => {
+        resetScoreFetchGates()
         spies.push(
             spyOn(NomisApiClient.getInstance(), "getWalletScore").mockResolvedValue({
                 address: WALLET,
@@ -67,5 +70,75 @@ describe("score fetch for a wallet already linked", () => {
             SENDER,
         )
         expect(admitted.success).toBe(true)
+    })
+})
+
+describe("the provider check at admission", () => {
+    let nomisScore = 0.4237
+    let nomisCalls = 0
+    let ethosCalls = 0
+    const spies: { mockRestore(): void }[] = []
+    beforeEach(() => {
+        resetScoreFetchGates()
+        nomisScore = 0.4237
+        nomisCalls = 0
+        ethosCalls = 0
+        spies.push(
+            spyOn(NomisApiClient.getInstance(), "getWalletScore").mockImplementation(async () => {
+                nomisCalls++
+                return { address: WALLET, score: nomisScore, scoreType: 0, mintData: { mintedScore: 40 } } as any
+            }),
+            spyOn(EthosApiClient.getInstance(), "getScore").mockImplementation(async () => {
+                ethosCalls++
+                return { score: 1450, profileId: 77, displayName: "Ann", username: "ann" } as any
+            }),
+        )
+    })
+    afterEach(() => spies.splice(0).forEach(s => s.mockRestore()))
+
+    const nomisClaim = (score: number) =>
+        ({ chain: "evm", subchain: "mainnet", address: WALLET, score, scoreType: 0, mintedScore: 40, lastSyncedAt: "2026-12-11T00:00:00.000Z" }) as any
+    const ethosClaim = (score: number) =>
+        ({ chain: "evm", subchain: "mainnet", address: WALLET, score, profileId: 77, lastSyncedAt: "2026-12-11T00:00:00.000Z" }) as any
+
+    it("spends the sender's Nomis budget: past it, a tx is refused without a call", async () => {
+        for (let i = 0; i < PROVIDER_FETCH_BURST; i++) {
+            expect((await IdentityManager.verifyNomisPayload(nomisClaim(0.9), SENDER)).success).toBe(false)
+        }
+        const refused = await IdentityManager.verifyNomisPayload(nomisClaim(0.4237), SENDER)
+        expect(refused).toEqual({ success: false, message: expect.stringContaining("rate limited") })
+        expect(nomisCalls).toBe(PROVIDER_FETCH_BURST)
+    })
+
+    it("spends the sender's Ethos budget the same way", async () => {
+        for (let i = 0; i < PROVIDER_FETCH_BURST; i++) {
+            expect((await IdentityManager.verifyEthosPayload(ethosClaim(1), SENDER)).success).toBe(false)
+        }
+        const refused = await IdentityManager.verifyEthosPayload(ethosClaim(1450), SENDER)
+        expect(refused.message).toContain("rate limited")
+        expect(ethosCalls).toBe(PROVIDER_FETCH_BURST)
+    })
+
+    it("shares the budget with the sender's public reads", async () => {
+        for (let i = 0; i < PROVIDER_FETCH_BURST; i++) {
+            nomisScore = 0.1 + i / 100
+            await IdentityManager.verifyNomisPayload(nomisClaim(0.9), SENDER)
+        }
+        nomisScore = 0.5
+        const res = await manageGCRRoutines(SENDER, { method: "getNomisScore", params: [{ walletAddress: WALLET }] })
+        // Served from what the last check fetched, not a new call
+        expect(nomisCalls).toBe(PROVIDER_FETCH_BURST)
+        expect(res.response?.score).toBe(0.14)
+    })
+
+    it("compares with the provider's current score, not a cached read, and leaves that score for the next read", async () => {
+        const first = await manageGCRRoutines(SENDER, { method: "getNomisScore", params: [{ walletAddress: WALLET }] })
+        expect(first.response.score).toBe(0.4237)
+        nomisScore = 0.5
+        expect((await IdentityManager.verifyNomisPayload(nomisClaim(0.5), SENDER)).success).toBe(true)
+        const calls = nomisCalls
+        const next = await manageGCRRoutines(SENDER, { method: "getNomisScore", params: [{ walletAddress: WALLET }] })
+        expect(next.response.score).toBe(0.5)
+        expect(nomisCalls).toBe(calls)
     })
 })

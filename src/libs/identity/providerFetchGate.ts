@@ -94,6 +94,30 @@ export class ProviderFetchGate<T> {
     }
 
     /**
+     * A current answer for `key`, never the cached one, when every one of
+     * `caller`'s buckets has a fetch left; the answer then replaces the
+     * cached one. For checks that must compare against what the provider
+     * reports now, which still spend the same quota as a read.
+     */
+    async fresh(
+        caller: string | readonly string[],
+        key: string,
+        fetch: () => Promise<T>,
+    ): Promise<ProviderFetchResult<T>> {
+        const retryAfterMs = this.take(typeof caller === "string" ? [caller] : caller, this.now())
+        if (retryAfterMs > 0) return { retryAfterMs }
+        const value = await fetch()
+        // A read already in flight for this key started before this answer
+        if (this.inFlight.has(key)) this.discardOnSettle.add(key)
+        this.cache.delete(key)
+        this.cache.set(key, { value, fetchedAt: this.now() })
+        while (this.cache.size > this.maxEntries) {
+            this.cache.delete(this.cache.keys().next().value as string)
+        }
+        return { value }
+    }
+
+    /**
      * Drops every cached answer whose key `matches`, so the next read
      * fetches again; a fetch already running for such a key is not cached.
      * Used when the provider is known to report something newer.

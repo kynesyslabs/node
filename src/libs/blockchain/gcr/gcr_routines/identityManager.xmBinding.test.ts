@@ -40,6 +40,9 @@ const IdentityManager = (await import("./identityManager")).default
 const { NomisApiClient } = await import("@/libs/identity/tools/nomis")
 const { EthosApiClient } = await import("@/libs/identity/tools/ethos")
 const { HumanPassportProvider } = await import("@/libs/identity/tools/humanpassport")
+// Each case starts with full provider budgets
+const { resetScoreFetchGates } = await import("@/libs/identity/scoreFetchGates")
+beforeEach(() => resetScoreFetchGates())
 
 type Overrides = {
     signedData?: string
@@ -609,6 +612,7 @@ describe("IdentityManager score identities need a linked wallet", () => {
                 { metadata: { displayName: "Bob", username: "ann" } },
                 { metadata: { displayName: "Ann" } },
             ]) {
+                resetScoreFetchGates()
                 const r = await IdentityManager.verifyEthosPayload(ethosPayload(o), SENDER)
                 expect({ o, ok: r.success }).toEqual({ o, ok: false })
             }
