@@ -10,6 +10,11 @@ import { Referrals } from "@/features/incentive/referrals"
 import GCR from "../blockchain/gcr/gcr"
 import { NomisIdentityProvider } from "@/libs/identity/providers/nomisIdentityProvider"
 import { humanPassportClaimGate } from "@/libs/identity/humanPassportClaimGate"
+import type { ProviderFetchGate } from "@/libs/identity/providerFetchGate"
+import { ProviderRateLimitedError } from "@/libs/identity/providerFetchGate.errors"
+import { ethosScoreGate, nomisScoreGate } from "@/libs/identity/scoreFetchGates"
+import { NomisApiClient } from "@/libs/identity/tools/nomis"
+import { EthosApiClient } from "@/libs/identity/tools/ethos"
 import { EthosIdentityProvider } from "@/libs/identity/providers/ethosIdentityProvider"
 import { BroadcastManager } from "../communications/broadcastManager"
 import { GCRStorageProgramRoutines } from "../blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
@@ -56,6 +61,33 @@ function claimCaller(sender: string, clientIP?: string): string[] {
     if (sender) callers.push(foldAddress(sender))
     if (clientIP) callers.push(`ip:${rateLimitSubject(clientIP)}`)
     return callers.length > 0 ? callers : [""]
+}
+
+/**
+ * A provider fetch through `gate`: the cached answer for `key`, or a fetch
+ * charged to `caller`. Throws ProviderRateLimitedError past its fetches.
+ */
+async function gatedFetch<T>(
+    gate: ProviderFetchGate<T>,
+    caller: string[],
+    key: string,
+    fetch: () => Promise<T>,
+): Promise<T> {
+    const result = await gate.get(caller, key, fetch)
+    if ("retryAfterMs" in result) throw new ProviderRateLimitedError(result.retryAfterMs)
+    return result.value
+}
+
+/** Turns a refused provider fetch into a 429 with a retry time; false for any other error. */
+function answeredRateLimited(response: RPCResponse, error: unknown): boolean {
+    if (!(error instanceof ProviderRateLimitedError)) return false
+    response.result = 429
+    response.response = null
+    response.extra = {
+        error: "Rate limit exceeded",
+        retryAfter: Math.ceil(error.retryAfterMs / 1000),
+    }
+    return true
 }
 
 /**
@@ -184,6 +216,7 @@ export default async function manageGCRRoutines(
             }
 
             try {
+                const caller = claimCaller(sender, clientIP)
                 response.response = await NomisIdentityProvider.getWalletScore(
                     sender,
                     options.walletAddress,
@@ -194,8 +227,23 @@ export default async function manageGCRRoutines(
                         nonce: options.nonce,
                         deadline: options.deadline,
                     },
+                    // Everything the request to Nomis carries names the cached answer
+                    (wallet, opts) =>
+                        gatedFetch(
+                            nomisScoreGate(),
+                            caller,
+                            JSON.stringify([
+                                opts.chain ?? "evm",
+                                wallet,
+                                opts.scoreType ?? null,
+                                opts.nonce ?? null,
+                                opts.deadline ?? null,
+                            ]),
+                            () => NomisApiClient.getInstance().getWalletScore(wallet, opts),
+                        ),
                 )
             } catch (error) {
+                if (answeredRateLimited(response, error)) break
                 response.result = 400
                 response.response = null
                 response.extra = {
@@ -256,6 +304,7 @@ export default async function manageGCRRoutines(
             }
 
             try {
+                const caller = claimCaller(sender, clientIP)
                 response.response = await EthosIdentityProvider.getWalletScore(
                     sender,
                     options.walletAddress,
@@ -263,8 +312,13 @@ export default async function manageGCRRoutines(
                         chain: options.chain,
                         subchain: options.subchain,
                     },
+                    wallet =>
+                        gatedFetch(ethosScoreGate(), caller, wallet, () =>
+                            EthosApiClient.getInstance().getScore(wallet),
+                        ),
                 )
             } catch (error) {
+                if (answeredRateLimited(response, error)) break
                 response.result = 400
                 response.response = null
                 const errorMsg = error instanceof Error ? error.message : ""
