@@ -1930,7 +1930,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         canonicalTxAmounts: { ...DEFAULT_FORK_CONFIG.canonicalTxAmounts },
         phaseReplySigning: { ...DEFAULT_FORK_CONFIG.phaseReplySigning },
         l2psBatchSeats: { ...DEFAULT_FORK_CONFIG.l2psBatchSeats },
-    },
         telegramBotKeys: { ...DEFAULT_FORK_CONFIG.telegramBotKeys },
     }
 }
