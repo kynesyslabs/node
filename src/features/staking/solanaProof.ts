@@ -10,6 +10,7 @@ import type {
 import { PublicKey } from "@solana/web3.js"
 import bs58 from "bs58"
 import type { ValidatorNftProof } from "./types"
+import { rememberProofSlot, resetProvenProofSlotsForTesting } from "./provenProofSlots"
 import {
     SOLANA_ACCOUNT_MAX_BYTES,
     SOLANA_TX_MAX_BYTES,
@@ -154,6 +155,8 @@ function answered(key: string): void {
 export function resetSolanaProofCacheForTesting(): void {
     proofCache.clear()
     unreachableUntil.clear()
+    heldBackAt.clear()
+    resetProvenProofSlotsForTesting()
 }
 
 function invalid(reason: string): { status: "invalid"; reason: string } {
@@ -449,6 +452,7 @@ export async function verifyNftProof(
         remember(proofCache, cacheKey, inspected)
     }
     if (inspected.status === "invalid") return inspected
+    rememberProofSlot(proof.proofTx, inspected.slot)
 
     const expected = validatorAddress.toLowerCase()
     if (inspected.named !== (expected.startsWith("0x") ? expected : `0x${expected}`)) {
@@ -525,31 +529,99 @@ function holdsOne(accounts: TokenAccounts): boolean {
     })
 }
 
+/** One host's answer to the owner read: held only if every answer from it says so. */
+type HostHolding = { host: string; holds: boolean; slot: number }
+
 /**
- * The host names (endpointHostKey) that answered held and gone. A host with
- * both answers counts as gone only, so it cannot also vouch for the holding.
+ * Each host name's answer (endpointHostKey). A host with both answers counts
+ * as gone only, so it cannot also vouch for the holding; its slot is that of
+ * the answers it is counted by.
  */
-function hostsByHolding(poll: SolanaPoll<Holding>): { held: Set<string>; gone: Set<string> } {
-    const held = new Set<string>()
-    const gone = new Set<string>()
+function holdingByHost(poll: SolanaPoll<Holding>): HostHolding[] {
+    const byHost = new Map<string, HostHolding>()
     poll.answers.forEach((answer, i) => {
         // An endpoint without a host name is its own voice: it shares no name with another.
         const host = poll.hostKeys[i] ?? `#${i}`
-        ;(answer.holds ? held : gone).add(host)
+        const seen = byHost.get(host)
+        if (!seen || (seen.holds && !answer.holds)) {
+            byHost.set(host, { host, holds: answer.holds, slot: answer.slot })
+        } else if (seen.holds === answer.holds) {
+            seen.slot = Math.max(seen.slot, answer.slot)
+        }
     })
-    for (const host of gone) held.delete(host)
-    return { held, gone }
+    return [...byHost.values()]
+}
+
+/**
+ * How far past the slot of every answer on the other side an answer may be
+ * read and still count as newer: about an hour of slots. Two independent
+ * hosts that far behind are not lagging, so the claim is not believed.
+ */
+export const OWNER_SLOT_MAX_LEAD = 9_000
+
+/**
+ * A minority answer read at a later slot than every answer of the majority
+ * is held back once: the majority may not have seen a transfer yet. The
+ * slot it was read at is kept here, so a later read whose majority is
+ * already past that slot outvotes the host, which would otherwise hold
+ * every read back by naming a slot just ahead of the others.
+ */
+const heldBackAt = new Map<string, number>()
+
+type OwnerVerdict =
+    | { status: "valid"; slot: number }
+    | { status: "invalid" }
+    | { status: "unreachable"; reason: string }
+
+/**
+ * The verdict of one owner read, counted by host name. A verdict needs at
+ * least two hosts (one when one endpoint is configured) and more hosts on
+ * its side than on the other; the other side is outvoted unless one of its
+ * hosts read at a later slot than every host of the majority, which holds
+ * the verdict back for a later read.
+ */
+function ownerVerdict(key: string, poll: SolanaPoll<Holding>): OwnerVerdict {
+    const hosts = holdingByHost(poll)
+    const held = hosts.filter(h => h.holds)
+    const gone = hosts.filter(h => !h.holds)
+    const needed = Math.min(2, poll.endpoints)
+    const [major, minor] = held.length > gone.length ? [held, gone] : [gone, held]
+    if (major.length < needed || major.length === minor.length) {
+        const why = held.length > 0 && gone.length > 0
+            ? `endpoints disagree on whether nft.owner holds the NFT (${held.length} of ${hosts.length} hosts say it does)`
+            : `only ${hosts.length} of ${poll.endpoints} endpoints answered whether nft.owner holds the NFT; ${needed} must agree`
+        return { status: "unreachable", reason: why }
+    }
+    const majorSlot = Math.max(...major.map(h => h.slot))
+    const majorFloor = Math.min(...major.map(h => h.slot))
+    const newer = minor.filter(h => {
+        const heldBack = heldBackAt.get(`${key}:${h.host}`)
+        // Its earlier claim is behind every majority host now: the majority saw past it
+        if (heldBack !== undefined && heldBack <= majorFloor) return false
+        return h.slot > majorSlot && h.slot - majorSlot <= OWNER_SLOT_MAX_LEAD
+    })
+    if (newer.length > 0) {
+        for (const h of newer) {
+            if (!heldBackAt.has(`${key}:${h.host}`)) remember(heldBackAt, `${key}:${h.host}`, h.slot)
+        }
+        return {
+            status: "unreachable",
+            reason: `${newer.length} host(s) read whether nft.owner holds the NFT at a later slot than the ${major.length} that agree; judged again later`,
+        }
+    }
+    for (const h of minor) heldBackAt.delete(`${key}:${h.host}`)
+    return major === held
+        ? { status: "valid", slot: majorSlot }
+        : { status: "invalid" }
 }
 
 /**
  * Whether `owner` holds `mint` now, at finalized commitment. Every endpoint
  * is asked: a lagging or pruned one answers an empty account list, and
  * taking that first answer as "no longer holds" would refuse a seat that
- * nodes with other endpoints accept. So the verdict is valid or invalid
- * when every endpoint that answered agrees, with at least two answers (one
- * when one endpoint is configured), or valid when a single host name says
- * gone and at least two other host names say held; anything else is
- * unreachable and judged again later.
+ * nodes with other endpoints accept. The answers are counted by host name
+ * (ownerVerdict): the majority of at least two hosts decides, unless a
+ * host on the other side read at a later slot.
  */
 export async function verifyCurrentOwner(
     mint: string,
@@ -580,30 +652,10 @@ export async function verifyCurrentOwner(
     } catch (e) {
         return markUnreachable(key, unreachable(e), options)
     }
-    const holding = poll.answers.map(a => a.holds)
-    // Holding decides a verdict as absence does, so it needs two answers too
-    const needed = Math.min(2, poll.endpoints)
-    if (holding.every(Boolean) && poll.answers.length >= needed) {
-        answered(key)
-        return { status: "valid", slot: Math.max(...poll.answers.map(a => a.slot)) }
-    }
-    if (holding.every(held => !held) && poll.answers.length >= needed) {
-        answered(key)
-        return invalid("nft.owner no longer holds the NFT")
-    }
-    // One host cannot veto: its answer and its context.slot are its own word,
-    // so a lone "gone" from one host name against "held" from two others is
-    // outvoted. A real transfer reaches the other hosts within a few slots and
-    // later reads refuse, as they do now.
-    const { held: heldHosts, gone: goneHosts } = hostsByHolding(poll)
-    if (goneHosts.size === 1 && heldHosts.size >= 2) {
-        answered(key)
-        return { status: "valid", slot: Math.max(...poll.answers.filter(a => a.holds).map(a => a.slot)) }
-    }
-    const why = holding.some(Boolean) && holding.some(held => !held)
-        ? `endpoints disagree on whether nft.owner holds the NFT (${holding.filter(Boolean).length} of ${holding.length} say it does)`
-        : `only ${poll.answers.length} of ${poll.endpoints} endpoints answered whether nft.owner holds the NFT; ${needed} must agree`
-    return markUnreachable(key, { status: "unreachable", reason: why }, options)
+    const verdict = ownerVerdict(key, poll)
+    if (verdict.status === "unreachable") return markUnreachable(key, verdict, options)
+    answered(key)
+    return verdict.status === "valid" ? verdict : invalid("nft.owner no longer holds the NFT")
 }
 
 type ParsedAccountResponse = Awaited<ReturnType<Connection["getParsedAccountInfo"]>>
@@ -783,13 +835,14 @@ export async function verifyHolderAccount(tokenAccount: string, mint: string, ex
  * `evidenceTx` checks either a burned mint (`evidenceTx === recorded.mint`,
  * supply 0) or a current-holder token account (mint matches, amount 1, owner
  * differs from `recorded.owner`, supply 1, decimals 0) via current state
- * from the slot of the seat's proof on (that slot is read from history, as
- * for a rebind). A 64-byte signature (or any evidence while dormant) verifies a finalized
+ * from the slot of the seat's proof on: the slot kept with the seat
+ * (`recorded.proofSlot`), or read from history, as for a rebind, for a seat
+ * kept without one. A 64-byte signature (or any evidence while dormant) verifies a finalized
  * transfer after the recorded proof.
  */
 export async function verifyChallengeEvidence(
     evidenceTx: string,
-    recorded: ValidatorNftProof,
+    recorded: ValidatorNftProof & { proofSlot?: number | null },
     options: SolanaReadOptions = {},
 ): Promise<SolanaCheck> {
     if (!BASE58.test(evidenceTx)) return invalid("evidenceTx is not base58")
@@ -810,7 +863,7 @@ export async function verifyChallengeEvidence(
         // Hosts that lag behind the seat's proof may still show the holder
         // the proof moved the NFT away from, so only token account answers
         // from the proof's slot on count; older ones abstain.
-        const proofSlot = await readRecordedProofSlot(recorded.proofTx, options)
+        const proofSlot = await seatProofSlot(recorded.proofTx, recorded.proofSlot, options)
         if (proofSlot.status !== "valid") return proofSlot
         const loaded = await readHolderAndMint(evidenceTx, recorded.mint, key, options, proofSlot.slot)
         if ("status" in loaded) return loaded
@@ -866,7 +919,21 @@ export async function readRecordedProofSlot(
         return markUnreachable(key, unreachable(e), options)
     }
     answered(key)
+    rememberProofSlot(recordedProofTx, recorded.slot)
     return { status: "valid", slot: recorded.slot }
+}
+
+/**
+ * The slot of a seat's proof: the one kept with the seat when it has one,
+ * so history is read only for a seat kept without it.
+ */
+export function seatProofSlot(
+    proofTx: string,
+    kept: number | null | undefined,
+    options: SolanaReadOptions = {},
+): Promise<SolanaCheck> | SolanaCheck {
+    if (typeof kept === "number" && Number.isSafeInteger(kept) && kept >= 0) return { status: "valid", slot: kept }
+    return readRecordedProofSlot(proofTx, options)
 }
 
 /**
