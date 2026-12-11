@@ -209,6 +209,49 @@ describe("/health error details", () => {
     })
 })
 
+describe("/health subsystem and main loop error text", () => {
+    function failSubsystemAndMainLoop() {
+        const name = Object.keys(sharedState.subsystems)[0]
+        sharedState.subsystems[name] = {
+            ...sharedState.subsystems[name],
+            status: "failed",
+            lastError: { at: 5, message: "connect ECONNREFUSED 10.0.0.9:5432", source: "db" },
+        }
+        sharedState.mainLoopExited = true
+        sharedState.mainLoopExitReason = "relation \"blocks\" does not exist at /srv/node/src/x.ts"
+        return name
+    }
+
+    it("hides each subsystem's lastError message and the main loop's exit reason from a remote caller, keeping status and shape", async () => {
+        const name = failSubsystemAndMainLoop()
+        fromSocket("198.51.100.7")
+        for (const path of ["/health", "/health/live"]) {
+            const { code, body } = await probe(path)
+            expect(code).toBe(503)
+            expect(body.subsystems[name].status).toBe("failed")
+            expect(body.subsystems[name].lastError).toEqual({ at: 5, message: null, source: "db" })
+            expect(body.main_loop.exited).toBe(true)
+            expect("exit_reason" in body.main_loop).toBe(true)
+            expect(body.main_loop.exit_reason).toBeNull()
+            expect(JSON.stringify(body)).not.toContain("ECONNREFUSED")
+            expect(JSON.stringify(body)).not.toContain("/srv/node")
+        }
+    })
+
+    it("shows them to a plain loopback caller and to the sudo key", async () => {
+        const name = failSubsystemAndMainLoop()
+        fromSocket("127.0.0.1")
+        const local = (await probe("/health")).body
+        expect(local.subsystems[name].lastError.message).toContain("ECONNREFUSED")
+        expect(local.main_loop.exit_reason).toContain("/srv/node")
+        fromSocket("198.51.100.7")
+        const sudo = (await probe("/health/live", undefined, true)).body
+        expect(sudo.subsystems[name].lastError.message).toContain("ECONNREFUSED")
+        // The registry itself is not redacted by a remote probe
+        expect(sharedState.subsystems[name].lastError.message).toContain("ECONNREFUSED")
+    })
+})
+
 describe("/health under a stream of probes", () => {
     it("counts the mempool at most once a second, however many probes arrive", async () => {
         await new Promise(resolve => setTimeout(resolve, 1_050))

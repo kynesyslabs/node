@@ -90,10 +90,12 @@ read the body of a 503.
 }
 ```
 
-`errors.last_uncaught` carries the exception object (`{ at, source, message }`)
-only for an operator request (loopback without proxy headers, or verified sudo
-key). Anonymous callers, including remote probes through Caddy, get
-`"last_uncaught": null`; the key and the error counters stay in the body.
+Error text is served only to an operator request (loopback without proxy
+headers, or verified sudo key): `errors.last_uncaught` (`{ at, source, message }`),
+each `subsystems.<name>.lastError.message` and `main_loop.exit_reason`.
+Anonymous callers, including remote probes through Caddy, get the same keys
+with `null` in their place (`lastError` keeps its `at` and `source`); the
+statuses, error counters and every other field stay in the body.
 
 ## Subsystem status values
 

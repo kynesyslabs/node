@@ -157,7 +157,10 @@ export async function serverRpcBun() {
     }
 
     // Shared body for /health (readiness) and /health/live (liveness); only
-    // the HTTP status differs. `last_uncaught` is included only for operators.
+    // the HTTP status differs. Error text (last_uncaught, each subsystem's
+    // lastError.message, main_loop.exit_reason) is included only for
+    // operators: it can carry paths, peer addresses or the input that failed.
+    // Other callers get the same keys with null in its place.
     const healthReport = async (operator: boolean) => {
         // PR #797 contract — preserve every field so SDK probes do not
         // break. New blocks are additive (Epic 13 T7):
@@ -178,6 +181,13 @@ export async function serverRpcBun() {
         const mempoolSize = await recentMempoolSize()
 
         const subsystems = snapshotSubsystems(getSharedState.subsystems)
+        if (!operator) {
+            for (const info of Object.values(subsystems)) {
+                if (info.lastError) {
+                    info.lastError = { ...info.lastError, message: null as never }
+                }
+            }
+        }
         const bootSummary = getSharedState.bootTracker.summary()
 
         // mainLoop heartbeat staleness — if it's been over 3× the
@@ -267,7 +277,7 @@ export async function serverRpcBun() {
                         : Math.round(heartbeatAgeMs / 1000),
                 iterations_total: getSharedState.mainLoopIterations,
                 exited: getSharedState.mainLoopExited,
-                exit_reason: getSharedState.mainLoopExitReason,
+                exit_reason: operator ? getSharedState.mainLoopExitReason : null,
             },
             errors: {
                 uncaught_total: getSharedState.uncaughtExceptionTotal,
