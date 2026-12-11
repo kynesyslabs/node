@@ -87,6 +87,16 @@ const REGISTER_SOCKET_WINDOW_MS = 10_000
  */
 const REGISTER_FRAMES_PER_ADDRESS = 30
 const REGISTER_ADDRESS_WINDOW_MS = 60_000
+/**
+ * Signed hellos one remote address may get per window. Opening a socket is
+ * free and comes before any other limit, so without it an address could keep
+ * the signer busy by reconnecting. Past it the hello goes out unsigned, which
+ * a client checking the signature refuses; it reconnects after the window.
+ */
+export const HELLO_SIGNATURES_PER_ADDRESS = 30
+const HELLO_ADDRESS_WINDOW_MS = 60_000
+/** Hello signatures waiting on the signer at once, across all addresses. */
+export const MAX_HELLO_SIGNATURES_IN_FLIGHT = 64
 /** Addresses tracked at once; the oldest entry goes first, which loosens a limit and never blocks anyone. */
 export const MAX_TRACKED_ADDRESSES = 10_000
 /** Seconds a socket may stay silent; a registered peer that sends nothing is not worth a slot. */
@@ -306,6 +316,12 @@ export class L2PSMessagingServer {
     private lastProofPrune = 0
     /** Per sender key, so a throwaway key cannot flood a subnet's queue. */
     private sendLimiter: SendRateLimiter
+    private helloByAddress = new FrameLimiter(
+        HELLO_SIGNATURES_PER_ADDRESS,
+        HELLO_ADDRESS_WINDOW_MS,
+        MAX_TRACKED_ADDRESSES,
+    )
+    private helloSignaturesInFlight = 0
     private registerByAddress = new FrameLimiter(
         REGISTER_FRAMES_PER_ADDRESS,
         REGISTER_ADDRESS_WINDOW_MS,
@@ -370,7 +386,11 @@ export class L2PSMessagingServer {
     private async handleOpen(ws: ServerWebSocket<WSData>): Promise<void> {
         log.debug("[L2PS-IM] New connection")
         const nodeKey = getSharedState.publicKeyHex
-        const signature = await this.signHello(nodeKey, ws.data.helloNonce)
+        const signature = await this.signHello(
+            nodeKey,
+            ws.data.helloNonce,
+            ws.data.forwardedFor ?? ws.remoteAddress ?? "unknown",
+        )
         this.send(ws, {
             type: "hello",
             payload: {
@@ -386,8 +406,16 @@ export class L2PSMessagingServer {
     private async signHello(
         nodeKey: string,
         nonce: string | null,
+        address: string,
     ): Promise<{ type: string; data: string } | null> {
         if (nonce === null) return null
+        if (
+            this.helloSignaturesInFlight >= MAX_HELLO_SIGNATURES_IN_FLIGHT ||
+            this.helloByAddress.take(address, Date.now()) > 0
+        ) {
+            return null
+        }
+        this.helloSignaturesInFlight++
         try {
             const signed = await TxValidatorPool.getInstance().sign(
                 getSharedState.signingAlgorithm,
@@ -400,6 +428,8 @@ export class L2PSMessagingServer {
         } catch (error) {
             log.error(`[L2PS-IM] Could not sign hello: ${error}`)
             return null
+        } finally {
+            this.helloSignaturesInFlight--
         }
     }
 

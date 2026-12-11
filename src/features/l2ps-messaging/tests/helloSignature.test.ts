@@ -9,6 +9,7 @@ import { createPublicKey, verify } from "node:crypto"
 import { Client, nodeIdentity, relay, resetRelay, startRelayServer, stopRelayServer } from "./relayHarness"
 
 const { helloProofMessage, PROOF_DOMAIN } = await import("../proofs")
+const { HELLO_SIGNATURES_PER_ADDRESS } = await import("../L2PSMessagingServer")
 
 const NONCE = "3c".repeat(16)
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex")
@@ -50,5 +51,17 @@ describe("the relay's hello", () => {
             expect(hello.payload.signature).toBeUndefined()
             expect(hello.payload.nodeKey).toBe(nodeIdentity.publicKey)
         }
+    })
+
+    test("goes out unsigned once an address used its signatures for the window", async () => {
+        const signatures: unknown[] = []
+        for (let i = 0; i <= HELLO_SIGNATURES_PER_ADDRESS; i++) {
+            const client = await Client.open(`?hello=${NONCE}`)
+            signatures.push((await client.next("hello")).payload.signature)
+            client.close()
+        }
+
+        expect(signatures.slice(0, HELLO_SIGNATURES_PER_ADDRESS).every(s => s !== undefined)).toBe(true)
+        expect(signatures[HELLO_SIGNATURES_PER_ADDRESS]).toBeUndefined()
     })
 })

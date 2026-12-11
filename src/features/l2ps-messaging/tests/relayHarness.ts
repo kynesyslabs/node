@@ -183,6 +183,7 @@ export function stopRelayServer(): void {
 export function resetRelay(): void {
     // Every test registers from the same loopback address.
     relay.server?.registerByAddress.clear()
+    relay.server?.helloByAddress.clear()
     rows.clear()
     queryTake.length = 0
     historyRows.length = 0
