@@ -40,7 +40,13 @@ import {
     sameProviderNumber,
 } from "@/libs/identity/scoreBinding"
 import { normalizeEthosAddress, normalizeNomisAddress } from "./routines/utils"
-import { forgetEthosScore, forgetNomisScore } from "@/libs/identity/scoreFetchGates"
+import {
+    ethosScoreGate,
+    nomisScoreGate,
+    nomisScoreKey,
+    nomisWalletKeys,
+} from "@/libs/identity/scoreFetchGates"
+import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import { forgetHumanPassportClaim } from "@/libs/identity/humanPassportClaimGate"
 import { sameWeb2UserId } from "@/libs/identity/web2UserId"
 import { xmProofBindingActiveForPendingBlock } from "@/forks/xmProofBindingGate"
@@ -88,6 +94,18 @@ const chains: { [key: string]: typeof DefaultChain } = {
     // @ts-expect-error - BTC module contains more fields than the DefaultChain type
     btc: BTC,
     aptos: APTOS,
+}
+
+/** The buckets a provider check at admission is charged to: the sender's (shared with its public reads) and the wallet's. */
+function admissionCallers(sender: string, wallet: string): string[] {
+    return [foldAddress(sender), wallet]
+}
+
+function rateLimited(provider: string, retryAfterMs: number): { success: false; message: string } {
+    return {
+        success: false,
+        message: `${provider} score checks for this account are rate limited; retry in ${Math.ceil(retryAfterMs / 1000)} s`,
+    }
 }
 
 export default class IdentityManager {
@@ -506,10 +524,18 @@ export default class IdentityManager {
         const nomisWallet = normalizeNomisAddress(payload.chain, payload.address)
         let fetched: Awaited<ReturnType<NomisApiClient["getWalletScore"]>>
         try {
-            fetched = await NomisApiClient.getInstance().getWalletScore(
-                nomisWallet,
-                { chain: payload.chain },
+            // Charged to the sender and the wallet, as a public read is: every
+            // refused copy of the tx would otherwise spend this node's quota.
+            // The current score replaces the wallet's cached reads, so the
+            // next read is what admission compared; refused, they are kept.
+            const checked = await nomisScoreGate().fresh(
+                admissionCallers(sender, `nomis:${nomisWallet}`),
+                nomisScoreKey(payload.chain, nomisWallet, {}),
+                () => NomisApiClient.getInstance().getWalletScore(nomisWallet, { chain: payload.chain }),
+                nomisWalletKeys(payload.chain, nomisWallet),
             )
+            if ("retryAfterMs" in checked) return rateLimited("Nomis", checked.retryAfterMs)
+            fetched = checked.value
         } catch {
             return {
                 success: false,
@@ -525,8 +551,6 @@ export default class IdentityManager {
                 fetched?.mintData?.mintedScore,
             )
         ) {
-            // The public read may still hold the old score; let it fetch again
-            forgetNomisScore(payload.chain, nomisWallet)
             return {
                 success: false,
                 message:
@@ -587,7 +611,14 @@ export default class IdentityManager {
         const ethosWallet = normalizeEthosAddress(payload.chain, payload.address)
         let fetched: Awaited<ReturnType<EthosApiClient["getScore"]>>
         try {
-            fetched = await EthosApiClient.getInstance().getScore(ethosWallet)
+            // Charged and cached as the Nomis check is
+            const checked = await ethosScoreGate().fresh(
+                admissionCallers(sender, `ethos:${ethosWallet}`),
+                ethosWallet,
+                () => EthosApiClient.getInstance().getScore(ethosWallet),
+            )
+            if ("retryAfterMs" in checked) return rateLimited("Ethos", checked.retryAfterMs)
+            fetched = checked.value
         } catch {
             return {
                 success: false,
@@ -608,7 +639,6 @@ export default class IdentityManager {
             !sameOptionalProviderNumber(payload.profileId, fetched?.profileId) ||
             !metadataMatches
         ) {
-            forgetEthosScore(ethosWallet)
             return {
                 success: false,
                 message:
