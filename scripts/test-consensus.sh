@@ -239,6 +239,7 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/gcr_routines/routines/scoreIdentityRoutines.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/zkAttestationContext.test.ts
     src/features/zk/merkle/currentStateSelect.test.ts
+    src/features/zk/merkle/committedTreeReuse.test.ts
     src/features/zk/proof/publicSignals.test.ts
     src/features/zk/proof/attestationAdmission.test.ts
     src/libs/blockchain/genesis/genesisSeedingTime.test.ts
