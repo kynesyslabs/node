@@ -3,6 +3,11 @@
 import type { ParsedSettlement } from "./validation"
 
 /** The L2PS nonce each signer holds in `l2psUid` at the tip. */
+/** Every node orders keys alike, whatever its locale. */
+function byCodeUnits(a: string, b: string): number {
+    return a < b ? -1 : a > b ? 1 : 0
+}
+
 export type TipL2PSNonces = (signers: string[], l2psUid: string) => Promise<Map<string, bigint>>
 
 export interface UnseatableBatches {
@@ -42,8 +47,8 @@ export async function unseatableBatches(
         signersBySubnet.set(settlement.l2psUid, signers)
     }
     const tipNonces = new Map<string, Map<string, bigint>>()
-    for (const [uid, signers] of [...signersBySubnet].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-        tipNonces.set(uid, await readNonces([...signers].sort(), uid))
+    for (const [uid, signers] of [...signersBySubnet].sort(([a], [b]) => byCodeUnits(a, b))) {
+        tipNonces.set(uid, await readNonces([...signers].sort(byCodeUnits), uid))
     }
 
     const settled = new Map<string, string>()
@@ -71,7 +76,7 @@ export async function settledTransferRefusal(
     settlement: ParsedSettlement,
     readNonces: TipL2PSNonces = tipL2PSNonces,
 ): Promise<string | null> {
-    const signers = [...new Set(settlement.transfers.map(t => t.signer))].sort()
+    const signers = [...new Set(settlement.transfers.map(t => t.signer))].sort(byCodeUnits)
     const nonces = await readNonces(signers, settlement.l2psUid)
     const done = settlement.transfers.find(t => t.nonce <= (nonces.get(t.signer) ?? 0n))
     return done
