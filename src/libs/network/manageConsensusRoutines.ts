@@ -161,6 +161,7 @@ async function signPhaseReply(
         const signed = await TxValidatorPool.getInstance().sign(
             getSharedState.signingAlgorithm,
             phaseReplyMessage(verdict),
+            "consensus",
         )
         return withPhaseReplyProof(response, {
             signature: {

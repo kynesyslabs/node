@@ -22,6 +22,7 @@ const sharedState: Record<string, any> = {
     lastBlockHash: "hash-100",
     publicKeyHex: A,
     shardSize: 2,
+    signingAlgorithm: "ed25519",
     forkConfig: {},
 }
 
@@ -221,6 +222,47 @@ describe("the secretary's answer under phaseReplySigning", () => {
         expect(mismatches).not.toHaveBeenCalled()
     })
 
+    for (const [label, forged] of [
+        ["refusal", () => ({ ...mismatch(), response: "Max retries reached" })],
+        [
+            "newer round",
+            () => ({
+                result: 200,
+                response: "Max retries reached",
+                require_reply: false,
+                extra: { greenlight: false, timestamp: NOW + 60, blockRef: BLOCK },
+            }),
+        ],
+    ] as const) {
+        test(`a ${label} dressed as our own transport failure still needs the signature`, async () => {
+            const { manager, mismatches } = startAttempt()
+            const superseded = spyOn(manager as any, "leaveSupersededRound")
+            answer = () => forged()
+
+            await report(manager)
+
+            // Read as unsigned each time, then as a secretary that does not answer
+            expect(reports.length).toBe(3)
+            expect(mismatches).not.toHaveBeenCalled()
+            expect(superseded).not.toHaveBeenCalled()
+            expect(pings).toBeGreaterThan(0)
+        })
+    }
+
+    test("an answer signed under another algorithm does not count", async () => {
+        const { manager, mismatches } = startAttempt()
+        answer = params => {
+            const signed = signedBySecretary(mismatch(), params)
+            signed.extra.phaseReply.signature.type = "ml-dsa"
+            return signed
+        }
+
+        await report(manager)
+
+        expect(reports.length).toBe(3)
+        expect(mismatches).not.toHaveBeenCalled()
+    })
+
     test("a signed answer edited on the way does not count", async () => {
         const { manager, mismatches } = startAttempt()
         // Signed as a plain refusal, delivered as a committee mismatch
@@ -271,6 +313,13 @@ describe("phaseReplyNeedsProof", () => {
         expect(
             phaseReplyNeedsProof(answerWith(400, "Max retries reached"), remote, BLOCK),
         ).toBe(false)
+        // The same text on a refusal or an acceptance is not a transport failure
+        expect(
+            phaseReplyNeedsProof(answerWith(401, "Max retries reached"), remote, BLOCK),
+        ).toBe(true)
+        expect(
+            phaseReplyNeedsProof(answerWith(200, "Max retries reached"), remote, BLOCK),
+        ).toBe(true)
     })
 
     test("not when we are the secretary", () => {

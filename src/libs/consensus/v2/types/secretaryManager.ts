@@ -81,7 +81,10 @@ const UNSIGNED_PHASE_REPLY = Symbol("unsignedPhaseReply")
 /**
  * Whether we may act on this answer only once the secretary's signature over
  * it checks out. Transport failures are ours, not the secretary's: whoever
- * could forge them could as well drop the report, which they read as.
+ * could forge them could as well drop the report, which they read as. The
+ * failure is told by its status and text together, which a forger could copy;
+ * only the 400 form is exempt, since it reads as a dropped report and nothing
+ * more.
  */
 export function phaseReplyNeedsProof(
     res: RPCResponse,
@@ -92,7 +95,7 @@ export function phaseReplyNeedsProof(
         isForkActive("phaseReplySigning", blockRef) &&
         !secretary.isLocalNode &&
         [200, 400, 401].includes(res.result) &&
-        res.response !== "Max retries reached"
+        !(res.result === 400 && res.response === "Max retries reached")
     )
 }
 
@@ -104,7 +107,10 @@ export async function phaseReplySignedBy(
     res: RPCResponse,
 ): Promise<boolean> {
     const proof = phaseReplyProof(res)
-    if (!proof) return false
+    // Every validator signs with the network's algorithm; the answer does not choose it
+    if (!proof || proof.signature.type !== getSharedState.signingAlgorithm) {
+        return false
+    }
     let signature: Uint8Array
     let publicKey: Uint8Array
     try {
@@ -115,13 +121,13 @@ export async function phaseReplySignedBy(
     }
     try {
         return await TxValidatorPool.getInstance().verify({
-            algorithm: proof.signature.type as SigningAlgorithm,
+            algorithm: getSharedState.signingAlgorithm as SigningAlgorithm,
             message: phaseReplyMessage(
                 phaseReplyVerdict(nonce, phase, blockRef, res),
             ),
             signature,
             publicKey,
-        })
+        }, "consensus")
     } catch {
         return false
     }
