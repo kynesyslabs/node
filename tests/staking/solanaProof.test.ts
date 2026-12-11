@@ -439,6 +439,7 @@ describe("the outage marks past the cache cap", () => {
 })
 
 describe("verifyCurrentOwner across endpoints", () => {
+    const fresh = { fresh: true }
     const holds = { context: { slot: 7 }, value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }] }
     const empty = { context: { slot: 6 }, value: [] }
     const endpoint = (answer: unknown) => ({
@@ -483,9 +484,56 @@ describe("verifyCurrentOwner across endpoints", () => {
         expect((r as { reason: string }).reason).toContain("only 1 of 3")
     })
 
-    it("outvotes one host that says gone, at any slot, when two other hosts say held", async () => {
+    it("outvotes one host that says gone when two other hosts say held at a later slot", async () => {
+        use(holds, holds, empty)
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
+    })
+
+    it("holds back two held answers behind one host that read gone at a later slot", async () => {
+        // Two hosts still at slot 40 have not seen the transfer the third read at 900
+        const stale = { ...holds, context: { slot: 40 } }
+        use(stale, stale, { context: { slot: 900 }, value: [] })
+        const r = await verifyCurrentOwner(MINT, OWNER, fresh)
+        expect(r.status).toBe("unreachable")
+        expect((r as { reason: string }).reason).toContain("later slot")
+        // Caught up, they see the transfer too
+        use({ ...empty, context: { slot: 950 } }, { ...empty, context: { slot: 950 } }, { context: { slot: 950 }, value: [] })
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
+    })
+
+    it("outvotes a host that keeps naming a slot ahead once the others are past its first one", async () => {
+        use({ ...holds, context: { slot: 1000 } }, { ...holds, context: { slot: 1000 } }, { context: { slot: 1100 }, value: [] })
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
+        use({ ...holds, context: { slot: 1200 } }, { ...holds, context: { slot: 1200 } }, { context: { slot: 1300 }, value: [] })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1200 })
+        // Asked again on the same answers, it still outvotes the host
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1200 })
+        use({ ...holds, context: { slot: 1400 } }, { ...holds, context: { slot: 1400 } }, { context: { slot: 1500 }, value: [] })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1400 })
+    })
+
+    it("does not believe a slot far past every other host", async () => {
         use(holds, holds, { context: { slot: Number.MAX_SAFE_INTEGER }, value: [] })
         expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
+    })
+
+    it("refuses on two hosts that say gone against one that says held", async () => {
+        use(empty, empty, holds)
+        // The held answer is at a later slot than both: held back once
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
+        use(empty, empty, { ...holds, context: { slot: 5 } })
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
+    })
+
+    it("counts a verdict by hosts, not answers: two endpoints on one host are one", async () => {
+        const list = [holds, holds].map(endpoint)
+        ;(list[0] as { host?: string }).host = "same.example"
+        ;(list[1] as { host?: string }).host = "same.example"
+        const other = endpoint(new Error("timeout"))
+        ownerEndpoints = () => [...list, other]
+        const r = await verifyCurrentOwner(MINT, OWNER)
+        expect(r.status).toBe("unreachable")
+        expect((r as { reason: string }).reason).toContain("only 1 of 3")
     })
 
     it("does not outvote two hosts that say gone", async () => {

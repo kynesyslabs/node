@@ -38,9 +38,13 @@ const { default: handleIdentityRequest } = await import("@/libs/network/routines
 const { applyZkAttestationAdd } = await import("@/libs/blockchain/gcr/gcr_routines/routines/zkRoutines")
 const { ATTESTATION_CONTEXT_SIGNAL } = await import("@/features/zk/proof/publicSignals")
 const { PAIRING_BUSY, PAIRING_REFUSED, resetPairingAdmissionForTesting } = await import("./attestationAdmission")
-const { ZK_ADMISSION_PAIRINGS_AT_ONCE, ZK_ADMISSION_PAIRINGS_PER_SECOND, ZK_ADMISSION_PAIRING_BURST } = await import(
-    "@/utilities/constants"
-)
+const {
+    ZK_ADMISSION_PAIRINGS_AT_ONCE,
+    ZK_ADMISSION_PAIRINGS_PER_SECOND,
+    ZK_ADMISSION_PAIRING_BURST,
+    ZK_ADMISSION_PAIRING_CALLER_BURST,
+    ZK_ADMISSION_PEER_PAIRING_BURST,
+} = await import("@/utilities/constants")
 const { getSharedState } = await import("@/utilities/sharedState")
 const { default: proofFixture } = await import("../../../tests/fixtures/valid_proof_fixture.json")
 
@@ -53,7 +57,13 @@ const request = (n: number) =>
             data: ["identity", { method: "zk_attestationadd", payload: [{ proof: structuredClone(proofFixture.proof), public_signals: signals(n) }] }],
         },
     }) as any
-const admit = (n: number) => handleIdentityRequest(request(n), SENDER)
+const { withAdmissionCaller } = await import("@/libs/network/admissionCaller")
+type Caller = { kind: "client" | "peer"; id: string }
+// Each call from its own client address unless a test names one, so the
+// node-wide budget is what the older cases measure
+let addresses = 0
+const admit = (n: number, caller: Caller = { kind: "client", id: `10.0.0.${addresses++}` }) =>
+    withAdmissionCaller(caller, () => handleIdentityRequest(request(n), SENDER))
 
 let clock = 1_000_000
 let savedTip: number
@@ -174,5 +184,36 @@ describe("ZK attestation admission pairings", () => {
             true,
         )
         expect(applied.success).toBe(true)
+    })
+})
+
+describe("the pairing share of each source", () => {
+    it("lets one client address take only its share, and another address still pairs", async () => {
+        const flood: Caller = { kind: "client", id: "203.0.113.7" }
+        const results = []
+        for (let i = 0; i < ZK_ADMISSION_PAIRING_BURST; i++) results.push(await admit(i, flood))
+        expect(results.filter(r => r.success)).toHaveLength(ZK_ADMISSION_PAIRING_CALLER_BURST)
+        expect(results.filter(r => r.message === PAIRING_BUSY)).toHaveLength(ZK_ADMISSION_PAIRING_BURST - ZK_ADMISSION_PAIRING_CALLER_BURST)
+        expect((await admit(100, { kind: "client", id: "198.51.100.1" })).success).toBe(true)
+    })
+
+    it("keeps a share for attestations gossip peers relay that this node's clients cannot use up", async () => {
+        for (let i = 0; i < ZK_ADMISSION_PAIRING_BURST; i++) expect((await admit(i)).success).toBe(true)
+        expect((await admit(50)).message).toBe(PAIRING_BUSY)
+        expect((await admit(51, { kind: "peer", id: "peer-a" })).success).toBe(true)
+    })
+
+    it("lets one gossip peer take only its share of the peers' share", async () => {
+        const relay: Caller = { kind: "peer", id: "peer-a" }
+        for (let i = 0; i < ZK_ADMISSION_PAIRING_CALLER_BURST; i++) expect((await admit(i, relay)).success).toBe(true)
+        expect((await admit(10, relay)).message).toBe(PAIRING_BUSY)
+        expect(ZK_ADMISSION_PEER_PAIRING_BURST).toBeGreaterThan(ZK_ADMISSION_PAIRING_CALLER_BURST)
+        expect((await admit(11, { kind: "peer", id: "peer-b" })).success).toBe(true)
+    })
+
+    it("holds an admission with no source (the consensus merge) to the node-wide share alone", async () => {
+        for (let i = 0; i < ZK_ADMISSION_PAIRING_BURST; i++)
+            expect((await handleIdentityRequest(request(i), SENDER)).success).toBe(true)
+        expect((await handleIdentityRequest(request(50), SENDER)).message).toBe(PAIRING_BUSY)
     })
 })

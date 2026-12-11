@@ -1,6 +1,7 @@
 import { nftGatingScheduled } from "@/forks/nftValidatorGatingGate"
 import log from "src/utilities/logger"
 import { loadNftAllowlist } from "./nftAllowlist"
+import { startSeatProofSlotBackfill } from "./seatProofSlots"
 import {
     endpointHostKey,
     probeSolanaEndpoints,
@@ -48,5 +49,14 @@ export async function ensureNftGatingReady(): Promise<void> {
                 "return them alike (set VALIDATOR_SOLANA_RPCS)",
         )
     }
+    if (new Set(hostKeys.filter(key => key !== null)).size < 3) {
+        log.warning(
+            "[BOOT] the Solana endpoints have fewer than three different host names, so one host " +
+                "that answers wrongly about who holds an NFT is not outvoted: a split answer is " +
+                "judged again later and the stake waits (list three or more hosts in VALIDATOR_SOLANA_RPCS)",
+        )
+    }
     if (history !== null) log.warning(`[BOOT] ${history}`)
+    // In the background: boot does not wait on Solana
+    startSeatProofSlotBackfill()
 }

@@ -571,6 +571,18 @@ export type MempoolBalanceCheckConfig = BaseForkConfig
 export type TelegramSenderBindingConfig = BaseForkConfig
 
 /**
+ * `telegramBotKeys` fork: a Telegram attestation counts only when it is
+ * signed by one of the bot keys this entry lists (`bots`, ed25519 public
+ * keys from the Telegram bot's operators), and never by the account the
+ * attestation links. Before it, any genesis account holding 1000 DEM or more
+ * counted as a bot, so such an account could attest a Telegram account for
+ * itself. Judged at the tip at admission and at apply, like
+ * telegramSenderBinding. Dormant by default; a mainnet genesis sets 0 with
+ * the bot keys.
+ */
+export type TelegramBotKeysConfig = BaseForkConfig & { bots?: readonly string[] }
+
+/**
  * `xmRemoveCanonical` fork: removing a cross-chain (xm) identity finds the
  * stored entry by the chain's canonical address form, the same comparison
  * admission uses for duplicates, instead of the client's `isEVM` flag and
@@ -1135,6 +1147,7 @@ export type ForkConfig =
     | TokenStakingConfig
     | NftValidatorGatingConfig
     | TelegramSenderBindingConfig
+    | TelegramBotKeysConfig
     | XmRemoveCanonicalConfig
     | L2psSettlementConfig
     | L2psGateConfig
@@ -1211,6 +1224,7 @@ export type ForkName =
     | "canonicalTxAmounts"
     | "phaseReplySigning"
     | "l2psBatchSeats"
+    | "telegramBotKeys"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1276,6 +1290,7 @@ export interface ForkConfigByName {
     canonicalTxAmounts: CanonicalTxAmountsConfig
     phaseReplySigning: PhaseReplySigningConfig
     l2psBatchSeats: L2psBatchSeatsConfig
+    telegramBotKeys: TelegramBotKeysConfig
 }
 
 /**
@@ -1839,6 +1854,13 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         description:
             "A settlement batch pays the L1 fee it ships, and forging seats no batch whose transfers the chain or an earlier batch of the block already settles.",
     },
+    telegramBotKeys: {
+        // Dormant by default: it changes which identity edits a block
+        // applies. A mainnet genesis sets 0 with the bot keys.
+        activationHeight: null,
+        description:
+            "A Telegram attestation counts only when one of the listed bot keys signed it, never the account it links.",
+    },
 }
 
 /**
@@ -1908,5 +1930,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         canonicalTxAmounts: { ...DEFAULT_FORK_CONFIG.canonicalTxAmounts },
         phaseReplySigning: { ...DEFAULT_FORK_CONFIG.phaseReplySigning },
         l2psBatchSeats: { ...DEFAULT_FORK_CONFIG.l2psBatchSeats },
+        telegramBotKeys: { ...DEFAULT_FORK_CONFIG.telegramBotKeys },
     }
 }

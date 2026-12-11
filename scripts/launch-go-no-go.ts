@@ -55,6 +55,7 @@ import {
 } from "src/forks/forkConfig"
 import { treasuryAddressProblem } from "src/forks/treasuryAddress"
 import { notaryKeyProblems, tlsnVerifiedProblems } from "src/forks/tlsnVerifiedPayload"
+import { telegramBotKeysProblems } from "src/forks/telegramBotKeysPayload"
 import { PINNED_SHARD_IDENTITIES } from "src/utilities/constants"
 import { botAllowlistReasons } from "./launch-bot-allowlist"
 import type { ForkStateEntry } from "src/libs/blockchain/genesis/verifySnapshot"
@@ -238,6 +239,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "canonicalTxAmounts",
     "phaseReplySigning",
     "l2psBatchSeats",
+    "telegramBotKeys",
 ]
 
 /**
@@ -855,6 +857,7 @@ export function mainnetForkReasons(genesis: { forks?: unknown } | null): string[
         )
     }
     reasons.push(...tlsnNotaryReasons(forks.tlsnVerified))
+    reasons.push(...telegramBotReasons(forks.telegramBotKeys))
     const gas = forks.gasFeeSeparation
     if (gas?.activationHeight !== null && gas?.activationHeight !== undefined) {
         if (typeof gas.treasuryAddress !== "string") {
@@ -899,6 +902,23 @@ export function committedVerifierSha256(file = TLSN_VERIFIER_SHA256_FILE): strin
     } catch {
         return null
     }
+}
+
+/**
+ * NO-GO reasons for the telegramBotKeys entry of a mainnet genesis: no bot
+ * key, a template FILL, or keys the node refuses. Scheduled without a key,
+ * no Telegram account could be linked.
+ */
+export function telegramBotReasons(entry: Record<string, unknown> | undefined): string[] {
+    if (!entry || entry.activationHeight === null || entry.activationHeight === undefined) return []
+    const bots = Array.isArray(entry.bots) ? entry.bots : []
+    if (bots.length === 0 || bots.some(k => typeof k !== "string" || k.startsWith("FILL"))) {
+        return ["fork telegramBotKeys is scheduled with placeholder or unset bot keys; fill bots with the Telegram identity bot's ed25519 public key"]
+    }
+    const problems = telegramBotKeysProblems(entry)
+    return problems.length > 0
+        ? [`fork telegramBotKeys is scheduled with a payload the node refuses: ${problems.join("; ")}`]
+        : []
 }
 
 /**

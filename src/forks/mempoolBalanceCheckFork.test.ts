@@ -45,6 +45,7 @@ function filledMainnetTemplate() {
         }),
     )
     copy.forks.tlsnVerified.verifierWasmSha256 = "22".repeat(32)
+    copy.forks.telegramBotKeys.bots = ["7a".repeat(32)]
     return copy
 }
 

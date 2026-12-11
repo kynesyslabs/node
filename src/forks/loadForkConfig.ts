@@ -38,6 +38,7 @@ import type {
     CanonicalTxAmountsConfig,
     PhaseReplySigningConfig,
     L2psBatchSeatsConfig,
+    TelegramBotKeysConfig,
     TelegramSenderBindingConfig,
     XmRemoveCanonicalConfig,
     L2psSettlementConfig,
@@ -66,6 +67,7 @@ import type {
 } from "./forkConfig"
 import { ALWAYS_ON_FORKS, NON_MAINNET_CHAIN_IDS } from "./forkConfig"
 import { tlsnVerifiedParamsOf, tlsnVerifiedProblems } from "./tlsnVerifiedPayload"
+import { telegramBotKeysParamsOf, telegramBotKeysProblems } from "./telegramBotKeysPayload"
 
 // REVIEW: P2 + DEM-665 — genesis loader for fork heights + per-fork payloads.
 
@@ -629,6 +631,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "l2psBatchSeats":
             getSharedState.forkConfig.l2psBatchSeats = config as L2psBatchSeatsConfig
             return
+        case "telegramBotKeys":
+            getSharedState.forkConfig.telegramBotKeys = config as TelegramBotKeysConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -854,6 +859,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as PhaseReplySigningConfig
         case "l2psBatchSeats":
             return base as L2psBatchSeatsConfig
+        case "telegramBotKeys":
+            return validateTelegramBotKeysEntry(base, entry)
         default: {
             const _exhaustive: never = name
             void _exhaustive
@@ -906,6 +913,28 @@ function validateGasFeeSeparationEntry(
         activationHeight: base.activationHeight,
         description: base.description,
         treasuryAddress: ta,
+    }
+}
+
+/**
+ * Validate the telegramBotKeys payload (rules in `telegramBotKeysPayload.ts`):
+ * every node must hold the same bot keys, or one links a Telegram account
+ * that another refuses.
+ */
+function validateTelegramBotKeysEntry(
+    base: BaseForkConfig,
+    entry: Record<string, unknown>,
+): TelegramBotKeysConfig {
+    const problems = telegramBotKeysProblems(entry)
+    if (problems.length > 0) {
+        throw new ForkConfigValidationError(
+            `[FORKS] Genesis fork "telegramBotKeys" is invalid: ${problems.join("; ")}`,
+        )
+    }
+    return {
+        activationHeight: base.activationHeight,
+        description: base.description,
+        ...(Object.hasOwn(entry, "bots") ? telegramBotKeysParamsOf(entry) : {}),
     }
 }
 

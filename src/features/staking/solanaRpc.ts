@@ -12,10 +12,15 @@ import log from "src/utilities/logger"
 
 export const PUBLIC_SOLANA_RPC = "https://api.mainnet-beta.solana.com"
 
-/** Free endpoints that need no key, used when VALIDATOR_SOLANA_RPCS is empty. */
+/**
+ * Free endpoints that need no key, used when VALIDATOR_SOLANA_RPCS is empty:
+ * three hosts run by three different providers, so the owner check (which
+ * goes by the majority of hosts) outvotes one that answers wrongly.
+ */
 export const DEFAULT_PUBLIC_SOLANA_RPCS: readonly string[] = [
     PUBLIC_SOLANA_RPC,
     "https://solana-rpc.publicnode.com",
+    "https://solana.api.pocket.network",
 ]
 
 /** Per-endpoint timeout for one Solana read. */
@@ -258,7 +263,10 @@ function splitList(raw: string): string[] {
         .filter(url => url !== "")
 }
 
-/** The endpoints to ask, without duplicates. */
+/**
+ * The endpoints to ask, one per host name (endpointHostKey), the first listed
+ * for each: answers count by host, and two URLs on one host are one voice.
+ */
 export function resolveSolanaEndpoints(): string[] {
     const identity = Config.getInstance().identity
     const configured = splitList(identity.validatorSolanaRpcs ?? "")
@@ -269,7 +277,14 @@ export function resolveSolanaEndpoints(): string[] {
             : []),
         ...(configured.length > 0 ? configured : DEFAULT_PUBLIC_SOLANA_RPCS),
     ]
-    return [...new Set(candidates)]
+    const hosts = new Set<string>()
+    return [...new Set(candidates)].filter(url => {
+        const host = endpointHostKey(url)
+        if (host === null) return true
+        if (hosts.has(host)) return false
+        hosts.add(host)
+        return true
+    })
 }
 
 /** An endpoint with its key hidden, for logs. */

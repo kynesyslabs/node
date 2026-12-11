@@ -1,6 +1,7 @@
 /*  NOTE Importing this file automatically spawns a new server that listens for RPC requests */
 
 import log from "src/utilities/logger"
+import { withAdmissionCaller } from "./admissionCaller"
 import sharedState, { getSharedState } from "src/utilities/sharedState"
 import { PeerManager } from "../peer"
 import Chain from "../blockchain/chain"
@@ -619,7 +620,9 @@ export async function serverRpcBun() {
             // A storage read under the replayable timestamp form is anonymous
             const dispatchSender =
                 isAclStorageRead(payload) && !provesReader(authCtx) ? "" : sender
-            const response = await processPayload(payload, dispatchSender, clientIP, local)
+            const response = await withAdmissionCaller({ kind: "client", id: clientIP }, () =>
+                processPayload(payload, dispatchSender, clientIP, local),
+            )
 
             // Surface current rate-limit window so SDK clients can
             // self-throttle (best-effort: skip when no IP data yet).

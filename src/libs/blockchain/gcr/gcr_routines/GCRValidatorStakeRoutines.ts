@@ -25,6 +25,7 @@ import { quorumThreshold } from "src/libs/consensus/v2/quorum"
 import { getSharedState } from "src/utilities/sharedState"
 import { chainMinValidatorStakeAtApply } from "src/features/staking/chainMinStake"
 import { isAllowlistedMint } from "src/features/staking/nftAllowlist"
+import { provenProofSlot, seatProofSlotUnknown } from "src/features/staking/provenProofSlots"
 import { nftGatingActive } from "@/forks/nftValidatorGatingGate"
 
 /** What a block's apply knows beyond the validator row. */
@@ -758,7 +759,10 @@ async function applyNftStake(
     row.nft_mint = nft!.mint
     row.nft_owner = nft!.owner
     row.nft_proof_tx = nft!.proofTx
+    // Node-local: kept when this node read the proof, filled in later otherwise
+    row.nft_proof_slot = provenProofSlot(nft!.proofTx)
     await repo.save(row)
+    if (row.nft_proof_slot === null) seatProofSlotUnknown()
     log.info("VALIDATORS", `[stake] ${account} took a seat with NFT ${nft!.mint}`)
     return {
         success: true,
