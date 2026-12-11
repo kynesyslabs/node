@@ -38,6 +38,7 @@ SUITE_FILES=(
     src/features/tlsnotary/notaryUnreachable.test.ts
     src/features/tlsnotary/tokenCreate.test.ts
     src/features/web2/proxy/Proxy.contentType.test.ts
+    src/features/web2/proxy/Proxy.concurrency.test.ts
     src/features/metrics/dbProbe.test.ts
     src/features/metrics/MetricsCollector.dbProbe.test.ts
     src/features/InstantMessagingProtocol/signalingServer/chainWriteBudget.test.ts
@@ -247,6 +248,7 @@ SUITE_FILES=(
     src/features/zk/proof/attestationAdmission.test.ts
     src/libs/blockchain/genesis/genesisSeedingTime.test.ts
     src/libs/identity/humanPassportClaimGate.test.ts
+    src/libs/network/manageGCRRoutines.scoreGate.test.ts
     src/libs/identity/providers/scoreRefresh.test.ts
     src/libs/network/authReplayCache.test.ts
     src/libs/network/httpBodyBinding.test.ts
