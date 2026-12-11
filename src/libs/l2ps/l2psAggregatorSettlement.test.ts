@@ -151,7 +151,12 @@ describe("L2PSBatchAggregator under l2psSettlement", () => {
         expect(added[0].hash).toBe(hash)
         expect(added[0].reference_block).toBe(541)
         expect(added[0].content.data).toEqual(["l2psBatch", payload])
-        expect(added[0].content.transaction_fee.network_fee).toBe(0)
+        // The fee the network charges, which feeBinding admits and apply charges
+        const { shippedFeeMismatch } = await import("@/libs/blockchain/validation/feeBinding")
+        const { calculateFeeBreakdown } = await import("@/libs/blockchain/routines/calculateCurrentGas")
+        const network = await calculateFeeBreakdown(null)
+        expect(network.network_fee).toBeGreaterThan(0)
+        expect(shippedFeeMismatch(added[0].content.transaction_fee, network)).toBeNull()
     })
 
     it("tells a refusal no retry can change from one that may pass later", async () => {

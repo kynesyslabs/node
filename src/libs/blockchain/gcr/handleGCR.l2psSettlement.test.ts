@@ -233,6 +233,52 @@ describe("l2psBatch settlement under the fork", () => {
         expect(verified).toHaveLength(1)
     })
 
+    it("charges the batch the L1 fee it ships under l2psBatchSeats, and only then", async () => {
+        const { shippedNetworkFee } = await import("@/libs/l2ps/settlement/batchFee")
+        for (const seats of [true, false]) {
+            caches = freshCaches()
+            caches.accounts.get(NODE.account)!.balance = (5n * OS) as never
+            forks(0)
+            // The mainnet fee forks: every gas-paying type is charged its shipped fee
+            for (const name of ["uniformTxFee", "feeBinding"]) {
+                ;(getSharedState.forkConfig as any)[name].activationHeight = 0
+            }
+            ;(getSharedState.forkConfig as any).l2psBatchSeats = { activationHeight: seats ? 0 : null }
+            const tx = batch(proven([pay(ALICE, BOB.account, 5n * OS, 5n)]))
+            tx.content.transaction_fee = (await shippedNetworkFee(101)) as never
+
+            const out = await apply([tx])
+
+            expect(out.successfulTxs).toEqual([tx.hash])
+            // The network's fee is 3 DEM here (network, rpc and additional, 1 each)
+            const charged = seats ? 3n * OS : 0n
+            expect(balanceOf(NODE.account)).toBe(5n * OS - charged)
+            expect(balanceOf(BURN) + balanceOf(TREASURY)).toBe(FEE + charged)
+            // The settlement itself is unchanged
+            expect(balanceOf(ALICE.account)).toBe(100n * OS - 5n * OS - FEE)
+            expect(balanceOf(BOB.account)).toBe(10n * OS + 5n * OS)
+            expect(l2psNonce(ALICE.account)).toBe(5)
+            const total = [...caches.accounts.values()].reduce((sum, a: any) => sum + BigInt(a.balance), 0n)
+            expect(total).toBe(115n * OS)
+        }
+    })
+
+    it("fails the whole batch under l2psBatchSeats when its submitter cannot pay the fee", async () => {
+        const { shippedNetworkFee } = await import("@/libs/l2ps/settlement/batchFee")
+        for (const name of ["uniformTxFee", "feeBinding"]) {
+            ;(getSharedState.forkConfig as any)[name].activationHeight = 0
+        }
+        ;(getSharedState.forkConfig as any).l2psBatchSeats = { activationHeight: 0 }
+        const tx = batch(proven([pay(ALICE, BOB.account, 5n * OS, 5n)]))
+        tx.content.transaction_fee = (await shippedNetworkFee(101)) as never
+        const before = snapshot()
+
+        const out = await apply([tx])
+
+        expect(out.failedTxs).toEqual([tx.hash])
+        expect(snapshot()).toEqual(before)
+    })
+
     it("pays a transfer once under l2psSettlementBinding: a batch is not a native transaction", async () => {
         ;(getSharedState.forkConfig as any).l2psSettlementBinding = { activationHeight: 0 }
         const tx = batch(proven([pay(ALICE, BOB.account, 5n * OS, 5n)]))

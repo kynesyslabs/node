@@ -121,6 +121,9 @@
     "phaseReplySigning": {
       "activationHeight": null
     },
+    "l2psBatchSeats": {
+      "activationHeight": null
+    },
     "tlsnVerified": {
       "activationHeight": 0,
       "notaryKeys": [

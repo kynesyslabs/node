@@ -54,6 +54,7 @@ jest.mock("./outboundAdmission", () => ({
 // Reusing an attested response is covered in web2AttestedResponse tests.
 jest.mock("./routines/transactions/web2AttestedResponse", () => ({
     attestedWeb2Response: () => null,
+    claimedResultMatches: () => true,
 }))
 jest.mock("src/libs/gossip/GossipManager", () => ({
     __esModule: true,

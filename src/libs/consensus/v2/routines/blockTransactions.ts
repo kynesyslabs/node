@@ -7,6 +7,8 @@ import {
 import { DEFAULT_BLOCK_CAPS, selectBlockTransactions, type BlockCaps } from "./blockCaps"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
 import { settlementBatchesOverCap } from "@/libs/l2ps/settlement/blockCap"
+import { unseatableBatches } from "@/libs/l2ps/settlement/batchSeats"
+import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
 import { canonicallyOrderable, orderDeterministically } from "./deterministicOrder"
 import { pqcTxsRefusedAt } from "@/libs/blockchain/validation/txSignatureRules"
 import { IdentityPrefetchError } from "@/libs/blockchain/validation/identityPrefetchError"
@@ -41,28 +43,61 @@ export async function judgeBlockTransactions(
     height: number,
     options: BlockCapsOptions,
 ): Promise<BlockTransactions> {
+    if (!l2psSettlementActive()) return await judgeWithinCaps(merged, height, options)
+    // Under l2psBatchSeats the seats go to batches the reference and nonce
+    // filters let in, before the block's share is chosen, so a batch that
+    // cannot settle takes no slot or byte of it.
+    if (l2psBatchSeatsActive(height)) return await judgeWithinCaps(merged, height, options, true)
     const judged = await judgeWithinCaps(merged, height, options)
-    if (!l2psSettlementActive()) return judged
-    // Apply fails every settlement batch past the per-block cap, so forging
-    // leaves them pooled for a later block instead. A batch spends no
-    // account nonce, so leaving one out changes no other tx's verdict. Only
-    // batches count toward the cap, so only they are ordered; one the order
-    // cannot place is left out rather than stalling this forger.
-    // The SDK's type union has no node-only system type.
-    const batches = judged.txs.filter(tx => (tx.content?.type as string) === "l2psBatch")
+    const seats = await batchSeats(judged.txs.filter(isBatch), false)
+    if (seats.none) return judged
+    return {
+        ...judged,
+        txs: judged.txs.filter(tx => !seats.leftOut(tx.hash)),
+    }
+}
+
+// The SDK's type union has no node-only system type.
+const isBatch = (tx: MempoolTransaction) => (tx.content?.type as string) === "l2psBatch"
+
+/**
+ * Apply fails every settlement batch past the per-block cap, so forging
+ * leaves them pooled for a later block instead. A batch spends no account
+ * nonce, so leaving one out changes no other tx's verdict. Only batches count
+ * toward the cap, so only they are ordered; one the order cannot place is
+ * left out rather than stalling this forger. Under l2psBatchSeats the cap's
+ * seats go only to batches that can settle: a batch whose transfers the tip
+ * settled fails, and a later copy of a seated batch's transfers stays pooled
+ * until it is settled too.
+ */
+async function batchSeats(batches: MempoolTransaction[], seatsOnly: boolean): Promise<{
+    leftOut: (hash: string) => boolean
+    failedTxs: FailedTranscation[]
+    none: boolean
+}> {
     const unorderable = new Set(
         batches.filter(tx => !canonicallyOrderable(tx)).map(tx => tx.hash),
     )
     if (unorderable.size > 0) {
         log.warning(`[judgeBlockTransactions] Leaving out ${unorderable.size} l2psBatch tx(s) with no sender address`)
     }
+    const ordered = orderDeterministically(batches.filter(tx => !unorderable.has(tx.hash)))
+    const { settled, repeated } =
+        seatsOnly && ordered.length > 0
+            ? await unseatableBatches(ordered)
+            : { settled: new Map<string, string>(), repeated: new Set<string>() }
     const over = settlementBatchesOverCap(
-        orderDeterministically(batches.filter(tx => !unorderable.has(tx.hash))),
+        ordered.filter(tx => !settled.has(tx.hash) && !repeated.has(tx.hash)),
     )
-    if (over.size === 0 && unorderable.size === 0) return judged
     return {
-        ...judged,
-        txs: judged.txs.filter(tx => !over.has(tx.hash) && !unorderable.has(tx.hash)),
+        leftOut: hash =>
+            over.has(hash) || unorderable.has(hash) || settled.has(hash) || repeated.has(hash),
+        failedTxs: [...settled].map(([txhash, message]) => ({
+            txhash,
+            code: ErrorCode.TX_NONCE_INVALID_LOW,
+            message,
+        })),
+        none: over.size === 0 && unorderable.size === 0 && settled.size === 0 && repeated.size === 0,
     }
 }
 
@@ -70,23 +105,30 @@ async function judgeWithinCaps(
     merged: MempoolTransaction[],
     height: number,
     options: BlockCapsOptions,
+    seatBatches = false,
 ): Promise<BlockTransactions> {
     const identity = await leaveOutRefusedPqcTxs(merged, height)
     const ref = filterMempoolByRefBlock(identity.kept, true)
     const nonce = await filterMempoolByNonce(ref.validTxs)
     const failedTxs = [...identity.failedTxs, ...ref.failedTxs, ...nonce.failedTxs]
+    let ready = nonce.validTxs
+    if (seatBatches) {
+        const seats = await batchSeats(ready.filter(isBatch), true)
+        ready = ready.filter(tx => !seats.leftOut(tx.hash))
+        failedTxs.push(...seats.failedTxs)
+    }
     if (!options.capped) {
-        return { txs: nonce.validTxs, failedTxs, nonce }
+        return { txs: ready, failedTxs, nonce }
     }
 
     const selected = selectBlockTransactions(
-        nonce.validTxs,
+        ready,
         height,
         options.osDenominationActive,
         options.caps ?? DEFAULT_BLOCK_CAPS,
     )
-    if (selected.length === nonce.validTxs.length) {
-        return { txs: nonce.validTxs, failedTxs, nonce }
+    if (selected.length === ready.length) {
+        return { txs: ready, failedTxs, nonce }
     }
     // Each sender keeps a prefix of its admitted txs, so none changes verdict.
     const selectedRef = filterMempoolByRefBlock(selected, true)

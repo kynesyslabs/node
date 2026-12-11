@@ -56,6 +56,7 @@ jest.mock("./outboundAdmission", () => ({
 // Reusing an attested response is covered in web2AttestedResponse tests.
 jest.mock("./routines/transactions/web2AttestedResponse", () => ({
     attestedWeb2Response: () => null,
+    claimedResultMatches: () => true,
 }))
 jest.mock("src/libs/gossip/GossipManager", () => ({
     __esModule: true,
@@ -177,7 +178,7 @@ describe("broadcastTx disposition", () => {
             authorization: "Bearer tx-token",
         }))
         const data = validityData()
-        data.data.transaction.content = { type: "web2Request", from: "0xaa", data: ["web2Request", { message: {} }], reference_block: 100 }
+        data.data.transaction.content = { type: "web2Request", from: "0xaa", data: ["web2Request", { message: { web2Request: { raw: { action: "startProxy" } } } }], reference_block: 100 }
 
         await handleExecuteTransaction(data, "sender")
 

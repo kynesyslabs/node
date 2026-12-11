@@ -95,6 +95,7 @@ import {
 } from "src/libs/blockchain/validation/txTypes"
 import { debugAssertionsEnabled } from "src/libs/debug/nonceTrace"
 import { deriveFeeEditsForApply } from "src/libs/blockchain/gcr/gcr_routines/applyFeeEdits"
+import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
 import GCRBalanceRoutines from "./gcr_routines/GCRBalanceRoutines"
 import GCRNonceRoutines from "./gcr_routines/GCRNonceRoutines"
 import GCRL2PSNonceRoutines from "./gcr_routines/GCRL2PSNonceRoutines"
@@ -665,6 +666,8 @@ export function withDerivedFeeEdits(tx: Transaction): Transaction {
  * the caller persists is never marked.
  */
 const settlementOfTx = new WeakMap<Transaction, ParsedSettlement>()
+/** How many leading edits of a derived settlement copy are its own fee edits, not its settlement's. */
+const settlementFeeEditCount = new WeakMap<Transaction, number>()
 
 /**
  * The batch with its settlement edits as `gcr_edits`, on a copy. The signed
@@ -683,18 +686,27 @@ function settlementAccounts(tx: Transaction): string[] {
     return settlementOfTx.get(tx)?.changes.map(c => c.account) ?? []
 }
 
+/**
+ * The batch's edits are its settlement's, after the fee edits it ships when
+ * `chargeFee` (l2psBatchSeats): without them the batch pays nothing, while
+ * admission holds it to the network's fee.
+ */
 export function withSettlementEdits(
     tx: Transaction,
     settlement: ParsedSettlement | undefined,
+    chargeFee = false,
 ): Transaction {
     if (!settlement) return tx
+    const settled = settlementEdits(settlement, tx.hash ?? "")
+    const fee = chargeFee ? deriveFeeEditsForApply(tx) : []
     const copy = Object.assign(Object.create(Object.getPrototypeOf(tx)), tx, {
         content: {
             ...tx.content,
-            gcr_edits: settlementEdits(settlement, tx.hash ?? ""),
+            gcr_edits: [...fee, ...settled],
         },
     }) as Transaction
     settlementOfTx.set(copy, settlement)
+    settlementFeeEditCount.set(copy, fee.length)
     return copy
 }
 
@@ -970,12 +982,14 @@ export default class HandleGCR {
             if (!gcrEdits || !Array.isArray(gcrEdits)) continue
 
             const isSettlement = settlementOfTx.has(tx)
-            for (const edit of gcrEdits) {
+            const feeEdits = settlementFeeEditCount.get(tx) ?? 0
+            for (const [i, edit] of gcrEdits.entries()) {
                 const editType = edit.type
                 if (isGCRMainEdit(edit)) {
                     const pubkey = normalizePubkey(edit.account)
                     affectedPubkeys.add(pubkey)
-                    if (!isSettlement) namedElsewhere.add(pubkey)
+                    // A batch's fee edits name their accounts as any fee does.
+                    if (!isSettlement || i < feeEdits) namedElsewhere.add(pubkey)
                 } else if (editType === "storageProgram") {
                     affectedStorageAddresses.add(
                         (edit as unknown as GCREditStorageProgram).target,
@@ -2771,8 +2785,9 @@ export default class HandleGCR {
         // derives too, because the stored tx no longer carries them.
         finalTxs = finalTxs.map(withDerivedFeeEdits)
         if (settlements.size > 0) {
+            const chargeFee = l2psBatchSeatsActive(blockHeight)
             finalTxs = finalTxs.map(tx =>
-                withSettlementEdits(tx, settlements.get(tx.hash)),
+                withSettlementEdits(tx, settlements.get(tx.hash), chargeFee),
             )
         }
         if (tlsnEdits.size > 0) {
