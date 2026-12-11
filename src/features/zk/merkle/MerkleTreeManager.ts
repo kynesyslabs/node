@@ -14,7 +14,7 @@
 
 import { IncrementalMerkleTree } from "@zk-kit/incremental-merkle-tree"
 import { poseidon2 } from "poseidon-lite"
-import { DataSource, Repository, EntityManager } from "typeorm"
+import { DataSource, Repository, EntityManager, MoreThanOrEqual } from "typeorm"
 import { MerkleTreeState } from "@/model/entities/GCRv2/MerkleTreeState.js"
 import { IdentityCommitment } from "@/model/entities/GCRv2/IdentityCommitment.js"
 import log from "src/utilities/logger"
@@ -77,23 +77,34 @@ export class MerkleTreeManager {
      */
     async initialize(): Promise<boolean> {
         try {
-            const state = await this.stateRepo.findOne({
-                where: { treeId: this.treeId },
+            // One snapshot for the state row and the commitments: a block
+            // committed between two plain reads would leave more commitments
+            // than the row counts, and the rebuild would refuse the tree.
+            const loaded = await this.dataSource.transaction("REPEATABLE READ", async manager => {
+                const state = await manager.getRepository(MerkleTreeState).findOne({
+                    where: { treeId: this.treeId },
+                })
+                if (!state) return null
+                // Rows written before the leaves moved out of the state row
+                // still carry them; newer rows rebuild from the commitments,
+                // which hold every leaf with its index.
+                const snapshot = state.treeSnapshot as { leaves?: unknown } | null
+                const leaves = Array.isArray(snapshot?.leaves)
+                    ? (snapshot.leaves as string[]).map(leaf => BigInt(leaf))
+                    : await this.leavesFromCommitments(state.leafCount, manager.getRepository(IdentityCommitment))
+                return { state, leaves }
             })
 
-            if (state && state.treeSnapshot) {
-                // REVIEW: Reconstruct tree from stored leaves
-                // The @zk-kit/incremental-merkle-tree v1.1.0 library does not have import() method
-                // Instead, we reconstruct the tree from leaves using the constructor
-                const snapshot = state.treeSnapshot as { leaves: string[] }
-
-                if (!snapshot.leaves || !Array.isArray(snapshot.leaves)) {
-                    throw new Error("Invalid tree snapshot format: missing leaves array")
-                }
-
-                // Convert string leaves back to BigInt and reconstruct tree with poseidon2 hash
-                const leaves = snapshot.leaves.map((leaf) => BigInt(leaf))
+            if (loaded) {
+                const { state, leaves } = loaded
+                // The @zk-kit/incremental-merkle-tree v1.1.0 library has no
+                // import(): the constructor rebuilds the tree from its leaves.
                 this.tree = new IncrementalMerkleTree(poseidon2, this.depth, BigInt(0), 2, leaves)
+                if (this.getRoot() !== state.rootHash) {
+                    throw new Error(
+                        `Rebuilt Merkle tree root ${this.getRoot()} does not match the stored root ${state.rootHash}`,
+                    )
+                }
 
                 // Validate depth consistency
                 if (this.tree.depth !== this.depth) {
@@ -114,6 +125,27 @@ export class MerkleTreeManager {
             handleError(error, "CORE", { source: "MerkleTreeManager.initialize" })
             throw error
         }
+    }
+
+    /**
+     * The tree's leaves, from the commitments placed in it, in leaf order.
+     * Refuses a gap or a count other than the state row's.
+     */
+    private async leavesFromCommitments(
+        leafCount: number,
+        commitments: Repository<IdentityCommitment>,
+    ): Promise<bigint[]> {
+        const placed = await commitments.find({
+            where: { leafIndex: MoreThanOrEqual(0) },
+            order: { leafIndex: "ASC" },
+            select: { commitmentHash: true, leafIndex: true },
+        })
+        if (placed.length !== leafCount || placed.some((row, i) => row.leafIndex !== i)) {
+            throw new Error(
+                `Identity commitments do not form the stored tree: ${placed.length} placed, ${leafCount} expected`,
+            )
+        }
+        return placed.map(row => parseCommitmentValue(row.commitmentHash))
     }
 
     /**
@@ -239,12 +271,10 @@ export class MerkleTreeManager {
         }
 
         try {
-            // REVIEW: Save tree leaves for reconstruction
-            // The @zk-kit/incremental-merkle-tree v1.1.0 library does not have export() method
-            // We store the leaves array which can be used to reconstruct the tree
-            const snapshot = {
-                leaves: this.tree.leaves.map((leaf) => leaf.toString()),
-            }
+            // Every leaf is an identity commitment row with its leaf index,
+            // saved in the same transaction: writing them all again here
+            // made each block that adds one rewrite the whole tree.
+            const snapshot = { leaves: "identity_commitments" }
 
             // REVIEW: HIGH FIX - Use transactional manager if provided to ensure atomicity
             // When called within a transaction, use the provided EntityManager

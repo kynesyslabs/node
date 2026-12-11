@@ -2,7 +2,8 @@ import axios, { type AxiosResponse } from "axios"
 import https from "https"
 import dns from "dns"
 import ipaddr from "ipaddr.js"
-import { Web2ProofParser, DOMAIN_PROOF_PATH } from "./parsers"
+import { Web2ProofParser, DOMAIN_PROOF_PATH, type Web2Claim } from "./parsers"
+import { WEB2_REQUEST_TIMEOUT_MS } from "./boundedFetch"
 import { SigningAlgorithm } from "@kynesyslabs/demosdk/types"
 import SharedState from "@/utilities/sharedState"
 import log from "src/utilities/logger"
@@ -37,6 +38,7 @@ const DEV_ALLOWED_RANGES = new Set(["loopback", "private", "uniqueLocal"])
 async function resolveAndValidateHost(
     hostname: string,
     allowLocal: boolean,
+    lookupDeadlineMs = DNS_LOOKUP_DEADLINE_MS,
 ): Promise<{ address: string; family: number }> {
     let resolved: { address: string; family: number }[]
     let deadline: ReturnType<typeof setTimeout> | undefined
@@ -44,7 +46,7 @@ async function resolveAndValidateHost(
         resolved = await Promise.race([
             dns.promises.lookup(hostname, { all: true }),
             new Promise<never>((_, reject) => {
-                deadline = setTimeout(() => reject(new Error("lookup deadline")), DNS_LOOKUP_DEADLINE_MS)
+                deadline = setTimeout(() => reject(new Error("lookup deadline")), lookupDeadlineMs)
             }),
         ])
     } catch {
@@ -94,17 +96,26 @@ async function resolveAndValidateHost(
  */
 export async function fetchDomainProof(
     url: string,
-): Promise<{ hostname: string; body: string }> {
+    deadlineMs = WEB2_REQUEST_TIMEOUT_MS,
+): Promise<{ hostname: string; body: string; bytes: number }> {
     const parsed = new URL(url)
     if (parsed.protocol !== "https:") {
         throw new Error("Domain proof URL must use https")
     }
 
     const isProd = SharedState.getInstance().PROD
+    // The deadline covers the lookup too: the request gets only what is left.
+    const started = Date.now()
 
     // SSRF guard: block internal / metadata targets. Loopback/private hosts are
     // permitted only in dev so local test servers (localhost) remain reachable.
-    const pinned = await resolveAndValidateHost(parsed.hostname, !isProd)
+    const pinned = await resolveAndValidateHost(
+        parsed.hostname,
+        !isProd,
+        Math.min(DNS_LOOKUP_DEADLINE_MS, deadlineMs),
+    )
+    const remainingMs = deadlineMs - (Date.now() - started)
+    if (remainingMs <= 0) throw new Error("Domain proof fetch deadline passed during the host lookup")
 
     // Pin the socket to the validated IP so DNS cannot rebind to an internal
     // address between the check above and connect time. The URL still carries
@@ -127,9 +138,15 @@ export async function fetchDomainProof(
         },
     } as https.AgentOptions)
 
+    // axios' timeout restarts on every byte, so an origin that trickles its
+    // reply holds the socket for as long as it likes: one deadline for the
+    // whole fetch aborts it and closes the socket.
+    const abort = new AbortController()
+    const deadline = setTimeout(() => abort.abort(), remainingMs)
     let response: AxiosResponse<string>
     try {
         response = await axios.get<string>(url, {
+            signal: abort.signal,
             httpsAgent: agent,
             responseType: "text",
             maxContentLength: MAX_PROOF_BYTES,
@@ -140,16 +157,13 @@ export async function fetchDomainProof(
             headers: { Accept: "text/plain" },
         })
     } finally {
+        clearTimeout(deadline)
         // One agent per fetch: close its sockets rather than wait for idle GC
         agent.destroy()
     }
 
-    const body =
-        typeof response.data === "string"
-            ? response.data.trim()
-            : String(response.data).trim()
-
-    return { hostname: parsed.hostname, body }
+    const raw = typeof response.data === "string" ? response.data : String(response.data)
+    return { hostname: parsed.hostname, body: raw.trim(), bytes: Buffer.byteLength(raw) }
 }
 
 export class DomainProofParser extends Web2ProofParser {
@@ -161,12 +175,23 @@ export class DomainProofParser extends Web2ProofParser {
 
     async readData(
         proofUrl: string,
+        claim?: Web2Claim,
     ): Promise<{ message: string; type: SigningAlgorithm; signature: string }> {
         this.verifyProofFormat(proofUrl, "domain")
 
+        // The same outbound budget getDomainProof and the web2 proxy draw on,
+        // charged to the transaction's signer.
+        const { Web2FetchLimiter, WEB2_FETCH_LIMITED, web2CallerForAddress } = await import(
+            "@/features/web2/web2FetchLimiter"
+        )
+        const admission = Web2FetchLimiter.instance.acquire(web2CallerForAddress(claim?.sender))
+        if (!admission.lease) {
+            throw new Error(`${WEB2_FETCH_LIMITED}: ${admission.refusal.message}`)
+        }
         let body: string
+        let bytes = 0
         try {
-            ;({ body } = await fetchDomainProof(proofUrl))
+            ;({ body, bytes } = await fetchDomainProof(proofUrl))
         } catch (error) {
             const errorMsg =
                 error instanceof Error ? error.message : String(error)
@@ -177,6 +202,8 @@ export class DomainProofParser extends Web2ProofParser {
                 `[DOMAIN] Failed to fetch proof for ${proofUrl}: ${errorMsg}`,
             )
             throw new Error("Failed to fetch domain proof")
+        } finally {
+            admission.lease.release(bytes)
         }
 
         const payload = this.parsePayload(body)

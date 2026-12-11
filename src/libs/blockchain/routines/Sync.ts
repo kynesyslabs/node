@@ -196,6 +196,26 @@ function cooldownPeer(identity: string, why: string): void {
 const isCoolingDown = (p: Peer) =>
     (peerCooldowns.get(p.identity) ?? 0) > Date.now()
 
+// Boot sync has no overall deadline, so a source that spent a batch's whole
+// transaction-fetch budget goes behind every source that has not; when all
+// have, the one that ran out longest ago goes first. Kept until a sync
+// completes, so a boot sync entered again keeps the order it learned.
+const BOOT_EXHAUSTED_MAX = 1024
+const bootExhausted = new Map<string, number>()
+let bootExhaustionSeq = 0
+
+function rememberExhaustedBootSource(identity: string): void {
+    // Map order is the order sources ran out: the first is the oldest.
+    bootExhausted.delete(identity)
+    bootExhausted.set(identity, ++bootExhaustionSeq)
+    while (bootExhausted.size > BOOT_EXHAUSTED_MAX) {
+        bootExhausted.delete(bootExhausted.keys().next().value as string)
+    }
+    log.warning(
+        `[sync] moving boot sync source ${identity} to the back of the order: spent its transaction fetch budget`,
+    )
+}
+
 // Prefers peers that can serve the whole batch; random within tier,
 // cooled-down peers only as a last resort.
 function selectSyncPeer(
@@ -222,6 +242,22 @@ function selectSyncPeer(
     }
     const tier =
         fullBatch.length > 0 ? preferWarm(fullBatch) : preferWarm(candidates)
+    if (getSharedState.fastSyncCount === 0) {
+        const fresh = tier.filter(p => !bootExhausted.has(p.identity))
+        // A free key costs nothing to make, so a booting node asks staked
+        // validators first: keys made by the thousand cannot each spend a
+        // batch budget before an honest source is tried.
+        const validators = fresh.filter(p => peerManager.isKnownValidator(p.identity))
+        const pool = validators.length > 0 ? validators : fresh
+        if (pool.length > 0) {
+            return pool[Math.floor(Math.random() * pool.length)]
+        }
+        return [...tier].sort(
+            (a, b) =>
+                (bootExhausted.get(a.identity) ?? 0) -
+                (bootExhausted.get(b.identity) ?? 0),
+        )[0]
+    }
     return tier[Math.floor(Math.random() * tier.length)]
 }
 
@@ -1057,6 +1093,13 @@ export async function askTxsForBlocksBatch(
         },
     )
     if (!complete) {
+        if (
+            getSharedState.fastSyncCount === 0 &&
+            !batchDownloadIsStopping() &&
+            Date.now() >= deadline
+        ) {
+            rememberExhaustedBootSource(peer.identity)
+        }
         log.warning(
             `[askTxsForBlocksBatch] stopped asking ${peer.identity} with ${uniqueTxHashes.length - Object.keys(txMap).length} of ${uniqueTxHashes.length} transactions missing`,
         )
@@ -2514,6 +2557,7 @@ export async function fastSync(
         if (!abortedRunPending) {
             getSharedState.fastSyncAborted = false
         }
+        if (getSharedState.fastSyncCount > 0) bootExhausted.clear()
         getSharedState.inSyncLoop = false
         log.debug("[fastSync] Sync loop ended")
     }

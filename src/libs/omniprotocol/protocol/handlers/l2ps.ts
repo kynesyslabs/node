@@ -54,11 +54,19 @@ export const handleL2PSGeneric: OmniHandler<Buffer> = async ({ message, context 
     try {
         const request = decodeJsonRequest<{ operation: string; params: unknown }>(message.payload)
 
-        if (!request.operation) {
+        if (typeof request.operation !== "string" || !request.operation) {
             return encodeResponse(errorResponse(400, "operation is required"))
         }
 
-        // Route to manageNodeCall for L2PS operations
+        // The same rules as NODE_CALL: calls bound to a signed HTTP body are
+        // refused here, and the handler sees the proven peer key, not "".
+        const { BODY_BOUND_NODE_CALLS } = await import("../../../network/peerHttpAuth")
+        if (BODY_BOUND_NODE_CALLS.has(request.operation)) {
+            return encodeResponse(
+                errorResponse(401, `${request.operation} is served over the HTTP RPC only`),
+            )
+        }
+
         const { manageNodeCall } = await import("../../../network/manageNodeCall")
 
         const nodeCallPayload = {
@@ -68,7 +76,11 @@ export const handleL2PSGeneric: OmniHandler<Buffer> = async ({ message, context 
         }
 
         // Counted by the connection's address, as the control route does
-        const httpResponse = await manageNodeCall(nodeCallPayload, "", context.remoteAddress)
+        const httpResponse = await manageNodeCall(
+            nodeCallPayload,
+            context.isAuthenticated ? context.peerIdentity ?? "" : "",
+            context.remoteAddress,
+        )
 
         if (httpResponse.result === 200) {
             return encodeResponse(successResponse(httpResponse.response))

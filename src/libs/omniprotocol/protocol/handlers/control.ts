@@ -256,6 +256,7 @@ export const handleNodeCall: OmniHandler<Buffer> = async ({
         const response = await manageGCRRoutines(
             context.peerIdentity ?? "",
             request.params[0],
+            context.remoteAddress,
         )
 
         return encodeNodeCallResponse({

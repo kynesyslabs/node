@@ -161,9 +161,16 @@ export class InboundConnection extends EventEmitter {
             const ipAddress = this.socket.remoteAddress || "unknown"
 
             // Check IP-based rate limit
-            const ipResult: { allowed: boolean; reason?: string } = this.provenValidator
+            let ipResult: { allowed: boolean; reason?: string; daily?: boolean } = this.provenValidator
                 ? { allowed: true }
                 : this.rateLimiter.checkIPRequest(ipAddress)
+            // A validator sharing an address with a client that spent the
+            // day's budget must still be able to prove itself: a request whose
+            // auth block names a validator skips the daily budget, and the
+            // dispatcher refuses it below unless the signature holds.
+            if (!ipResult.allowed && ipResult.daily && message.auth && await this.namesValidator(message.auth.identity)) {
+                ipResult = { allowed: true }
+            }
             if (!ipResult.allowed) {
                 log.warning(
                     `[InboundConnection] ${this.connectionId} IP rate limit exceeded: ${ipResult.reason}`,
@@ -288,6 +295,17 @@ export class InboundConnection extends EventEmitter {
      * one the chain lists as a validator is moved off it. Same rule as the
      * connection pool's slot release.
      */
+    private async namesValidator(publicKey: Buffer): Promise<boolean> {
+        try {
+            const { isMergePeerEligible } = await import(
+                "src/libs/consensus/mergePeerEligibility"
+            )
+            return await isMergePeerEligible("0x" + publicKey.toString("hex"))
+        } catch {
+            return false
+        }
+    }
+
     private async markIfValidator(identity: string): Promise<void> {
         try {
             const { isMergePeerEligible } = await import(

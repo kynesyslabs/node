@@ -55,7 +55,10 @@ export const handleGetMempool: OmniHandler<Buffer> = async ({ context }) => {
     })
 }
 
-export const handleMempoolSync: OmniHandler<Buffer> = async ({ message }) => {
+export const handleMempoolSync: OmniHandler<Buffer> = async ({
+    message,
+    context,
+}) => {
     if (message.payload && message.payload.length > 0) {
         decodeMempoolSyncRequest(message.payload)
     }
@@ -64,7 +67,27 @@ export const handleMempoolSync: OmniHandler<Buffer> = async ({ message }) => {
         await import("src/libs/blockchain/mempool")
     const { default: hashing } = await import("src/libs/crypto/hashing")
 
-    const mempool = await mempoolModule.getMempool()
+    // Same rule as GET_MEMPOOL: only a proven validator identity reads
+    // the whole pool; anyone else gets the public page.
+    let wholePool = false
+    if (context?.isAuthenticated && context.peerIdentity) {
+        const { isMergePeerEligible } = await import(
+            "src/libs/consensus/mergePeerEligibility"
+        )
+        wholePool = await isMergePeerEligible(context.peerIdentity)
+    }
+    let mempool: Awaited<ReturnType<typeof mempoolModule.getMempool>>
+    if (wholePool) {
+        mempool = await mempoolModule.getMempool()
+    } else {
+        const { MEMPOOL_PUBLIC_PAGE_MAX } = await import(
+            "src/utilities/constants"
+        )
+        mempool = (
+            await mempoolModule.getMempoolPage(0, MEMPOOL_PUBLIC_PAGE_MAX)
+        ).txs
+    }
+
     const transactionHashesHex = mempool
         .map(tx => (typeof tx.hash === "string" ? tx.hash : ""))
         .filter(Boolean)

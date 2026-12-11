@@ -1198,9 +1198,19 @@ export class PeerConnection extends EventEmitter {
             const ipAddress = this.socket?.remoteAddress || "unknown"
 
             // Check IP-based rate limit
-            const ipResult: { allowed: boolean; reason?: string } = this.provenValidator
+            let ipResult: { allowed: boolean; reason?: string; daily?: boolean } = this.provenValidator
                 ? { allowed: true }
                 : this.rateLimiter.checkIPRequest(ipAddress)
+            // A validator sharing an address with a client that spent the
+            // day's budget must still be able to prove itself: a request whose
+            // auth block names a validator skips the daily budget, and the
+            // dispatcher refuses it below unless the signature holds.
+            if (
+                !ipResult.allowed && ipResult.daily && auth &&
+                await PeerConnection.validatorLookup("0x" + auth.identity.toString("hex")).catch(() => false)
+            ) {
+                ipResult = { allowed: true }
+            }
             if (!ipResult.allowed) {
                 log.warning(
                     `[PeerConnection] ${this._peerIdentity} IP rate limit exceeded: ${ipResult.reason}`,

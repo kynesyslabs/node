@@ -181,3 +181,53 @@ describe("per-IP request limit and validators on a shared IP", () => {
         })
     })
 })
+
+describe("daily budget and a validator proving itself on a shared IP", () => {
+    let limiter: any
+    const rateLimit = sharedState.getSharedState.omniConfig.rateLimit as Record<string, unknown>
+    const DAILY = 2
+    beforeEach(() => {
+        dispatched = 0
+        rateLimit.maxRequestsPerSecondPerIP = 1_000
+        rateLimit.maxRequestsPerDayPerIP = DAILY
+        limiter = new RateLimiter()
+    })
+    afterEach(() => {
+        limiter.stop()
+        rateLimit.maxRequestsPerSecondPerIP = PER_IP
+        delete rateLimit.maxRequestsPerDayPerIP
+    })
+    const authFor = (identity: string) => ({ identity: Buffer.from(identity.slice(2), "hex") })
+
+    it("lets a request naming a validator through the spent daily budget, on both inbound paths", async () => {
+        const inbound = () => new InboundConnection(fakeSocket(SHARED_IP), `d${port}`, {
+            rateLimiter: limiter,
+            authTimeout: 60_000,
+            connectionTimeout: 60_000,
+        })
+        const flood = inbound()
+        for (let i = 0; i < DAILY + 1; i++) {
+            await flood.handleMessage({ header: header(i), payload: Buffer.alloc(0), auth: null })
+        }
+        expect(dispatched).toBe(DAILY)
+
+        dispatched = 0
+        await inbound().handleMessage({ header: header(50), payload: Buffer.alloc(0), auth: authFor("0x" + "bb".repeat(32)) })
+        expect(dispatched).toBe(0)
+        await inbound().handleMessage({ header: header(51), payload: Buffer.alloc(0), auth: authFor(VALIDATOR) })
+        expect(dispatched).toBe(1)
+
+        ConnectionPool.instance = null
+        const pool = new ConnectionPool({ authTimeout: 60_000 }, limiter)
+        try {
+            dispatched = 0
+            const pooled = () => pool.handleInboundSocket(fakeSocket(SHARED_IP))
+            await pooled().handleIncomingRequest(header(60), Buffer.alloc(0), authFor("0x" + "bb".repeat(32)))
+            expect(dispatched).toBe(0)
+            await pooled().handleIncomingRequest(header(61), Buffer.alloc(0), authFor(VALIDATOR))
+            expect(dispatched).toBe(1)
+        } finally {
+            await pool.shutdown()
+        }
+    })
+})

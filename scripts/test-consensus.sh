@@ -90,6 +90,7 @@ SUITE_FILES=(
     src/libs/blockchain/mempool.txTypes.test.ts
     src/libs/blockchain/nodeTxNonce.test.ts
     src/libs/blockchain/referenceBlockWindow.test.ts
+    src/libs/blockchain/routines/Sync.bootSync.test.ts
     src/libs/blockchain/routines/Sync.mergePeerlist.test.ts
     src/libs/blockchain/routines/Sync.orphanRollback.test.ts
     src/libs/blockchain/routines/Sync.verification.test.ts
@@ -140,6 +141,7 @@ SUITE_FILES=(
     src/libs/network/handlers/getTxByHash.test.ts
     src/libs/network/handlers/tlsnotaryGetInfo.test.ts
     src/libs/network/handlers/getDomainProof.test.ts
+    src/libs/abstraction/web2/domainFetchDeadline.test.ts
     src/libs/network/handlers/requestTlsnProxy.test.ts
     src/libs/network/helloGenesisGate.test.ts
     src/libs/network/manageConsensusRoutines.commitLock.test.ts
@@ -168,6 +170,10 @@ SUITE_FILES=(
     src/libs/omniprotocol/peerAuthBinding.test.ts
     src/libs/omniprotocol/peerLiveness.test.ts
     src/libs/omniprotocol/protocol/handlers/identityConfirmLimit.test.ts
+    src/libs/omniprotocol/protocol/handlers/sync.mempoolSync.test.ts
+    src/libs/omniprotocol/protocol/handlers/control.nodeCall.test.ts
+    src/libs/omniprotocol/protocol/handlers/l2psGeneric.test.ts
+    src/libs/omniprotocol/ratelimit/dailyBudget.test.ts
     src/libs/peer/peerReplyLimit.test.ts
     src/libs/peer/routines/anchorPairing.test.ts
     src/libs/omniprotocol/server/preauthLimits.test.ts
@@ -233,6 +239,8 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/gcr_routines/noAccountRowsOutsideApply.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/scoreIdentityRoutines.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/zkAttestationContext.test.ts
+    src/features/zk/merkle/currentStateSelect.test.ts
+    src/features/zk/merkle/committedTreeReuse.test.ts
     src/features/zk/proof/publicSignals.test.ts
     src/features/zk/proof/attestationAdmission.test.ts
     src/libs/blockchain/genesis/genesisSeedingTime.test.ts

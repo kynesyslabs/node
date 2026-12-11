@@ -169,6 +169,15 @@ export const DEFAULT_RATE_LIMIT_CLEANUP_INTERVAL_MS = 10_000
 /** Duration an IP/identity is blocked after exceeding rate limits in milliseconds (1 minute) */
 export const RATE_LIMIT_BLOCK_DURATION_MS = 60_000
 
+/**
+ * Requests one client (an IPv4 address or an IPv6 /64) may make in a day,
+ * the HTTP RPC's daily POST quota. Proven validators are not counted.
+ */
+export const OMNI_DAILY_REQUESTS_PER_CLIENT = 200_000
+export const OMNI_DAILY_WINDOW_MS = 86_400_000
+/** Clients whose daily count is kept; past it the oldest window is dropped. */
+export const OMNI_DAILY_MAX_TRACKED_CLIENTS = 100_000
+
 /** Default duration for manual blocks via blockKey() in milliseconds (1 hour) */
 export const DEFAULT_MANUAL_BLOCK_DURATION_MS = 3_600_000
 

@@ -224,8 +224,10 @@ export const identityHandlers: Record<string, NodeCallHandler> = {
             response.extra = message
             return response
         }
+        let bytes = 0
         try {
-            const { hostname, body } = await fetchDomainProof(data.url)
+            const { hostname, body, bytes: read } = await fetchDomainProof(data.url)
+            bytes = read
             response.result = 200
             response.response = { success: true, hostname, body }
         } catch (error) {
@@ -236,7 +238,7 @@ export const identityHandlers: Record<string, NodeCallHandler> = {
                 error: "Failed to fetch domain proof",
             }
         } finally {
-            admission.lease.release()
+            admission.lease.release(bytes)
         }
         return response
     },
