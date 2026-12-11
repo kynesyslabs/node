@@ -987,13 +987,16 @@ export class RateLimiter {
             // Skip rate limiting for infra/probe endpoints. LB and k8s
             // liveness/readiness probes hit /health frequently from a single
             // source IP and should never be 429-throttled. /version is small
-            // and equally cheap to serve unconditionally.
+            // and equally cheap to serve unconditionally. A signed probe is an
+            // operator asking for the error details these routes keep from
+            // others: it is verified and limited as any signed request.
             const path = new URL(req.url).pathname
             if (
-                path === "/health" ||
-                path === "/health/live" ||
-                path === "/health/subsystems" ||
-                path === "/version"
+                (path === "/health" ||
+                    path === "/health/live" ||
+                    path === "/health/subsystems" ||
+                    path === "/version") &&
+                !(req.headers.get("identity") && req.headers.get("signature"))
             ) {
                 return await next()
             }

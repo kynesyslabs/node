@@ -238,8 +238,22 @@ describe("/health subsystem and main loop error text", () => {
         }
     })
 
-    it("shows them to a plain loopback caller and to the sudo key", async () => {
+    it("hides each subsystem's lastError message on /health/subsystems from a remote caller", async () => {
         const name = failSubsystemAndMainLoop()
+        fromSocket("198.51.100.7")
+        const { body } = await probe("/health/subsystems")
+        expect(body.subsystems[name].status).toBe("failed")
+        expect(body.subsystems[name].lastError).toEqual({ at: 5, message: null, source: "db" })
+        fromSocket("127.0.0.1")
+        expect((await probe("/health/subsystems")).body.subsystems[name].lastError.message).toContain("ECONNREFUSED")
+    })
+
+    it("shows them to a plain loopback caller and to the sudo key, after a remote caller was refused them", async () => {
+        const name = failSubsystemAndMainLoop()
+        fromSocket("198.51.100.7")
+        for (const path of ["/health", "/health/live", "/health/subsystems"]) await probe(path)
+        expect(sharedState.subsystems[name].lastError.message).toContain("ECONNREFUSED")
+        expect(sharedState.mainLoopExitReason).toContain("/srv/node")
         fromSocket("127.0.0.1")
         const local = (await probe("/health")).body
         expect(local.subsystems[name].lastError.message).toContain("ECONNREFUSED")
@@ -247,8 +261,7 @@ describe("/health subsystem and main loop error text", () => {
         fromSocket("198.51.100.7")
         const sudo = (await probe("/health/live", undefined, true)).body
         expect(sudo.subsystems[name].lastError.message).toContain("ECONNREFUSED")
-        // The registry itself is not redacted by a remote probe
-        expect(sharedState.subsystems[name].lastError.message).toContain("ECONNREFUSED")
+        expect(sudo.main_loop.exit_reason).toContain("/srv/node")
     })
 })
 

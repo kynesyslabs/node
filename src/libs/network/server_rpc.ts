@@ -170,24 +170,14 @@ export async function serverRpcBun() {
         //   - `subsystems`: per-subsystem registry snapshot
         //   - `ports`: requested vs actual for drift visibility
         //   - `errors`: counters from the uncaughtException hooks
-        const {
-            snapshotSubsystems,
-            KNOWN_SUBSYSTEMS,
-        } = await import("@/utilities/subsystemRegistry")
+        const { KNOWN_SUBSYSTEMS } = await import("@/utilities/subsystemRegistry")
 
         const accepting =
             getSharedState.syncStatus && !getSharedState.inSyncLoop
 
         const mempoolSize = await recentMempoolSize()
 
-        const subsystems = snapshotSubsystems(getSharedState.subsystems)
-        if (!operator) {
-            for (const info of Object.values(subsystems)) {
-                if (info.lastError) {
-                    info.lastError = { ...info.lastError, message: null as never }
-                }
-            }
-        }
+        const subsystems = await subsystemsFor(operator)
         const bootSummary = getSharedState.bootTracker.summary()
 
         // mainLoop heartbeat staleness — if it's been over 3× the
@@ -296,6 +286,22 @@ export async function serverRpcBun() {
         return { body, status, ready: notReady.length === 0, extraHeaders }
     }
 
+    // The subsystem registry as /health and /health/subsystems serve it:
+    // each lastError's message only for an operator. A snapshot is a copy,
+    // so the registry keeps its text.
+    async function subsystemsFor(operator: boolean) {
+        const { snapshotSubsystems } = await import("@/utilities/subsystemRegistry")
+        const subsystems = snapshotSubsystems(getSharedState.subsystems)
+        if (!operator) {
+            for (const info of Object.values(subsystems)) {
+                if (info.lastError) {
+                    info.lastError = { ...info.lastError, message: null as never }
+                }
+            }
+        }
+        return subsystems
+    }
+
     const isOperator = (req: Request): boolean =>
         isOperatorRequest({
             auth: getAuthContext(req),
@@ -322,15 +328,12 @@ export async function serverRpcBun() {
 
     // Slim sibling endpoint for ops dashboards that only need the
     // subsystem state. Same data as /health.subsystems, smaller body.
-    server.get("/health/subsystems", async () => {
-        const { snapshotSubsystems } = await import(
-            "@/utilities/subsystemRegistry"
-        )
-        return jsonResponse({
+    server.get("/health/subsystems", async req =>
+        jsonResponse({
             dormant: getSharedState.dormantMode,
-            subsystems: snapshotSubsystems(getSharedState.subsystems),
-        })
-    })
+            subsystems: await subsystemsFor(isOperator(req)),
+        }),
+    )
 
     server.get("/version", () =>
         jsonResponse({
