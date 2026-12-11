@@ -1,5 +1,6 @@
 import { web2ProofBindingActiveForPendingBlock } from "@/forks/web2ProofBindingGate"
 import { telegramSenderBindingActive } from "@/forks/telegramSenderBindingGate"
+import { isTelegramBotKey, telegramBotKeysActive } from "@/forks/telegramBotKeysGate"
 import { web2BoundProofMessage } from "./web2/boundMessage"
 import { GithubProofParser } from "./web2/github"
 import { TwitterProofParser } from "./web2/twitter"
@@ -30,21 +31,13 @@ import TxValidatorPool from "../blockchain/validation/txValidatorPool"
  * @returns Verification result
  */
 /**
- * Check if a bot address is authorized by verifying it exists in genesis block balances
- * @param botAddress - The bot's address to check
- * @returns Promise<boolean> - true if bot is authorized (has balance in genesis), false otherwise
+ * Whether `botAddress` may attest Telegram accounts. Under `telegramBotKeys`
+ * only the bot keys the genesis lists do; before it, any genesis account
+ * holding 1000 DEM or more.
  */
-/**
- * Check if a bot address is authorized by verifying it exists in genesis block balances
- * @param botAddress - The bot's address to check
- * @returns Promise<boolean> - true if bot is authorized (has balance in genesis), false otherwise
- */
-async function checkBotAuthorization(botAddress: string): Promise<boolean> {
-    if (getSharedState.genesisIdentities.has(botAddress)) {
-        return true
-    }
-
-    return false
+function checkBotAuthorization(botAddress: string): boolean {
+    if (telegramBotKeysActive()) return isTelegramBotKey(botAddress)
+    return getSharedState.genesisIdentities.has(botAddress)
 }
 
 function sameAccountKey(a: unknown, b: unknown): boolean {
@@ -135,13 +128,27 @@ async function verifyTelegramProof(
             }
         }
 
-        // The bot set is in memory: checked before either signature, so a
-        // link from an unknown bot costs no verify at apply.
-        const botAuthorized = await checkBotAuthorization(botAddress)
-        if (!botAuthorized) {
+        // An account cannot be the bot for its own link: it would vouch for
+        // a Telegram account it does not hold.
+        if (
+            telegramBotKeysActive() &&
+            (sameAccountKey(botAddress, attestationPayload.public_key) ||
+                sameAccountKey(botAddress, sender))
+        ) {
             return {
                 success: false,
-                message: "Unauthorized bot - not found in genesis addresses",
+                message: "Telegram attestation is signed by the account it links",
+            }
+        }
+
+        // The bot set is in memory: checked before either signature, so a
+        // link from an unknown bot costs no verify at apply.
+        if (!checkBotAuthorization(botAddress)) {
+            return {
+                success: false,
+                message: telegramBotKeysActive()
+                    ? "Unauthorized bot - not a Telegram bot key of this network"
+                    : "Unauthorized bot - not found in genesis addresses",
             }
         }
 

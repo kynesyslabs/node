@@ -203,6 +203,12 @@
     },
     "networkGovernance": {
       "activationHeight": null
+    },
+    "telegramBotKeys": {
+      "activationHeight": 0,
+      "bots": [
+        "FILL: ed25519 public key of the Telegram identity bot, 32 bytes as 64 hex"
+      ]
     }
   },
   "snapshot": {

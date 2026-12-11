@@ -42,6 +42,7 @@ function filledTemplate(validators = 10) {
     delete g.properties.sudoPubkey
     g.forks.gasFeeSeparation = { activationHeight: 0, treasuryAddress: TREASURY }
     g.forks.tlsnVerified = { ...g.forks.tlsnVerified, ...tlsnVerifiedPayload() }
+    g.forks.telegramBotKeys = { activationHeight: 0, bots: ["7a".repeat(32)] }
     delete g.snapshot
     g.balances = []
     g.timestamp = "1793318400"
@@ -91,10 +92,12 @@ describe("mainnet genesis template", () => {
         const forks = readTemplate().forks
         for (const name of MAINNET_FORKS) {
             expect(forks[name].activationHeight).toBe(0)
-            // Only gasFeeSeparation and tlsnVerified carry a payload: the
-            // treasury, and the notary keys and verifier pin
+            // Only gasFeeSeparation, tlsnVerified and telegramBotKeys carry a
+            // payload: the treasury, the notary keys and verifier pin, and
+            // the Telegram bot key
             const payload = Object.keys(forks[name]).filter(k => k !== "activationHeight")
             if (name === "gasFeeSeparation") expect(payload).toEqual(["treasuryAddress"])
+            else if (name === "telegramBotKeys") expect(payload).toEqual(["bots"])
             else if (name === "tlsnVerified") {
                 expect(payload.sort()).toEqual(
                     ["freshnessWindowSec", "futureSkewSec", "maxPresentationBytes", "notaryKeys", "verifierWasmSha256"],
@@ -113,6 +116,7 @@ describe("mainnet genesis template", () => {
             g.forks.gasFeeSeparation.treasuryAddress,
             ...g.forks.tlsnVerified.notaryKeys.map((k: { hex: string }) => k.hex),
             g.forks.tlsnVerified.verifierWasmSha256,
+            ...g.forks.telegramBotKeys.bots,
             g.balances,
             g.timestamp,
             g.validators,

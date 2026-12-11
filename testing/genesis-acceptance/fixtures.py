@@ -24,12 +24,12 @@ import json
 import os
 
 # Same list as MAINNET_FORKS in scripts/launch-go-no-go.ts; a test keeps them equal
-MAINNET_FORKS = ["osDenomination", "nonceEnforcement", "signatureDomain", "editBinding", "nonceIntegrity", "quorumParity", "committeeBinding", "commitLock", "finalityProofs", "identityCarryover", "stakeApplyChecks", "txTypeAllowList", "instantMessagingBinding", "genesisTxBinding", "nativeSendBinding", "feeBinding", "blockCaps", "unpinnedCommittee", "telegramSenderBinding", "xmRemoveCanonical", "tokenStakingGate", "tokenStaking", "nftValidatorGating", "gasFeeSeparation", "web2ProofBinding", "tlsnProofEnforcement", "xmProofBinding", "storageFeeSettlement", "referenceBlockRoom10", "executedTxsOnly", "l2psSettlement", "tlsnVerified", "keylessWeb2Identity", "peerlistFloor", "zkProofBudget", "zkEnrollmentBinding", "releasedTxSet", "identityQuorum", "l2psSettlementBinding", "secretaryPassOver", "ed25519SmallOrderRefusal", "tlsnProofBudget", "zkCanonicalSignals", "feePayerBinding", "txShapeBinding", "committeeEvidence", "storageMetadataCap", "uniformTxFee", "mempoolBalanceCheck", "seatHolderChallenge", "l2psSubnetCap", "canonicalTxAmounts", "phaseReplySigning", "l2psBatchSeats"]
+MAINNET_FORKS = ["osDenomination", "nonceEnforcement", "signatureDomain", "editBinding", "nonceIntegrity", "quorumParity", "committeeBinding", "commitLock", "finalityProofs", "identityCarryover", "stakeApplyChecks", "txTypeAllowList", "instantMessagingBinding", "genesisTxBinding", "nativeSendBinding", "feeBinding", "blockCaps", "unpinnedCommittee", "telegramSenderBinding", "xmRemoveCanonical", "tokenStakingGate", "tokenStaking", "nftValidatorGating", "gasFeeSeparation", "web2ProofBinding", "tlsnProofEnforcement", "xmProofBinding", "storageFeeSettlement", "referenceBlockRoom10", "executedTxsOnly", "l2psSettlement", "tlsnVerified", "keylessWeb2Identity", "peerlistFloor", "zkProofBudget", "zkEnrollmentBinding", "releasedTxSet", "identityQuorum", "l2psSettlementBinding", "secretaryPassOver", "ed25519SmallOrderRefusal", "tlsnProofBudget", "zkCanonicalSignals", "feePayerBinding", "txShapeBinding", "committeeEvidence", "storageMetadataCap", "uniformTxFee", "mempoolBalanceCheck", "seatHolderChallenge", "l2psSubnetCap", "canonicalTxAmounts", "phaseReplySigning", "l2psBatchSeats", "telegramBotKeys"]
 # Same list as KNOWN_FORKS in scripts/launch-go-no-go.ts; a test keeps them equal.
 # A node on a mainnet chain id refuses a genesis that leaves one undeclared.
 # Same list as LAUNCH_DORMANT_FORKS in scripts/launch-go-no-go.ts
 LAUNCH_DORMANT_FORKS = ["atomicWork", "canonicalSigners", "networkGovernance", "l2psGate", "tlsnDisabled"]
-KNOWN_FORKS = ["osDenomination", "gasFeeSeparation", "tlsnProofEnforcement", "web2ProofBinding", "xmProofBinding", "signatureDomain", "nonceEnforcement", "atomicWork", "editBinding", "nonceIntegrity", "quorumParity", "committeeBinding", "commitLock", "finalityProofs", "identityCarryover", "stakeApplyChecks", "networkGovernance", "txTypeAllowList", "instantMessagingBinding", "genesisTxBinding", "nativeSendBinding", "feeBinding", "blockCaps", "canonicalSigners", "tokenStakingGate", "tokenStaking", "unpinnedCommittee", "telegramSenderBinding", "xmRemoveCanonical", "l2psSettlement", "l2psGate", "tlsnDisabled", "storageFeeSettlement", "referenceBlockRoom10", "nftValidatorGating", "executedTxsOnly", "tlsnVerified", "keylessWeb2Identity", "peerlistFloor", "zkProofBudget", "zkEnrollmentBinding", "releasedTxSet", "identityQuorum", "l2psSettlementBinding", "secretaryPassOver", "ed25519SmallOrderRefusal", "tlsnProofBudget", "zkCanonicalSignals", "feePayerBinding", "txShapeBinding", "committeeEvidence", "storageMetadataCap", "uniformTxFee", "mempoolBalanceCheck", "seatHolderChallenge", "l2psSubnetCap", "canonicalTxAmounts", "phaseReplySigning", "l2psBatchSeats"]
+KNOWN_FORKS = ["osDenomination", "gasFeeSeparation", "tlsnProofEnforcement", "web2ProofBinding", "xmProofBinding", "signatureDomain", "nonceEnforcement", "atomicWork", "editBinding", "nonceIntegrity", "quorumParity", "committeeBinding", "commitLock", "finalityProofs", "identityCarryover", "stakeApplyChecks", "networkGovernance", "txTypeAllowList", "instantMessagingBinding", "genesisTxBinding", "nativeSendBinding", "feeBinding", "blockCaps", "canonicalSigners", "tokenStakingGate", "tokenStaking", "unpinnedCommittee", "telegramSenderBinding", "xmRemoveCanonical", "l2psSettlement", "l2psGate", "tlsnDisabled", "storageFeeSettlement", "referenceBlockRoom10", "nftValidatorGating", "executedTxsOnly", "tlsnVerified", "keylessWeb2Identity", "peerlistFloor", "zkProofBudget", "zkEnrollmentBinding", "releasedTxSet", "identityQuorum", "l2psSettlementBinding", "secretaryPassOver", "ed25519SmallOrderRefusal", "tlsnProofBudget", "zkCanonicalSignals", "feePayerBinding", "txShapeBinding", "committeeEvidence", "storageMetadataCap", "uniformTxFee", "mempoolBalanceCheck", "seatHolderChallenge", "l2psSubnetCap", "canonicalTxAmounts", "phaseReplySigning", "l2psBatchSeats", "telegramBotKeys"]
 # The image genesis carries no tlsnVerified payload and the node refuses the fork
 # scheduled without one, so the launch genesis takes the devnet's test keys
 # (testing/devnet/genesis.devnet.json)
@@ -43,6 +43,9 @@ TLSN_VERIFIED = {
     "freshnessWindowSec": 3600,
     "futureSkewSec": 60,
 }
+
+# A test bot key: the launch genesis must list one for telegramBotKeys
+TELEGRAM_BOT_KEYS = {"bots": ["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", required=True, help="the image's data/genesis.json")
@@ -70,6 +73,8 @@ for name in MAINNET_FORKS:
     forks[name] = {**(forks.get(name) or {}), "activationHeight": 0}
 if "notaryKeys" not in forks["tlsnVerified"]:
     forks["tlsnVerified"] = {**TLSN_VERIFIED, **forks["tlsnVerified"]}
+if "bots" not in forks["telegramBotKeys"]:
+    forks["telegramBotKeys"] = {**TELEGRAM_BOT_KEYS, **forks["telegramBotKeys"]}
 # The rest stay off
 for name in KNOWN_FORKS:
     forks.setdefault(name, {"activationHeight": None})
