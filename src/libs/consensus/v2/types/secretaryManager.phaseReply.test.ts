@@ -71,11 +71,15 @@ const mismatch = (): Answer => ({
 })
 
 /** The answer signed by the secretary over `nonce` and the report's fields. */
-function signedBySecretary(answer: Answer, params: unknown[], nonce?: string) {
+function signedBySecretary(answer: Answer, params: unknown[], nonce?: string, member = A) {
     const verdict = phaseReplyVerdict(
-        nonce ?? (params[4] as string),
-        params[0],
-        params[2],
+        {
+            nonce: nonce ?? (params[4] as string),
+            member,
+            phase: params[0],
+            seed: params[1],
+            blockRef: params[2],
+        },
         answer,
     )
     const signature = nacl.sign.detached(
@@ -261,6 +265,37 @@ describe("the secretary's answer under phaseReplySigning", () => {
 
         expect(reports.length).toBe(3)
         expect(mismatches).not.toHaveBeenCalled()
+    })
+
+    test("an answer the secretary signed for another member's report does not count", async () => {
+        const { manager, mismatches } = startAttempt()
+        // Another member sent a report with our nonce and got this refusal
+        answer = params => signedBySecretary(mismatch(), params, undefined, "0x" + "bb".repeat(32))
+
+        await report(manager)
+
+        expect(reports.length).toBe(3)
+        expect(mismatches).not.toHaveBeenCalled()
+    })
+
+    test("an answer signed for a report with another seed does not count", async () => {
+        const { manager, mismatches } = startAttempt()
+        answer = params => signedBySecretary(mismatch(), [params[0], "forged-seed", ...params.slice(2)])
+
+        await report(manager)
+
+        expect(reports.length).toBe(3)
+        expect(mismatches).not.toHaveBeenCalled()
+    })
+
+    test("our key in either spelling names us", async () => {
+        const { manager, mismatches } = startAttempt()
+        answer = params => signedBySecretary(mismatch(), params, undefined, A.slice(2).toUpperCase())
+
+        const result = await report(manager)
+
+        expect(result).toBe("abortConsensus")
+        expect(mismatches).toHaveBeenCalledTimes(1)
     })
 
     test("a signed answer edited on the way does not count", async () => {

@@ -102,6 +102,16 @@ function round() {
     return manager
 }
 
+/** The report the member checks the answer against; MEMBER's first report unless changed. */
+const sent = (change: Record<string, unknown> = {}) => ({
+    nonce: NONCE,
+    member: MEMBER,
+    phase: 1,
+    seed: "seed",
+    blockRef: HEIGHT,
+    ...change,
+})
+
 const report = (from: string, params: unknown[]) =>
     manageConsensusRoutines(from, { method: "setValidatorPhase", params } as any)
 
@@ -120,7 +130,7 @@ describe("the secretary's answer to a phase report with a nonce", () => {
 
         expect(res.result).toBe(200)
         expect((res.extra as any).phaseReply.signature.type).toBe(getSharedState.signingAlgorithm)
-        expect(await phaseReplySignedBy(OURS, NONCE, 1, HEIGHT, res)).toBe(true)
+        expect(await phaseReplySignedBy(OURS, sent(), res)).toBe(true)
     })
 
     it("signs a refusal too, keeping a text detail apart from the proof", async () => {
@@ -133,26 +143,31 @@ describe("the secretary's answer to a phase report with a nonce", () => {
 
         expect(refused.result).toBe(401)
         expect((refused.extra as any).reason).toBe("committeeMismatch")
-        expect(await phaseReplySignedBy(OURS, NONCE, 1, HEIGHT, refused)).toBe(true)
+        expect(await phaseReplySignedBy(OURS, sent({ member: outsider }), refused)).toBe(true)
         expect(stale.result).toBe(400)
-        expect(await phaseReplySignedBy(OURS, NONCE, 1, HEIGHT - 5, stale)).toBe(true)
+        expect(await phaseReplySignedBy(OURS, sent({ blockRef: HEIGHT - 5 }), stale)).toBe(true)
     })
 
-    it("does not pass the member's check once edited, for another report or under another key", async () => {
+    it("does not pass the member's check once edited, for another report, member or seed, or under another key", async () => {
         round()
         const res = await report(MEMBER, [1, "seed", HEIGHT, null, NONCE])
         const other = "0x" + Buffer.from(nacl.sign.keyPair().publicKey).toString("hex")
 
-        expect(await phaseReplySignedBy(OURS, NONCE, 1, HEIGHT, { ...res, result: 401 })).toBe(false)
+        expect(await phaseReplySignedBy(OURS, sent(), { ...res, result: 401 })).toBe(false)
         expect(
-            await phaseReplySignedBy(OURS, NONCE, 1, HEIGHT, {
+            await phaseReplySignedBy(OURS, sent(), {
                 ...res,
                 extra: { ...(res.extra as any), timestamp: NOW + 10 },
             }),
         ).toBe(false)
-        expect(await phaseReplySignedBy(OURS, "0".repeat(32), 1, HEIGHT, res)).toBe(false)
-        expect(await phaseReplySignedBy(OURS, NONCE, 2, HEIGHT, res)).toBe(false)
-        expect(await phaseReplySignedBy(other, NONCE, 1, HEIGHT, res)).toBe(false)
+        expect(await phaseReplySignedBy(OURS, sent({ nonce: "0".repeat(32) }), res)).toBe(false)
+        expect(await phaseReplySignedBy(OURS, sent({ phase: 2 }), res)).toBe(false)
+        expect(await phaseReplySignedBy(other, sent(), res)).toBe(false)
+        // Another member's report that copied this nonce, or another seed
+        expect(await phaseReplySignedBy(OURS, sent({ member: "0x" + "e5".repeat(32) }), res)).toBe(false)
+        expect(await phaseReplySignedBy(OURS, sent({ seed: "other" }), res)).toBe(false)
+        // The member's own key in another spelling
+        expect(await phaseReplySignedBy(OURS, sent({ member: MEMBER.slice(2).toUpperCase() }), res)).toBe(true)
     })
 })
 
@@ -164,6 +179,6 @@ describe("a phase report without a nonce", () => {
 
         expect(res.result).toBe(200)
         expect("phaseReply" in (res.extra as any)).toBe(false)
-        expect(await phaseReplySignedBy(OURS, NONCE, 1, HEIGHT, res)).toBe(false)
+        expect(await phaseReplySignedBy(OURS, sent(), res)).toBe(false)
     })
 })

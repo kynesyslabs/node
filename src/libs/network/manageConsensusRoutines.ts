@@ -139,15 +139,16 @@ export default async function manageConsensusRoutines(
     if (payload?.method !== "setValidatorPhase") {
         return response
     }
-    return await signPhaseReply(payload.params, response)
+    return await signPhaseReply(sender, payload.params, response)
 }
 
 /**
- * Our answer to a phase report, signed over the member's nonce: every status
+ * Our answer to a phase report, signed over its sender and nonce: every status
  * of it can end the member's attempt, so an unsigned one would let anyone on
  * the path between us end it. A report without a nonce gets the answer as is.
  */
 async function signPhaseReply(
+    sender: string,
     params: unknown,
     response: RPCResponse,
 ): Promise<RPCResponse> {
@@ -157,7 +158,10 @@ async function signPhaseReply(
         return response
     }
     try {
-        const verdict = phaseReplyVerdict(nonce, args[0], args[2], response)
+        const verdict = phaseReplyVerdict(
+            { nonce, member: sender, phase: args[0], seed: args[1], blockRef: args[2] },
+            response,
+        )
         const signed = await TxValidatorPool.getInstance().sign(
             getSharedState.signingAlgorithm,
             phaseReplyMessage(verdict),

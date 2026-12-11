@@ -29,6 +29,7 @@ import {
     phaseReplyMessage,
     phaseReplyProof,
     phaseReplyVerdict,
+    type PhaseReport,
 } from "./phaseReplyAuth"
 import log from "src/utilities/logger"
 import { TimeoutError, AbortError, NotInShardError } from "@/errors"
@@ -101,9 +102,7 @@ export function phaseReplyNeedsProof(
 
 export async function phaseReplySignedBy(
     secretaryKey: string,
-    nonce: string,
-    phase: number,
-    blockRef: number,
+    report: PhaseReport,
     res: RPCResponse,
 ): Promise<boolean> {
     const proof = phaseReplyProof(res)
@@ -123,7 +122,7 @@ export async function phaseReplySignedBy(
         return await TxValidatorPool.getInstance().verify({
             algorithm: getSharedState.signingAlgorithm as SigningAlgorithm,
             message: phaseReplyMessage(
-                phaseReplyVerdict(nonce, phase, blockRef, res),
+                phaseReplyVerdict(report, res),
             ),
             signature,
             publicKey,
@@ -1773,6 +1772,14 @@ export default class SecretaryManager {
             const phase = this.ourValidatorPhase.currentPhase
             const blockRef = this.shard.blockRef
             const nonce = randomBytes(16).toString("hex")
+            // What the secretary's signed answer must name: this report, from us
+            const report: PhaseReport = {
+                nonce,
+                member: getSharedState.publicKeyHex,
+                phase,
+                seed: this.shard.CVSA,
+                blockRef,
+            }
             // The last report names what we could not forge of the list.
             const untaken =
                 phase === LAST_PHASE && this.untakenTxs.length > 0
@@ -1785,7 +1792,7 @@ export default class SecretaryManager {
                         method: "setValidatorPhase",
                         params: [
                             phase,
-                            this.shard.CVSA,
+                            report.seed,
                             blockRef,
                             untaken,
                             nonce,
@@ -1830,7 +1837,7 @@ export default class SecretaryManager {
             })
             if (
                 !phaseReplyNeedsProof(res, secretary, blockRef) ||
-                (await phaseReplySignedBy(secretary.identity, nonce, phase, blockRef, res))
+                (await phaseReplySignedBy(secretary.identity, report, res))
             ) {
                 return res
             }

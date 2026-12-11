@@ -22,7 +22,9 @@ export interface PhaseReplyProof {
  */
 export interface PhaseReplyVerdict {
     nonce: string
+    member: string
     phase: number | null
+    seed: string | null
     blockRef: number | null
     result: number | null
     reason: string | null
@@ -46,17 +48,35 @@ function extraObject(extra: unknown): Record<string, unknown> | null {
         : null
 }
 
+/**
+ * The report an answer belongs to. The member is the report's authenticated
+ * sender, so an answer the secretary gave someone else's report (one that
+ * copied this report's nonce) does not verify for this member.
+ */
+export interface PhaseReport {
+    nonce: string
+    member: string
+    phase: unknown
+    seed: unknown
+    blockRef: unknown
+}
+
+/** A key in one spelling: lowercase hex without the 0x prefix. */
+export function phaseReplyMemberKey(key: string): string {
+    return (key.startsWith("0x") || key.startsWith("0X") ? key.slice(2) : key).toLowerCase()
+}
+
 export function phaseReplyVerdict(
-    nonce: string,
-    phase: unknown,
-    blockRef: unknown,
+    report: PhaseReport,
     response: Pick<RPCResponse, "result" | "extra">,
 ): PhaseReplyVerdict {
     const extra = extraObject(response.extra)
     return {
-        nonce,
-        phase: integerOrNull(phase),
-        blockRef: integerOrNull(blockRef),
+        nonce: report.nonce,
+        member: phaseReplyMemberKey(report.member),
+        phase: integerOrNull(report.phase),
+        seed: typeof report.seed === "string" ? report.seed : null,
+        blockRef: integerOrNull(report.blockRef),
         result: integerOrNull(response.result),
         reason: typeof extra?.reason === "string" ? extra.reason : null,
         timestamp: finiteOrNull(extra?.timestamp),
@@ -66,7 +86,7 @@ export function phaseReplyVerdict(
 
 /**
  * Message a secretary signs over its answer to a phase report. Bound to the
- * member's nonce, so an answer from one report cannot end another.
+ * member and its nonce, so an answer from one report cannot end another.
  */
 export function phaseReplyMessage(verdict: PhaseReplyVerdict): Uint8Array {
     return new TextEncoder().encode(
