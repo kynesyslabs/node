@@ -526,12 +526,29 @@ function holdsOne(accounts: TokenAccounts): boolean {
 }
 
 /**
+ * The host names (endpointHostKey) that answered held and gone. A host with
+ * both answers counts as gone only, so it cannot also vouch for the holding.
+ */
+function hostsByHolding(poll: SolanaPoll<Holding>): { held: Set<string>; gone: Set<string> } {
+    const held = new Set<string>()
+    const gone = new Set<string>()
+    poll.answers.forEach((answer, i) => {
+        // An endpoint without a host name is its own voice: it shares no name with another.
+        const host = poll.hostKeys[i] ?? `#${i}`
+        ;(answer.holds ? held : gone).add(host)
+    })
+    for (const host of gone) held.delete(host)
+    return { held, gone }
+}
+
+/**
  * Whether `owner` holds `mint` now, at finalized commitment. Every endpoint
  * is asked: a lagging or pruned one answers an empty account list, and
  * taking that first answer as "no longer holds" would refuse a seat that
  * nodes with other endpoints accept. So the verdict is valid or invalid
- * only when every endpoint that answered agrees, and invalid also needs at
- * least two answers (one when one endpoint is configured); anything else is
+ * when every endpoint that answered agrees, with at least two answers (one
+ * when one endpoint is configured), or valid when a single host name says
+ * gone and at least two other host names say held; anything else is
  * unreachable and judged again later.
  */
 export async function verifyCurrentOwner(
@@ -573,6 +590,15 @@ export async function verifyCurrentOwner(
     if (holding.every(held => !held) && poll.answers.length >= needed) {
         answered(key)
         return invalid("nft.owner no longer holds the NFT")
+    }
+    // One host cannot veto: its answer and its context.slot are its own word,
+    // so a lone "gone" from one host name against "held" from two others is
+    // outvoted. A real transfer reaches the other hosts within a few slots and
+    // later reads refuse, as they do now.
+    const { held: heldHosts, gone: goneHosts } = hostsByHolding(poll)
+    if (goneHosts.size === 1 && heldHosts.size >= 2) {
+        answered(key)
+        return { status: "valid", slot: Math.max(...poll.answers.filter(a => a.holds).map(a => a.slot)) }
     }
     const why = holding.some(Boolean) && holding.some(held => !held)
         ? `endpoints disagree on whether nft.owner holds the NFT (${holding.filter(Boolean).length} of ${holding.length} say it does)`

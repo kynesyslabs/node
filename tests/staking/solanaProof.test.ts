@@ -35,7 +35,9 @@ const askEverySolana = jest.fn(async (what: string, read: (c: unknown) => Promis
     const settled = await Promise.allSettled(asked.map(c => read(c)))
     return {
         answers: settled.flatMap(r => (r.status === "fulfilled" ? [r.value] : [])),
-        hostKeys: settled.flatMap((r, i) => (r.status === "fulfilled" ? [`host${i}.example`] : [])),
+        hostKeys: settled.flatMap((r, i) =>
+            r.status === "fulfilled" ? [(asked[i] as { host?: string }).host ?? `host${i}.example`] : [],
+        ),
         failures: settled.flatMap(r => (r.status === "rejected" ? [String(r.reason)] : [])),
         endpoints: settled.length,
     }
@@ -479,6 +481,34 @@ describe("verifyCurrentOwner across endpoints", () => {
         const r = await verifyCurrentOwner(MINT, OWNER)
         expect(r.status).toBe("unreachable")
         expect((r as { reason: string }).reason).toContain("only 1 of 3")
+    })
+
+    it("outvotes one host that says gone, at any slot, when two other hosts say held", async () => {
+        use(holds, holds, { context: { slot: Number.MAX_SAFE_INTEGER }, value: [] })
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
+    })
+
+    it("does not outvote two hosts that say gone", async () => {
+        use(holds, holds, empty, empty)
+        const r = await verifyCurrentOwner(MINT, OWNER)
+        expect(r.status).toBe("unreachable")
+        expect((r as { reason: string }).reason).toContain("disagree")
+    })
+
+    it("counts held answers by host name, not by endpoint", async () => {
+        const list = [holds, holds, empty].map(endpoint)
+        ;(list[0] as { host?: string }).host = "same.example"
+        ;(list[1] as { host?: string }).host = "same.example"
+        ownerEndpoints = () => list
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
+    })
+
+    it("does not let a host that also said gone vouch for the holding", async () => {
+        const list = [holds, empty, holds].map(endpoint)
+        ;(list[0] as { host?: string }).host = "split.example"
+        ;(list[1] as { host?: string }).host = "split.example"
+        ownerEndpoints = () => list
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
     })
 
     it("takes the one answer as the verdict when one endpoint is configured", async () => {
