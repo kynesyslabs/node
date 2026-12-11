@@ -35,6 +35,7 @@ export class ProviderFetchGate<T> {
     private readonly cache = new Map<string, { value: T; fetchedAt: number }>()
     private readonly inFlight = new Map<string, Promise<T>>()
     private readonly buckets = new Map<string, Bucket>()
+    private readonly discardOnSettle = new Set<string>()
     private readonly now: () => number
     private readonly ttlMs: number
     private readonly maxEntries: number
@@ -80,6 +81,7 @@ export class ProviderFetchGate<T> {
         this.inFlight.set(key, fetching)
         try {
             const value = await fetching
+            if (this.discardOnSettle.delete(key)) return { value }
             this.cache.set(key, { value, fetchedAt: this.now() })
             while (this.cache.size > this.maxEntries) {
                 this.cache.delete(this.cache.keys().next().value as string)
@@ -87,6 +89,21 @@ export class ProviderFetchGate<T> {
             return { value }
         } finally {
             this.inFlight.delete(key)
+            this.discardOnSettle.delete(key)
+        }
+    }
+
+    /**
+     * Drops every cached answer whose key `matches`, so the next read
+     * fetches again; a fetch already running for such a key is not cached.
+     * Used when the provider is known to report something newer.
+     */
+    forget(matches: (key: string) => boolean): void {
+        for (const key of [...this.cache.keys()]) {
+            if (matches(key)) this.cache.delete(key)
+        }
+        for (const key of this.inFlight.keys()) {
+            if (matches(key)) this.discardOnSettle.add(key)
         }
     }
 

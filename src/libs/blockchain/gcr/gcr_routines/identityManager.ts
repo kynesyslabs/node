@@ -40,6 +40,8 @@ import {
     sameProviderNumber,
 } from "@/libs/identity/scoreBinding"
 import { normalizeEthosAddress, normalizeNomisAddress } from "./routines/utils"
+import { forgetEthosScore, forgetNomisScore } from "@/libs/identity/scoreFetchGates"
+import { forgetHumanPassportClaim } from "@/libs/identity/humanPassportClaimGate"
 import { sameWeb2UserId } from "@/libs/identity/web2UserId"
 import { xmProofBindingActiveForPendingBlock } from "@/forks/xmProofBindingGate"
 import {
@@ -501,10 +503,11 @@ export default class IdentityManager {
             }
         }
 
+        const nomisWallet = normalizeNomisAddress(payload.chain, payload.address)
         let fetched: Awaited<ReturnType<NomisApiClient["getWalletScore"]>>
         try {
             fetched = await NomisApiClient.getInstance().getWalletScore(
-                normalizeNomisAddress(payload.chain, payload.address),
+                nomisWallet,
                 { chain: payload.chain },
             )
         } catch {
@@ -522,6 +525,8 @@ export default class IdentityManager {
                 fetched?.mintData?.mintedScore,
             )
         ) {
+            // The public read may still hold the old score; let it fetch again
+            forgetNomisScore(payload.chain, nomisWallet)
             return {
                 success: false,
                 message:
@@ -579,11 +584,10 @@ export default class IdentityManager {
             }
         }
 
+        const ethosWallet = normalizeEthosAddress(payload.chain, payload.address)
         let fetched: Awaited<ReturnType<EthosApiClient["getScore"]>>
         try {
-            fetched = await EthosApiClient.getInstance().getScore(
-                normalizeEthosAddress(payload.chain, payload.address),
-            )
+            fetched = await EthosApiClient.getInstance().getScore(ethosWallet)
         } catch {
             return {
                 success: false,
@@ -604,6 +608,7 @@ export default class IdentityManager {
             !sameOptionalProviderNumber(payload.profileId, fetched?.profileId) ||
             !metadataMatches
         ) {
+            forgetEthosScore(ethosWallet)
             return {
                 success: false,
                 message:
@@ -770,6 +775,7 @@ export default class IdentityManager {
             payload.lastScoreTimestamp !== fetched.lastScoreTimestamp ||
             (payload.expirationTimestamp ?? null) !== (fetched.expirationTimestamp ?? null)
         ) {
+            forgetHumanPassportClaim(payload.address)
             return {
                 success: false,
                 message:

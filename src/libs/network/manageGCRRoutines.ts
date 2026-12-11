@@ -12,7 +12,7 @@ import { NomisIdentityProvider } from "@/libs/identity/providers/nomisIdentityPr
 import { humanPassportClaimGate } from "@/libs/identity/humanPassportClaimGate"
 import type { ProviderFetchGate } from "@/libs/identity/providerFetchGate"
 import { ProviderRateLimitedError } from "@/libs/identity/providerFetchGate.errors"
-import { ethosScoreGate, nomisScoreGate } from "@/libs/identity/scoreFetchGates"
+import { ethosScoreGate, nomisScoreGate, nomisScoreKey } from "@/libs/identity/scoreFetchGates"
 import { NomisApiClient } from "@/libs/identity/tools/nomis"
 import { EthosApiClient } from "@/libs/identity/tools/ethos"
 import { EthosIdentityProvider } from "@/libs/identity/providers/ethosIdentityProvider"
@@ -232,13 +232,7 @@ export default async function manageGCRRoutines(
                         gatedFetch(
                             nomisScoreGate(),
                             caller,
-                            JSON.stringify([
-                                opts.chain ?? "evm",
-                                wallet,
-                                opts.scoreType ?? null,
-                                opts.nonce ?? null,
-                                opts.deadline ?? null,
-                            ]),
+                            nomisScoreKey(opts.chain, wallet, opts),
                             () => NomisApiClient.getInstance().getWalletScore(wallet, opts),
                         ),
                 )

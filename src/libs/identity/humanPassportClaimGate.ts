@@ -57,6 +57,12 @@ export class HumanPassportClaimGate {
         return "value" in result ? { claim: result.value } : result
     }
 
+    /** Drops the cached claim for `address`, so the next read fetches again. */
+    forget(address: string): void {
+        const key = address.toLowerCase()
+        this.gate.forget(cached => cached === key)
+    }
+
     /** Addresses cached; for tests and diagnostics. */
     get cachedCount(): number {
         return this.gate.cachedCount
@@ -76,6 +82,14 @@ export function humanPassportClaimGate(
 ): HumanPassportClaimGate {
     gate ??= new HumanPassportClaimGate(fetchClaim)
     return gate
+}
+
+/**
+ * Admission saw Human Passport report a different claim than a signed read
+ * carried: drop the cached one so the next read is current.
+ */
+export function forgetHumanPassportClaim(address: string): void {
+    gate?.forget(address)
 }
 
 /** Drops the node's gate; tests start each case from an empty one. */
