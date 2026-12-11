@@ -253,6 +253,7 @@ SUITE_FILES=(
     src/libs/network/authReplayCache.test.ts
     src/libs/network/httpBodyBinding.test.ts
     src/libs/network/manageNodeCall.message.test.ts
+    src/features/storageprogram/readAuth.test.ts
     src/libs/network/manageGCRRoutines.humanPassportClaim.test.ts
     src/libs/network/manageGCRRoutines.readOnly.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts

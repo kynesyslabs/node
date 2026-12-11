@@ -814,3 +814,56 @@ describe("calls that hand the signer a TLSNotary proxy session", () => {
         expect(dispatched).toHaveLength(1)
     })
 })
+
+describe("storage reads checked against their sender", () => {
+    const OUR_KEY = "07".repeat(32)
+    const sign = async (message: Uint8Array) =>
+        new Uint8Array(forge.pki.ed25519.sign({ message: Buffer.from(message), privateKey: pair.privateKey }))
+    const timestampHeaders = () => {
+        const timestamp = String(Date.now())
+        const signature = Buffer.from(
+            forge.pki.ed25519.sign({
+                message: Buffer.from(Hashing.sha256(`${IDENTITY}:${timestamp}`)),
+                privateKey: pair.privateKey,
+            }),
+        ).toString("hex")
+        return { identity: IDENTITY, signature, timestamp }
+    }
+    const reads = [
+        { method: "nodeCall", params: [{ message: "getStorageProgram", data: { storageAddress: "stor-" + "ab".repeat(20) } }] },
+        { method: "nodeCall", params: [{ message: "getStorageProgramsByOwner", data: { owner: SENDER } }] },
+        { method: "gcr_routine", params: [{ method: "getStorageProgram", params: ["stor-" + "ab".repeat(20)] }] },
+        { method: "gcr_routine", params: [{ method: "searchStoragePrograms", params: ["secret"] }] },
+    ]
+
+    for (const read of reads) {
+        const name = `${read.method}/${(read.params[0] as any).message ?? (read.params[0] as any).method}`
+
+        it(`${name}: reads anonymously under timestamp-form headers`, async () => {
+            const res = await deliver(JSON.stringify(read), timestampHeaders())
+            expect(res.status).toBe(200)
+            expect(dispatched).toEqual([{ method: read.method, sender: "", params: read.params }])
+        })
+
+        it(`${name}: reads as the signer under a signature over its body naming this node`, async () => {
+            const body = JSON.stringify(read)
+            const headers = await bodyBoundAuthHeaders({
+                genesisHash: OUR_GENESIS,
+                identity: IDENTITY,
+                body,
+                sign,
+                audience: OUR_KEY,
+                timestamp: Date.now(),
+            })
+            const res = await deliver(body, headers)
+            expect(res.status).toBe(200)
+            expect(dispatched).toEqual([{ method: read.method, sender: SENDER, params: read.params }])
+        })
+    }
+
+    it("keeps the sender of other calls under timestamp-form headers", async () => {
+        const call = { method: "nodeCall", params: [{ message: "getLastBlockNumber" }] }
+        await deliver(JSON.stringify(call), timestampHeaders())
+        expect(dispatched).toEqual([{ method: "nodeCall", sender: SENDER, params: call.params }])
+    })
+})
