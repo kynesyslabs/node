@@ -10,6 +10,7 @@ import { Transactions } from "@/model/entities/Transactions"
 import Block from "@/libs/blockchain/block"
 import {
     admissionRefusal,
+    BLOCK_ROW_COLUMN_MAX_CHARS,
     blockRowRefusal,
     fitsIndexKey,
     isBigintStorable,
@@ -164,6 +165,19 @@ describe("blockRowRefusal", () => {
         expect(blockRowRefusal({ ...block, proposer: null })).toContain("proposer")
         expect(blockRowRefusal({ ...block, next_proposer: undefined })).toContain("next_proposer")
         expect(blockRowRefusal({ ...block, status: { s: 1 } })).toContain("status")
+    })
+
+    it("refuses a column padded past what an honest node writes, and takes one at the bound", () => {
+        const block = { proposer: "ab".repeat(32), next_proposer: "cd".repeat(32), status: "confirmed" }
+        const atBound = "a".repeat(BLOCK_ROW_COLUMN_MAX_CHARS)
+        const padded = "a".repeat(BLOCK_ROW_COLUMN_MAX_CHARS + 1)
+        for (const column of ["proposer", "next_proposer", "status"] as const) {
+            expect(blockRowRefusal({ ...block, [column]: atBound })).toBeNull()
+            expect(blockRowRefusal({ ...block, [column]: padded })).toContain(column)
+            expect(blockRowRefusal({ ...block, [column]: "x".repeat(1 << 20) })).toContain(column)
+        }
+        // The genesis placeholder and the empty next proposer of a fresh block
+        expect(blockRowRefusal({ ...block, proposer: "genesis-proposer-placeholder".slice(0, 26), next_proposer: "" })).toBeNull()
     })
 
     it("accepts a block as the node makes it: no status yet, the insert writes one", () => {

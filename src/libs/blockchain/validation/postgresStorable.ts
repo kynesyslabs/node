@@ -575,7 +575,14 @@ export function withStorableText<T>(value: T): T {
  * A block in flight has no status (the Block constructor leaves it null) and
  * the insert writes "confirmed" in its place, so status may be absent; a
  * served status of any other type is still refused.
+ *
+ * Each is also bounded: an honest node writes a 64-hex validator seed, an
+ * empty string, the short genesis placeholder or "confirmed", and a padded
+ * copy would otherwise grow the block table for good. The same block is
+ * still taken unpadded from another peer.
  */
+export const BLOCK_ROW_COLUMN_MAX_CHARS = 130
+
 export function blockRowRefusal(block: {
     proposer?: unknown
     next_proposer?: unknown
@@ -585,6 +592,9 @@ export function blockRowRefusal(block: {
         const value = block?.[column]
         if (column === "status" && (value === null || value === undefined)) continue
         if (typeof value !== "string") return `Block ${column} is not a string`
+        if (value.length > BLOCK_ROW_COLUMN_MAX_CHARS) {
+            return `Block ${column} is longer than ${BLOCK_ROW_COLUMN_MAX_CHARS} characters`
+        }
         if (!isKeyStorable(value)) return `Block ${column} ${NOT_STORABLE}`
     }
     return null

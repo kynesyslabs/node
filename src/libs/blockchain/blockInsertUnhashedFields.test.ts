@@ -173,6 +173,33 @@ describe("a block served with padding outside its hash", () => {
         }
     })
 
+    it("refuses a block whose proposer columns are padded, on the new-row and the rewrite paths", async () => {
+        const signatures = { [ACCOUNT]: "0x" + "33".repeat(64) }
+        const padded = (number: number, column: "proposer" | "next_proposer"): any => ({
+            number,
+            hash: `0xblock${number}`,
+            proposer: "ab".repeat(32),
+            next_proposer: "cd".repeat(32),
+            [column]: PAD,
+            status: "confirmed",
+            validation_data: { signatures, round: 1 },
+            content: { ordered_transactions: [], timestamp: 1_700_000_000 },
+            attrs: {},
+        })
+        await expect(insertBlock(padded(20, "proposer"), [])).rejects.toThrow("proposer")
+        await expect(insertBlock(padded(21, "next_proposer"), [])).rejects.toThrow("next_proposer")
+        expect(rowsOf("Blocks").some(row => row.number === 20 || row.number === 21)).toBe(false)
+
+        storedBlock = { hash: "0xblock22", number: 22, validation_data: { signatures, round: 1 } }
+        rewrittenBlock = null
+        try {
+            await expect(insertBlock(padded(22, "next_proposer"), [], 22)).rejects.toThrow("next_proposer")
+            expect(rewrittenBlock).toBeNull()
+        } finally {
+            storedBlock = null
+        }
+    })
+
     it("keeps a small transaction's attrs as served", async () => {
         const small = tx("0x7", "ed25519")
         small.attrs = { reference_block: 4, total_fee: "2", extra: "kept" }
