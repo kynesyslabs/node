@@ -77,15 +77,20 @@ when all of these hold:
 
 1. Its tip is h - 1 and it holds no certified block at h.
 2. Its network clock is past `deadline(d) + margin`, where `deadline(d)` =
-   parent timestamp + consensusTime + (d + 1) x `REDRAW_TIMEOUT`.
+   parent timestamp + consensusTime + (d + 1) x `REDRAW_TIMEOUT`. Every
+   window is anchored on the parent, which does not survive a long outage:
+   see open decision 7.
 3. For `d > 0`, it holds a valid skip certificate for `d - 1`.
 4. It has durably recorded the statement, as the prevote record is today.
    A member of `C(h, d)` records with it that it stops prevoting and
    precommitting in draw d.
 
-The lock fields name the highest-round proof of lock (POL) for height h the
+The lock fields name the highest proof of lock (POL) for height h the
 signer knows, its own or one relayed to it, with the POL and the block
-inputs attached. A POL is `q` prevotes of the committee of the draw it was
+inputs attached. "Highest" is by (draw, round) here and everywhere below:
+the later draw first, then the later round. Rounds are secretary
+timestamps and nothing forces a later draw to use later ones, so the round
+alone does not order locks across draws. A POL is `q` prevotes of the committee of the draw it was
 taken in, which is why the statement names that draw; anyone can verify it
 and anyone can relay it.
 
@@ -105,7 +110,8 @@ draw `d + 1`.
 Lock carry-over: if any statement in the certificates for draws 0..d names
 a lock, the candidate at draw `d + 1` is the block of the highest one,
 ordered by (draw, round), rebuilt from its inputs. Members of
-`C(h, d + 1)` take it as their lock, as they take a `getLock` reply today.
+`C(h, d + 1)` take it as their lock, as they take a `getLock` reply today,
+and move off it only for a POL that is higher in the same order.
 
 ### Block and sync
 
@@ -142,9 +148,21 @@ If messages between honest nodes arrive within `margin` (delay plus clock
 skew), every honest pool member holds that POL before it signs a skip
 statement, so every honest statement names a lock on X. A certificate needs
 `qp` statements, more than a Byzantine third of the pool can supply, so it
-contains an honest one. Draw `d + 1` must then propose X. Within draw d a
-POL in a later round than X's certificate is also for X (`commit-lock.md`),
-so "highest lock" cannot select another block.
+contains an honest one. Draw `d + 1` must then propose X.
+
+No higher lock names another block:
+
+- Same draw, later round: a POL in draw d after X's certificate is also
+  for X (`commit-lock.md`).
+- Earlier draw: a lock from a draw below d is lower in the order whatever
+  its round. A POL for Z from draw 0 at round 1000 does not outrank X
+  certified in draw 1 at round 990.
+- Later draw: every honest member of `C(h, d + 1)` starts locked on X and
+  prevotes another block only for a POL higher than (d, r). Such a POL
+  needs `q` prevotes of `C(h, d + 1)`, and at most `f` of its members
+  prevote without one. So every POL of draw `d + 1` is for X, its skip
+  certificate again names X as the highest lock, and the same holds for
+  each draw after it.
 
 Which assumption carries which step:
 
@@ -169,8 +187,17 @@ while a height is being skipped, never to a height that commits at draw 0.
 
 A re-draw helps only when the pool is larger than n; with a pool of n or
 fewer, every draw is the whole pool. It needs `qp` of the pool online to
-sign the skip. Chance that one re-draw has at most `n - q` offline members
-(n = 10):
+sign the skip.
+
+The tables in this section and the next assume no pinned identities
+(`unpinnedCommittee`, at 0 in the mainnet genesis template). A pinned
+identity keeps its seat in every draw, so a re-draw never replaces it. With
+the three pins offline and one more offline validator, a draw recovers only
+if that one is left out of the seven remaining seats: 36% for a pool of 14
+and 59% for a pool of 20, against 79% and 96% below. A coalition that holds
+pins starts every draw with those seats.
+
+Chance that one re-draw has at most `n - q` offline members (n = 10):
 
 | Pool | Offline in pool | One draw recovers |
 | ---- | --------------- | ----------------- |
@@ -249,7 +276,9 @@ refuse to sign skips, whatever the cap.
   `rules.committee` supplies the committee of that draw.
 - `stallDetection.ts`, `secretaryManager`: committee by draw.
 - Tests: the safety suite of `committee-binding.md` extended over draws;
-  the handover case above; a partition during a handover.
+  the handover case above; a partition during a handover; a lock from an
+  earlier draw with a later round; a network that returns after every
+  window has passed.
 
 Before the fork height nothing changes.
 
@@ -259,12 +288,17 @@ None of these unblocks a stalled height. They make one less likely, and
 they can ship before the fork.
 
 - Participation filter (needed with the fork, see "Liveness"). Leave out
-  of the pool a validator that was drawn and whose signature is in none of
-  the certificates of its last K committees. This is chain data, so it is
-  a pool rule every node computes alike, behind its own fork. It must not
-  act on a single miss: the producer stops collecting precommits a grace
-  period after it holds `q`, so a slow but live member is often absent
-  from one certificate. It needs a way back in for a validator that
+  of the pool a validator that was drawn into its last K committees and
+  took part in none, by a pool rule every node computes from chain data,
+  behind its own fork. Absence from a block's certificate is not that
+  evidence. A block needs only `q` precommits; the producer stops
+  collecting a grace period after it holds them and decides which ones the
+  block carries, so it can leave a live member out every time. The
+  evidence has to be something the member can put on chain itself, for
+  example its own precommit for a block it was drawn for, submitted within
+  a window after that block. A validator is then left out only when it is
+  in no certificate and supplied no such proof over K committees. This
+  needs its own design, including the way back in for a validator that
   returns.
 - A cost for silence. The consensus and chain code has no slashing or
   jailing today; a drawn member that stays silent loses nothing.
@@ -279,8 +313,15 @@ they can ship before the fork.
 2. A committee bar on the certificate: also require statements from
    `n - q + 1` members of `C(h, d)`. Any certificate for X then shares a
    member with them, which holds without the timing assumption unless that
-   member lies (a provable equivocation). It blocks the skip when more
-   than `q - 1` members of C are unreachable.
+   member hides its lock. The bar does not prevent that; it only leaves
+   evidence afterwards, and only if a rule makes it so: a skip statement
+   by a key that also signed a precommit at that height, in a draw up to
+   d, must name a lock at least as high as that precommit. The two
+   signatures together then show a broken rule whichever came first, with
+   no need to show what the signer held. They exist as a pair only once
+   the withheld precommit surfaces, which is after the split, and nothing
+   in the node acts on such evidence today. The bar also blocks the skip
+   when more than `q - 1` members of C are unreachable.
 3. `REDRAW_TIMEOUT` and `margin`. The timeout must exceed the time an
    honest committee needs to converge through retries and pass-over laps;
    minutes, not seconds.
@@ -293,6 +334,19 @@ they can ship before the fork.
 6. Whether a block's timestamp must be at or after `deadline(d - 1)`, as a
    check sync can make. A block carried over from a lock keeps its original
    timestamp and would need an exception.
+
+7. Windows after a long outage. Every `deadline(d)` counts from the parent
+   timestamp. If the network is down for longer than consensusTime +
+   (`MAX_REDRAWS` + 1) x `REDRAW_TIMEOUT`, every allowed draw is past its
+   stop-voting time when validators return: no committee may vote and the
+   height stays stalled with everyone online. The rule above is incomplete
+   without an answer. One candidate: a skip statement names a target draw
+   ("every draw below d is skipped") and the target is the draw whose
+   window the signer's clock is in, so one certificate takes a returning
+   network to a draw with time left. The draw index then grows with
+   elapsed time and `MAX_REDRAWS` cannot stay a cap on it. The handover
+   argument has to be redone for a certificate that skips several draws at
+   once.
 
 ## Activation
 
