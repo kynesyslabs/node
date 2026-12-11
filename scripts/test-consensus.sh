@@ -90,6 +90,7 @@ SUITE_FILES=(
     src/libs/blockchain/mempool.txTypes.test.ts
     src/libs/blockchain/nodeTxNonce.test.ts
     src/libs/blockchain/referenceBlockWindow.test.ts
+    src/libs/blockchain/routines/Sync.bootSync.test.ts
     src/libs/blockchain/routines/Sync.mergePeerlist.test.ts
     src/libs/blockchain/routines/Sync.orphanRollback.test.ts
     src/libs/blockchain/routines/Sync.verification.test.ts

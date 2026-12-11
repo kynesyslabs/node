@@ -196,6 +196,21 @@ function cooldownPeer(identity: string, why: string): void {
 const isCoolingDown = (p: Peer) =>
     (peerCooldowns.get(p.identity) ?? 0) > Date.now()
 
+// Boot sync has no overall deadline, so a source that spent a batch's whole
+// transaction-fetch budget goes behind every source that has not; when all
+// have, the one that ran out longest ago goes first.
+const BOOT_EXHAUSTED_MAX = 1024
+const bootExhausted = new Map<string, number>()
+let bootExhaustionSeq = 0
+
+function rememberExhaustedBootSource(identity: string): void {
+    if (bootExhausted.size >= BOOT_EXHAUSTED_MAX) bootExhausted.clear()
+    bootExhausted.set(identity, ++bootExhaustionSeq)
+    log.warning(
+        `[sync] moving boot sync source ${identity} to the back of the order: spent its transaction fetch budget`,
+    )
+}
+
 // Prefers peers that can serve the whole batch; random within tier,
 // cooled-down peers only as a last resort.
 function selectSyncPeer(
@@ -222,6 +237,17 @@ function selectSyncPeer(
     }
     const tier =
         fullBatch.length > 0 ? preferWarm(fullBatch) : preferWarm(candidates)
+    if (getSharedState.fastSyncCount === 0 && bootExhausted.size > 0) {
+        const fresh = tier.filter(p => !bootExhausted.has(p.identity))
+        if (fresh.length > 0) {
+            return fresh[Math.floor(Math.random() * fresh.length)]
+        }
+        return [...tier].sort(
+            (a, b) =>
+                (bootExhausted.get(a.identity) ?? 0) -
+                (bootExhausted.get(b.identity) ?? 0),
+        )[0]
+    }
     return tier[Math.floor(Math.random() * tier.length)]
 }
 
@@ -1057,6 +1083,13 @@ export async function askTxsForBlocksBatch(
         },
     )
     if (!complete) {
+        if (
+            getSharedState.fastSyncCount === 0 &&
+            !batchDownloadIsStopping() &&
+            Date.now() >= deadline
+        ) {
+            rememberExhaustedBootSource(peer.identity)
+        }
         log.warning(
             `[askTxsForBlocksBatch] stopped asking ${peer.identity} with ${uniqueTxHashes.length - Object.keys(txMap).length} of ${uniqueTxHashes.length} transactions missing`,
         )
@@ -2414,6 +2447,10 @@ export async function fastSync(
     let abortedRunPending = false
     try {
         getSharedState.inSyncLoop = true
+        if (getSharedState.fastSyncCount === 0) {
+            bootExhausted.clear()
+            bootExhaustionSeq = 0
+        }
         // fastSyncAborted is not cleared here: a run that timed out may
         // still hold syncLock, and its abort is cleared once it settles
 
@@ -2514,6 +2551,7 @@ export async function fastSync(
         if (!abortedRunPending) {
             getSharedState.fastSyncAborted = false
         }
+        if (getSharedState.fastSyncCount > 0) bootExhausted.clear()
         getSharedState.inSyncLoop = false
         log.debug("[fastSync] Sync loop ended")
     }
