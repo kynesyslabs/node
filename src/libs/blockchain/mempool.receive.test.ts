@@ -76,6 +76,11 @@ jest.mock("@/forks/blockCapsGate", () => ({
     blockCapsActiveForPendingBlock: () => blockCapsOn,
 }))
 
+let releasedListOn = true
+jest.mock("@/forks/releasedTxSetGate", () => ({
+    releasedTxSetActive: () => releasedListOn,
+}))
+
 let nftGatingOn = false
 jest.mock("@/forks/nftValidatorGatingGate", () => ({
     nftGatingActive: () => nftGatingOn,
@@ -217,6 +222,7 @@ function resetReceiveState() {
     logError.mockClear()
     getExistingTransactionHashes.mockClear()
     blockCapsOn = false
+    releasedListOn = true
     roomFork = false
     identityQuorumOff = false
     balanceCheckFork = true
@@ -439,6 +445,19 @@ describe("Mempool.receive admission", () => {
             insertedRows = []
             await Mempool.receive([tx("0x11", 100)], false, { rebuild: true })
             expect(insertedRows.map(r => r.hash)).toEqual(["0x11"])
+        } finally {
+            usage.mockRestore()
+        }
+    })
+
+    it("holds no merge to the ceiling where each member forges its own pool", async () => {
+        releasedListOn = false
+        const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({ count: 1, bytes: MERGE_POOL_CEILING_BYTES })
+        try {
+            // A cut here would leave members with different pools, so different blocks
+            await Mempool.receive(["0xa", "0xb"].map(h => tx(h, 100)), true, { mergePeer: "0xpeer" })
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xa", "0xb"])
         } finally {
             usage.mockRestore()
         }

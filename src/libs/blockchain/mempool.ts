@@ -48,6 +48,7 @@ import {
     signedReferenceBlock,
 } from "./referenceBlockWindow"
 import { blockCapsActiveForPendingBlock } from "@/forks/blockCapsGate"
+import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
 import { identityQuorumActive } from "@/forks/identityQuorumGate"
 import { l2psGateRefusal, l2psOff } from "@/forks/l2psGate"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
@@ -2337,8 +2338,14 @@ export default class Mempool {
         // Whatever peers send in a round, as request or reply, adds rows only
         // up to the ceiling; a rebuild restores a block's own txs. Judged
         // under the pool lock with the insert, so concurrent merges cannot
-        // each spend the same room.
-        const heldToCeiling = options.rebuild !== true
+        // each spend the same room. Only where the block is forged from the
+        // secretary's released list: members whose pools the ceiling cut
+        // differently still forge one list, fetching what they lack as a
+        // rebuild. Without it each forges its own pool, so a cut would split
+        // the committee.
+        const heldToCeiling =
+            options.rebuild !== true &&
+            releasedTxSetActive((getSharedState.lastBlockNumber ?? 0) + 1)
         const store = async () => {
             if (judgeBalances && validTransactions.length > 0) {
                 const balances = new Map<string, bigint>()
