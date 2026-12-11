@@ -157,8 +157,8 @@ export async function serverRpcBun() {
     }
 
     // Shared body for /health (readiness) and /health/live (liveness); only
-    // the HTTP status differs.
-    const healthReport = async () => {
+    // the HTTP status differs. `last_uncaught` is included only for operators.
+    const healthReport = async (operator: boolean) => {
         // PR #797 contract — preserve every field so SDK probes do not
         // break. New blocks are additive (Epic 13 T7):
         //   - `status`: ok | degraded | dormant | failing
@@ -273,7 +273,9 @@ export async function serverRpcBun() {
                 uncaught_total: getSharedState.uncaughtExceptionTotal,
                 unhandled_rejection_total:
                     getSharedState.unhandledRejectionTotal,
-                last_uncaught: getSharedState.lastUncaughtException,
+                last_uncaught: operator
+                    ? getSharedState.lastUncaughtException
+                    : null,
             },
         }
 
@@ -284,19 +286,27 @@ export async function serverRpcBun() {
         return { body, status, ready: notReady.length === 0, extraHeaders }
     }
 
+    const isOperator = (req: Request): boolean =>
+        isOperatorRequest({
+            auth: getAuthContext(req),
+            sudoPubkey: getSharedState.genesisSudoPubkey,
+            socketAddress: server.server?.requestIP(req)?.address,
+            headers: req.headers,
+        })
+
     // Readiness: 200 only for a node that can serve the chain. A dormant,
     // booting or unsynced node answers RPC from stale state, so a load
     // balancer or orchestrator must not route traffic to it.
-    server.get("/health", async () => {
-        const { body, ready, extraHeaders } = await healthReport()
+    server.get("/health", async req => {
+        const { body, ready, extraHeaders } = await healthReport(isOperator(req))
         return jsonResponse(body, ready ? 200 : 503, extraHeaders)
     })
 
     // Liveness: 503 only when the node is failing. The container
     // healthcheck uses this one, so a node catching up for hours is not
     // reported unhealthy.
-    server.get("/health/live", async () => {
-        const { body, status, extraHeaders } = await healthReport()
+    server.get("/health/live", async req => {
+        const { body, status, extraHeaders } = await healthReport(isOperator(req))
         return jsonResponse(body, status === "failing" ? 503 : 200, extraHeaders)
     })
 

@@ -90,6 +90,11 @@ read the body of a 503.
 }
 ```
 
+`errors.last_uncaught` carries the exception object (`{ at, source, message }`)
+only for an operator request (loopback without proxy headers, or verified sudo
+key). Anonymous callers, including remote probes through Caddy, get
+`"last_uncaught": null`; the key and the error counters stay in the body.
+
 ## Subsystem status values
 
 | Status | Meaning |
