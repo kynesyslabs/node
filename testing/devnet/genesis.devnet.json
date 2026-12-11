@@ -118,6 +118,9 @@
     "canonicalTxAmounts": {
       "activationHeight": null
     },
+    "phaseReplySigning": {
+      "activationHeight": null
+    },
     "tlsnVerified": {
       "activationHeight": 0,
       "notaryKeys": [

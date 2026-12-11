@@ -36,6 +36,7 @@ import type {
     SeatHolderChallengeConfig,
     L2psSubnetCapConfig,
     CanonicalTxAmountsConfig,
+    PhaseReplySigningConfig,
     TelegramSenderBindingConfig,
     XmRemoveCanonicalConfig,
     L2psSettlementConfig,
@@ -621,6 +622,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "canonicalTxAmounts":
             getSharedState.forkConfig.canonicalTxAmounts = config as CanonicalTxAmountsConfig
             return
+        case "phaseReplySigning":
+            getSharedState.forkConfig.phaseReplySigning = config as PhaseReplySigningConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -842,6 +846,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as L2psSubnetCapConfig
         case "canonicalTxAmounts":
             return base as CanonicalTxAmountsConfig
+        case "phaseReplySigning":
+            return base as PhaseReplySigningConfig
         default: {
             const _exhaustive: never = name
             void _exhaustive

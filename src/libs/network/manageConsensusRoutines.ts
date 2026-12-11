@@ -21,6 +21,15 @@ import { fastSync } from "../blockchain/routines/Sync"
 import { handleError } from "src/errors/handleError"
 import { committedHeightRefusal } from "../consensus/v2/routines/committedBlock"
 import { peerIdentityKey } from "./peerHttpAuth"
+import TxValidatorPool from "../blockchain/validation/txValidatorPool"
+import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
+import {
+    isPhaseReplyNonce,
+    PHASE_REPLY_NONCE_PARAM,
+    phaseReplyMessage,
+    phaseReplyVerdict,
+    withPhaseReplyProof,
+} from "../consensus/v2/types/phaseReplyAuth"
 
 export interface ConsensusMethod {
     method:
@@ -123,6 +132,51 @@ function describePayload(payload: ConsensusMethod): string {
 }
 
 export default async function manageConsensusRoutines(
+    sender: string,
+    payload: ConsensusMethod,
+): Promise<RPCResponse> {
+    const response = await routeConsensusRoutine(sender, payload)
+    if (payload?.method !== "setValidatorPhase") {
+        return response
+    }
+    return await signPhaseReply(payload.params, response)
+}
+
+/**
+ * Our answer to a phase report, signed over the member's nonce: every status
+ * of it can end the member's attempt, so an unsigned one would let anyone on
+ * the path between us end it. A report without a nonce gets the answer as is.
+ */
+async function signPhaseReply(
+    params: unknown,
+    response: RPCResponse,
+): Promise<RPCResponse> {
+    const args = Array.isArray(params) ? params : []
+    const nonce = args[PHASE_REPLY_NONCE_PARAM]
+    if (!isPhaseReplyNonce(nonce)) {
+        return response
+    }
+    try {
+        const verdict = phaseReplyVerdict(nonce, args[0], args[2], response)
+        const signed = await TxValidatorPool.getInstance().sign(
+            getSharedState.signingAlgorithm,
+            phaseReplyMessage(verdict),
+        )
+        return withPhaseReplyProof(response, {
+            signature: {
+                type: getSharedState.signingAlgorithm,
+                data: uint8ArrayToHex(signed.signature),
+            },
+        })
+    } catch (error) {
+        log.error(
+            `[manageConsensusRoutines] Could not sign the phase report answer: ${error}`,
+        )
+        return response
+    }
+}
+
+async function routeConsensusRoutine(
     sender: string,
     payload: ConsensusMethod,
 ): Promise<RPCResponse> {
@@ -487,7 +541,7 @@ export default async function manageConsensusRoutines(
                 log.debug("Is us: " + isUs)
                 // A member's last report may name listed transactions it
                 // could not forge.
-                if (phase === LAST_PHASE && untakenTxs !== undefined) {
+                if (phase === LAST_PHASE && untakenTxs != null) {
                     manager.receiveUntakenTxs(peerKey, untakenTxs)
                 }
                 const data = await manager.receiveValidatorPhase(peerKey, phase)

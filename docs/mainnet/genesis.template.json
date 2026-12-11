@@ -112,6 +112,9 @@
     "canonicalTxAmounts": {
       "activationHeight": 0
     },
+    "phaseReplySigning": {
+      "activationHeight": 0
+    },
     "l2psSettlement": {
       "activationHeight": 0
     },
