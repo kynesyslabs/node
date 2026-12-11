@@ -141,6 +141,7 @@ SUITE_FILES=(
     src/libs/network/handlers/getTxByHash.test.ts
     src/libs/network/handlers/tlsnotaryGetInfo.test.ts
     src/libs/network/handlers/getDomainProof.test.ts
+    src/libs/abstraction/web2/domainFetchDeadline.test.ts
     src/libs/network/handlers/requestTlsnProxy.test.ts
     src/libs/network/helloGenesisGate.test.ts
     src/libs/network/manageConsensusRoutines.commitLock.test.ts
