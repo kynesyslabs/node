@@ -121,6 +121,8 @@ const tableRepo = {
 const { cloneDefaultForkConfig } = await import("@/forks/forkConfig")
 // eslint-disable-next-line @typescript-eslint/naming-convention -- a class, read once the module mocks are in place
 const { default: Mempool } = await import("src/libs/blockchain/mempool")
+// An empty pool by usage: merges here are not held to the ceiling
+Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 const { getMempoolLimits, holdSendersToCap } = await import("src/libs/blockchain/mempoolLimits")
 
 // The removal builds a query; this pool is a plain table whose delete takes

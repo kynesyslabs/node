@@ -21,6 +21,8 @@ import { getSharedState } from "@/utilities/sharedState"
 import { orderDeterministically } from "../consensus/v2/routines/deterministicOrder"
 import { __resetMempoolLimits, __setMempoolLimits } from "./mempoolLimits"
 import Mempool from "./mempool"
+// An empty pool by usage: merges here are not held to the ceiling
+Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 
 const inserted = installPoolStorageMocks()
 mockLogger("src/utilities/logger")

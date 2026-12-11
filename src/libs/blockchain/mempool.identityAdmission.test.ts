@@ -108,6 +108,8 @@ mock.module("@/libs/tlsnotary/tlsnChainReads", () => ({
 }))
 
 const { default: Mempool, EXEMPT_READ_HASHES } = await import("./mempool")
+// An empty pool by usage: merges here are not held to the ceiling
+Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 const IdentityManager = (await import("./gcr/gcr_routines/identityManager")).default
 const { EthosApiClient } = await import("@/libs/identity/tools/ethos")
 const { Twitter } = await import("@/libs/identity/tools/twitter")

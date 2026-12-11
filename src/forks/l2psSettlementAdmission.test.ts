@@ -84,6 +84,8 @@ const { default: GCR } = await import("@/libs/blockchain/gcr/gcr")
 const { default: HandleGCR } = await import("@/libs/blockchain/gcr/handleGCR")
 const { StateReadError } = await import("@/libs/blockchain/gcr/stateReadError")
 const { default: Mempool } = await import("@/libs/blockchain/mempool")
+// An empty pool by usage: merges here are not held to the ceiling
+Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 const { default: Chain } = (await import("src/libs/blockchain/chain")) as { default: Record<string, unknown> }
 const { getSharedState } = await import("@/utilities/sharedState")
 const { CHAIN_ID, batchTx, key, recordOf, signedTransfer } = await import(

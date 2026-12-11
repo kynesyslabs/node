@@ -70,6 +70,8 @@ import {
     onTheWire,
     viaConfirm,
 } from "./validation/editBinding.fixtures"
+// An empty pool by usage: merges here are not held to the ceiling
+Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 
 const BURN = "0x" + "00".repeat(32)
 const TREASURY = "0x" + "f7".repeat(32)

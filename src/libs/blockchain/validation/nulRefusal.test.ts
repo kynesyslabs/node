@@ -46,6 +46,8 @@ import type { Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import { OS, PEER, chainIs, demos, onTheWire } from "./editBinding.fixtures"
 
 const { default: Mempool } = await import("../mempool")
+// An empty pool by usage: merges here are not held to the ceiling
+Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 const { default: NodeTransaction } = await import("../transaction")
 const { checkTxAdmissible } = await import("./txAdmission")
 const { verifyBlockTxSignatures } = await import("./verifyBlockTxSignatures")
