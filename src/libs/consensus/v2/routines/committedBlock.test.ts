@@ -712,9 +712,10 @@ describe("blockTxSource", () => {
         expect(await blockTxSource(blk(["0xfree", "0xbb", "0xcc"]), peer("0xfree"))).toBe(online)
     })
 
-    it("falls back to the sender when no admitted signer is known", async () => {
-        const sender = peer("0xfree")
+    it("names no source when no signer of the block is online, never the sender that did not sign it", async () => {
         admittedSigners = []
-        expect(await blockTxSource(blk(["0xfree"]), sender)).toBe(sender)
+        expect(await blockTxSource(blk(["0xfree"]), peer("0xfree"))).toBeUndefined()
+        admittedSigners = [peer("0xbb", false)]
+        expect(await blockTxSource(blk(["0xfree", "0xbb"]), peer("0xfree"))).toBeUndefined()
     })
 })

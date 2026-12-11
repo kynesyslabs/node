@@ -9,6 +9,13 @@
 /** Online entries for keys that are not staked validators. */
 export const ONLINE_NON_VALIDATOR_MAX = 512
 
+/**
+ * Online entries for any key while the validator set has not been read: room
+ * for the validators to be found during boot, but not without bound. The
+ * excess over ONLINE_NON_VALIDATOR_MAX is trimmed once the set is known.
+ */
+export const ONLINE_UNKNOWN_SET_MAX = 2 * ONLINE_NON_VALIDATOR_MAX
+
 /** Offline entries kept for a later hello; the oldest other key goes first. */
 export const OFFLINE_PEERS_MAX = 256
 

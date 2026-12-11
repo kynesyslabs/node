@@ -21,11 +21,11 @@ import log from "src/utilities/logger"
 import {
     type BlockVerification,
     SignatureCheckUnavailableError,
+    countedSignersOf,
     verifyBlock,
     verifyBlockCertificate,
     withCountedSignatures,
 } from "../validation/verifyBlock"
-import { signerRuleOf } from "../validation/signerRule"
 import {
     SyncBlockRejectedError,
     checkResultsAgainstNextBlock,
@@ -547,32 +547,52 @@ async function verifyLastBlockIntegrity(
 }
 
 /**
- * Peers to ask for a block's missing transactions: the signers the block's
- * height admits (its committee, or the eligible pool before committee
- * binding), each once, without the peer that served the block. The
- * signature map is not hashed, so a served copy can carry any keys; only
- * the admitted ones are asked.
+ * Peers to ask for a block's missing transactions: the signers whose
+ * signature counts toward the block's certificate (countedSignersOf), each
+ * once, without the peer that served the block. The signature map is not
+ * hashed, so a served copy can carry any keys with any signatures; only a
+ * key that signed the block is asked.
  */
 export async function signerFetchList(
     block: Block,
     servedBy?: Peer,
+    deadline?: number,
 ): Promise<Peer[]> {
-    let members: string[]
+    // The callers hold syncLock: the signature checks queue behind other
+    // work in the verify pool, and are not waited for past the deadline
+    if (deadline !== undefined && Date.now() >= deadline) return []
+    let counted: { signers: string[]; reason?: string }
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-        members = (await signerRuleOf(block.number)).members
+        const tally = countedSignersOf(block)
+        counted =
+            deadline === undefined
+                ? await tally
+                : await Promise.race([
+                      tally,
+                      new Promise<{ signers: string[]; reason: string }>(resolve => {
+                          timer = setTimeout(
+                              () => resolve({ signers: [], reason: "signature checks outlasted the fetch deadline" }),
+                              deadline - Date.now(),
+                          )
+                      }),
+                  ])
     } catch (e) {
-        log.warning(
-            `[fastSync] signers of block ${block.number} unresolved: ${getErrorMessage(e)}`,
-        )
-        return []
+        counted = { signers: [], reason: getErrorMessage(e) }
+    } finally {
+        clearTimeout(timer)
     }
-    const admitted = new Set(members.map(id => id.toLowerCase()))
+    if (counted.reason !== undefined) {
+        log.warning(
+            `[fastSync] signers of block ${block.number} unresolved: ${counted.reason}`,
+        )
+    }
     const skip = servedBy?.identity?.toLowerCase()
     const asked = new Set<string>()
     const peers: Peer[] = []
-    for (const signer of Object.keys(block.validation_data?.signatures ?? {})) {
+    for (const signer of counted.signers) {
         const id = signer.toLowerCase()
-        if (!admitted.has(id) || id === skip || asked.has(id)) continue
+        if (id === skip || asked.has(id)) continue
         asked.add(id)
         const peer = peerManager.getPeer(signer)
         if (peer) peers.push(peer)
@@ -594,7 +614,7 @@ export async function fetchMissingFromSigners(
     const missingTxs = new Set(block.content.ordered_transactions).difference(
         new Set(txs.map(tx => tx.hash)),
     )
-    const queue = await signerFetchList(block, servedBy)
+    const queue = await signerFetchList(block, servedBy, deadline)
     const worker = async () => {
         while (missingTxs.size > 0 && Date.now() < deadline) {
             const peer = queue.shift()

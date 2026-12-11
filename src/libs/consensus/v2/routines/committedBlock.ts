@@ -35,22 +35,24 @@ export const COMMITTED_HEIGHT_MESSAGE = "Height already committed"
 export const COMMIT_POLL_TIMEOUT_MS = 3_000
 
 /**
- * The peer to fetch a pushed or gossiped block's transactions from: the
- * sender when the block's height admits it as a signer, else the first
- * online admitted signer, else the sender. Any known peer can push a block
- * or place its key in a gossip copy's (unhashed) signature map, and the
- * source's fetch runs under syncLock.
+ * The peer to fetch a block's transactions from when it is pushed, gossiped
+ * or found by a height probe: the sender when its signature on the block
+ * counts, else the first online signer whose does, else none. Any known peer
+ * can push a block or claim a height, and the source's fetch runs under
+ * syncLock, so a key that did not sign the block is never the source. With
+ * none the block is left to fast sync.
  */
 export async function blockTxSource(
     block: Block,
     sender: Peer | undefined,
+    deadline?: number,
 ): Promise<Peer | undefined> {
-    const admitted = await signerFetchList(block)
+    const admitted = await signerFetchList(block, undefined, deadline)
     const senderId = sender?.identity?.toLowerCase()
     if (senderId && admitted.some(p => p.identity?.toLowerCase() === senderId)) {
         return sender
     }
-    return admitted.find(p => p.status?.online) ?? sender
+    return admitted.find(p => p.status?.online)
 }
 
 /**
@@ -609,6 +611,16 @@ export async function probePeerHeight(
             // Taken now rather than on the next sync pass: if our own round for
             // this height is live, a later pass may come after it has built a
             // second block
+            // The transactions come from a signer of the block, picked before
+            // the lock and fetched within the lock budget: the claimer may be
+            // any known peer. With no signer online the block is left to sync
+            const source = await blockTxSource(next, peer)
+            if (!source && (next.content?.ordered_transactions?.length ?? 0) > 0) {
+                log.info(
+                    `[committedBlock] Block ${verifiedUpTo} ${next.hash}: no signer of it online to fetch its transactions from; left to sync`,
+                )
+                break
+            }
             const release = await syncLock.acquire()
             // Marked again once the lock is held: the idle time counts from here
             if (verifiedUpTo < claimedHeight) markCatchUp(peer, claimedHeight)
@@ -616,7 +628,11 @@ export async function probePeerHeight(
             try {
                 outcome = getSharedState.inSyncLoop
                     ? "left-to-sync"
-                    : await adoptCommittedBlock(next, peer)
+                    : await adoptCommittedBlock(
+                          next,
+                          source,
+                          Date.now() + ADOPT_LOCK_BUDGET_MS,
+                      )
             } finally {
                 release()
             }

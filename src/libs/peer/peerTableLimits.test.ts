@@ -18,10 +18,16 @@ const sharedState: Record<string, any> = {
 }
 mock.module("src/utilities/sharedState", () => ({ getSharedState: sharedState }))
 
+let validatorRows: { address: string }[] = []
+mock.module("src/libs/blockchain/gcr/gcr", () => ({
+    __esModule: true,
+    default: { getGCRValidatorsAtBlockOrThrow: async () => validatorRows },
+}))
+
 const { default: PeerManager } = await import("./PeerManager")
 const { default: Peer } = await import("./Peer")
 const limits = await import("./peerTableLimits")
-const { ONLINE_NON_VALIDATOR_MAX, OFFLINE_PEERS_MAX, OFFLINE_PEER_TTL_MS, PEER_TABLE_FULL } = limits
+const { ONLINE_NON_VALIDATOR_MAX, ONLINE_UNKNOWN_SET_MAX, OFFLINE_PEERS_MAX, OFFLINE_PEER_TTL_MS, PEER_TABLE_FULL } = limits
 
 const peerman = PeerManager.getInstance() as any
 const key = (n: number) => "0x" + n.toString(16).padStart(64, "0")
@@ -35,8 +41,26 @@ beforeEach(() => {
 })
 
 describe("the online table", () => {
-    it("admits every key until the validator set is known", () => {
-        for (let i = 1; i <= ONLINE_NON_VALIDATOR_MAX + 5; i++) expect(peerman.addPeer(peerAt(i))[0]).toBe(true)
+    it("admits keys past the outsider room until the validator set is known, but not without bound", () => {
+        for (let i = 1; i <= ONLINE_UNKNOWN_SET_MAX; i++) expect(peerman.addPeer(peerAt(i))[0]).toBe(true)
+        expect(peerman.addPeer(peerAt(ONLINE_UNKNOWN_SET_MAX + 1))).toEqual([false, PEER_TABLE_FULL])
+        // This node's own key is never refused
+        expect(peerman.addPeer(new Peer("http://10.255.255.254:53550", sharedState.publicKeyHex))[0]).toBe(true)
+    })
+
+    it("trims the outsiders past their room, newest first, once the set is known, and keeps every validator", () => {
+        for (let i = 1; i <= ONLINE_UNKNOWN_SET_MAX - 2; i++) peerman.addPeer(peerAt(i))
+        peerman.addPeer(peerAt(VALIDATOR))
+        peerman.addPeer(peerAt(VALIDATOR + 1))
+        peerman.setValidatorKeys([key(VALIDATOR), key(VALIDATOR + 1)])
+        const online = Object.keys(peerman.peerList)
+        expect(online).toHaveLength(ONLINE_NON_VALIDATOR_MAX + 2)
+        expect(online).toContain(key(VALIDATOR))
+        expect(online).toContain(key(VALIDATOR + 1))
+        expect(online).toContain(key(1))
+        expect(online).toContain(key(ONLINE_NON_VALIDATOR_MAX))
+        expect(online).not.toContain(key(ONLINE_NON_VALIDATOR_MAX + 1))
+        expect(peerman.addPeer(peerAt(ONLINE_UNKNOWN_SET_MAX + 5))).toEqual([false, PEER_TABLE_FULL])
     })
 
     it("refuses another outsider once full, and still admits a staked validator", () => {
@@ -46,6 +70,30 @@ describe("the online table", () => {
         expect(peerman.addPeer(peerAt(VALIDATOR))[0]).toBe(true)
         // An entry already online is updated, not refused.
         expect(peerman.addPeer(peerAt(1))[0]).toBe(true)
+    })
+})
+
+describe("reading the validator set", () => {
+    it("keeps the set unknown on an empty read, as of a chain not loaded yet", async () => {
+        validatorRows = []
+        await peerman.refreshValidatorKeys(0)
+        expect(peerman.validatorKeys).toBeNull()
+        validatorRows = [{ address: key(VALIDATOR) }]
+        await peerman.refreshValidatorKeys(5)
+        expect(peerman.isKnownValidator(key(VALIDATOR))).toBe(true)
+        // A later empty read keeps the set it had
+        validatorRows = []
+        await peerman.refreshValidatorKeys(6)
+        expect(peerman.isKnownValidator(key(VALIDATOR))).toBe(true)
+    })
+
+    it("keeps the set and every online validator when any path hands it an empty set", () => {
+        peerman.setValidatorKeys([key(VALIDATOR)])
+        peerman.addPeer(peerAt(VALIDATOR))
+        for (let i = 1; i <= ONLINE_NON_VALIDATOR_MAX; i++) peerman.addPeer(peerAt(i))
+        peerman.setValidatorKeys([])
+        expect(peerman.isKnownValidator(key(VALIDATOR))).toBe(true)
+        expect(Object.keys(peerman.peerList)).toContain(key(VALIDATOR))
     })
 })
 

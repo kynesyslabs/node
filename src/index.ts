@@ -466,6 +466,14 @@ async function warmup() {
     log.setLogsDir(indexState.SERVER_PORT)
     indexState.peerManager = PeerManager.getInstance()
     log.info("[MAIN] peerManager started")
+    // Read the staked validators before the inbound servers take hellos, so
+    // the peer table bounds hold from the first one. A failed read leaves the
+    // set unknown, where a smaller bound applies until the main loop reads it.
+    try {
+        await indexState.peerManager.refreshValidatorKeys(await Chain.getLastBlockNumber())
+    } catch (e) {
+        log.warning(`[MAIN] validator set not read before the servers start: ${e instanceof Error ? e.message : String(e)}`)
+    }
 
     // Digest the arguments
     await digestArguments()

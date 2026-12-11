@@ -21,6 +21,7 @@ mock.module("src/libs/blockchain/validation/verifyBlock", () => ({
             : { valid: false, reason: "signatures short of a quorum" },
     // Every stub signature counts, so the block is stored with all of them
     withCountedSignatures: async (b: any) => b,
+    countedSignersOf: async (b: any) => ({ signers: Object.keys(b?.validation_data?.signatures ?? {}) }),
 }))
 
 const NATIVE_HASHES = { native_subnets_txs: "subnets", native_tlsnotary: "tls" }
@@ -199,6 +200,8 @@ describe("adopting a member's block through the real sync path", () => {
     it("waits while a pushed block applies under syncLock, then finds it held instead of applying it again", async () => {
         const txs = [makeSignedTx(alice, bob, { height: HEIGHT })]
         const block = makeBlock(txs)
+        // The pushing member signed the block, so its transactions come from it
+        block.validation_data.signatures = { pusher: "sig-pusher" }
         const pusher = member("pusher", block, txs)
         knownPeers = { pusher }
         applyTransactions.mockImplementation((async (_txs: any[], isRollback: boolean) =>
