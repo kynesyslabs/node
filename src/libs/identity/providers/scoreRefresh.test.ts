@@ -131,6 +131,17 @@ describe("the provider check at admission", () => {
         expect(res.response?.score).toBe(0.14)
     })
 
+    it("keeps the cached score for the sender's reads when the budget refuses a check", async () => {
+        for (let i = 0; i < PROVIDER_FETCH_BURST; i++) {
+            nomisScore = 0.1 + i / 100
+            await IdentityManager.verifyNomisPayload(nomisClaim(0.9), SENDER)
+        }
+        expect((await IdentityManager.verifyNomisPayload(nomisClaim(0.9), SENDER)).message).toContain("rate limited")
+        const res = await manageGCRRoutines(SENDER, { method: "getNomisScore", params: [{ walletAddress: WALLET }] })
+        expect(res.response?.score).toBe(0.14)
+        expect(nomisCalls).toBe(PROVIDER_FETCH_BURST)
+    })
+
     it("compares with the provider's current score, not a cached read, and leaves that score for the next read", async () => {
         const first = await manageGCRRoutines(SENDER, { method: "getNomisScore", params: [{ walletAddress: WALLET }] })
         expect(first.response.score).toBe(0.4237)

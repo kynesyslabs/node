@@ -154,6 +154,29 @@ describe("ProviderFetchGate.forget", () => {
     })
 })
 
+describe("ProviderFetchGate.fresh", () => {
+    const { ProviderFetchGate } = require("@/libs/identity/providerFetchGate")
+
+    it("keeps the newer answer when an older check settles after it", async () => {
+        const gate = new ProviderFetchGate()
+        let settleOld!: (v: number) => void
+        const older = gate.fresh("c", "a", () => new Promise<number>(r => (settleOld = r)))
+        expect(await gate.fresh("c", "a", async () => 2)).toEqual({ value: 2 })
+        settleOld(1)
+
+        expect(await older).toEqual({ value: 1 })
+        expect(await gate.get("c", "a", async () => 3)).toEqual({ value: 2 })
+    })
+
+    it("leaves the cache as it was when the budget refuses it", async () => {
+        const gate = new ProviderFetchGate({ burst: 1 })
+        await gate.get("c", "a", async () => 1)
+        expect("retryAfterMs" in (await gate.fresh("c", "a", async () => 2, () => true))).toBe(true)
+
+        expect(await gate.get("c", "a", async () => 3)).toEqual({ value: 1 })
+    })
+})
+
 /** Empties the answer caches and keeps the callers' buckets. */
 function resetCacheOnly(): void {
     const { nomisScoreGate, ethosScoreGate } = require("@/libs/identity/scoreFetchGates")

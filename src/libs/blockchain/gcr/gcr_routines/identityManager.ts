@@ -42,10 +42,9 @@ import {
 import { normalizeEthosAddress, normalizeNomisAddress } from "./routines/utils"
 import {
     ethosScoreGate,
-    forgetEthosScore,
-    forgetNomisScore,
     nomisScoreGate,
     nomisScoreKey,
+    nomisWalletKeys,
 } from "@/libs/identity/scoreFetchGates"
 import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import { forgetHumanPassportClaim } from "@/libs/identity/humanPassportClaimGate"
@@ -527,13 +526,13 @@ export default class IdentityManager {
         try {
             // Charged to the sender and the wallet, as a public read is: every
             // refused copy of the tx would otherwise spend this node's quota.
-            // The wallet's cached reads are dropped and the current score
-            // replaces them, so the next read is what admission compared.
-            forgetNomisScore(payload.chain, nomisWallet)
+            // The current score replaces the wallet's cached reads, so the
+            // next read is what admission compared; refused, they are kept.
             const checked = await nomisScoreGate().fresh(
                 admissionCallers(sender, `nomis:${nomisWallet}`),
                 nomisScoreKey(payload.chain, nomisWallet, {}),
                 () => NomisApiClient.getInstance().getWalletScore(nomisWallet, { chain: payload.chain }),
+                nomisWalletKeys(payload.chain, nomisWallet),
             )
             if ("retryAfterMs" in checked) return rateLimited("Nomis", checked.retryAfterMs)
             fetched = checked.value
@@ -613,7 +612,6 @@ export default class IdentityManager {
         let fetched: Awaited<ReturnType<EthosApiClient["getScore"]>>
         try {
             // Charged and cached as the Nomis check is
-            forgetEthosScore(ethosWallet)
             const checked = await ethosScoreGate().fresh(
                 admissionCallers(sender, `ethos:${ethosWallet}`),
                 ethosWallet,

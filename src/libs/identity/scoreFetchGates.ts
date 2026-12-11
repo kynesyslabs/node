@@ -40,13 +40,18 @@ export function nomisScoreKey(
  * read carried: drop the wallet's cached reads so the next read is current.
  */
 export function forgetNomisScore(chain: string, wallet: string): void {
-    const prefix = JSON.stringify([chain || "evm", wallet]).slice(0, -1) + ","
-    nomisScoreGate().forget(key => key.startsWith(prefix))
+    nomisScoreGate().forget(nomisWalletKeys(chain, wallet))
 }
 
 /** As forgetNomisScore, for an Ethos wallet (keyed by the wallet alone). */
 export function forgetEthosScore(wallet: string): void {
     ethosScoreGate().forget(key => key === wallet)
+}
+
+/** Matches the Nomis cache keys of `wallet` on `chain`, whatever the read's options. */
+export function nomisWalletKeys(chain: string, wallet: string): (key: string) => boolean {
+    const prefix = JSON.stringify([chain || "evm", wallet]).slice(0, -1) + ","
+    return key => key.startsWith(prefix)
 }
 
 /** Drops both gates; tests start each case from empty ones. */

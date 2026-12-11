@@ -36,6 +36,9 @@ export class ProviderFetchGate<T> {
     private readonly inFlight = new Map<string, Promise<T>>()
     private readonly buckets = new Map<string, Bucket>()
     private readonly discardOnSettle = new Set<string>()
+    /** The latest fresh() started per key, so an older answer never replaces a newer one. */
+    private readonly freshStarted = new Map<string, number>()
+    private freshSeq = 0
     private readonly now: () => number
     private readonly ttlMs: number
     private readonly maxEntries: number
@@ -95,26 +98,36 @@ export class ProviderFetchGate<T> {
 
     /**
      * A current answer for `key`, never the cached one, when every one of
-     * `caller`'s buckets has a fetch left; the answer then replaces the
-     * cached one. For checks that must compare against what the provider
-     * reports now, which still spend the same quota as a read.
+     * `caller`'s buckets has a fetch left. The answer then replaces the
+     * cached one and those of every key `replaces` matches (by default `key`
+     * alone), unless a later fresh() for `key` started meanwhile: its answer
+     * is the newer one. Refused, it leaves the cache as it was. For checks
+     * that must compare against what the provider reports now, which still
+     * spend the same quota as a read.
      */
     async fresh(
         caller: string | readonly string[],
         key: string,
         fetch: () => Promise<T>,
+        replaces: (cachedKey: string) => boolean = k => k === key,
     ): Promise<ProviderFetchResult<T>> {
         const retryAfterMs = this.take(typeof caller === "string" ? [caller] : caller, this.now())
         if (retryAfterMs > 0) return { retryAfterMs }
-        const value = await fetch()
-        // A read already in flight for this key started before this answer
-        if (this.inFlight.has(key)) this.discardOnSettle.add(key)
-        this.cache.delete(key)
-        this.cache.set(key, { value, fetchedAt: this.now() })
-        while (this.cache.size > this.maxEntries) {
-            this.cache.delete(this.cache.keys().next().value as string)
+        const started = ++this.freshSeq
+        this.freshStarted.set(key, started)
+        try {
+            const value = await fetch()
+            if (this.freshStarted.get(key) !== started) return { value }
+            // Reads already in flight for these keys started before this answer
+            this.forget(replaces)
+            this.cache.set(key, { value, fetchedAt: this.now() })
+            while (this.cache.size > this.maxEntries) {
+                this.cache.delete(this.cache.keys().next().value as string)
+            }
+            return { value }
+        } finally {
+            if (this.freshStarted.get(key) === started) this.freshStarted.delete(key)
         }
-        return { value }
     }
 
     /**
