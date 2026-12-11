@@ -1,5 +1,5 @@
 import type { IOperation } from "@kynesyslabs/demosdk/types"
-import { Interface, type FunctionFragment } from "ethers"
+import { Interface, type FunctionFragment, type ParamType } from "ethers"
 import { EVM } from "@kynesyslabs/demosdk/xm-localsdk"
 import { configuredEvmUrl } from "./rpcUrl"
 import { handleAptosContractReadRest } from "./aptos_contract_read"
@@ -23,6 +23,46 @@ function readArgs(raw: unknown): unknown[] | null {
     if (Array.isArray(value)) return value
     if (value !== null && typeof value === "object") return Object.values(value)
     return null
+}
+
+/**
+ * Most 32-byte words a read's inputs or outputs may take in their static
+ * layout, and how deep their arrays and tuples may nest. The caller writes the
+ * ABI, and a fixed-size array type alone (uint256[10000000]) makes ethers
+ * build one decoder per element, on this thread, before any byte is read.
+ */
+export const MAX_READ_ABI_WORDS = 4096
+export const MAX_READ_ABI_DEPTH = 8
+
+/**
+ * Words `type` takes in its static layout: a fixed array counts each of its
+ * elements, a dynamic one its offset and one element (its length comes from
+ * the reply, which must then hold the elements). Infinity past the depth.
+ */
+function abiWords(type: ParamType, depth = 0): number {
+    if (depth > MAX_READ_ABI_DEPTH) return Infinity
+    if (type.isArray()) {
+        const child = abiWords(type.arrayChildren, depth + 1)
+        return type.arrayLength < 0 ? 1 + child : type.arrayLength * child
+    }
+    if (type.isTuple()) {
+        let words = 0
+        for (const component of type.components) {
+            words += abiWords(component, depth + 1)
+            if (words > MAX_READ_ABI_WORDS) return words
+        }
+        return words
+    }
+    return 1
+}
+
+function abiListWords(types: readonly ParamType[]): number {
+    let words = 0
+    for (const type of types) {
+        words += abiWords(type)
+        if (words > MAX_READ_ABI_WORDS) return words
+    }
+    return words
 }
 
 /**
@@ -63,6 +103,16 @@ export function evmReadCall(params: unknown): EvmReadCall {
         }
     }
 
+    if (
+        abiListWords(fragment.inputs) > MAX_READ_ABI_WORDS ||
+        abiListWords(fragment.outputs) > MAX_READ_ABI_WORDS
+    ) {
+        return {
+            ok: false,
+            error: `Method ${p.method} declares inputs or outputs over ${MAX_READ_ABI_WORDS} words or nested over ${MAX_READ_ABI_DEPTH} levels`,
+        }
+    }
+
     const args = readArgs(p.params)
     if (!args) {
         return {
@@ -97,9 +147,23 @@ async function handleEvmContractRead(operation: IOperation, chainID: number) {
             params.address,
             params.abi,
         )
-        const result = await contractInstance.getFunction(call.fragment.format())(
-            ...call.args,
+        const method = contractInstance.getFunction(call.fragment.format())
+        const raw: string = await evmInstance.provider.call(
+            await method.populateTransaction(...call.args),
         )
+        // An address with no code answers 0x; nothing is there to decode
+        if (raw === "0x" && call.fragment.outputs.length > 0) {
+            return {
+                result: "error",
+                error: "The call returned no data (is there a contract at this address?)",
+            }
+        }
+        const decoded = contractInstance.interface.decodeFunctionResult(
+            call.fragment,
+            raw,
+        )
+        // As the ethers contract call answers: one output alone, else all of them
+        const result = decoded.length === 1 ? decoded[0] : decoded
         log.debug("result from EVM read call received")
         return {
             result: result,

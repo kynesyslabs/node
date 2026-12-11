@@ -14,6 +14,7 @@ import { sanitizeForLog } from "src/utilities/logSafe"
 import handleDemosWorkRequest from "./routines/transactions/demosWork/handleDemosWorkRequest"
 import { demoScriptRefusal } from "./routines/transactions/demosWork/scriptLimits"
 import multichainDispatcher from "src/features/multichain/XMDispatcher"
+import { takeXmRun } from "src/features/multichain/xmRunBudget"
 import { DemoScript } from "@kynesyslabs/demosdk/types"
 import HandleGCR, { withDerivedFeeEdits } from "../blockchain/gcr/handleGCR"
 import { tlsnAdmissionCopy } from "../blockchain/gcr/tlsnTransitions"
@@ -410,6 +411,14 @@ export async function handleExecuteTransaction(
     switch (tx.content.type as string) {
         case "crosschainOperation": {
             if (refusedAsDisabled(result, "xm")) break
+            const xmRetryAfterMs = takeXmRun(String(tx.content.from))
+            if (xmRetryAfterMs > 0) {
+                const message = `Too many XM runs from this account; retry in ${Math.ceil(xmRetryAfterMs / 1000)}s`
+                result.success = false
+                result.response = { error: "XM_RATE_LIMITED", message }
+                result.extra = { error: "XM_RATE_LIMITED", message, retryAfterMs: xmRetryAfterMs }
+                break
+            }
             if (await refusedBeforeOutbound(result, validatedData, queriedTx, outboundRun)) {
                 return result
             }
