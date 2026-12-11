@@ -238,6 +238,23 @@ export const ZK_ADMISSION_PAIRINGS_AT_ONCE = 2
 /** ZK attestation pairings admission starts per second on average (one takes 20-30 ms of the main thread), with ZK_ADMISSION_PAIRING_BURST at once. Not a consensus value. */
 export const ZK_ADMISSION_PAIRINGS_PER_SECOND = 4
 export const ZK_ADMISSION_PAIRING_BURST = 8
+/**
+ * The share of those pairings each source may take: one RPC client address or
+ * one gossip peer starts at most ZK_ADMISSION_PAIRINGS_PER_CALLER_PER_SECOND,
+ * with a burst of ZK_ADMISSION_PAIRING_CALLER_BURST. Not a consensus value.
+ */
+export const ZK_ADMISSION_PAIRINGS_PER_CALLER_PER_SECOND = 1
+export const ZK_ADMISSION_PAIRING_CALLER_BURST = 3
+/**
+ * Pairings per second (burst ZK_ADMISSION_PEER_PAIRING_BURST) kept for
+ * attestations relayed by gossip peers, apart from those sent to this node's
+ * RPC, so clients of this node cannot take the checks of attestations sent
+ * to other nodes. Not a consensus value.
+ */
+export const ZK_ADMISSION_PEER_PAIRINGS_PER_SECOND = 2
+export const ZK_ADMISSION_PEER_PAIRING_BURST = 4
+/** Most sources whose share is tracked; the least recent goes first. */
+export const ZK_ADMISSION_CALLERS_KEPT = 4096
 /** Most attestations kept as refused by their pairing at the tip; the oldest goes first. */
 export const ZK_REFUSED_ATTESTATIONS_KEPT = 4096
 

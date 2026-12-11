@@ -1,4 +1,5 @@
 import fs from "node:fs"
+import { withAdmissionCaller } from "src/libs/network/admissionCaller"
 import net from "node:net"
 import path from "node:path"
 import { spawn, ChildProcess } from "node:child_process"
@@ -1341,7 +1342,7 @@ export class GossipManager {
             )
             this.sendVerdict(id, result)
             if (result !== "accept" || !validityData) return
-            await this.applyTx(validityData)
+            await withAdmissionCaller({ kind: "peer", id: String(from) }, () => this.applyTx(validityData))
         } else {
             this.sendVerdict(id, "ignore")
         }
