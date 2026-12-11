@@ -143,6 +143,18 @@ describe("block judgement under l2psBatchSeats", () => {
         expect(taken.filter(h => copies.some(c => c.hash === h))).toHaveLength(1)
     })
 
+    it("seats a fresh copy when copies ahead of it in the order have expired", async () => {
+        const copied = record(pay(ALICE, 1n))
+        const all = submitters.slice(0, 6).map(from => batchTx(copied, { from }))
+        const fresh = orderDeterministically(all as any[]).at(-1) as any
+        // Every copy the order puts first signed a reference block long gone
+        for (const tx of all) if (tx !== fresh) (tx.content as any).reference_block = 1
+
+        const judged = await judgeBlockTransactions(all as any[], 101, { capped: false, osDenominationActive: true })
+
+        expect(judged.txs.map(tx => tx.hash)).toEqual([fresh.hash])
+    })
+
     it("seats as before while the fork is dormant", async () => {
         seatsAt(null)
         const { honest, merged } = pool()

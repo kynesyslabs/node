@@ -44,17 +44,10 @@ export async function judgeBlockTransactions(
     options: BlockCapsOptions,
 ): Promise<BlockTransactions> {
     if (!l2psSettlementActive()) return await judgeWithinCaps(merged, height, options)
-    // Under l2psBatchSeats the batches a block cannot seat are left out
-    // before the block's share is chosen, so they take no slot or byte of it.
-    if (l2psBatchSeatsActive(height)) {
-        const seats = await batchSeats(merged.filter(isBatch), true)
-        const judged = await judgeWithinCaps(
-            merged.filter(tx => !seats.leftOut(tx.hash)),
-            height,
-            options,
-        )
-        return { ...judged, failedTxs: [...judged.failedTxs, ...seats.failedTxs] }
-    }
+    // Under l2psBatchSeats the seats go to batches the reference and nonce
+    // filters let in, before the block's share is chosen, so a batch that
+    // cannot settle takes no slot or byte of it.
+    if (l2psBatchSeatsActive(height)) return await judgeWithinCaps(merged, height, options, true)
     const judged = await judgeWithinCaps(merged, height, options)
     const seats = await batchSeats(judged.txs.filter(isBatch), false)
     if (seats.none) return judged
@@ -112,23 +105,30 @@ async function judgeWithinCaps(
     merged: MempoolTransaction[],
     height: number,
     options: BlockCapsOptions,
+    seatBatches = false,
 ): Promise<BlockTransactions> {
     const identity = await leaveOutRefusedPqcTxs(merged, height)
     const ref = filterMempoolByRefBlock(identity.kept, true)
     const nonce = await filterMempoolByNonce(ref.validTxs)
     const failedTxs = [...identity.failedTxs, ...ref.failedTxs, ...nonce.failedTxs]
+    let ready = nonce.validTxs
+    if (seatBatches) {
+        const seats = await batchSeats(ready.filter(isBatch), true)
+        ready = ready.filter(tx => !seats.leftOut(tx.hash))
+        failedTxs.push(...seats.failedTxs)
+    }
     if (!options.capped) {
-        return { txs: nonce.validTxs, failedTxs, nonce }
+        return { txs: ready, failedTxs, nonce }
     }
 
     const selected = selectBlockTransactions(
-        nonce.validTxs,
+        ready,
         height,
         options.osDenominationActive,
         options.caps ?? DEFAULT_BLOCK_CAPS,
     )
-    if (selected.length === nonce.validTxs.length) {
-        return { txs: nonce.validTxs, failedTxs, nonce }
+    if (selected.length === ready.length) {
+        return { txs: ready, failedTxs, nonce }
     }
     // Each sender keeps a prefix of its admitted txs, so none changes verdict.
     const selectedRef = filterMempoolByRefBlock(selected, true)
