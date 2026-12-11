@@ -29,7 +29,7 @@ import {
     keepOutage,
     proofCached,
     proofSupersedes,
-    readRecordedProofSlot,
+    seatProofSlot,
     verifyChallengeEvidence,
     verifyCurrentOwner,
     verifyHolderAccount,
@@ -336,7 +336,7 @@ export default class ValidatorsManagement {
         const readProof = () => verifyNftProof(nft, validator, txTimestampMs, undefined, proofOptions)
         const readRest = () => Promise.all([
             verifyCurrentOwner(nft.mint, nft.owner, alongside),
-            evicted?.nft_proof_tx ? readRecordedProofSlot(evicted.nft_proof_tx, alongside) : null,
+            evicted?.nft_proof_tx ? seatProofSlot(evicted.nft_proof_tx, evicted.nft_proof_slot, alongside) : null,
             crossOwnerRebind ? verifyHolderMint(nft.mint, alongside) : null,
         ])
         let proof: SolanaCheck, owner: SolanaCheck, recorded: SolanaCheck | null, holderMint: SolanaCheck | null
@@ -428,6 +428,7 @@ export default class ValidatorsManagement {
                 mint: target.nft_mint,
                 owner: target.nft_owner,
                 proofTx: target.nft_proof_tx,
+                proofSlot: target.nft_proof_slot,
             },
             holderChallenge
                 ? { ...withIntakeBudget(options), seatHolderChallenge: true }

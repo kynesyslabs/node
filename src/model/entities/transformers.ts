@@ -75,3 +75,16 @@ export const bigintNumericTransformer = {
         return BigInt(value)
     },
 }
+
+/**
+ * A `bigint` column read as a JS number: Postgres hands back a string. For
+ * values far below 2^53, such as a Solana slot; null passes through.
+ */
+export const nullableSafeIntegerTransformer = {
+    to: (value: number | null | undefined): number | null => value ?? null,
+    from: (value: string | number | null | undefined): number | null => {
+        if (value === null || value === undefined) return null
+        const n = typeof value === "number" ? value : Number(value)
+        return Number.isSafeInteger(n) ? n : null
+    },
+}

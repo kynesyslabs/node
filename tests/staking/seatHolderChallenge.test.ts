@@ -12,6 +12,7 @@ import { Connection, PublicKey } from "@solana/web3.js"
 
 import { Config } from "src/config"
 import { setNftAllowlistForTesting } from "@/features/staking/nftAllowlist"
+import { provenProofSlot } from "@/features/staking/provenProofSlots"
 import {
     refusedVerdict,
     resetSeatAdmissionForTesting,
@@ -400,6 +401,60 @@ describe("D1 current-holder challenge evidence", () => {
         expect(res).toEqual({ status: "valid", slot: 200 })
         expect(txReads).toContain(PROOF_SIG)
         expect(txReads).toContain(EVIDENCE_SIG)
+    })
+})
+
+describe("a seat that keeps its proof's slot", () => {
+    const moved = {
+        [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 310),
+        [MINT]: mintAccountResp("1", 0, 310),
+    }
+
+    it("is challenged on current state when history no longer serves the seat's proof", async () => {
+        // Both hosts pruned the proof
+        txStubs = {}
+        acctStubs = { "a.example": moved, "b.example": moved }
+        expect((await verifyChallengeEvidence(HOLDER_ATA, recorded, ACTIVE_OPTS)).status).toBe("unreachable")
+        resetSolanaProofCacheForTesting()
+        txReads.length = 0
+        expect(await verifyChallengeEvidence(HOLDER_ATA, { ...recorded, proofSlot: 200 }, ACTIVE_OPTS)).toEqual({ status: "valid", slot: 310 })
+        expect(txReads).toEqual([])
+    })
+
+    it("still counts only answers from the kept slot on", async () => {
+        txStubs = {}
+        acctStubs = { "a.example": moved, "b.example": moved }
+        const res = await verifyChallengeEvidence(HOLDER_ATA, { ...recorded, proofSlot: 400 }, ACTIVE_OPTS)
+        expect(res).toMatchObject({ status: "unreachable", reason: expect.stringContaining("answered from before slot 400") })
+    })
+
+    it("admits a cross-owner rebind of a pruned seat on the kept slot", async () => {
+        gcrSpy.mockResolvedValue({
+            address: SEATED,
+            nft_mint: MINT,
+            nft_owner: OWNER,
+            nft_proof_tx: SEAT_PROOF_SIG,
+            nft_proof_slot: 300,
+        } as never)
+        const newProof = proofTxObj({ slot: 250, owner: BUYER, tokenAccount: HOLDER_ATA })
+        // The seat's own proof is gone from history on both hosts
+        txStubs = { "a.example": { [PROOF_SIG]: newProof }, "b.example": { [PROOF_SIG]: newProof } }
+        acctStubs = { "a.example": moved, "b.example": moved }
+
+        const res = await ValidatorsManagement.checkEntranceNft(
+            { mint: MINT, owner: BUYER, proofTx: PROOF_SIG },
+            VALIDATOR,
+            STAKE_TS,
+        )
+        expect(res.valid).toBe(true)
+        expect(txReads).not.toContain(SEAT_PROOF_SIG)
+    })
+
+    it("remembers the slot of a proof it verified, for the seat it takes", async () => {
+        expect(provenProofSlot(PROOF_SIG)).toBeNull()
+        const res = await verifyNftProof({ mint: MINT, owner: OWNER, proofTx: PROOF_SIG }, VALIDATOR, STAKE_TS)
+        expect(res.status).toBe("valid")
+        expect(provenProofSlot(PROOF_SIG)).toBe(200)
     })
 })
 
