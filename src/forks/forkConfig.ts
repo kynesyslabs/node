@@ -434,6 +434,18 @@ export type CanonicalTxAmountsConfig = BaseForkConfig
 export type PhaseReplySigningConfig = BaseForkConfig
 
 /**
+ * `l2psBatchSeats` fork: a settlement batch pays the L1 fee it ships, and
+ * forging gives the block's settlement seats only to batches that can
+ * settle. Before it, apply replaced a batch's fee edits with its settlement
+ * edits, so a batch paid nothing, and forging seated copies of one settled
+ * record, which apply then failed, ahead of other producers' batches.
+ *
+ * Activation at H binds from block H. Dormant by default: it changes what a
+ * block applies and which batches forging seats. A mainnet genesis sets 0.
+ */
+export type L2psBatchSeatsConfig = BaseForkConfig
+
+/**
  * `nativeSendBinding` fork: a native send pays the recipient and the amount
  * its signed body names. The payment is applied from the native payload's
  * args, while explorers, receipts and the RPC balance check read
@@ -1198,6 +1210,7 @@ export type ForkName =
     | "l2psSubnetCap"
     | "canonicalTxAmounts"
     | "phaseReplySigning"
+    | "l2psBatchSeats"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1262,6 +1275,7 @@ export interface ForkConfigByName {
     l2psSubnetCap: L2psSubnetCapConfig
     canonicalTxAmounts: CanonicalTxAmountsConfig
     phaseReplySigning: PhaseReplySigningConfig
+    l2psBatchSeats: L2psBatchSeatsConfig
 }
 
 /**
@@ -1820,6 +1834,11 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         description:
             "A member acts on its secretary's refusal, mismatch or newer-round answer to a phase report only when the secretary signed it over the member's nonce.",
     },
+    l2psBatchSeats: {
+        activationHeight: null,
+        description:
+            "A settlement batch pays the L1 fee it ships, and forging seats no batch whose transfers the chain or an earlier batch of the block already settles.",
+    },
 }
 
 /**
@@ -1888,5 +1907,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         l2psSubnetCap: { ...DEFAULT_FORK_CONFIG.l2psSubnetCap },
         canonicalTxAmounts: { ...DEFAULT_FORK_CONFIG.canonicalTxAmounts },
         phaseReplySigning: { ...DEFAULT_FORK_CONFIG.phaseReplySigning },
+        l2psBatchSeats: { ...DEFAULT_FORK_CONFIG.l2psBatchSeats },
     }
 }

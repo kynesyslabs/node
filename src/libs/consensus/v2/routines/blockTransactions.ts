@@ -7,6 +7,8 @@ import {
 import { DEFAULT_BLOCK_CAPS, selectBlockTransactions, type BlockCaps } from "./blockCaps"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
 import { settlementBatchesOverCap } from "@/libs/l2ps/settlement/blockCap"
+import { unseatableBatches } from "@/libs/l2ps/settlement/batchSeats"
+import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
 import { canonicallyOrderable, orderDeterministically } from "./deterministicOrder"
 import { pqcTxsRefusedAt } from "@/libs/blockchain/validation/txSignatureRules"
 import { IdentityPrefetchError } from "@/libs/blockchain/validation/identityPrefetchError"
@@ -56,13 +58,32 @@ export async function judgeBlockTransactions(
     if (unorderable.size > 0) {
         log.warning(`[judgeBlockTransactions] Leaving out ${unorderable.size} l2psBatch tx(s) with no sender address`)
     }
+    const ordered = orderDeterministically(batches.filter(tx => !unorderable.has(tx.hash)))
+    // Under l2psBatchSeats the cap's seats go only to batches that can
+    // settle: a batch whose transfers the tip settled fails, and a later copy
+    // of a seated batch's transfers stays pooled until it is settled too.
+    const { settled, repeated } = l2psBatchSeatsActive(height)
+        ? await unseatableBatches(ordered)
+        : { settled: new Map<string, string>(), repeated: new Set<string>() }
     const over = settlementBatchesOverCap(
-        orderDeterministically(batches.filter(tx => !unorderable.has(tx.hash))),
+        ordered.filter(tx => !settled.has(tx.hash) && !repeated.has(tx.hash)),
     )
-    if (over.size === 0 && unorderable.size === 0) return judged
+    if (over.size === 0 && unorderable.size === 0 && settled.size === 0 && repeated.size === 0) {
+        return judged
+    }
+    const leftOut = (hash: string) =>
+        over.has(hash) || unorderable.has(hash) || settled.has(hash) || repeated.has(hash)
     return {
         ...judged,
-        txs: judged.txs.filter(tx => !over.has(tx.hash) && !unorderable.has(tx.hash)),
+        txs: judged.txs.filter(tx => !leftOut(tx.hash)),
+        failedTxs: [
+            ...judged.failedTxs,
+            ...[...settled].map(([txhash, message]) => ({
+                txhash,
+                code: ErrorCode.TX_NONCE_INVALID_LOW,
+                message,
+            })),
+        ],
     }
 }
 

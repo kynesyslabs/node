@@ -64,6 +64,19 @@ mock.module("@/libs/l2ps/settlement/prover", () => ({
     },
 }))
 
+// The L2PS nonces at the tip, when a test sets them; else the real read
+let tipL2psNonces: Record<string, number> | null = null
+const tipState = await import("@/libs/l2ps/settlement/tipState")
+mock.module("@/libs/l2ps/settlement/tipState", () => ({
+    ...tipState,
+    readTipAccounts: async (accounts: Iterable<string>, uid: string) =>
+        tipL2psNonces === null
+            ? tipState.readTipAccounts(accounts, uid)
+            : new Map(
+                  [...accounts].map(k => [k, { balance: 0n, nonce: BigInt(tipL2psNonces![k] ?? 0), l2psNonces: {} }]),
+              ),
+}))
+
 const { admissionReads, loadAdmissionReads, verifyAdmissionEdits } = await import(
     "@/libs/blockchain/validation/editBinding"
 )
@@ -264,6 +277,34 @@ describe("a peer's settlement batch in the merge", () => {
         for (const tx of txs) expect(await verifyAdmissionEdits(tx, reads)).toEqual({ ok: true })
         expect(validators.reads).toEqual([100])
         expect(pool.reads).toBe(0)
+    })
+
+    describe("under l2psBatchSeats", () => {
+        afterEach(() => {
+            tipL2psNonces = null
+        })
+
+        it("is refused when the tip already settled one of its transfers", async () => {
+            mainnetForks({ l2psSettlement: 0, l2psBatchSeats: 0 })
+            tipL2psNonces = { [ALICE.account]: 1 }
+            const verdict = await verifyAdmissionEdits(batch({ nonce: 1n }))
+            expect(verdict.ok).toBe(false)
+            expect(verdict.reason).toContain("already settled")
+            // Refused before its proof is checked
+            expect(verifier.calls).toBe(0)
+        })
+
+        it("is admitted when its transfers are the signers' next ones", async () => {
+            mainnetForks({ l2psSettlement: 0, l2psBatchSeats: 0 })
+            tipL2psNonces = { [ALICE.account]: 1 }
+            expect(await verifyAdmissionEdits(batch({ nonce: 2n }))).toEqual({ ok: true })
+        })
+
+        it("is admitted settled while the fork is dormant, as before", async () => {
+            mainnetForks({ l2psSettlement: 0, l2psBatchSeats: null })
+            tipL2psNonces = { [ALICE.account]: 1 }
+            expect(await verifyAdmissionEdits(batch({ nonce: 1n }))).toEqual({ ok: true })
+        })
     })
 
     it("is admitted from any key, without a validator read, while the fork is dormant", async () => {

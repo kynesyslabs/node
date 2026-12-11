@@ -115,6 +115,9 @@
     "phaseReplySigning": {
       "activationHeight": 0
     },
+    "l2psBatchSeats": {
+      "activationHeight": 0
+    },
     "l2psSettlement": {
       "activationHeight": 0
     },

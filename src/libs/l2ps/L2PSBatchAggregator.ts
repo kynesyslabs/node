@@ -38,6 +38,7 @@ import { planSettlement } from "./settlement/planner"
 import { closeSettlementProverPool, proveSettlement } from "./settlement/prover"
 import { nativeTransferFeeOs, type SettlementRecord } from "./settlement/validation"
 import { ensureNetworkParametersCurrent } from "@/libs/blockchain/routines/loadNetworkParameters"
+import { shippedNetworkFee } from "./settlement/batchFee"
 
 // Re-export for backward compatibility
 export type { L2PSBatchPayload } from "./types"
@@ -852,12 +853,9 @@ export class L2PSBatchAggregator {
                 nonce: batchNonce,
                 fee: 0,
                 data: ["l2psBatch", batchPayload],
-                transaction_fee: {
-                    network_fee: 0,
-                    rpc_fee: 0,
-                    additional_fee: 0,
-                    rpc_address: null,
-                },
+                // The fee every transaction ships: admission binds it to the
+                // network's (feeBinding), and the batch pays it (l2psBatchSeats).
+                transaction_fee: await shippedNetworkFee(referenceBlock + 1),
                 reference_block: referenceBlock,
             }
 

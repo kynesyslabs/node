@@ -237,6 +237,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "l2psSubnetCap",
     "canonicalTxAmounts",
     "phaseReplySigning",
+    "l2psBatchSeats",
 ]
 
 /**
