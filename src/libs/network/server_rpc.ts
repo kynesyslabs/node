@@ -15,9 +15,15 @@ import { isOperatorRequest } from "./operatorAuth"
 import { isMergePeerEligible } from "../consensus/mergePeerEligibility"
 import { Config } from "src/config"
 import { getAuthContext } from "./authContext"
-import { BODY_BOUND_METHODS, BODY_BOUND_NODE_CALLS, SUDO_METHODS } from "./peerHttpAuth"
+import {
+    BODY_BOUND_METHODS,
+    BODY_BOUND_NODE_CALLS,
+    LARGE_BODY_METHOD,
+    RPC_METHOD_HEADER,
+    SUDO_METHODS,
+} from "./peerHttpAuth"
+import { readRpcBody } from "./rpcBody"
 import { admitSudoCall } from "./sudoReplayFloor"
-import Hashing from "src/libs/crypto/hashing"
 import { handleError } from "src/errors"
 
 import { isRPCRequest, processPayload, emptyResponse } from "./rpcDispatch"
@@ -38,6 +44,15 @@ import { isAclStorageRead, provesReader } from "@/features/storageprogram/reader
 
 /** How long /health reuses one mempool count. */
 const HEALTH_MEMPOOL_COUNT_TTL_MS = 1_000
+
+// Bodies past this size hold their length against the in-flight bounds below
+// until answered: SDK requests are far smaller.
+const TRACKED_BODY_MIN_BYTES = 64 * 1024
+// Public-limit bodies one address, and all addresses together, may have in flight.
+const PUBLIC_BODIES_PER_CALLER = 2
+const PUBLIC_BODIES_IN_FLIGHT = 16
+// Merge-sized bodies in flight from all validators together; one per validator.
+const LARGE_BODIES_IN_FLIGHT = 4
 
 // Re-export for backward compatibility
 
@@ -100,18 +115,37 @@ export async function serverRpcBun() {
         bodyLimit({
             maxBytes: rpcMaxBodyBytes,
             peerMaxBytes: rpcPeerMaxBodyBytes,
-            // Only a request a merge-eligible validator signed for this node
-            // may send more than the public limit: the consensus mempool
-            // merge does.
-            isPeer: async req => {
+            // Only the mempool merge may send more than the public limit, and
+            // only signed for this node by a merge-eligible validator. The
+            // method comes from a header, as the body is not read yet; the
+            // route holds the signed body to it before parsing.
+            largeBodyCaller: async req => {
+                if (req.headers.get(RPC_METHOD_HEADER) !== LARGE_BODY_METHOD) {
+                    return null
+                }
                 const auth = getAuthContext(req)
-                if (!auth.verified || !auth.publicKey || !auth.audienceBound) {
-                    return false
+                if (
+                    !auth.verified ||
+                    !auth.publicKey ||
+                    !auth.audienceBound ||
+                    !auth.bodyHash
+                ) {
+                    return null
                 }
                 const key = auth.publicKey.includes(":")
                     ? auth.publicKey.split(":")[1]
                     : auth.publicKey
-                return await isMergePeerEligible(key)
+                return (await isMergePeerEligible(key)) ? key : null
+            },
+            callerKey: req => rateLimiter.getClientIP(req, server.server),
+            trackedMinBytes: TRACKED_BODY_MIN_BYTES,
+            inFlight: {
+                perCaller: rpcMaxBodyBytes * PUBLIC_BODIES_PER_CALLER,
+                total: rpcMaxBodyBytes * PUBLIC_BODIES_IN_FLIGHT,
+            },
+            largeInFlight: {
+                perCaller: rpcPeerMaxBodyBytes,
+                total: rpcPeerMaxBodyBytes * LARGE_BODIES_IN_FLIGHT,
             },
         }),
     )
@@ -511,21 +545,11 @@ export async function serverRpcBun() {
             const clientIP = rateLimiter.getClientIP(req, server.server)
             const authCtx = getAuthContext(req)
 
-            // A body-bound signature covers these exact bytes; anything else
-            // is captured headers carrying another body.
-            let payload: any
-            if (authCtx.verified && authCtx.bodyHash) {
-                const raw = new Uint8Array(await req.arrayBuffer())
-                if (Hashing.sha256Bytes(raw) !== authCtx.bodyHash) {
-                    return jsonResponse(
-                        { error: "Request body does not match the signed body hash" },
-                        401,
-                    )
-                }
-                payload = JSON.parse(new TextDecoder().decode(raw))
-            } else {
-                payload = await req.json()
+            const body = await readRpcBody(req, authCtx, rpcMaxBodyBytes)
+            if ("error" in body) {
+                return jsonResponse({ error: body.error }, body.status)
             }
+            const payload: any = body.payload
 
             const rateLimitResponse = handleIdentityTxRateLimit(
                 req,

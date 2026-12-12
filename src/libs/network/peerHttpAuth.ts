@@ -18,6 +18,16 @@ export const BODY_HASH_HEADER = "body-hash"
 export const AUDIENCE_HEADER = "audience"
 
 /**
+ * Header naming the RPC method of a request's body, so the body limit can be
+ * chosen before the body is read. It is not signed on its own: the method in
+ * the signed body must match it, or the request is refused once read.
+ */
+export const RPC_METHOD_HEADER = "rpc-method"
+
+/** The only method a validator may send a body past the public limit for: the mempool merge. */
+export const LARGE_BODY_METHOD = "mempool"
+
+/**
  * Methods only the genesis sudo key may call. They must name the node they
  * are for: the same sudo call is valid on every node, so without that a call
  * captured on one node could be replayed on the others.
@@ -86,6 +96,8 @@ export async function bodyBoundAuthHeaders(params: {
     timestamp?: number
     /** The receiving node's public key hex; required by peer and sudo methods. */
     audience?: string
+    /** The body's RPC method, sent so the body limit can be chosen before the body is read. */
+    method?: string
 }): Promise<Record<string, string>> {
     const timestamp = params.timestamp ?? nextAuthTimestamp()
     const bodyHash = Hashing.sha256(params.body)
@@ -101,6 +113,7 @@ export async function bodyBoundAuthHeaders(params: {
         timestamp: String(timestamp),
         [BODY_HASH_HEADER]: bodyHash,
         ...(audience === undefined ? {} : { [AUDIENCE_HEADER]: audience }),
+        ...(params.method === undefined ? {} : { [RPC_METHOD_HEADER]: params.method }),
     }
 }
 

@@ -69,6 +69,7 @@ export class InboundConnection extends EventEmitter {
         // Same rule as PeerConnection: 4 MiB frames until the chain lists
         // the proven identity as a validator.
         this.framer.setMaxPayloadSize(PREAUTH_MAX_PAYLOAD_SIZE)
+        this.framer.capSmallRequests()
     }
 
     /**

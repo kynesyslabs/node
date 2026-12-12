@@ -5,6 +5,7 @@ import { l2psTxSignaturePreimage, txSignaturePreimage } from "@/libs/crypto/txSi
 import { serializeTxContent } from "@/libs/crypto/txContentSerializer"
 import Hashing from "@/libs/crypto/hashing"
 import type { TxSignatureDomain } from "@/libs/blockchain/validation/txValidator"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 /** The part of an SDK `L2PS` instance a decrypt needs. */
 export interface InnerTxDecryptor {
@@ -146,7 +147,7 @@ async function openSealed(l2ps: InnerTxDecryptor, encryptedTx: L2PSTransaction):
     }
     try {
         const bytes = await l2ps.decryptBytes({ l2ps_uid, ciphertext: encrypted_data, tag, nonce })
-        const inner = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as Transaction
+        const inner = parseBoundedJson<Transaction>(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
         if (typeof inner?.hash !== "string" || inner.hash !== payload?.original_hash) return null
         // The two forms decryptTx accepts: before and after osDenomination.
         const hashes = [false, true].some(postFork => Hashing.sha256(serializeTxContent(inner.content, postFork)) === inner.hash)

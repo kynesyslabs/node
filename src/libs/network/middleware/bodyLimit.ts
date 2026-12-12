@@ -1,20 +1,49 @@
 import { Middleware } from "../bunServer"
+import { InFlightBytes, InFlightLimits } from "./inFlightBytes"
 
 export interface BodyLimitOptions {
     /** Largest body an ordinary caller may send, in bytes. */
     maxBytes: number
     /** Largest body a trusted caller may send, in bytes. */
     peerMaxBytes: number
-    /** Whether the request comes from a caller allowed the larger limit. */
-    isPeer: (req: Request) => Promise<boolean> | boolean
+    /**
+     * The key of a caller allowed the larger limit for this request, or null.
+     * Asked only for a body over maxBytes, before the body is read, so it may
+     * look only at the headers.
+     */
+    largeBodyCaller: (req: Request) => Promise<string | null> | string | null
+    /** Key of the caller for the ordinary in-flight bound, e.g. its IP. */
+    callerKey: (req: Request) => string
+    /** Ordinary bodies larger than this count against `inFlight`. */
+    trackedMinBytes: number
+    /** Bound on ordinary bodies over trackedMinBytes still being served. */
+    inFlight: InFlightLimits
+    /** Bound on bodies over maxBytes still being served. */
+    largeInFlight: InFlightLimits
 }
 
 const BODYLESS_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
+
+/** Seconds a caller turned away for bytes in flight should wait. */
+const BUSY_RETRY_SECONDS = "1"
 
 function reject(status: number, error: string, limit?: number): Response {
     return new Response(
         JSON.stringify(limit === undefined ? { error } : { error, limit }),
         { status, headers: { "Content-Type": "application/json" } },
+    )
+}
+
+function busy(): Response {
+    return new Response(
+        JSON.stringify({ error: "Too many request bytes in flight" }),
+        {
+            status: 429,
+            headers: {
+                "Content-Type": "application/json",
+                "Retry-After": BUSY_RETRY_SECONDS,
+            },
+        },
     )
 }
 
@@ -27,10 +56,18 @@ function reject(status: number, error: string, limit?: number): Response {
  * client of this API (axios, fetch, the SDK) sends a Content-Length for a
  * JSON body, so a request without one is turned away instead of streamed.
  *
+ * Bodies past a small size also hold their length against an in-flight
+ * bound per caller and in total until answered, and bodies past the
+ * ordinary limit against a separate, larger one: a few large bodies at a
+ * time are served, a flood of them waits outside.
+ *
  * Trusted callers are looked up only when the body is over the ordinary
  * limit, so normal traffic never pays for the lookup.
  */
 export function bodyLimit(options: BodyLimitOptions): Middleware {
+    const inFlight = new InFlightBytes(options.inFlight)
+    const largeInFlight = new InFlightBytes(options.largeInFlight)
+
     return async (req, next) => {
         if (BODYLESS_METHODS.has(req.method)) {
             return await next()
@@ -49,13 +86,31 @@ export function bodyLimit(options: BodyLimitOptions): Middleware {
         if (!Number.isInteger(length) || length < 0) {
             return reject(400, "Invalid Content-Length")
         }
+
+        let release: (() => void) | null
         if (length <= options.maxBytes) {
-            return await next()
+            if (length <= options.trackedMinBytes) {
+                return await next()
+            }
+            release = inFlight.reserve(options.callerKey(req), length)
+        } else {
+            const caller =
+                length <= options.peerMaxBytes
+                    ? await options.largeBodyCaller(req)
+                    : null
+            if (caller === null) {
+                return reject(413, "Request body too large", options.maxBytes)
+            }
+            release = largeInFlight.reserve(caller, length)
         }
 
-        if (length <= options.peerMaxBytes && (await options.isPeer(req))) {
-            return await next()
+        if (release === null) {
+            return busy()
         }
-        return reject(413, "Request body too large", options.maxBytes)
+        try {
+            return await next()
+        } finally {
+            release()
+        }
     }
 }

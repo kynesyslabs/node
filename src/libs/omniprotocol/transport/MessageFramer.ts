@@ -12,6 +12,10 @@ import { PrimitiveDecoder, PrimitiveEncoder } from "../serialization/primitives"
 import { AuthBlockParser } from "../auth/parser"
 import type { AuthBlock } from "../auth/types"
 import { InvalidAuthBlockFormatError } from "../types/errors"
+import {
+    SMALL_REQUEST_MAX_PAYLOAD_SIZE,
+    SMALL_REQUEST_OPCODES,
+} from "../constants"
 
 /** A frame announced a payload larger than the framer currently accepts. */
 export class FrameTooLargeError extends Error {
@@ -66,6 +70,16 @@ export class MessageFramer {
      */
     setMaxPayloadSize(bytes: number): void {
         this.maxPayloadSize = Math.min(bytes, MessageFramer.MAX_PAYLOAD_SIZE)
+    }
+
+    private smallRequestCaps = false
+
+    /**
+     * Hold requests on SMALL_REQUEST_OPCODES to SMALL_REQUEST_MAX_PAYLOAD_SIZE,
+     * whoever sends them: on by the side that serves requests.
+     */
+    capSmallRequests(): void {
+        this.smallRequestCaps = true
     }
 
     private largeFrameAllowed: (opcode: number, sequence: number) => boolean =
@@ -299,6 +313,19 @@ export class MessageFramer {
             this.largeFrameAllowed(opcode, sequence)
                 ? MessageFramer.MAX_PAYLOAD_SIZE
                 : this.maxPayloadSize
+        // Requests only: answers travel under their own opcode.
+        if (
+            this.smallRequestCaps &&
+            SMALL_REQUEST_OPCODES.has(opcode) &&
+            payloadLength > SMALL_REQUEST_MAX_PAYLOAD_SIZE
+        ) {
+            this.buffer = Buffer.alloc(0)
+            this.store = Buffer.alloc(0)
+            throw new FrameTooLargeError(
+                payloadLength,
+                SMALL_REQUEST_MAX_PAYLOAD_SIZE,
+            )
+        }
         if (payloadLength > limit) {
             // Drop buffered data so we don't retain attacker-controlled bytes in memory
             this.buffer = Buffer.alloc(0)

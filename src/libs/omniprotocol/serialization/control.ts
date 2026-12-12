@@ -1,4 +1,5 @@
 import { PrimitiveDecoder, PrimitiveEncoder } from "./primitives"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 const enum NodeCallValueType {
     String = 0x01,
@@ -100,7 +101,7 @@ function deserializePeerEntry(
     let metadata: Record<string, unknown> | undefined
     if (metadataBytes.value.length > 0) {
         try {
-            metadata = JSON.parse(metadataBytes.value.toString("utf8")) as Record<string, unknown>
+            metadata = parseBoundedJson(metadataBytes.value.toString("utf8")) as Record<string, unknown>
         } catch (error) {
             // Malformed metadata JSON — leave as undefined (non-critical for peer entry parsing)
             metadata = undefined
@@ -247,7 +248,7 @@ function decodeNodeCallParam(
             cursor += json.bytesRead
             try {
                 return {
-                    value: JSON.parse(json.value.toString("utf8")),
+                    value: parseBoundedJson(json.value.toString("utf8")),
                     bytesRead: cursor - offset,
                 }
             } catch {
@@ -414,7 +415,7 @@ export function decodeNodeCallResponse(
             const decoded = PrimitiveDecoder.decodeVarBytes(buffer, offset)
             offset += decoded.bytesRead
             try {
-                value = JSON.parse(decoded.value.toString("utf8"))
+                value = parseBoundedJson(decoded.value.toString("utf8"))
             } catch {
                 value = {}
             }
@@ -446,7 +447,7 @@ export function decodeNodeCallResponse(
 
     let extraValue: unknown = null
     try {
-        extraValue = JSON.parse(extra.value.toString("utf8"))
+        extraValue = parseBoundedJson(extra.value.toString("utf8"))
     } catch {
         extraValue = null
     }
@@ -492,7 +493,7 @@ export function decodeJsonResponse(buffer: Buffer): {
     const body = PrimitiveDecoder.decodeVarBytes(buffer, status.bytesRead)
     let parsed: unknown = null
     try {
-        parsed = JSON.parse(body.value.toString("utf8"))
+        parsed = parseBoundedJson(body.value.toString("utf8"))
     } catch {
         parsed = null
     }
@@ -544,7 +545,7 @@ export interface OmniErrorReply {
 export function decodeOmniErrorReply(buffer: Buffer): OmniErrorReply | null {
     if (buffer.length < 2 || buffer[0] !== 0x7b) return null
     try {
-        const body = JSON.parse(buffer.toString("utf8"))
+        const body = parseBoundedJson(buffer.toString("utf8"))
         if (!body || typeof body.error !== "string") return null
         return typeof body.code === "number"
             ? { error: body.error, code: body.code }

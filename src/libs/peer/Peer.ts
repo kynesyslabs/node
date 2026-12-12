@@ -13,6 +13,7 @@ import TxValidatorPool from "../blockchain/validation/txValidatorPool"
 import Hashing from "../crypto/hashing"
 import {
     AUDIENCE_HEADER,
+    RPC_METHOD_HEADER,
     audienceKey,
     BODY_HASH_HEADER,
     httpAuthMessage,
@@ -406,6 +407,7 @@ export default class Peer {
                             ? {
                                   [BODY_HASH_HEADER]: bodyHash,
                                   [AUDIENCE_HEADER]: audience,
+                                  [RPC_METHOD_HEADER]: method,
                               }
                             : {}),
                     },

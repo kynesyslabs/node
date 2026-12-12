@@ -1,4 +1,5 @@
 import { PrimitiveDecoder, PrimitiveEncoder } from "./primitives"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 function stripHexPrefix(value: string): string {
     return value.startsWith("0x") ? value.slice(2) : value
@@ -144,7 +145,7 @@ export function decodeProposeBlockHashResponse(
 
     let metadata: unknown = null
     try {
-        metadata = JSON.parse(metadataBytes.value.toString("utf8"))
+        metadata = parseBoundedJson(metadataBytes.value.toString("utf8"))
     } catch {
         metadata = null
     }
@@ -273,7 +274,7 @@ export function decodeSetValidatorPhaseResponse(
 
     let metadata: unknown = null
     try {
-        metadata = JSON.parse(metadataBytes.value.toString("utf8"))
+        metadata = parseBoundedJson(metadataBytes.value.toString("utf8"))
     } catch {
         metadata = null
     }
