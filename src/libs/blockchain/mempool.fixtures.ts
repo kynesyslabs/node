@@ -6,7 +6,7 @@
 
 import { mock } from "bun:test"
 
-export function installPoolStorageMocks(): Array<Record<string, unknown>> {
+export function installPoolStorageMocks(mockInsert = true): Array<Record<string, unknown>> {
     const inserted: Array<Record<string, unknown>> = []
     mock.module("@/model/datasource", () => ({
         __esModule: true,
@@ -20,7 +20,7 @@ export function installPoolStorageMocks(): Array<Record<string, unknown>> {
             checkTxExists: async () => false,
         },
     }))
-    mock.module("src/libs/blockchain/chainDb", () => ({
+    if (mockInsert) mock.module("src/libs/blockchain/chainDb", () => ({
         chunkedInsert: async (_repo: unknown, _entity: unknown, rows: Array<Record<string, unknown>>) => {
             inserted.push(...rows)
             return { inserted: rows.length }

@@ -17,10 +17,19 @@ import type { SettlementProof } from "./types"
 
 mockLogger()
 mock.module("@/libs/l2ps/settlement/ed25519", () => ({ verifyEd25519: () => true }))
+let tipNonces = new Map<string, bigint>()
+const tipState = await import("./tipState")
+mock.module("./tipState", () => ({
+    ...tipState,
+    readTipAccounts: async (accounts: Iterable<string>) => new Map([...accounts].map(account =>
+        [account, { balance: 0n, nonce: tipNonces.get(account) ?? 0n, l2psNonces: {} }],
+    )),
+}))
 
 const { getSharedState } = await import("@/utilities/sharedState")
 const { __resetSettlementProofChecks, settlementAdmissionRefusal } = await import("./admission")
 const { MAX_SETTLEMENT_BATCHES_PER_BLOCK: MAX } = await import("./blockCap")
+const { cloneDefaultForkConfig } = await import("@/forks/forkConfig")
 
 const NODE = key(200).account
 const VALIDATORS: ReadonlySet<string> = new Set([NODE])
@@ -54,6 +63,67 @@ const admit = (tx: ReturnType<typeof fixtureBatchTx>, tip = 100, lockedCandidate
 }
 
 describe("settlement admission with the node's verifier", () => {
+    it("requires the producer to cover the shipped batch fee", async () => {
+        const saved = getSharedState.forkConfig
+        getSharedState.forkConfig = cloneDefaultForkConfig()
+        for (const name of ["l2psBatchSeats", "gasFeeSeparation", "feeBinding", "uniformTxFee"]) {
+            ;(getSharedState.forkConfig as any)[name].activationHeight = 0
+        }
+        tipNonces = fixtureBatch().nonces
+        try {
+            const tx = fixtureBatchTx(fixture.proof)
+            tx.content.transaction_fee = { network_fee: 3_000_000_000, rpc_fee: 0, additional_fee: 0, rpc_address: null }
+            expect(await admit(tx)).toContain("cannot cover the batch fee")
+        } finally {
+            getSharedState.forkConfig = saved
+            tipNonces = new Map()
+        }
+    })
+    it("checks the next nonce after contiguous pending batches", async () => {
+        const saved = getSharedState.forkConfig
+        getSharedState.forkConfig = cloneDefaultForkConfig()
+        getSharedState.forkConfig.l2psBatchSeats.activationHeight = 0
+        getSharedState.lastBlockNumber = 100
+        tipNonces = fixtureBatch().nonces
+        try {
+            const pending = fixtureBatchTx(JUNK)
+            const next = fixtureBatchTx(JUNK, record => {
+                for (const t of record.transfers) t.nonce = String(BigInt(t.nonce) + 1n)
+            })
+            const context = { tip: 100, pendingBatches: async () => [pending] }
+            expect(await settlementAdmissionRefusal(next, VALIDATORS, { tip: 100 })).toContain("next L2PS nonce")
+            expect(await settlementAdmissionRefusal(next, VALIDATORS, { tip: 100, listChecks: { started: 0 } })).toBe("settlement proof does not verify")
+            expect(await settlementAdmissionRefusal(next, VALIDATORS, context)).toBe("settlement proof does not verify")
+        } finally {
+            getSharedState.forkConfig = saved
+            tipNonces = new Map()
+        }
+    })
+    it("checks a released list in either served order without using local pending nonces", async () => {
+        const saved = getSharedState.forkConfig
+        tipNonces = fixtureBatch().nonces
+        try {
+            for (const active of [false, true]) {
+                getSharedState.forkConfig = cloneDefaultForkConfig()
+                getSharedState.forkConfig.l2psBatchSeats.activationHeight = active ? 0 : 1_000
+                const first = fixtureBatchTx(JUNK)
+                const second = fixtureBatchTx(JUNK, record => {
+                    for (const t of record.transfers) t.nonce = String(BigInt(t.nonce) + 1n)
+                })
+                const checks = { started: 0 }
+                for (const tx of [second, first]) {
+                    expect(await settlementAdmissionRefusal(tx, VALIDATORS, {
+                        tip: 100,
+                        listChecks: checks,
+                        pendingBatches: async () => { throw new Error("local pool must not affect a released list") },
+                    })).toBe("settlement proof does not verify")
+                }
+            }
+        } finally {
+            getSharedState.forkConfig = saved
+            tipNonces = new Map()
+        }
+    })
     it("admits the batch the committed proof was made for", async () => {
         expect(await admit(fixtureBatchTx(fixture.proof))).toBeNull()
     })

@@ -508,7 +508,7 @@ export interface GCRApplyResult {
     appliedEditsCount: number
     /** Failed in a block, and its nonce was spent anyway (`nonceIntegrity`). */
     nonceCharged?: boolean
-    /** Failed in a block, and its fee was paid along with the nonce. */
+    /** Failed in a block, and its fee was paid. */
     feeCharged?: boolean
     /**
      * Refused because its edits are not the ones its signed body implies:
@@ -668,6 +668,7 @@ export function withDerivedFeeEdits(tx: Transaction): Transaction {
 const settlementOfTx = new WeakMap<Transaction, ParsedSettlement>()
 /** How many leading edits of a derived settlement copy are its own fee edits, not its settlement's. */
 const settlementFeeEditCount = new WeakMap<Transaction, number>()
+const prepaidSettlementFee = new WeakSet<Transaction>()
 
 /**
  * The batch with its settlement edits as `gcr_edits`, on a copy. The signed
@@ -688,8 +689,7 @@ function settlementAccounts(tx: Transaction): string[] {
 
 /**
  * The batch's edits are its settlement's, after the fee edits it ships when
- * `chargeFee` (l2psBatchSeats): without them the batch pays nothing, while
- * admission holds it to the network's fee.
+ * `chargeFee` (l2psBatchSeats). Apply charges those edits first.
  */
 export function withSettlementEdits(
     tx: Transaction,
@@ -1291,10 +1291,9 @@ export default class HandleGCR {
     /**
      * A settlement batch, judged on the working state the block's earlier
      * transactions left (L2PS nonces, then every touched account covering its
-     * net change, then the proof), and applied all or nothing. Every refusal
-     * fails the batch with no edits and never the block: every node reaches
-     * the same verdict. Its L2PS nonces are spent only when it applies, since
-     * nothing proves who would pay for a failed one.
+     * net change, then the proof). Under l2psBatchSeats the derived producer
+     * fee is charged before those checks. Settlement edits apply together;
+     * its L2PS nonces move only when the settlement succeeds.
      */
     private static async applySettlement(
         entities: GCREntityCaches,
@@ -1302,6 +1301,30 @@ export default class HandleGCR {
         settlement: ParsedSettlement,
         clock?: BlockClock,
     ): Promise<GCRApplyResult> {
+        const feeCount = settlementFeeEditCount.get(tx) ?? 0
+        let settlementTx = tx
+        if (feeCount > 0) {
+            const fee = (tx.content.gcr_edits ?? []).slice(0, feeCount)
+            if (!prepaidSettlementFee.has(tx)) {
+                const charged = await applyAllOrNothing(entities, fee, (edit, caches) =>
+                    HandleGCR.applyGCREdit(HandleGCR.stampedEdit(edit, tx, false), caches, false, false),
+                )
+                if (!charged.success) {
+                    return {
+                        success: false,
+                        entities,
+                        message: charged.message,
+                        sideEffects: [],
+                        deferredWrites: [],
+                        appliedEditsCount: 0,
+                    }
+                }
+            }
+            settlementTx = Object.assign(Object.create(Object.getPrototypeOf(tx)), tx, {
+                content: { ...tx.content, gcr_edits: (tx.content.gcr_edits ?? []).slice(feeCount) },
+            }) as Transaction
+            settlementOfTx.set(settlementTx, settlement)
+        }
         const refusal = await settlementStateRefusal(settlement, entities.accounts)
         if (refusal) {
             log.error(`[applyTransaction] Refusing settlement ${tx.hash}: ${refusal}`)
@@ -1311,10 +1334,12 @@ export default class HandleGCR {
                 message: refusal,
                 sideEffects: [],
                 deferredWrites: [],
-                appliedEditsCount: 0,
+                appliedEditsCount: feeCount,
+                feeCharged: feeCount > 0,
             }
         }
-        return this.applyTransactionEdits(entities, tx, false, false, clock)
+        const result = await this.applyTransactionEdits(entities, settlementTx, false, false, clock)
+        return { ...result, appliedEditsCount: result.appliedEditsCount + feeCount, feeCharged: feeCount > 0 }
     }
 
     /**
@@ -2271,8 +2296,8 @@ export default class HandleGCR {
                 failed.push(tx.hash)
                 // A charged failure changed the sender's account, so it is
                 // part of that account's history like a success.
-                if (applyResult.nonceCharged) {
-                    nonceCharged.push(tx.hash)
+                if (applyResult.nonceCharged || applyResult.feeCharged) {
+                    if (applyResult.nonceCharged) nonceCharged.push(tx.hash)
                     assign()
                 }
                 continue
@@ -2821,6 +2846,21 @@ export default class HandleGCR {
 
         const entities = await this.prepareEntities(finalTxs)
         if (tlsnGrant) entities.tlsnPresentationGrant = tlsnGrant
+        const unpaid = new Set<string>()
+        if (!isRollback && l2psBatchSeatsActive(blockHeight)) {
+            // Reserve fees before other block edits change producer balances.
+            for (const tx of orderDeterministically(finalTxs.filter(tx => settlementOfTx.has(tx)))) {
+                const feeCount = settlementFeeEditCount.get(tx) ?? 0
+                if (feeCount === 0) continue
+                const fee = (tx.content.gcr_edits ?? []).slice(0, feeCount)
+                const charged = await applyAllOrNothing(entities, fee, (edit, caches) =>
+                    HandleGCR.applyGCREdit(HandleGCR.stampedEdit(edit as GCREdit, tx, false), caches, false, false),
+                )
+                if (charged.success) prepaidSettlementFee.add(tx)
+                else unpaid.add(tx.hash)
+            }
+            if (unpaid.size > 0) finalTxs = finalTxs.filter(tx => !unpaid.has(tx.hash))
+        }
         const groups = this.partitionIndependentTxs(finalTxs)
 
         log.debug(
@@ -2891,6 +2931,7 @@ export default class HandleGCR {
         // Preserve original tx order in returned arrays.
         const successfulTxs: string[] = []
         const failedTxs: string[] = []
+        for (const h of unpaid) failedSet.add(h)
         for (const h of contended) failedSet.add(h)
         for (const h of unkeyed) failedSet.add(h)
         for (const tx of blockOrder) {

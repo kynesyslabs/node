@@ -541,6 +541,12 @@ export default class Mempool {
         }))
     }
 
+    public static async listPendingSettlementBatches(): Promise<Array<{ hash: string; content?: unknown }>> {
+        return this.repo.query(
+            `SELECT "hash", "content" FROM "mempooltx" WHERE "content"->>'type' = 'l2psBatch' ORDER BY "timestamp", "reference_block", "hash"`,
+        )
+    }
+
     /**
      * Txs of the block our commit lock binds at `height`. Kept from every
      * eviction: a validator that cannot rebuild its locked block cannot vote
@@ -2226,6 +2232,7 @@ export default class Mempool {
                     continue
                 }
                 editVerifiedTransactions.push(tx)
+                reads.acceptedBatch?.(tx)
             }
             validTransactions.length = 0
             validTransactions.push(...editVerifiedTransactions)

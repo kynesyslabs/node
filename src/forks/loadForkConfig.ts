@@ -338,6 +338,7 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
     assertAtomicWorkAfterNonceEnforcement()
     assertHasReleasedList("l2psSettlement")
     assertHasReleasedList("mempoolBalanceCheck")
+    assertBatchSeatsHaveFees()
     assertCommitteeEvidenceHasItsRules()
 
     primeFeeDistributionFromForkConfig()
@@ -392,6 +393,19 @@ function assertHasReleasedList(fork: "l2psSettlement" | "mempoolBalanceCheck"): 
         if (h !== null && (height === null || height > h)) {
             const late = height === null ? "not scheduled" : `scheduled only at ${height}`
             throw new ForkConfigValidationError(`[FORKS] ${fork} is scheduled at ${h} but ${name} is ${late}`)
+        }
+    }
+}
+
+function assertBatchSeatsHaveFees(): void {
+    const seats = getSharedState.forkConfig.l2psBatchSeats?.activationHeight ?? null
+    if (seats === null) return
+    for (const name of ["uniformTxFee", "gasFeeSeparation", "feeBinding"] as const) {
+        const height = getSharedState.forkConfig[name]?.activationHeight ?? null
+        if (height === null || height > seats || (height === seats && seats > 0)) {
+            const late = height === null ? "not scheduled" : height === seats
+                ? `scheduled at ${height} (must activate earlier)` : `scheduled only at ${height}`
+            throw new ForkConfigValidationError(`[FORKS] l2psBatchSeats is scheduled at ${seats} but ${name} is ${late}`)
         }
     }
 }

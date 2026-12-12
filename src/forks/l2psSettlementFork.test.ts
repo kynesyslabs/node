@@ -99,6 +99,35 @@ describe("l2psSettlement fork config", () => {
         expect(releasedTxSetActive(10)).toBe(true)
     })
 
+    it("requires all fee forks before nonzero l2psBatchSeats activation", () => {
+        for (const name of ["uniformTxFee", "gasFeeSeparation", "feeBinding"]) {
+            for (const height of [null, 10, 11]) {
+                const forks = Object.fromEntries(["l2psBatchSeats", "uniformTxFee", "gasFeeSeparation", "feeBinding"]
+                    .map(fork => [fork, {
+                        ...(fork === "gasFeeSeparation" ? devnetGenesis.forks.gasFeeSeparation : {}),
+                        activationHeight: fork === "l2psBatchSeats" ? 10 : fork === name ? height : 9,
+                    }]))
+                expect(() => loadForkConfigFromGenesis({ forks })).toThrow(name)
+            }
+        }
+        loadForkConfigFromGenesis({ forks: Object.fromEntries(
+            ["l2psBatchSeats", "uniformTxFee", "gasFeeSeparation", "feeBinding"]
+                .map(name => [name, {
+                    ...(name === "gasFeeSeparation" ? devnetGenesis.forks.gasFeeSeparation : {}),
+                    activationHeight: name === "l2psBatchSeats" ? 10 : 9,
+                }]),
+        ) })
+        expect(getSharedState.forkConfig.l2psBatchSeats.activationHeight).toBe(10)
+        loadForkConfigFromGenesis({ forks: Object.fromEntries(
+            ["l2psBatchSeats", "uniformTxFee", "gasFeeSeparation", "feeBinding"]
+                .map(name => [name, {
+                    ...(name === "gasFeeSeparation" ? devnetGenesis.forks.gasFeeSeparation : {}),
+                    activationHeight: 0,
+                }]),
+        ) })
+        expect(getSharedState.forkConfig.l2psBatchSeats.activationHeight).toBe(0)
+    })
+
     it("loads unscheduled with the other three unscheduled", () => {
         loadForkConfigFromGenesis(schedule(null, null))
         expect(getSharedState.forkConfig.l2psSettlement.activationHeight).toBeNull()
