@@ -80,13 +80,14 @@ export function registerGossipMetrics() {
 
 export function recordVerdict(
     topic: "heights" | "blocks" | "txs",
-    verdict: "accept" | "reject" | "ignore",
+    verdict: "accept" | "reject" | "ignore" | "depth_refusal",
+    count = 1,
 ) {
     try {
         getMetricsService().incrementCounter("gossip_validator_verdicts_total", {
             topic,
             verdict,
-        })
+        }, count)
     } catch {
         // metrics must never break the message path
     }

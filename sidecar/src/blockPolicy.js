@@ -2,10 +2,10 @@
 export const BLOCKS_TOPIC = "demos/blocks/1"
 const MAX_VERIFIED = 2048
 
-function shallowObject(data) {
+function objectDepthVerdict(data, maxDepth, onTooDeep) {
     let i = data[0] === 239 && data[1] === 187 && data[2] === 191 ? 3 : 0
     while (i < data.length && (data[i] === 32 || data[i] === 9 || data[i] === 10 || data[i] === 13)) i++
-    if (data[i] !== 123) return false
+    if (data[i] !== 123) return "reject"
     let depth = 0
     let inString = false
     let escaped = false
@@ -17,10 +17,21 @@ function shallowObject(data) {
             else if (byte === 34) inString = false
         } else if (byte === 34) inString = true
         else if (byte === 123 || byte === 91) {
-            if (++depth > 64) return false
+            if (++depth > maxDepth) {
+                onTooDeep?.()
+                return "ignore"
+            }
         } else if (byte === 125 || byte === 93) depth--
     }
-    return true
+    return "accept"
+}
+
+export function txDepthValidator(rawDepth, onTooDeep) {
+    const maxDepth = Number(rawDepth)
+    if (!Number.isSafeInteger(maxDepth) || maxDepth < 1) {
+        throw new Error("Missing or invalid GOSSIP_TX_ENVELOPE_DEPTH")
+    }
+    return (_peer, msg) => objectDepthVerdict(msg.data, maxDepth, onTooDeep)
 }
 
 /**
@@ -70,7 +81,7 @@ export class BlockPolicy {
     // Runs after the topic size bound (limits.js), so the parse is bounded.
     validate(peer, msg) {
         if (!this.takeFromSource(peer)) return "ignore"
-        if (!shallowObject(msg.data)) return "ignore"
+        if (objectDepthVerdict(msg.data, 64) !== "accept") return "ignore"
         if (this.verified.size > 0) {
             try {
                 // Confirmed blocks are deduped by hash.

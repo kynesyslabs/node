@@ -33,6 +33,7 @@ import {
     BLOCKS_TOPIC,
     HEIGHTS_TOPIC,
     TOPIC_MAX_BYTES,
+    TX_ENVELOPE_DEPTH,
     TOPIC_MAX_INFLIGHT,
     TXS_TOPIC,
 } from "./topics"
@@ -327,6 +328,7 @@ export class GossipManager {
                 GOSSIP_KEY_FILE: cfg.keyFile,
                 GOSSIP_IPC_PATH: this.ipcPath(),
                 GOSSIP_TOPIC_MAX_BYTES: JSON.stringify(TOPIC_MAX_BYTES),
+                GOSSIP_TX_ENVELOPE_DEPTH: String(TX_ENVELOPE_DEPTH),
             },
             stdio: ["pipe", "ignore", "pipe"],
         })
@@ -858,6 +860,10 @@ export class GossipManager {
                     lastInboundAt: Number(msg.lastInboundAt ?? 0),
                 }
                 this.lastStatsAt = Date.now()
+                const refused = Number(msg.txDepthRefusals)
+                if (Number.isSafeInteger(refused) && refused > 0) {
+                    recordVerdict("txs", "depth_refusal", refused)
+                }
                 for (const [topic, t] of Object.entries(perTopic)) {
                     countInbound(topic, t.inbound ?? 0)
                 }

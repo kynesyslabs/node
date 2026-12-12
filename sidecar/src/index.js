@@ -8,7 +8,7 @@ import path from "node:path"
 import { createHash } from "node:crypto"
 import { inspect } from "node:util"
 import readline from "node:readline"
-import { BlockPolicy, BLOCKS_TOPIC } from "./blockPolicy.js"
+import { BlockPolicy, BLOCKS_TOPIC, txDepthValidator } from "./blockPolicy.js"
 
 import { createLibp2p } from "libp2p"
 import { tcp } from "@libp2p/tcp"
@@ -80,18 +80,19 @@ const ALLOW_PUBLISH_TO_ZERO_PEERS = true
 
 const slog = (msg) => process.stderr.write(`[SIDECAR] ${msg}\n`)
 
-// The parent's per-topic size bounds. Without them an oversized message
+// The parent's size and tx depth bounds. Without them an oversized message
 // would be relayed across the mesh and only dropped by each node after
 // delivery, so the sidecar does not start.
-let topicLimits
+let topicLimits, validateTxDepth
 try {
+    validateTxDepth = txDepthValidator(process.env.GOSSIP_TX_ENVELOPE_DEPTH, noteTxDepthRefusal)
     topicLimits = parseTopicLimits(process.env.GOSSIP_TOPIC_MAX_BYTES, ALL_TOPICS)
 } catch (e) {
-    slog(`cannot start without topic size bounds: ${e.message}`)
+    slog(`cannot start without topic bounds: ${e.message}`)
     process.exit(1)
 }
 
-const OVERSIZED_LOG_INTERVAL_MS = 30_000
+const REFUSAL_LOG_INTERVAL_MS = 30_000
 let oversizedSinceLog = 0
 let lastOversizedLogAt = 0
 
@@ -100,12 +101,26 @@ let lastOversizedLogAt = 0
 function noteOversized(topic, length) {
     oversizedSinceLog++
     const now = Date.now()
-    if (now - lastOversizedLogAt < OVERSIZED_LOG_INTERVAL_MS) return
+    if (now - lastOversizedLogAt < REFUSAL_LOG_INTERVAL_MS) return
     slog(
         `refused ${oversizedSinceLog} oversized message(s) before relay; last: ${length} bytes on ${topic}`,
     )
     lastOversizedLogAt = now
     oversizedSinceLog = 0
+}
+
+let txDepthRefusals = 0
+let depthRefusalsSinceLog = 0
+let lastDepthLogAt = 0
+
+function noteTxDepthRefusal() {
+    txDepthRefusals++
+    depthRefusalsSinceLog++
+    const now = Date.now()
+    if (now - lastDepthLogAt < REFUSAL_LOG_INTERVAL_MS) return
+    slog(`refused ${depthRefusalsSinceLog} message(s) over the depth limit on ${TXS_TOPIC}`)
+    lastDepthLogAt = now
+    depthRefusalsSinceLog = 0
 }
 
 function componentLogger() {
@@ -224,6 +239,7 @@ const blockPolicy = new BlockPolicy(Date.now, Number.isInteger(sourceBlockBurst)
 // Before any subscription, so no message is forwarded unchecked. A block is
 // held to its size bound before the known-block check parses it.
 const topicValidators = topicValidatorsFor(ALL_TOPICS, topicLimits, noteOversized, {
+    [TXS_TOPIC]: validateTxDepth,
     [BLOCKS_TOPIC]: (peer, msg) => blockPolicy.validate(peer, msg),
 })
 for (const [topic, validate] of topicValidators) {
@@ -261,7 +277,9 @@ function statsPayload() {
         }
         inboundSinceLastStats[topic] = 0
     }
-    return { connections: node.getConnections().length, perTopic, lastInboundAt }
+    const stats = { connections: node.getConnections().length, perTopic, lastInboundAt, txDepthRefusals }
+    txDepthRefusals = 0
+    return stats
 }
 
 node.addEventListener("peer:connect", (evt) => {

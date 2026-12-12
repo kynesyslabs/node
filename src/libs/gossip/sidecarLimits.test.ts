@@ -13,6 +13,7 @@ import {
     HEIGHTS_MAX_BYTES,
     HEIGHTS_TOPIC,
     TOPIC_MAX_BYTES,
+    TX_ENVELOPE_DEPTH,
     TXS_MAX_BYTES,
     TXS_TOPIC,
 } from "./topics"
@@ -21,7 +22,7 @@ const limitsPath = path.resolve(import.meta.dir, "../../../sidecar/src/limits.js
 const { parseTopicLimits, sizeValidator, topicValidatorsFor, withinTopicLimit } =
     await import(limitsPath)
 const blockPolicyPath = path.resolve(import.meta.dir, "../../../sidecar/src/blockPolicy.js")
-const { BlockPolicy, BLOCKS_TOPIC: SIDECAR_BLOCKS_TOPIC } = await import(blockPolicyPath)
+const { txDepthValidator, BlockPolicy, BLOCKS_TOPIC: SIDECAR_BLOCKS_TOPIC } = await import(blockPolicyPath)
 
 const TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC]
 /** What GossipManager puts in the sidecar's environment. */
@@ -83,6 +84,33 @@ describe("sidecar topic size bounds", () => {
         expect(validate(null, message(TXS_TOPIC, HEIGHTS_MAX_BYTES + 1))).toBe("accept")
         expect(onOversized).toHaveBeenCalledTimes(1)
     })
+})
+
+it("bounds tx objects at the envelope depth and skips quoted delimiters", async () => {
+    const { TX_MAX_NESTING } = await import("src/libs/blockchain/validation/postgresStorable")
+    let refused = 0
+    const validateTxDepth = txDepthValidator(String(TX_ENVELOPE_DEPTH), () => refused++)
+    const validators = topicValidatorsFor(TOPICS, parseTopicLimits(handedOver, TOPICS), undefined, {
+        [TXS_TOPIC]: validateTxDepth,
+    })
+    const verdict = (text: string) =>
+        validators.get(TXS_TOPIC)(null, { topic: TXS_TOPIC, data: new TextEncoder().encode(text) })
+    const nested = (n: number) =>
+        '{"data":' + "[".repeat(n) + JSON.stringify('"[[{') + "]".repeat(n) + "}"
+    expect(verdict(nested(TX_MAX_NESTING + 2).padEnd(TXS_MAX_BYTES + 1))).toBe("reject")
+    expect(refused).toBe(0)
+    expect(verdict(nested(TX_MAX_NESTING + 1))).toBe("accept")
+    expect(verdict(nested(TX_MAX_NESTING + 2))).toBe("ignore")
+    for (const payload of ["[]", "123", "null", '"x"', "\uFEFF \t\n[]"]) {
+        expect(verdict(payload)).toBe("reject")
+    }
+    expect(refused).toBe(1)
+})
+
+it("requires a positive integer tx envelope depth from the parent", () => {
+    for (const value of [undefined, "", "0", "-1", "2.5", "bad"]) {
+        expect(() => txDepthValidator(value)).toThrow("GOSSIP_TX_ENVELOPE_DEPTH")
+    }
 })
 
 describe("sidecar blocks topic validator", () => {

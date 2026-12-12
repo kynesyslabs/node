@@ -103,6 +103,15 @@ export class TxRateLimiter {
         return "ok"
     }
 
+    /** Check known buckets without creating or refreshing a publisher entry. */
+    preflight(publisher?: string, bytes = 0): RateLimitVerdict {
+        const now = this.clock()
+        const entry = publisher === undefined ? undefined : this.publishers.get(publisher.toLowerCase())
+        if (entry && !entry.messages.has(1, now)) return "publisher_rate"
+        if (entry && !entry.bytes.has(bytes, now)) return "publisher_bytes"
+        return this.global.has(1, now) ? "ok" : "global_rate"
+    }
+
     private entryFor(publisher: string, now: number) {
         const key = publisher.toLowerCase()
         let entry = this.publishers.get(key)
