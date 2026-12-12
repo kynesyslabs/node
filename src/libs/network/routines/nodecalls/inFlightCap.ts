@@ -2,7 +2,7 @@ import { RPCResponse } from "@kynesyslabs/demosdk/types"
 
 // The shape finalityShared's refusal gives; importing it from there would
 // load the chain modules into the handler registry's import cycle.
-const BUSY: RPCResponse = {
+export const BUSY: RPCResponse = {
     result: 503,
     response: { error: "busy", retryAfterSeconds: 1 },
     extra: { reason: "busy" },
@@ -142,9 +142,12 @@ export function callerKey(sender: string, clientIP?: string): string {
 }
 
 /**
- * Shared by getBlocks, Omni block pages, getTransactions and getTxsByHashes.
- * At most two reads per caller and 16 overall run at once. Up to eight more
- * per caller can wait up to 10 seconds for a slot.
+ * Shared by getBlocks, Omni block pages, getTransactions, getTxsByHashes,
+ * RPC block, header, previous-hash and block transaction lookups, and the
+ * get_last_block and get_block_by_number MCP tools. Each reply is capped at
+ * READ_PAGE_MAX_BYTES or TX_REPLY_MAX_BYTES. Two per caller and 16 in all
+ * bound what they hold to about 200 MiB; up to 8 more per caller wait up to
+ * 10 s for their turn.
  */
 export const pageReads = new KeyedInFlightCap(2, 16, 8, 256, 10_000)
 

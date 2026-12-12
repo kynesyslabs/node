@@ -1,3 +1,4 @@
+import { blockReadBudget, BlockReadBudget } from "./blockReadBudget"
 import { Between, In, MoreThan } from "typeorm"
 import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
 import { leadingWithinBytes } from "./readPage"
@@ -64,9 +65,30 @@ export function isGenesis(block: Block): boolean {
     return false
 }
 
+// Size and load the same row in one snapshot, including when the tip moves.
+async function readSingleBlock(
+    budget: BlockReadBudget,
+    where?: { hash: string } | { number: number },
+): Promise<Blocks> {
+    return getBlocksRepo().manager.transaction("REPEATABLE READ", async manager => {
+        const query = manager.getRepository(Blocks).createQueryBuilder("b").limit(1)
+        if (where) query.where(where)
+        else query.orderBy("b.number", "DESC")
+        const row = await query.clone()
+            .select("b.id", "id")
+            .addSelect("octet_length(b::text)", "bytes")
+            .getRawOne()
+        if (!row) return null
+        budget.take(row.bytes)
+        return query.where("b.id = :id", { id: row.id }).getOne()
+    })
+}
+
 export async function getLastBlock(): Promise<Blocks> {
     const blocks = getBlocksRepo()
     if (!getSharedState.lastBlockNumber) {
+        const budget = blockReadBudget.getStore()
+        if (budget) return readSingleBlock(budget)
         return await blocks
             .createQueryBuilder("block")
             .orderBy("block.number", "DESC")
@@ -200,10 +222,14 @@ export async function getBlockRange(from: number, to: number): Promise<Blocks[]>
 }
 
 export async function getBlockByNumber(number: number): Promise<Blocks> {
+    const budget = blockReadBudget.getStore()
+    if (budget) return readSingleBlock(budget, { number })
     return await getBlocksRepo().findOneBy({ number })
 }
 
 export async function getBlockByHash(hash: string): Promise<Blocks> {
+    const budget = blockReadBudget.getStore()
+    if (budget) return readSingleBlock(budget, { hash })
     return await getBlocksRepo().findOneBy({ hash: hash })
 }
 

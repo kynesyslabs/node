@@ -1,5 +1,6 @@
+import { blockReadBudget, BlockReadBudget } from "./blockReadBudget"
 import { In, EntityManager, FindManyOptions } from "typeorm"
-import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
+import { READ_PAGE_MAX_BYTES, TX_REPLY_ROW_OVERHEAD_BYTES } from "src/utilities/constants"
 import { leadingWithinBytes } from "./readPage"
 import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import log from "src/utilities/logger"
@@ -201,6 +202,7 @@ export async function getTransactionHistory(
 export async function getBlockTransactions(
     blockHash: string,
 ): Promise<Transaction[]> {
+    const budget = blockReadBudget.getStore()
     let txHashes: Set<string>
     const txs = []
 
@@ -239,6 +241,7 @@ export async function getBlockTransactions(
         }
 
         for (const tx of mempoolTxs) {
+            if (budget) budget.take(Buffer.byteLength(JSON.stringify(tx)))
             txs.push(tx)
             txHashes.delete(tx.hash)
         }
@@ -256,11 +259,42 @@ export async function getBlockTransactions(
 
     if (txHashes && txHashes.size > 0) {
         // fetch transactions from the database
-        const dbTxs = await getTransactionsFromHashes(Array.from(txHashes))
+        const hashes = Array.from(txHashes)
+        const dbTxs = budget
+            ? await readBlockRows(hashes, budget)
+            : await getTransactionsFromHashes(hashes)
         txs.push(...dbTxs)
     }
 
     return txs
+}
+
+// Measure only the columns fromRawTransaction consumes, then load the
+// complete projection from the same snapshot.
+async function readBlockRows(hashes: string[], budget: BlockReadBudget) {
+    return getTransactionsRepo().manager.transaction("REPEATABLE READ", async manager => {
+        const query = manager.getRepository(Transactions)
+            .createQueryBuilder("tx")
+            .where("tx.hash IN (:...hashes)", { hashes })
+        const size = await query.clone()
+            .select(
+                `COALESCE(SUM(
+                    octet_length(tx.content::text) + octet_length(tx.signature)
+                    + coalesce(octet_length(tx.ed25519_signature), 0)
+                    + coalesce(octet_length(tx.attrs::text), 0)
+                    + octet_length(tx.hash) + octet_length(tx.status)
+                    + ${TX_REPLY_ROW_OVERHEAD_BYTES}
+                ), 0)`,
+                "bytes",
+            )
+            .getRawOne()
+        budget.take(size?.bytes)
+        const rows = await query.select([
+            "tx.blockNumber", "tx.signature", "tx.status", "tx.hash",
+            "tx.content", "tx.ed25519_signature", "tx.attrs",
+        ]).getMany()
+        return rows.map(row => Transaction.fromRawTransaction(row))
+    })
 }
 
 export async function getTransactionFromHash(
