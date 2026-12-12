@@ -8,6 +8,7 @@ import { NodeCall } from "../network/manageNodeCall"
 import { ucrypto, uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import PeerManager from "./PeerManager"
 import { isReplyTooLarge, peerReplyLimits } from "./peerReplyLimit"
+import { parseBoundedJson } from "../network/boundedJson"
 import { peerTransport } from "./peerTransport"
 import { sleep } from "@kynesyslabs/demosdk/utils"
 import TxValidatorPool from "../blockchain/validation/txValidatorPool"
@@ -324,6 +325,10 @@ export default class Peer {
         timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
         { offlineOnTimeout = true, maxResponseBytes }: { offlineOnTimeout?: boolean; maxResponseBytes?: number } = {},
     ): Promise<RPCResponse> {
+        const replyLimit = Math.min(
+            maxResponseBytes ?? peerReplyLimits().maxContentLength,
+            peerReplyLimits().maxContentLength,
+        )
         const timestamp = nextAuthTimestamp()
         const timestampReadable = new Date(timestamp).toISOString()
         log.info(
@@ -395,12 +400,13 @@ export default class Peer {
                 abortController.abort()
             }, RPC_TIMEOUT_MS)
 
-            const response = await axios.post<RPCResponse>(
+            const response = await axios.post<ArrayBuffer>(
                 connectionUrl,
                 body,
                 {
                     headers: {
                         "Content-Type": "application/json",
+                        "Accept-Encoding": "identity",
                         identity: pubkey,
                         signature,
                         timestamp: timestamp,
@@ -415,26 +421,35 @@ export default class Peer {
                     timeout: RPC_TIMEOUT_MS,
                     signal: abortController.signal,
                     ...peerReplyLimits(),
+                    maxContentLength: replyLimit,
                     ...peerTransport(),
-                    // A caller's own limit may only tighten the peer ceiling.
-                    ...(maxResponseBytes === undefined
-                        ? {}
-                        : {
-                              maxContentLength: Math.min(
-                                  maxResponseBytes,
-                                  peerReplyLimits().maxContentLength,
-                              ),
-                          }),
+                    decompress: false,
+                    responseType: "arraybuffer",
                 },
             )
 
             clearTimeout(timeoutId)
+            const encoding = response.headers["content-encoding"]
+            if (encoding && String(encoding).trim().toLowerCase() !== "identity") {
+                throw new Error("Unsupported peer reply encoding")
+            }
+            if (response.data.byteLength > replyLimit) {
+                return {
+                    result: 413,
+                    response: "Peer reply too large",
+                    require_reply: false,
+                    extra: { code: "PEER_REPLY_TOO_LARGE", url: connectionUrl },
+                }
+            }
+            const reply = parseBoundedJson<RPCResponse>(
+                new TextDecoder().decode(response.data),
+            )
             log.info(
                 `[RPC Call] [${method}] [${timestampReadable}] Response received`,
             )
-            if (response.data.result === 200) {
+            if (reply.result === 200) {
                 log.info(
-                    `[RPC Call] [${method}] [${timestampReadable}] Response OK: ${response.data.result}`,
+                    `[RPC Call] [${method}] [${timestampReadable}] Response OK: ${reply.result}`,
                 )
             }
 
@@ -443,7 +458,7 @@ export default class Peer {
                 PeerManager.getInstance().updatePeerLastSeen(this.identity)
             }
 
-            return response.data
+            return reply
         } catch (error) {
             if (timeoutId) {
                 clearTimeout(timeoutId)
@@ -554,8 +569,21 @@ export default class Peer {
         const url = this.connection.string + "/" + endpoint
         log.info("[Fetch] Making fetch call to: " + url)
         try {
-            const response = await axios.get(url, { ...peerReplyLimits(), ...peerTransport() })
-            return response.data
+            const response = await axios.get<ArrayBuffer>(url, {
+                ...peerReplyLimits(1024 * 1024),
+                ...peerTransport(),
+                headers: { "Accept-Encoding": "identity" },
+                decompress: false,
+                responseType: "arraybuffer",
+            })
+            const encoding = response.headers["content-encoding"]
+            if (encoding && String(encoding).trim().toLowerCase() !== "identity") {
+                throw new Error("Unsupported peer reply encoding")
+            }
+            if (response.data.byteLength > 1024 * 1024) {
+                throw new Error("Peer reply too large")
+            }
+            return parseBoundedJson(new TextDecoder().decode(response.data))
         } catch (e) {
             return {
                 status: 0,

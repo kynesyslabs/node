@@ -951,6 +951,7 @@ export default class PeerManager {
             {
                 sleepTime: 250,
                 retries: 1,
+                maxResponseBytes: 1024 * 1024,
                 // 409 must reach the callback: it is the peer saying we are on another network
                 allowedCodes: [409, 500, 504],
             },

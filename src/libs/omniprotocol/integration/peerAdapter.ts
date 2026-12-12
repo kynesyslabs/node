@@ -70,7 +70,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         request: RPCRequest,
         isAuthenticated = true,
         timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
-        onTimeout: { offlineOnTimeout?: boolean } = {},
+        onTimeout: Pick<CallOptions, "offlineOnTimeout" | "maxResponseBytes"> = {},
     ): Promise<RPCResponse> {
         if (!this.shouldUseOmni(peer.identity, peer.connection.string)) {
             // Use httpCall directly to avoid recursion through call()
@@ -91,7 +91,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
                 peer,
                 request,
                 isAuthenticated,
-                { timeoutMs, deadline },
+                { timeoutMs, deadline, onTimeout },
                 error,
             )
         }
@@ -113,7 +113,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
                 peer,
                 request,
                 isAuthenticated,
-                { timeoutMs, deadline },
+                { timeoutMs, deadline, onTimeout },
                 new PeerRefusedRequestError(refusal.error),
             )
         }
@@ -233,7 +233,11 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         peer: Peer,
         request: RPCRequest,
         isAuthenticated: boolean,
-        { timeoutMs, deadline }: { timeoutMs: number; deadline: number },
+        { timeoutMs, deadline, onTimeout }: {
+            timeoutMs: number
+            deadline: number
+            onTimeout: Pick<CallOptions, "offlineOnTimeout" | "maxResponseBytes">
+        },
         error: unknown,
     ): RPCResponse | Promise<RPCResponse> {
         // A slow answer on a live connection is what HTTP reports as a 504.
@@ -296,6 +300,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         // on a budget the connect already cut short says nothing about the
         // peer, so it does not take the peer offline.
         return peer.httpCall(request, isAuthenticated, remainingMs, {
+            ...onTimeout,
             offlineOnTimeout: false,
         })
     }
