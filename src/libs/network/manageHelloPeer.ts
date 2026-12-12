@@ -25,6 +25,8 @@ import { reportTwin } from "../peer/identityLiveness"
 import { corroborateSyncData } from "../peer/syncClaims"
 import { signingStopState } from "../identity/signingRecord"
 import { peerIdentityKey } from "./peerHttpAuth"
+import { takeHelloBackSlot } from "../peer/helloBackSlots"
+import { PEER_TABLE_FULL } from "../peer/peerTableLimits"
 
 export interface HelloPeerRequest {
     url: string
@@ -118,6 +120,21 @@ function gossipAdvert() {
     return {
         gossip: { peerId: GossipManager.getInstance().getPeerId(), multiaddr },
     }
+}
+
+/**
+ * Why a stranger gets no hello-back now, or the release of the slot its
+ * hello-back takes: the table must have room for its key, and the hello-backs
+ * in flight to strangers are bounded (helloBackSlots).
+ */
+function helloBackRefusal(peerManager: PeerManager, peer: Peer): string | (() => void) {
+    if (!peerManager.hasRoomFor(peer.identity)) return PEER_TABLE_FULL
+    const url = parseNodeUrl(peer.connection.string)
+    if (!url) return "Invalid connection string: " + peer.connection.string
+    return (
+        takeHelloBackSlot(url, peerManager.isKnownValidator(peer.identity)) ??
+        "Too many peers being verified; say hello again later"
+    )
 }
 
 // Hello Peer takes the request of an already authenticated client and treat the client as a peer
@@ -307,16 +324,25 @@ export async function manageHelloPeer(
         }
 
         if (!PeerManager.verifying.has(peerObject.identity)) {
+            const refusal = helloBackRefusal(peerManager, peerObject)
+            if (typeof refusal === "string") {
+                response.result = 400
+                response.response = false
+                response.extra = { msg: "Peer not added to peerlist: " + refusal }
+                return response
+            }
             log.info(
                 `[Hello Peer Listener] New peer ${peerObject.identity} @ ${peerObject.connection.string}: verifying with a hello back`,
             )
-            void PeerManager.sayHelloToPeer(peerObject).catch(error =>
-                log.warning(
-                    `[Hello Peer Listener] Hello back to ${peerObject.identity} failed: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`,
-                ),
-            )
+            void PeerManager.sayHelloToPeer(peerObject)
+                .catch(error =>
+                    log.warning(
+                        `[Hello Peer Listener] Hello back to ${peerObject.identity} failed: ${
+                            error instanceof Error ? error.message : String(error)
+                        }`,
+                    ),
+                )
+                .finally(refusal)
         }
     }
 
