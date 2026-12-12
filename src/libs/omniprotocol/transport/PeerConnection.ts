@@ -226,6 +226,8 @@ export class PeerConnection extends EventEmitter {
         this._peerIdentity = peerIdentity
         this.connectionString = connectionString
         this.rateLimiter = rateLimiter
+        // Either side of a connection may send requests; answers travel as 0xff.
+        this.framer.capSmallRequests()
 
         if (socket) {
             // INBOUND connection - socket already connected
@@ -238,7 +240,6 @@ export class PeerConnection extends EventEmitter {
             // An answer to a request we sent on any connection to this peer
             // may still be full size.
             this.framer.setMaxPayloadSize(PREAUTH_MAX_PAYLOAD_SIZE)
-            this.framer.capSmallRequests()
             this.framer.setLargeFrameAllowance(
                 (opcode, sequence) =>
                     opcode === 0xff && this.awaitsResponse(sequence),

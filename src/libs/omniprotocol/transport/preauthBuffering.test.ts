@@ -80,6 +80,22 @@ function partialFrame(payloadLength: number, bodyBytes: number): Buffer {
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 const bufferedBytes = (conn: any): number => conn.framer.getBufferSize()
 
+describe("PeerConnection small request caps", () => {
+    it("holds query requests to the small cap on outbound connections too", async () => {
+        const { SMALL_REQUEST_MAX_PAYLOAD_SIZE } = await import("../constants")
+        const outbound = new PeerConnection("peer", "tcp://127.0.0.1:1")
+        const framer = (outbound as any).framer as InstanceType<typeof MessageFramer>
+        const size = SMALL_REQUEST_MAX_PAYLOAD_SIZE + 1
+        framer.addData(
+            MessageFramer.encodeMessage(
+                { version: 1, opcode: OmniOpcode.GET_BLOCK_BY_NUMBER, sequence: 1, payloadLength: size },
+                Buffer.alloc(size),
+            ).subarray(0, 32),
+        )
+        expect(() => framer.extractMessage()).toThrow(/exceeds maximum/)
+    })
+})
+
 describe("PeerConnection pre-auth buffering", () => {
     it("destroys a socket that ignores the FIN after the auth timeout", async () => {
         const socket = new StubbornSocket()

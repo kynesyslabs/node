@@ -120,7 +120,11 @@ export async function serverRpcBun() {
             // method comes from a header, as the body is not read yet; the
             // route holds the signed body to it before parsing.
             largeBodyCaller: async req => {
-                if (req.headers.get(RPC_METHOD_HEADER) !== LARGE_BODY_METHOD) {
+                // Only the main route holds the signed bytes to the header.
+                if (
+                    new URL(req.url).pathname !== "/" ||
+                    req.headers.get(RPC_METHOD_HEADER) !== LARGE_BODY_METHOD
+                ) {
                     return null
                 }
                 const auth = getAuthContext(req)

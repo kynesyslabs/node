@@ -147,9 +147,9 @@ let arrivesFrom = SENDER_ADDRESS
 const fakeServer = { requestIP: () => ({ address: arrivesFrom }) }
 server.server = fakeServer
 
-async function deliver(body: string, headers: Record<string, string>, from = SENDER_ADDRESS) {
+async function deliver(body: string, headers: Record<string, string>, from = SENDER_ADDRESS, path = "/") {
     arrivesFrom = from
-    const req = new Request("http://node/", {
+    const req = new Request(`http://node${path}`, {
         method: "POST",
         body,
         headers: {
@@ -399,6 +399,11 @@ describe("the larger body limit for validators", () => {
         const res = await deliver(call, await headersFor(call))
         expect(res.status).toBe(413)
         expect(dispatched).toEqual([])
+    })
+
+    it("does not cover a validator's large body on any route but the main one", async () => {
+        const res = await deliver(merge, await headersFor(merge, OUR_NODE), SENDER_ADDRESS, "/tlsnotary/verify")
+        expect(res.status).toBe(413)
     })
 
     it("does not cover a validator's merge sent without its method header", async () => {
