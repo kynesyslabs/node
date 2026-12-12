@@ -16,7 +16,11 @@ beforeAll(() => {
         bodyLimit({
             maxBytes: PUBLIC_MAX,
             peerMaxBytes: PEER_MAX,
-            isPeer: req => req.headers.get("x-peer") === "1",
+            largeBodyCaller: req => (req.headers.get("x-peer") === "1" ? "peer" : null),
+            callerKey: () => "ip",
+            trackedMinBytes: PUBLIC_MAX,
+            inFlight: { perCaller: PUBLIC_MAX * 2, total: PUBLIC_MAX * 4 },
+            largeInFlight: { perCaller: PEER_MAX, total: PEER_MAX * 2 },
         }),
     )
     server.post("/", async req => {
@@ -95,7 +99,11 @@ describe("bodyLimit without the server ceiling", () => {
     const mw = bodyLimit({
         maxBytes: 10,
         peerMaxBytes: 20,
-        isPeer: () => false,
+        largeBodyCaller: () => null,
+        callerKey: () => "ip",
+        trackedMinBytes: 10,
+        inFlight: { perCaller: 20, total: 40 },
+        largeInFlight: { perCaller: 20, total: 40 },
     })
     const next = async () => new Response("ok")
     const req = (length: string) =>
@@ -113,5 +121,85 @@ describe("bodyLimit without the server ceiling", () => {
     it("does not offer the peer limit to a caller that is not trusted", async () => {
         expect((await mw(req("15"), next)).status).toBe(413)
         expect((await mw(req("10"), next)).status).toBe(200)
+    })
+})
+
+describe("bodyLimit in-flight bounds", () => {
+    function gate() {
+        let open: () => void = () => {}
+        const held = new Promise<void>(resolve => (open = resolve))
+        return { held, open: () => open() }
+    }
+    const req = (length: number, caller: string, headers: Record<string, string> = {}) =>
+        new Request("http://node/", {
+            method: "POST",
+            body: "x",
+            headers: { "content-length": String(length), "x-ip": caller, ...headers },
+        })
+    const options = {
+        maxBytes: 100,
+        peerMaxBytes: 1000,
+        largeBodyCaller: (r: Request) => r.headers.get("x-signer"),
+        callerKey: (r: Request) => r.headers.get("x-ip") ?? "",
+        trackedMinBytes: 10,
+        inFlight: { perCaller: 200, total: 300 },
+        largeInFlight: { perCaller: 1000, total: 1500 },
+    }
+
+    it("turns away a caller's large bodies past its in-flight share until one is answered", async () => {
+        const mw = bodyLimit(options)
+        const g = gate()
+        const slow = async () => {
+            await g.held
+            return new Response("ok")
+        }
+        const first = mw(req(100, "a"), slow)
+        const second = mw(req(100, "a"), slow)
+        const third = await mw(req(100, "a"), slow)
+        expect(third.status).toBe(429)
+        expect(third.headers.get("retry-after")).toBe("1")
+        // Small bodies are not counted.
+        expect((await mw(req(10, "a"), async () => new Response("ok"))).status).toBe(200)
+        // Another address gets the rest of the total.
+        const fourth = mw(req(100, "b"), slow)
+        expect((await mw(req(100, "c"), slow)).status).toBe(429)
+        g.open()
+        expect((await first).status).toBe(200)
+        expect((await second).status).toBe(200)
+        expect((await fourth).status).toBe(200)
+        expect((await mw(req(100, "a"), async () => new Response("ok"))).status).toBe(200)
+    })
+
+    it("releases the reservation when the handler throws", async () => {
+        const mw = bodyLimit(options)
+        for (let i = 0; i < 3; i++) {
+            await expect(
+                mw(req(100, "a"), async () => {
+                    throw new Error("boom")
+                }),
+            ).rejects.toThrow("boom")
+        }
+        expect((await mw(req(100, "a"), async () => new Response("ok"))).status).toBe(200)
+    })
+
+    it("gives each signer one merge-sized body at a time", async () => {
+        const mw = bodyLimit(options)
+        const g = gate()
+        const slow = async () => {
+            await g.held
+            return new Response("ok")
+        }
+        const first = mw(req(1000, "a", { "x-signer": "v1" }), slow)
+        expect((await mw(req(1000, "b", { "x-signer": "v1" }), slow)).status).toBe(429)
+        const other = mw(req(500, "c", { "x-signer": "v2" }), slow)
+        expect((await mw(req(600, "d", { "x-signer": "v3" }), slow)).status).toBe(429)
+        g.open()
+        expect((await first).status).toBe(200)
+        expect((await other).status).toBe(200)
+    })
+
+    it("does not offer the larger limit to an unnamed caller", async () => {
+        const mw = bodyLimit(options)
+        expect((await mw(req(500, "a"), async () => new Response("ok"))).status).toBe(413)
     })
 })

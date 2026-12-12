@@ -5,6 +5,8 @@
  * used across the OmniProtocol module.
  */
 
+import { OmniOpcode } from "./protocol/opcodes"
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Server Defaults (OmniProtocolServer + startup)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -82,6 +84,56 @@ export const PEER_CLOSE_GRACE_MS = 1_000
  * unproven socket at a quarter of the 16 MiB frame ceiling.
  */
 export const PREAUTH_MAX_PAYLOAD_SIZE = 4 * 1024 * 1024
+
+/**
+ * Largest payload a request may carry on the opcodes below, from any peer:
+ * they take a query of a few hundred bytes (a height, a hash, an address),
+ * so a frame past this is never an honest request, and holding them here
+ * keeps an unauthenticated socket from making the node buffer and parse
+ * megabytes on an opcode that needs no auth.
+ */
+export const SMALL_REQUEST_MAX_PAYLOAD_SIZE = 64 * 1024
+
+/** Request opcodes held to SMALL_REQUEST_MAX_PAYLOAD_SIZE. */
+export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
+    OmniOpcode.PING,
+    OmniOpcode.HELLO_PEER,
+    OmniOpcode.AUTH,
+    OmniOpcode.GET_PEERLIST,
+    OmniOpcode.GET_PEER_INFO,
+    OmniOpcode.GET_NODE_VERSION,
+    OmniOpcode.GET_NODE_STATUS,
+    OmniOpcode.BRIDGE_GET_TRADE,
+    OmniOpcode.GET_BLOCKS,
+    OmniOpcode.GET_BLOCK_BY_NUMBER,
+    OmniOpcode.GET_BLOCK_BY_HASH,
+    OmniOpcode.GET_TX_BY_HASH,
+    OmniOpcode.GET_MEMPOOL,
+    OmniOpcode.GET_COMMON_VALIDATOR_SEED,
+    OmniOpcode.GET_VALIDATOR_TIMESTAMP,
+    OmniOpcode.GET_VALIDATOR_PHASE,
+    OmniOpcode.GET_BLOCK_TIMESTAMP,
+    OmniOpcode.GCR_GET_IDENTITIES,
+    OmniOpcode.GCR_GET_WEB2_IDENTITIES,
+    OmniOpcode.GCR_GET_XM_IDENTITIES,
+    OmniOpcode.GCR_GET_POINTS,
+    OmniOpcode.GCR_GET_TOP_ACCOUNTS,
+    OmniOpcode.GCR_GET_REFERRAL_INFO,
+    OmniOpcode.GCR_VALIDATE_REFERRAL,
+    OmniOpcode.GCR_GET_ACCOUNT_BY_IDENTITY,
+    OmniOpcode.GCR_GET_ADDRESS_INFO,
+    OmniOpcode.GCR_GET_ADDRESS_NONCE,
+    OmniOpcode.GET_TWEET,
+    OmniOpcode.GET_DISCORD_MESSAGE,
+    OmniOpcode.GET_DOMAIN_PROOF,
+    OmniOpcode.L2PS_GET_PROOF,
+    OmniOpcode.L2PS_GET_BATCH_STATUS,
+    OmniOpcode.L2PS_GET_PARTICIPATION,
+    OmniOpcode.PROTO_VERSION_NEGOTIATE,
+    OmniOpcode.PROTO_CAPABILITY_EXCHANGE,
+    OmniOpcode.PROTO_PING,
+    OmniOpcode.PROTO_DISCONNECT,
+])
 
 /**
  * Auth blocks on one connection that may fail verification before it is

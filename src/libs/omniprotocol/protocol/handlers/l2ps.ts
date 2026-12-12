@@ -24,6 +24,7 @@ import type {
     L2PSGetBatchStatusRequest,
     L2PSGetParticipationRequest,
 } from "../../serialization/l2ps"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 /** Most queue entries one sync request returns, whatever limit the peer asks for. */
 export const MAX_SYNC_MEMPOOL_ENTRIES = 1000
@@ -124,7 +125,7 @@ export const handleL2PSSubmitEncryptedTx: OmniHandler<Buffer> = async ({ message
         // Parse the encrypted transaction from JSON string
         let l2psTx
         try {
-            l2psTx = JSON.parse(request.encryptedTx)
+            l2psTx = parseBoundedJson(request.encryptedTx)
         } catch {
             return encodeResponse(errorResponse(400, "Invalid encryptedTx format"))
         }

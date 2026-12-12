@@ -52,6 +52,7 @@ import { dispatchOmniMessage } from "../protocol/dispatcher"
 import { OmniOpcode } from "../protocol/opcodes"
 import { RateLimiter } from "../ratelimit"
 import { ConnectionPool } from "./ConnectionPool"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 /**
  * Whether the chain lists `identity` as a validator: the staked set and the
@@ -225,6 +226,8 @@ export class PeerConnection extends EventEmitter {
         this._peerIdentity = peerIdentity
         this.connectionString = connectionString
         this.rateLimiter = rateLimiter
+        // Either side of a connection may send requests; answers travel as 0xff.
+        this.framer.capSmallRequests()
 
         if (socket) {
             // INBOUND connection - socket already connected
@@ -1170,7 +1173,7 @@ export class PeerConnection extends EventEmitter {
     /** A reply about the connection itself: so far only a refusal at the peer's cap. */
     private noteConnectionReply(payload: Buffer): void {
         try {
-            const reply = JSON.parse(payload.toString("utf8"))
+            const reply = parseBoundedJson(payload.toString("utf8"))
             if (reply?.code === ERROR_CODE_POOL_CAPACITY) this.refusedAtCapacity = true
         } catch {
             // Not a reply this node sends; the close that follows stays inconclusive

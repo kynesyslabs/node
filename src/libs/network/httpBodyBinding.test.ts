@@ -147,9 +147,9 @@ let arrivesFrom = SENDER_ADDRESS
 const fakeServer = { requestIP: () => ({ address: arrivesFrom }) }
 server.server = fakeServer
 
-async function deliver(body: string, headers: Record<string, string>, from = SENDER_ADDRESS) {
+async function deliver(body: string, headers: Record<string, string>, from = SENDER_ADDRESS, path = "/") {
     arrivesFrom = from
-    const req = new Request("http://node/", {
+    const req = new Request(`http://node${path}`, {
         method: "POST",
         body,
         headers: {
@@ -339,13 +339,14 @@ describe("the larger body limit for validators", () => {
     // Just over the public limit, and well within the validators' one.
     const padding = "0".repeat(PUBLIC_BODY_LIMIT)
     const merge = JSON.stringify({ method: "mempool", params: [{ data: padding }] })
-    const headersFor = (body: string, audience?: string) =>
+    const headersFor = (body: string, audience?: string, method: string | null = "mempool") =>
         bodyBoundAuthHeaders({
             genesisHash: OUR_GENESIS,
             identity: IDENTITY,
             body,
             sign: signAsSender,
             audience,
+            method: method ?? undefined,
         })
 
     beforeEach(() => {
@@ -381,6 +382,7 @@ describe("the larger body limit for validators", () => {
                 body: merge,
                 sign: signAsSender,
                 audience: OUR_NODE,
+                method: "mempool",
             })
             await deliver(merge, headers)
         } finally {
@@ -396,6 +398,28 @@ describe("the larger body limit for validators", () => {
         })
         const res = await deliver(call, await headersFor(call))
         expect(res.status).toBe(413)
+        expect(dispatched).toEqual([])
+    })
+
+    it("does not cover a validator's large body on any route but the main one", async () => {
+        const res = await deliver(merge, await headersFor(merge, OUR_NODE), SENDER_ADDRESS, "/tlsnotary/verify")
+        expect(res.status).toBe(413)
+    })
+
+    it("does not cover a validator's merge sent without its method header", async () => {
+        const res = await deliver(merge, await headersFor(merge, OUR_NODE, null))
+        expect(res.status).toBe(413)
+        expect(dispatched).toEqual([])
+    })
+
+    it("does not cover another method a validator signs under the merge's header", async () => {
+        for (const body of [
+            JSON.stringify({ method: "nodeCall", params: [{ message: "getLastBlockNumber", data: padding }] }),
+            `{"method":"mempool","params":[{"data":"${padding}"}],"method":"nodeCall"}`,
+        ]) {
+            const res = await deliver(body, await headersFor(body, OUR_NODE))
+            expect(res.status).toBe(413)
+        }
         expect(dispatched).toEqual([])
     })
 

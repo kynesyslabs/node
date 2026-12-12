@@ -41,6 +41,7 @@ import type {
     ErrorCode,
     SerializedEncryptedMessage,
 } from "./types"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 /** Max raw WebSocket message size (256 KB) */
 const MAX_MESSAGE_SIZE = 256 * 1024
@@ -444,7 +445,7 @@ export class L2PSMessagingServer {
 
         let frame: ProtocolFrame
         try {
-            frame = JSON.parse(raw)
+            frame = parseBoundedJson(raw)
         } catch {
             this.sendError(ws, "INVALID_MESSAGE", "Invalid JSON")
             return

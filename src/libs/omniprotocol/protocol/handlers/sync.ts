@@ -21,6 +21,7 @@ import {
     encodeTransactionEnvelope,
 } from "../../serialization/transaction"
 import { errorResponse, encodeResponse } from "./utils"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 export const handleGetMempool: OmniHandler<Buffer> = async ({ context }) => {
     const { default: mempoolModule } =
@@ -340,7 +341,7 @@ export const handleMempoolMerge: OmniHandler<Buffer> = async ({
         const text = buffer.toString("utf8").trim()
         if (text.startsWith("{")) {
             try {
-                return JSON.parse(text)
+                return parseBoundedJson(text)
             } catch {
                 return null
             }
