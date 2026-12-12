@@ -524,6 +524,15 @@ export default class Mempool {
         return Number(rows[0]?.nonce ?? 0)
     }
 
+    /** Whether a `validatorChallenge` naming `validator` waits in the pool. */
+    public static async hasPendingChallenge(validator: string): Promise<boolean> {
+        const rows = await this.repo.query(
+            `SELECT 1 FROM "mempooltx" WHERE "content"->>'type' = 'validatorChallenge' AND LOWER("content"->'data'->1->>'validator') = $1 LIMIT 1`,
+            [validator.toLowerCase()],
+        )
+        return rows.length > 0
+    }
+
     /** Hash, sender, signed nonce and type of every pending tx from `addresses`. */
     public static async listPendingBySenders(
         addresses: string[],

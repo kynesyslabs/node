@@ -20,6 +20,7 @@ import {
 } from "@/features/staking/seatAdmission"
 import {
     UNREACHABLE_CACHE_MS,
+    findChallengeEvidence,
     resetSolanaProofCacheForTesting,
     verifyChallengeEvidence,
     verifyHolderAccount,
@@ -1539,5 +1540,62 @@ describe("account-state response size cap", () => {
                 expect(t2.bytesRead).toBeLessThan(ONE_MIB)
             },
         )
+    })
+})
+
+describe("evidence the seat watch files", () => {
+    let largestSpy: ReturnType<typeof spyOn>
+    let largest: Record<string, Array<{ address: string; amount: string }> | Error> = {}
+
+    beforeAll(() => {
+        largestSpy = spyOn(Connection.prototype, "getTokenLargestAccounts").mockImplementation(async function (
+            this: Connection,
+        ) {
+            const answer = largest[new URL(this.rpcEndpoint).host] ?? []
+            if (answer instanceof Error) throw answer
+            return {
+                context: { slot: 310 },
+                value: answer.map(a => ({ address: new PublicKey(a.address), amount: a.amount, decimals: 0, uiAmount: Number(a.amount) })),
+            } as never
+        } as never)
+    })
+    afterAll(() => largestSpy.mockRestore())
+    beforeEach(() => {
+        largest = {}
+    })
+
+    it("names the account holding a sold NFT, and the challenge it files is judged valid", async () => {
+        const state = {
+            [HOLDER_ATA]: tokenAccountResp(MINT, BUYER, "1", 310),
+            [MINT]: mintAccountResp("1", 0, 310),
+        }
+        acctStubs = { "a.example": state, "b.example": state }
+        largest = {
+            "a.example": [{ address: HOLDER_ATA, amount: "1" }, { address: JUNK_ADDR, amount: "0" }],
+            "b.example": [{ address: HOLDER_ATA, amount: "1" }],
+        }
+        const evidence = await findChallengeEvidence(MINT)
+        expect(evidence).toBe(HOLDER_ATA)
+        expect(await verifyChallengeEvidence(evidence as string, recorded, ACTIVE_OPTS)).toEqual({ status: "valid", slot: 310 })
+    })
+
+    it("names the mint of a burned NFT", async () => {
+        const state = { [MINT]: mintAccountResp("0", 0, 310) }
+        acctStubs = { "a.example": state, "b.example": state }
+        expect(await findChallengeEvidence(MINT)).toBe(MINT)
+    })
+
+    it("takes the holder most hosts name, and none when no host names one", async () => {
+        configureHosts(["a.example", "b.example", "c.example"])
+        const state = { [MINT]: mintAccountResp("1", 0, 310) }
+        acctStubs = { "a.example": state, "b.example": state, "c.example": state }
+        largest = {
+            "a.example": [{ address: JUNK_ADDR, amount: "1" }],
+            "b.example": [{ address: HOLDER_ATA, amount: "1" }],
+            "c.example": [{ address: HOLDER_ATA, amount: "1" }],
+        }
+        expect(await findChallengeEvidence(MINT)).toBe(HOLDER_ATA)
+        largest = { "a.example": new Error("down"), "b.example": [{ address: HOLDER_ATA, amount: "0" }] }
+        expect(await findChallengeEvidence(MINT)).toBeNull()
     })
 })
