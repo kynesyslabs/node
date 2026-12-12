@@ -109,3 +109,33 @@ describe("storage program name search", () => {
         expect(calls.where[0]).toEqual(["sp.programName = :name", { name: "a%b" }])
     })
 })
+
+describe("storage read ACL predicate", () => {
+    const bare = "ab".repeat(32)
+    const canonical = "0x" + bare
+
+    for (const requesterAddress of [bare, canonical, canonical.toUpperCase()]) {
+        it(`binds both spellings for ${requesterAddress}`, async () => {
+            const { repo, calls } = repository()
+            await GCRStorageProgramRoutines.searchStorageProgramsByName("cfg", repo, { requesterAddress })
+            await GCRStorageProgramRoutines.getStorageProgramsByOwner(OWNER, repo, requesterAddress)
+            const predicates = calls.andWhere.filter(([, params]) => params !== undefined)
+            expect(predicates).toHaveLength(2)
+            for (const [, params] of predicates) {
+                expect(params).toEqual({ canonicalKey: canonical, bareKey: bare })
+            }
+        })
+    }
+
+    it("checks containment before expanding legacy ACL arrays", async () => {
+        const { repo, calls } = repository()
+        await GCRStorageProgramRoutines.searchStorageProgramsByName("cfg", repo, { requesterAddress: bare })
+        const sql = calls.andWhere.find(([, params]) => params !== undefined)![0] as string
+        for (const list of ["sp.acl->'blacklisted'", "sp.acl->'allowed'", "def->'members'"]) {
+            for (const key of ["canonicalKey", "bareKey"]) {
+                expect(sql).toContain(`${list} @> to_jsonb(CAST(:${key} AS text))`)
+            }
+            expect(sql).toContain(`(${list})::text COLLATE "C" ~ '[A-FX]'`)
+        }
+    })
+})
