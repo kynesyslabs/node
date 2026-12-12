@@ -231,6 +231,51 @@ describe("the released list as a member forges it", () => {
         expect(other.call).toHaveBeenCalledTimes(1)
     })
 
+    it("retries a busy member and takes its next served reply", async () => {
+        hold(a1)
+        const secretary = member("secretary", [b1])
+        secretary.call.mockResolvedValueOnce({ result: 429, extra: { code: "NODE_CALL_BUSY", retryAfterMs: 1 } })
+
+        const set = await rebuildReleasedSet(HEIGHT, [a1.hash, b1.hash], [secretary])
+
+        expect(hashesOf(set)).toEqual([a1.hash, b1.hash])
+        expect(secretary.call).toHaveBeenCalledTimes(2)
+    })
+
+    it("asks the next member before waiting on a busy first member", async () => {
+        hold(a1)
+        const secretary = member("secretary", [b1])
+        secretary.call.mockResolvedValueOnce({ result: 429, extra: { code: "NODE_CALL_BUSY", retryAfterMs: 10_000 } })
+        const other = member("other", [b1])
+
+        const set = await rebuildReleasedSet(HEIGHT, [a1.hash, b1.hash], [secretary, other])
+
+        expect(hashesOf(set)).toEqual([a1.hash, b1.hash])
+        expect(secretary.call).toHaveBeenCalledTimes(1)
+        expect(other.call).toHaveBeenCalledTimes(1)
+    })
+
+    it("stops a busy retry when the released set deadline expires", async () => {
+        hold(a1)
+        const realNow = Date.now
+        let clock = realNow()
+        Date.now = () => clock
+        try {
+            const secretary = member("secretary", [b1])
+            secretary.call.mockImplementationOnce(async () => {
+                clock += 4_000
+                return { result: 429, extra: { code: "NODE_CALL_BUSY", retryAfterMs: 1 } }
+            })
+
+            const set = await rebuildReleasedSet(HEIGHT, [a1.hash, b1.hash], [secretary])
+
+            expect(set).toEqual({ txs: null, untaken: [b1.hash] })
+            expect(secretary.call).toHaveBeenCalledTimes(1)
+        } finally {
+            Date.now = realNow
+        }
+    })
+
     it("does not ask a member when too little of the fetch time is left for an answer", async () => {
         hold(a1)
         const realNow = Date.now

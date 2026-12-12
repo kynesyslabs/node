@@ -1066,6 +1066,16 @@ export async function askTxsForBlocksBatch(
                 },
                 false,
             )
+            if (txResponse.result === 429 &&
+                (txResponse.extra as any)?.code === "NODE_CALL_BUSY") {
+                return { retryAfterMs: (txResponse.extra as any).retryAfterMs ?? 10_000 }
+            }
+            // Older peers may close an unsigned socket at their auth timeout.
+            if (txResponse.result === 503 &&
+                (txResponse.extra as any)?.code === "ECONNRESET" &&
+                (txResponse.extra as any)?.transport === "omni") {
+                return { retryAfterMs: 1_000 }
+            }
             if (
                 txResponse.result !== 200 ||
                 !Array.isArray(txResponse.response)

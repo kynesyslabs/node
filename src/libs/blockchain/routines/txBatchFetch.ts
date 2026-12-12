@@ -5,7 +5,8 @@
  * each reply serves something.
  *
  * `ask` sends one batch and returns the hashes it served (rows the caller
- * has already taken), or null to stop asking this source. A batch that
+ * has already taken), a retry delay when the source is busy, or null to
+ * stop asking this source. A batch that
  * serves none of its hashes is given up, as before the byte cap.
  *
  * `limits.deadline` (epoch ms) and `limits.stop` end the asking early: a
@@ -15,17 +16,40 @@
 export async function fetchTxsInBatches(
     hashes: readonly string[],
     batchSize: number,
-    ask: (batch: string[]) => Promise<Iterable<string> | null>,
+    ask: (batch: string[]) => Promise<Iterable<string> | null | { retryAfterMs: number }>,
     limits: { deadline?: number; stop?: () => boolean } = {},
 ): Promise<boolean> {
     const size = Math.max(1, Math.floor(batchSize))
     const queue = [...new Set(hashes)]
+    let busyRetries = 0
     while (queue.length > 0) {
         if (limits.stop?.()) return false
         if (limits.deadline !== undefined && Date.now() >= limits.deadline) return false
         const batch = queue.splice(0, size)
         const served = await ask(batch)
         if (served === null) return false
+        if ("retryAfterMs" in served) {
+            if (++busyRetries > 3) return false
+            queue.unshift(...batch)
+            let wait = Math.max(1, Math.min(served.retryAfterMs * 2 ** (busyRetries - 1), 30_000))
+            if (limits.stop?.()) return false
+            if (limits.deadline !== undefined) {
+                const left = limits.deadline - Date.now()
+                if (left <= 1) return false
+                wait = Math.min(wait, Math.max(1, Math.floor(left / 4)))
+            }
+            const remaining = wait
+            if (remaining <= 0) return false
+            // A stop callback can change during backoff; check it in short intervals.
+            for (let slept = 0; slept < remaining;) {
+                if (limits.stop?.()) return false
+                const step = Math.min(100, remaining - slept)
+                await new Promise(resolve => setTimeout(resolve, step))
+                slept += step
+            }
+            continue
+        }
+        busyRetries = 0
         const got = new Set(served)
         const left = batch.filter(hash => !got.has(hash))
         if (left.length > 0 && left.length < batch.length) {

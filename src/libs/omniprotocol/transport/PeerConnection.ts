@@ -45,9 +45,11 @@ import {
     OMNI_UNSENT_VALIDATOR_CONNECTION_BYTES,
     PEER_CLOSE_GRACE_MS,
     PREAUTH_MAX_PAYLOAD_SIZE,
+    UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
 } from "../constants"
 import { omniBufferBudget, omniUnsentBudget, partialFrameDeadlineMs } from "./bufferBudget"
 import { omniAuthFailures } from "./authFailures"
+import { nodeCallBudget, newNodeCallConnectionBucket } from "./nodeCallBudget"
 import { dispatchOmniMessage } from "../protocol/dispatcher"
 import { OmniOpcode } from "../protocol/opcodes"
 import { RateLimiter } from "../ratelimit"
@@ -199,6 +201,7 @@ export class PeerConnection extends EventEmitter {
 
     // Rate limiting (for inbound connections)
     private rateLimiter?: RateLimiter
+    private readonly untrustedNodeCallBucket = newNodeCallConnectionBucket()
     // Set once the chain lists the proven identity as a validator: its
     // requests then count on its own identity, not on the source IP it may
     // share (NAT, proxy) with clients that can flood that IP's budget.
@@ -228,6 +231,9 @@ export class PeerConnection extends EventEmitter {
         this.rateLimiter = rateLimiter
         // Either side of a connection may send requests; answers travel as 0xff.
         this.framer.capSmallRequests()
+        this.framer.setNodeCallAdmission(bytes => {
+            return nodeCallBudget.accept(this.remoteIp(), this.untrustedNodeCallBucket, bytes)
+        })
 
         if (socket) {
             // INBOUND connection - socket already connected
@@ -311,6 +317,7 @@ export class PeerConnection extends EventEmitter {
     markProvenValidator(): void {
         this.provenValidator = true
         this.framer.setMaxPayloadSize(MessageFramer.MAX_PAYLOAD_SIZE)
+        this.framer.trustNodeCalls()
     }
 
     isProvenValidator(): boolean {
@@ -554,7 +561,8 @@ export class PeerConnection extends EventEmitter {
         // request, so a large first request would get the socket closed.
         if (
             this.origin === "outbound" &&
-            payload.length > PREAUTH_MAX_PAYLOAD_SIZE &&
+            payload.length > (opcode === OmniOpcode.NODE_CALL
+                ? UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE : PREAUTH_MAX_PAYLOAD_SIZE) &&
             payload.length <= MessageFramer.MAX_PAYLOAD_SIZE
         ) {
             await this.proveIdentity(privateKey, publicKey, options)
@@ -653,7 +661,7 @@ export class PeerConnection extends EventEmitter {
      * peers have no cap and just answer the ping. Concurrent callers share
      * one ping; a failed one is retried by the next large request.
      */
-    private proveIdentity(
+    proveIdentity(
         privateKey: Buffer,
         publicKey: Buffer,
         options: ConnectionOptions,
@@ -1012,17 +1020,18 @@ export class PeerConnection extends EventEmitter {
                         source: "OmniProtocol PeerConnection.handleMessage",
                     })
                 })
+                if (ConnectionStateUtils.isTerminal(this._state)) return
                 message = this.framer.extractMessage()
             }
         } catch (error) {
             if (
                 error instanceof FrameTooLargeError &&
-                this._state === ConnectionState.PENDING_AUTH
+                    (this._state === ConnectionState.PENDING_AUTH ||
+                        error.kind === "nodeCall")
             ) {
-                // The rest of the oversized frame would only be misread as
-                // new headers, and the peer has not proven who it is.
+                // The rest of an oversized frame cannot be read as new headers.
                 log.warning(
-                    `[PeerConnection] ${this._peerIdentity} closed before auth: ${error.message}`,
+                    `[PeerConnection] ${this._peerIdentity} closed: ${error.message}`,
                 )
                 this.close().catch(() => {})
                 return
@@ -1128,6 +1137,14 @@ export class PeerConnection extends EventEmitter {
     private async handleMessage(message: ParsedOmniMessage): Promise<void> {
         const { header, payload, auth } = message
 
+        if (message.budgetRejected) {
+            await this.sendResponse(header.sequence, Buffer.from(JSON.stringify({
+                error: "NODE_CALL byte budget exceeded", code: 0xf429,
+                retryAfterMs: nodeCallBudget.retryAfterMs(this.remoteIp(), this.untrustedNodeCallBucket, header.payloadLength),
+            })))
+            return
+        }
+
         if (header.opcode === 0xff && header.sequence === CONNECTION_REPLY_SEQUENCE) {
             this.noteConnectionReply(payload as Buffer)
             return
@@ -1167,7 +1184,7 @@ export class PeerConnection extends EventEmitter {
         }
 
         // Otherwise, it's an incoming REQUEST - dispatch to handler
-        await this.handleIncomingRequest(header, payload as Buffer, auth)
+        await this.handleIncomingRequest(header, payload as Buffer, auth, !!message.largeUntrustedNodeCall)
     }
 
     /** A reply about the connection itself: so far only a refusal at the peer's cap. */
@@ -1188,6 +1205,7 @@ export class PeerConnection extends EventEmitter {
         header: OmniMessageHeader,
         payload: Buffer,
         auth: AuthBlock | null,
+        largeUntrustedNodeCall: boolean,
     ): Promise<void> {
         // Requests past the cap are answered without running a handler, on
         // inbound and outbound connections alike.
@@ -1268,7 +1286,12 @@ export class PeerConnection extends EventEmitter {
                         "HTTP fallback not available on server side",
                     )
                 },
-                onAuthVerified: identity => this.adoptVerifiedIdentity(identity),
+                onAuthVerified: async identity => {
+                    await this.adoptVerifiedIdentity(identity)
+                    if (largeUntrustedNodeCall && header.payloadLength > PREAUTH_MAX_PAYLOAD_SIZE && !this.provenValidator) {
+                        throw new OmniProtocolError("Large NODE_CALL requires an eligible validator", ERROR_CODE_UNAUTHORIZED)
+                    }
+                },
             })
 
             // Send response
@@ -1333,6 +1356,8 @@ export class PeerConnection extends EventEmitter {
      * from the unverified claim in the block.
      */
     private async adoptVerifiedIdentity(identity: string): Promise<void> {
+        // Only peer-dialled sockets can become trusted here. Honest NODE_CALL
+        // requests use their own outbound sockets, not sockets we dialled.
         if (this._state !== ConnectionState.PENDING_AUTH) {
             return
         }

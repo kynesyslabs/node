@@ -52,6 +52,23 @@ function fakePeer(url = URL_A) {
 }
 
 describe("advertised Omni endpoint", () => {
+    it("proves the tx-fetch socket before its unsigned request", async () => {
+        const adapter = preferred()
+        adapter.recordOmniEndpoint(PEER, URL_A, 63551)
+        const sendWithProof = jest.fn(async () => {
+            return Buffer.from(JSON.stringify({ error: "NODE_CALL byte budget exceeded", code: 0xf429, retryAfterMs: 2345 }))
+        })
+        ;(adapter as any).connectionPool = { sendWithProof }
+        const peer = fakePeer()
+        const response = await adapter.adaptCall(peer, {
+            method: "nodeCall", params: [{ message: "getTxsByHashes", data: { hashes: [] } }],
+        }, false)
+        expect(sendWithProof).toHaveBeenCalledTimes(1)
+        expect(response.result).toBe(429)
+        expect(response.extra.code).toBe("NODE_CALL_BUSY")
+        expect(response.extra.retryAfterMs).toBe(2345)
+        expect(peer.httpCall).not.toHaveBeenCalled()
+    })
     it("is required before a peer is called over Omni", () => {
         const adapter = preferred()
         expect(adapter.shouldUseOmni(PEER, URL_A)).toBe(false)

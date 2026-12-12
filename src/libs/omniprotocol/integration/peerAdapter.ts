@@ -100,6 +100,14 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
             return peer.httpCall(request, isAuthenticated, timeoutMs, onTimeout)
         }
         const refusal = decodeOmniErrorReply(responseBuffer)
+        if (refusal?.code === 0xf429 && refusal.error === "NODE_CALL byte budget exceeded") {
+            return {
+                result: 429,
+                response: refusal.error,
+                require_reply: false,
+                extra: { code: "NODE_CALL_BUSY", retryAfterMs: refusal.retryAfterMs ?? 10_000 },
+            }
+        }
         if (refusal && refusedBeforeHandler(refusal)) {
             return this.omniFailure(
                 peer,
@@ -141,6 +149,18 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         })
 
         if (!isAuthenticated) {
+            // Catch-up sends unsigned batches, but its own outbound socket can
+            // first prove a validator identity to lift the receiver's budget.
+            if (request.params?.[0]?.message === "getTxsByHashes") {
+                const privateKey = this.getPrivateKey()
+                const publicKey = this.getPublicKey()
+                if (privateKey && publicKey) {
+                    return this.connectionPool.sendWithProof(
+                        peer.identity, tcpConnectionString, OmniOpcode.NODE_CALL,
+                        payload, privateKey, publicKey, { timeout: timeoutMs },
+                    )
+                }
+            }
             return this.connectionPool.send(
                 peer.identity,
                 tcpConnectionString,

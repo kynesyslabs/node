@@ -328,6 +328,10 @@ async function fetchMissingTransactions(
                     )
                     return null
                 }
+                if (response?.result === 429 &&
+                    (response.extra as any)?.code === "NODE_CALL_BUSY") {
+                    return { retryAfterMs: (response.extra as any).retryAfterMs ?? 10_000 }
+                }
                 if (
                     response?.result !== 200 ||
                     !Array.isArray(response.response)

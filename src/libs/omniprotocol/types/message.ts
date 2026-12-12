@@ -18,6 +18,8 @@ export interface ParsedOmniMessage<TPayload = unknown> {
     header: OmniMessageHeader
     auth: AuthBlock | null // Present if Flags bit 0 = 1
     payload: TPayload
+    budgetRejected?: boolean
+    largeUntrustedNodeCall?: boolean
 }
 
 export interface SendOptions {

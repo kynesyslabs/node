@@ -63,12 +63,19 @@ async function readListed(
     // The proof checks the fetched settlement batches start for this list.
     const listChecks = { started: 0 }
     const deadline = Date.now() + RELEASED_SET_FETCH_MS
-    for (const source of sources) {
+    const remainingSources = [...sources]
+    let initialSourcesLeft = sources.length
+    while (remainingSources.length > 0) {
+        const source = remainingSources.shift()!
+        const isInitial = initialSourcesLeft > 0
+        if (isInitial) initialSourcesLeft--
+        const deferBusy = isInitial && (initialSourcesLeft > 0 || remainingSources.length > 0)
         const missing = hashes.filter(hash => !rows.has(hash))
         if (missing.length === 0) break
         // getTxsByHashes serves at most batchSyncTxLimit hashes, and a
         // byte-capped share of them, per call.
         let outOfTime = false
+        let busy = false
         await fetchTxsInBatches(
             missing,
             getSharedState.batchSyncTxSize,
@@ -105,6 +112,14 @@ async function readListed(
                     )
                     return null
                 }
+                if (response?.result === 429 &&
+                    (response.extra as any)?.code === "NODE_CALL_BUSY") {
+                    if (deferBusy) {
+                        busy = true
+                        return null
+                    }
+                    return { retryAfterMs: (response.extra as any).retryAfterMs ?? 10_000 }
+                }
                 if (
                     response?.result !== 200 ||
                     !Array.isArray(response.response)
@@ -123,7 +138,9 @@ async function readListed(
                 await readPooled(served.map(tx => tx.hash))
                 return served.map(tx => tx.hash)
             },
+            { deadline },
         )
+        if (busy) remainingSources.push(source)
         if (outOfTime) return rows
     }
     return rows

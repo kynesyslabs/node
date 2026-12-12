@@ -1661,6 +1661,38 @@ describe("a sync source that serves one transaction per reply", () => {
         return { peer, replies: () => replies }
     }
 
+    it("retries a busy batch and retains every hash", async () => {
+        const peer = {
+            identity: "busy-peer",
+            call: jest.fn(async (request: any) => {
+                const batch = request.params[0].data.hashes
+                if (peer.call.mock.calls.length === 1) {
+                    return { result: 429, response: "busy", extra: { code: "NODE_CALL_BUSY", retryAfterMs: 1 } }
+                }
+                return { result: 200, response: batch.map((hash: string) => ({ hash })) }
+            }),
+        } as any
+        const txs = await askTxsForBlocksBatch(blocks as any, peer)
+        expect(Object.keys(txs)).toHaveLength(hashes.length)
+        expect(peer.call).toHaveBeenCalledTimes(2)
+        expect(peer.call.mock.calls[0][1]).toBe(false)
+    })
+
+    it("retries an old peer's lost unsigned batch", async () => {
+        const peer = {
+            identity: "old-peer",
+            call: jest.fn(async (request: any) => {
+                if (peer.call.mock.calls.length === 1) {
+                    return { result: 503, extra: { code: "ECONNRESET", transport: "omni" } }
+                }
+                return { result: 200, response: request.params[0].data.hashes.map((hash: string) => ({ hash })) }
+            }),
+        } as any
+        const txs = await askTxsForBlocksBatch(blocks as any, peer)
+        expect(Object.keys(txs)).toHaveLength(hashes.length)
+        expect(peer.call).toHaveBeenCalledTimes(2)
+    })
+
     it("is no longer asked once the fast sync it serves was aborted and the grace is over", async () => {
         const clock = { now: 1_000_000 }
         const now = spyOn(Date, "now").mockImplementation(() => clock.now)

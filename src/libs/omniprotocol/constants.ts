@@ -94,6 +94,15 @@ export const PREAUTH_MAX_PAYLOAD_SIZE = 4 * 1024 * 1024
  */
 export const SMALL_REQUEST_MAX_PAYLOAD_SIZE = 64 * 1024
 
+/** Largest NODE_CALL request payload before the sender proves a validator identity. */
+export const UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE = 256 * 1024
+/** Capacity of the per-connection token bucket, refilled over 10 seconds. */
+export const UNSIGNED_NODE_CALL_CONNECTION_BYTES = 8 * 1024 * 1024
+/** Capacity of the per-IP token bucket, refilled over 10 seconds. */
+export const UNSIGNED_NODE_CALL_IP_BYTES = 8 * 1024 * 1024
+export const UNSIGNED_NODE_CALL_IP_WINDOW_MS = 10_000
+export const UNSIGNED_NODE_CALL_TRACKED_IPS = 10_000
+
 /** Request opcodes held to SMALL_REQUEST_MAX_PAYLOAD_SIZE. */
 export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
     OmniOpcode.PING,

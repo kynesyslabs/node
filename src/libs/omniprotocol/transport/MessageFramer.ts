@@ -15,13 +15,17 @@ import { InvalidAuthBlockFormatError } from "../types/errors"
 import {
     SMALL_REQUEST_MAX_PAYLOAD_SIZE,
     SMALL_REQUEST_OPCODES,
+    PREAUTH_MAX_PAYLOAD_SIZE,
+    UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
 } from "../constants"
+import { OmniOpcode } from "../protocol/opcodes"
 
 /** A frame announced a payload larger than the framer currently accepts. */
 export class FrameTooLargeError extends Error {
     constructor(
         public readonly payloadLength: number,
         public readonly limit: number,
+        public readonly kind: "nodeCall" | "smallRequest" | "connection" = "connection",
     ) {
         super(`Payload size ${payloadLength} exceeds maximum ${limit}`)
         this.name = "FrameTooLargeError"
@@ -73,6 +77,20 @@ export class MessageFramer {
     }
 
     private smallRequestCaps = false
+    private trustedNodeCalls = false
+    private admitNodeCall: ((bytes: number) => boolean) | null = null
+    private nodeCallAdmitted = false
+    private nodeCallRejected = false
+
+    /** Check the announced size once, before CRC or auth verification. */
+    setNodeCallAdmission(admit: (bytes: number) => boolean): void {
+        this.admitNodeCall = admit
+    }
+
+    /** Only a chain-recognized validator may bypass the NODE_CALL limits. */
+    trustNodeCalls(): void {
+        this.trustedNodeCalls = true
+    }
 
     /**
      * Hold requests on SMALL_REQUEST_OPCODES to SMALL_REQUEST_MAX_PAYLOAD_SIZE,
@@ -193,6 +211,12 @@ export class MessageFramer {
         // Extract complete message
         const messageBuffer = this.buffer.subarray(0, totalSize)
         this.buffer = this.buffer.subarray(totalSize)
+        this.nodeCallAdmitted = false
+        if (this.nodeCallRejected) {
+            this.nodeCallRejected = false
+            // Refuse before CRC, signature verification, or JSON decoding.
+            return { header, auth: null, payload: Buffer.alloc(0), budgetRejected: true }
+        }
 
         // Parse payload and checksum
         const payload = messageBuffer.subarray(
@@ -213,6 +237,9 @@ export class MessageFramer {
             header,
             auth,
             payload,
+            largeUntrustedNodeCall: header.opcode === OmniOpcode.NODE_CALL &&
+                header.payloadLength > UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE &&
+                !this.trustedNodeCalls,
         }
     }
 
@@ -245,6 +272,7 @@ export class MessageFramer {
         // Extract complete message
         const messageBuffer = this.buffer.subarray(0, totalSize)
         this.buffer = this.buffer.subarray(totalSize)
+        this.nodeCallAdmitted = false
 
         // Parse payload and checksum
         const payloadOffset = MessageFramer.HEADER_SIZE
@@ -289,8 +317,8 @@ export class MessageFramer {
             PrimitiveDecoder.decodeUInt8(this.buffer, offset)
         offset += opcodeBytes
 
-        // Flags (1 byte) - skip for now, not in current header structure
-        const { bytesRead: flagsBytes } = PrimitiveDecoder.decodeUInt8(
+        // Flags (1 byte); bit 0 announces an auth block.
+        const { value: flags, bytesRead: flagsBytes } = PrimitiveDecoder.decodeUInt8(
             this.buffer,
             offset,
         )
@@ -324,6 +352,21 @@ export class MessageFramer {
             throw new FrameTooLargeError(
                 payloadLength,
                 SMALL_REQUEST_MAX_PAYLOAD_SIZE,
+                "smallRequest",
+            )
+        }
+        if (
+            this.smallRequestCaps &&
+            opcode === OmniOpcode.NODE_CALL &&
+            !this.trustedNodeCalls &&
+            payloadLength > ((flags & 1) ? PREAUTH_MAX_PAYLOAD_SIZE : UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE)
+        ) {
+            this.buffer = Buffer.alloc(0)
+            this.store = Buffer.alloc(0)
+            throw new FrameTooLargeError(
+                payloadLength,
+                (flags & 1) ? PREAUTH_MAX_PAYLOAD_SIZE : UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
+                "nodeCall",
             )
         }
         if (payloadLength > limit) {
@@ -331,6 +374,14 @@ export class MessageFramer {
             this.buffer = Buffer.alloc(0)
             this.store = Buffer.alloc(0)
             throw new FrameTooLargeError(payloadLength, limit)
+        }
+
+        if (this.smallRequestCaps && opcode === OmniOpcode.NODE_CALL &&
+            !this.trustedNodeCalls && !this.nodeCallAdmitted) {
+            if (this.admitNodeCall && !this.admitNodeCall(payloadLength)) {
+                this.nodeCallRejected = true
+            }
+            this.nodeCallAdmitted = true
         }
 
         return {
@@ -385,6 +436,7 @@ export class MessageFramer {
     clear(): void {
         this.buffer = Buffer.alloc(0)
         this.store = Buffer.alloc(0)
+        this.nodeCallAdmitted = false
     }
 
     /**

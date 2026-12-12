@@ -384,6 +384,41 @@ describe("rebuilding a block's transactions", () => {
         expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1", "t2"])
     })
 
+    it("retries a busy member and rebuilds from its next served reply", async () => {
+        const source = {
+            identity: "a",
+            call: jest.fn()
+                .mockResolvedValueOnce({ result: 429, extra: { code: "NODE_CALL_BUSY", retryAfterMs: 1 } })
+                .mockResolvedValueOnce({ result: 200, response: [tx("t1", 1)] }),
+        }
+
+        const rebuilt = await rebuildTransactions(10, inputs(["t1"]), [source as any], blockOf(inputs(["t1"])))
+
+        expect(rebuilt?.txs.map(t => t.hash)).toEqual(["t1"])
+        expect(source.call).toHaveBeenCalledTimes(2)
+    })
+
+    it("stops a busy retry when the lock rebuild deadline expires", async () => {
+        const realNow = Date.now
+        let clock = realNow()
+        Date.now = () => clock
+        try {
+            const source = {
+                identity: "a",
+                call: jest.fn(async () => {
+                    clock += 1_000
+                    return { result: 429, extra: { code: "NODE_CALL_BUSY", retryAfterMs: 1 } }
+                }),
+            }
+            const rebuilt = await rebuildTransactions(10, inputs(["t1"]), [source as any], blockOf(inputs(["t1"])), clock + 700)
+
+            expect(rebuilt).toBeNull()
+            expect(source.call).toHaveBeenCalledTimes(1)
+        } finally {
+            Date.now = realNow
+        }
+    })
+
     it("asks for a large block's missing transactions in batches", async () => {
         sharedState.batchSyncTxSize = 2
         try {
