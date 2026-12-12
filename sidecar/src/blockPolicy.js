@@ -23,8 +23,39 @@ function shallowObject(data) {
     return true
 }
 
+/**
+ * Block messages one peer may relay to us: a burst, then two a second. A peer
+ * relays each new block once, so this only binds a peer sending fresh junk
+ * blocks, which the node would otherwise parse and hash at no cost to it.
+ */
+export const SOURCE_BLOCK_BURST = 16
+export const SOURCE_BLOCKS_PER_SEC = 2
+const MAX_SOURCES = 1024
+
 export class BlockPolicy {
     verified = new Map()
+    sources = new Map() // peer -> { tokens, at }, oldest use first
+
+    constructor(now = Date.now, { burst = SOURCE_BLOCK_BURST, perSec = SOURCE_BLOCKS_PER_SEC } = {}) {
+        this.now = now
+        this.burst = burst
+        this.perSec = perSec
+    }
+
+    // A token from `peer`'s bucket, or false when it has none left.
+    takeFromSource(peer) {
+        const key = String(peer)
+        const now = this.now()
+        const entry = this.sources.get(key) ?? { tokens: this.burst, at: now }
+        this.sources.delete(key)
+        entry.tokens = Math.min(this.burst, entry.tokens + (Math.max(0, now - entry.at) / 1000) * this.perSec)
+        entry.at = now
+        this.sources.set(key, entry)
+        if (this.sources.size > MAX_SOURCES) this.sources.delete(this.sources.keys().next().value)
+        if (entry.tokens < 1) return false
+        entry.tokens -= 1
+        return true
+    }
 
     // Called only by the trusted local IPC client after the block is stored or applied.
     remember(hash) {
@@ -37,7 +68,8 @@ export class BlockPolicy {
     }
 
     // Runs after the topic size bound (limits.js), so the parse is bounded.
-    validate(_peer, msg) {
+    validate(peer, msg) {
+        if (!this.takeFromSource(peer)) return "ignore"
         if (!shallowObject(msg.data)) return "ignore"
         if (this.verified.size > 0) {
             try {

@@ -24,7 +24,7 @@ const sha256 = (s: string | Uint8Array) => createHash("sha256").update(s).digest
 mock.module("src/libs/crypto/hashing", () => ({ default: { sha256, sha256Bytes: sha256 } }))
 mock.module("./records", () => ({ isHeightsRecordShape: () => false, verifyHeightsRecord: quiet }))
 mock.module("./metrics", () => ({ recordVerdict: quiet, countTxRateLimited: quiet }))
-const { validateBlockMessage, confirmBlock, applyingBlocks } = await import("./validators")
+const { validateBlockMessage, confirmBlock, applyingBlocks, resetBlockOriginBudgets } = await import("./validators")
 const encode = (b: unknown) => new TextEncoder().encode(JSON.stringify(b))
 let seq = 0
 function block(number = 101) {
@@ -35,6 +35,7 @@ function block(number = 101) {
     }
 }
 beforeEach(() => {
+    resetBlockOriginBudgets()
     applyingBlocks.clear()
     verify.mockReset()
     verify.mockResolvedValue({ valid: true })
@@ -135,5 +136,59 @@ describe("block gossip admission", () => {
         expect(lookup).toHaveBeenCalledTimes(128)
         release(null)
         expect((await Promise.all(checks)).every(v => v.result === "accept")).toBe(true)
+    })
+})
+
+describe("block gossip budget per origin", () => {
+    const topics = require("./topics")
+    let origins = 0
+    const freshOrigin = () => `12D3KooWorigin${++origins}`
+
+    // First: the shared budget is still full
+    it("bounds blocks from fresh origins together", async () => {
+        const verdicts = []
+        for (let i = 0; i < topics.BLOCKS_UNKNOWN_BURST + 10; i++) {
+            verdicts.push((await validateBlockMessage(encode(block()), freshOrigin())).result)
+        }
+
+        expect(verdicts.filter(v => v === "accept").length).toBeLessThanOrEqual(topics.BLOCKS_UNKNOWN_BURST + 1)
+        expect(verdicts.slice(-5).every(v => v === "ignore")).toBe(true)
+    })
+
+    it("ignores an origin's blocks past its burst without parsing them", async () => {
+        const origin = freshOrigin()
+        const verdicts = []
+        for (let i = 0; i < topics.BLOCKS_ORIGIN_BURST; i++) {
+            verdicts.push((await validateBlockMessage(encode(block()), origin)).result)
+        }
+        const parse = JSON.parse
+        let parsed = 0
+        JSON.parse = ((...args: Parameters<typeof JSON.parse>) => (parsed++, parse(...args))) as typeof JSON.parse
+        try {
+            // Not JSON: parsed, this would be a reject
+            expect(await validateBlockMessage(new TextEncoder().encode("{not json"), origin)).toEqual({ result: "ignore" })
+        } finally {
+            JSON.parse = parse
+        }
+
+        expect(verdicts.every(v => v === "accept")).toBe(true)
+        expect(parsed).toBe(0)
+    })
+
+    it("charges an origin more for a hash-correct block that fails verification", async () => {
+        const origin = freshOrigin()
+        verify.mockResolvedValue({ valid: false, reason: "insufficient verified pool signatures: 1 of a pool of 4 (need 3)" })
+        for (let i = 0; i < topics.BLOCKS_ORIGIN_BURST; i++) {
+            await validateBlockMessage(encode(block()), origin)
+        }
+
+        expect(verify.mock.calls.length).toBeLessThanOrEqual(Math.ceil(topics.BLOCKS_ORIGIN_BURST / (1 + topics.BLOCKS_FAILED_EXTRA)))
+    })
+
+
+    it("does not charge a message without an origin", async () => {
+        for (let i = 0; i < topics.BLOCKS_ORIGIN_BURST + 4; i++) {
+            expect((await validateBlockMessage(encode(block()))).result).toBe("accept")
+        }
     })
 })

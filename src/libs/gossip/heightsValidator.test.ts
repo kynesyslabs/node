@@ -26,8 +26,8 @@ jest.mock("src/libs/crypto/hashing", () => ({ __esModule: true, default: { sha25
 jest.mock("./records", () => ({ isHeightsRecordShape: () => true, verifyHeightsRecord: verify }))
 jest.mock("./metrics", () => ({ countTxRateLimited: jest.fn(), recordVerdict: jest.fn() }))
 
-const { validateHeightsMessage } = await import("./validators?heights-validator-test" as "./validators")
-const { HEIGHTS_ORIGIN_BURST, HEIGHTS_PUBKEY_BURST, HEIGHTS_UNVERIFIED_BURST } = await import("./topics")
+const { validateHeightsMessage, validateBlockMessage, resetBlockOriginBudgets } = await import("./validators?heights-validator-test" as "./validators")
+const { BLOCKS_UNKNOWN_BURST, HEIGHTS_ORIGIN_BURST, HEIGHTS_PUBKEY_BURST, HEIGHTS_UNVERIFIED_BURST } = await import("./topics")
 
 let nextSeq = 1
 function record(seq = nextSeq++, key = KEY, peerId?: string): Uint8Array {
@@ -116,6 +116,19 @@ describe("a forged flood under fresh origins", () => {
         for (let i = 0; i < 5; i++) {
             expect((await validateHeightsMessage(genuine(key, "peer-e1"), "peer-e1")).result).toBe("accept")
         }
+    })
+
+    it("keeps a validator's own origin out of the blocks budget strangers share", async () => {
+        resetBlockOriginBudgets()
+        const key = "e4".repeat(32)
+        expect((await validateHeightsMessage(genuine(key, "peer-e4"), "peer-e4")).result).toBe("accept")
+        // Not JSON: a parsed message is a reject, one over budget an ignore
+        const junk = new TextEncoder().encode("{not json")
+        for (let i = 0; i < BLOCKS_UNKNOWN_BURST; i++) {
+            expect((await validateBlockMessage(junk, `stranger-${i}`)).result).toBe("reject")
+        }
+        expect((await validateBlockMessage(junk, "stranger-last")).result).toBe("ignore")
+        expect((await validateBlockMessage(junk, "peer-e4")).result).toBe("reject")
     })
 
     it("learns an origin only from a verified record sent from its own signed peer id", async () => {
