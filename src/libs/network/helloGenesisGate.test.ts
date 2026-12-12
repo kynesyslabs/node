@@ -38,6 +38,8 @@ const peerManager = {
         return [true, ""]
     },
     canAddPeer: () => [true, ""],
+    hasRoomFor: () => true,
+    isKnownValidator: () => false,
     getOfflinePeers: () => ({}),
     getOfflinePeer: () => undefined,
     getPeers: () => [],
@@ -72,7 +74,7 @@ jest.mock("../peer/helloAuth", () => ({
     HELLO_PEERLIST_SAMPLE_SIZE: 32,
 }))
 jest.mock("../gossip/GossipManager", () => ({ __esModule: true, default: { isEnabled: () => false } }))
-jest.mock("src/config", () => ({ parseNodeUrl: (u: string) => ({ origin: u }) }))
+jest.mock("src/config", () => ({ parseNodeUrl: (u: string) => new URL(u) }))
 jest.mock("../peer/identityLiveness", () => ({ reportTwin: jest.fn() }))
 const corroborate = jest.fn(async (_claim: unknown, _from?: unknown) => ({
     status: false,

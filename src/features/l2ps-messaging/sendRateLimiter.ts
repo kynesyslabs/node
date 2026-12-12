@@ -37,7 +37,8 @@ export class SendRateLimiter {
         this.now = opts.now ?? Date.now
     }
 
-    take(key: string): SendDecision {
+    /** Spends `cost` tokens of `key`'s bucket when it holds them. */
+    take(key: string, cost = 1): SendDecision {
         const { ratePerSec, burst } = this.opts
         if (ratePerSec <= 0) return { allowed: true, retryAfterMs: 0 }
 
@@ -49,10 +50,10 @@ export class SendRateLimiter {
         bucket.updatedAt = now
         this.buckets.set(key, bucket)
 
-        if (bucket.tokens < 1) {
-            return { allowed: false, retryAfterMs: Math.ceil(((1 - bucket.tokens) / ratePerSec) * 1000) }
+        if (bucket.tokens < cost) {
+            return { allowed: false, retryAfterMs: Math.ceil(((cost - bucket.tokens) / ratePerSec) * 1000) }
         }
-        bucket.tokens -= 1
+        bucket.tokens -= cost
         return { allowed: true, retryAfterMs: 0 }
     }
 

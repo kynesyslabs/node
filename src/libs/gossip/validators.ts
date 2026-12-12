@@ -18,7 +18,12 @@ import {
     verifyHeightsRecord,
 } from "./records"
 import {
+    BLOCKS_FAILED_EXTRA,
     BLOCKS_MAX_BYTES,
+    BLOCKS_ORIGIN_BURST,
+    BLOCKS_ORIGIN_RATE_PER_SEC,
+    BLOCKS_UNKNOWN_BURST,
+    BLOCKS_UNKNOWN_RATE_PER_SEC,
     HEIGHTS_MAX_BYTES,
     HEIGHTS_ORIGIN_BURST,
     HEIGHTS_ORIGIN_RATE_PER_SEC,
@@ -121,11 +126,24 @@ const heightsKnownOriginLimiter = heightsLimiter(
 // origin was the record's own signed peerId: the key's publisher itself.
 const knownOrigin = new Map<string, string>()
 
-function rememberOrigin(pubkey: string, origin: string): void {
+// How many keys each known origin is the origin of, for a lookup by origin.
+const knownOriginKeys = new Map<string, number>()
+
+function forgetOrigin(pubkey: string): void {
+    const origin = knownOrigin.get(pubkey)
+    if (origin === undefined) return
     knownOrigin.delete(pubkey)
+    const keys = (knownOriginKeys.get(origin) ?? 1) - 1
+    if (keys > 0) knownOriginKeys.set(origin, keys)
+    else knownOriginKeys.delete(origin)
+}
+
+function rememberOrigin(pubkey: string, origin: string): void {
+    forgetOrigin(pubkey)
     knownOrigin.set(pubkey, origin)
+    knownOriginKeys.set(origin, (knownOriginKeys.get(origin) ?? 0) + 1)
     if (knownOrigin.size > SEQ_LRU_MAX) {
-        knownOrigin.delete(knownOrigin.keys().next().value)
+        forgetOrigin(knownOrigin.keys().next().value)
     }
 }
 
@@ -277,13 +295,63 @@ export function confirmBlock(hash: string): void {
     }
 }
 
+/** Message budgets only: the byte buckets never bind at BLOCKS_MAX_BYTES. */
+function blocksLimiter(globalRate: number, globalBurst: number) {
+    return new TxRateLimiter({
+        publisherMessages: { ratePerSec: BLOCKS_ORIGIN_RATE_PER_SEC, burst: BLOCKS_ORIGIN_BURST },
+        publisherBytes: {
+            ratePerSec: BLOCKS_ORIGIN_RATE_PER_SEC * BLOCKS_MAX_BYTES,
+            burst: (BLOCKS_ORIGIN_BURST + BLOCKS_FAILED_EXTRA) * BLOCKS_MAX_BYTES,
+        },
+        globalMessages: { ratePerSec: globalRate, burst: globalBurst },
+    })
+}
+
+// An origin's own libp2p key signs `from`, so a staked key's known origin is
+// that validator itself: bounded on its own, with no shared cap.
+let blocksKnownOriginLimiter = blocksLimiter(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
+let blocksOriginLimiter = blocksLimiter(BLOCKS_UNKNOWN_RATE_PER_SEC, BLOCKS_UNKNOWN_BURST)
+
+/** Starts the block budgets afresh; tests start each case from full ones. */
+export function resetBlockOriginBudgets(): void {
+    blocksKnownOriginLimiter = blocksLimiter(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
+    blocksOriginLimiter = blocksLimiter(BLOCKS_UNKNOWN_RATE_PER_SEC, BLOCKS_UNKNOWN_BURST)
+}
+
+function blockOriginLimiter(origin: string): TxRateLimiter {
+    return knownOriginKeys.has(origin) ? blocksKnownOriginLimiter : blocksOriginLimiter
+}
+
+/**
+ * Charges a block message to its origin before its payload is parsed: false
+ * when the origin is over its budget. A message without an origin (a direct
+ * call) is not charged.
+ */
+function admitBlockOrigin(origin: string): boolean {
+    if (!origin) return true
+    return blockOriginLimiter(origin).admit(origin, 0) === "ok"
+}
+
+/** A block that passed its hash and failed verification costs its origin more. */
+function chargeFailedBlock(origin: string): void {
+    if (!origin) return
+    const limiter = blockOriginLimiter(origin)
+    for (let i = 0; i < BLOCKS_FAILED_EXTRA; i++) limiter.admit(origin, 0)
+}
+
 export async function validateBlockMessage(
     data: Uint8Array,
+    from = "",
 ): Promise<BlockValidation> {
     if (data.length > BLOCKS_MAX_BYTES) {
         log.debug(`[GOSSIP] block reject: oversized (${data.length} bytes)`)
         recordVerdict("blocks", "reject")
         return { result: "reject" }
+    }
+    if (!admitBlockOrigin(from)) {
+        log.debug(`[GOSSIP] block ignore: origin ${from} over its block budget`)
+        recordVerdict("blocks", "ignore")
+        return { result: "ignore" }
     }
 
     let block: Block
@@ -385,6 +453,7 @@ export async function validateBlockMessage(
 
         // Past the hash, a verifyBlock refusal can depend on this node's own
         // state, such as the pool or committee it counts signers in: "ignore".
+        // That sender's next blocks are not parsed as soon, though.
         const verdict = await verifyBlock(block)
         if (!verdict.valid) {
             if (verdict.reason?.includes("not found")) {
@@ -392,6 +461,7 @@ export async function validateBlockMessage(
                     `[GOSSIP] block ignore: ${verdict.reason} (local lag)`,
                 )
             } else {
+                chargeFailedBlock(from)
                 log.warning(
                     `[GOSSIP] ignoring block ${block.number}: ${verdict.reason}`,
                 )

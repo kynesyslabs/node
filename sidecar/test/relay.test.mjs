@@ -91,6 +91,7 @@ class Sidecar {
                 GOSSIP_KEY_FILE: path.join(this.dir, "key"),
                 GOSSIP_IPC_PATH: ipcPath,
                 GOSSIP_TOPIC_MAX_BYTES: JSON.stringify(LIMITS),
+                GOSSIP_SOURCE_BLOCK_BURST: "1000",
             },
             stdio: ["pipe", "ignore", "pipe"],
         })

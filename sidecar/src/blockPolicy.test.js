@@ -36,3 +36,26 @@ describe("sidecar block policy", () => {
         assert.equal(policy.validate("relay", encode("[".repeat(65) + "0" + "]".repeat(65))), "ignore")
     })
 })
+
+describe("sidecar block budget per relaying peer", () => {
+    const fresh = () => ({ data: new TextEncoder().encode(JSON.stringify({ hash: "12".repeat(32), number: 101 })) })
+
+    it("ignores a peer's blocks past its burst, and not another peer's", async () => {
+        const { SOURCE_BLOCK_BURST } = await import("./blockPolicy.js")
+        const policy = new BlockPolicy(() => 1_000)
+        const verdicts = Array.from({ length: SOURCE_BLOCK_BURST + 3 }, () => policy.validate("flooder", fresh()))
+        assert.equal(verdicts.filter(v => v === "accept").length, SOURCE_BLOCK_BURST)
+        assert.equal(verdicts.at(-1), "ignore")
+        assert.equal(policy.validate("relay", fresh()), "accept")
+    })
+
+    it("refills a peer's budget over time", async () => {
+        const { SOURCE_BLOCK_BURST, SOURCE_BLOCKS_PER_SEC } = await import("./blockPolicy.js")
+        let now = 1_000
+        const policy = new BlockPolicy(() => now)
+        for (let i = 0; i < SOURCE_BLOCK_BURST; i++) policy.validate("relay", fresh())
+        assert.equal(policy.validate("relay", fresh()), "ignore")
+        now += 1000 / SOURCE_BLOCKS_PER_SEC
+        assert.equal(policy.validate("relay", fresh()), "accept")
+    })
+})

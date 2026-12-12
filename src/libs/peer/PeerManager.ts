@@ -17,6 +17,7 @@ import { getSharedState } from "src/utilities/sharedState"
 import { isLoopbackHost, parseNodeUrl } from "src/config"
 import { canonicalIpv6 } from "src/config/nodeUrl"
 import { isPublicAddress, resolvePublicAddress } from "src/utilities/outboundAddress"
+import { peerLookupAll } from "./peerLookup"
 import net from "node:net"
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
 import type { HelloPeerRequest } from "../network/manageHelloPeer"
@@ -647,7 +648,7 @@ export default class PeerManager {
      * read any key may, up to ONLINE_UNKNOWN_SET_MAX, so a booting node still
      * finds its validators but free keys cannot grow the table without bound.
      */
-    private hasRoomFor(identity: string): boolean {
+    hasRoomFor(identity: string): boolean {
         if (identity === getSharedState.publicKeyHex) return true
         if (this.validatorKeys === null) {
             let online = 0
@@ -815,7 +816,7 @@ export default class PeerManager {
         const url = parseNodeUrl(connection)
         if (!url) return false
         try {
-            await resolvePublicAddress(url.hostname)
+            await resolvePublicAddress(url.hostname, peerLookupAll)
             return true
         } catch {
             return false
