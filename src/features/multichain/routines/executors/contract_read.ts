@@ -38,15 +38,18 @@ export const MAX_READ_ABI_WORDS = 1024
 export const MAX_READ_ABI_DEPTH = 8
 
 /**
- * Words `type` takes in its static layout: a fixed array counts each of its
- * elements, a dynamic one its offset and one element (its length comes from
- * the reply, which must then hold the elements). Infinity past the depth.
+ * Words `type` takes in its static layout, counting each zero-size component
+ * as one word. A dynamic array counts its offset and one element (its length
+ * comes from the reply, which must then hold the elements). Infinity past
+ * the depth.
  */
 function abiWords(type: ParamType, depth = 0): number {
     if (depth > MAX_READ_ABI_DEPTH) return Infinity
     if (type.isArray()) {
         const child = abiWords(type.arrayChildren, depth + 1)
-        return type.arrayLength < 0 ? 1 + child : type.arrayLength * child
+        return type.arrayLength < 0
+            ? 1 + child
+            : Math.max(1, type.arrayLength) * child
     }
     if (type.isTuple()) {
         // An empty tuple counts as a word: ethers still builds a decoder for it

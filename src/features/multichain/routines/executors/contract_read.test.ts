@@ -291,6 +291,57 @@ describe("contract_read output size", () => {
     const { MAX_READ_ABI_WORDS, MAX_READ_ABI_DEPTH } = require("./contract_read")
 
     it.each([
+        ["one array", `tuple[${MAX_READ_ABI_WORDS + 1}]`],
+        ["nested arrays", "tuple[65][65]"],
+        ["zero-length inner arrays", "tuple[0][1000000]"],
+    ])("counts empty tuple elements in %s", async (_label, type) => {
+        const op = read("eth", "sepolia")
+        op.task.params = {
+            ...op.task.params,
+            abi: [{
+                type: "function",
+                name: "f",
+                stateMutability: "view",
+                inputs: [],
+                outputs: [{ type, components: [] }],
+            }],
+            method: "f",
+            params: "[]",
+        }
+
+        const res = await handleContractRead(op, 11155111)
+
+        expect(res).toEqual({ result: "error", error: expect.stringContaining(`${MAX_READ_ABI_WORDS} words`) })
+        expect(connect).not.toHaveBeenCalled()
+        expect(provider.call).not.toHaveBeenCalled()
+    })
+
+    it("reads a small fixed array of empty tuples", async () => {
+        const op = read("eth", "sepolia")
+        op.task.params = {
+            ...op.task.params,
+            abi: [{
+                type: "function",
+                name: "f",
+                stateMutability: "view",
+                inputs: [],
+                outputs: [
+                    { type: "tuple[2]", components: [] },
+                    { type: "uint256" },
+                ],
+            }],
+            method: "f",
+            params: "[]",
+        }
+
+        const res: any = await handleContractRead(op, 11155111)
+
+        expect(res.status).toBe(true)
+        expect(res.result[0].length).toBe(2)
+        expect(res.result[1]).toBe(7n)
+    })
+
+    it.each([
         ["a huge fixed array", "function f() view returns (uint256[10000000])"],
         ["a fixed array of fixed arrays over the cap", "function f() view returns (uint256[100][100])"],
         ["a tuple of large fixed arrays", "function f() view returns ((uint256[3000],uint256[3000]))"],
