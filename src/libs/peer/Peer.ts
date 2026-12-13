@@ -33,6 +33,8 @@ export interface CallOptions {
     protocol?: "http" | "omni"
     /** Number of retry attempts (default: 3 for longCall) */
     retries?: number
+    /** Return the last response if the caller stops before a retry. */
+    stopRetry?: () => boolean
     /** Milliseconds between retries (default: 1000) */
     sleepTime?: number
     /** Response codes that don't trigger retry (default: []) */
@@ -207,7 +209,9 @@ export default class Peer {
             tries++
             // Sleep for sleepTime milliseconds before next retry
             if (tries < retries) {
+                if (options?.stopRetry?.()) return response
                 await sleep(sleepTime)
+                if (options?.stopRetry?.()) return response
             }
         }
 
