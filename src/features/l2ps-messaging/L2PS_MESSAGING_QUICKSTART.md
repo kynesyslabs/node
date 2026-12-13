@@ -405,6 +405,8 @@ src/features/l2ps-messaging/
 | `L2PS_DISABLED` | L2PS is off on this network (fork `l2psGate` active at the node's tip) |
 | `L2PS_SUBMIT_FAILED` | Failed to submit to L2PS mempool |
 | `RATE_LIMITED` | Too many offline messages from sender |
+| `RATE_LIMITED` | History attempt limit reached (12 per socket per 10 seconds, 60 per registered key per minute or 120 per address per minute). Wait `retryAfterMs` milliseconds before retrying. |
+| `RATE_LIMITED` | The node has exhausted its shared proof verification budget for history (15 per second) or registration (10 per second). Wait `retryAfterMs` milliseconds before retrying. |
 | `INTERNAL_ERROR` | Unexpected server error |
 
 ---

@@ -140,7 +140,8 @@ export const relay: { submitResult: { success: boolean; txHash?: string; error?:
     server: null,
 }
 // The service is a process-wide singleton shared with other test files.
-export const submitToL2PS = jest.spyOn(service, "submitToL2PS").mockImplementation(async () => relay.submitResult)
+const spyOnSubmit = () => jest.spyOn(service, "submitToL2PS").mockImplementation(async () => relay.submitResult)
+export let submitToL2PS: ReturnType<typeof spyOnSubmit>
 
 // ─── Keys and sockets ────────────────────────────────────────────
 
@@ -169,6 +170,7 @@ export function historyProofFor(id: Identity, peerKey: string, timestamp: number
 
 /** Port 0 lets the system pick a free one, so a busy port cannot fail the run. */
 export function startRelayServer(): void {
+    submitToL2PS = spyOnSubmit()
     const server = new L2PSMessagingServer(0)
     relay.server = server
     relay.port = (server as unknown as { server: { port: number } }).server.port
@@ -184,6 +186,11 @@ export function resetRelay(): void {
     // Every test registers from the same loopback address.
     relay.server?.registerByAddress.clear()
     relay.server?.helloByAddress.clear()
+    relay.server?.historyByKey.clear()
+    relay.server?.historyByAddress.clear()
+    relay.server?.historyVerifications.clear()
+    relay.server?.registerVerifications.clear()
+    relay.server?.rejectedHistoryProofs.clear()
     rows.clear()
     queryTake.length = 0
     historyRows.length = 0
@@ -208,8 +215,10 @@ export class Client {
     }
 
     /** A socket to the relay; `query` is appended to its URL, e.g. `?hello=<nonce>`. */
-    static async open(query = ""): Promise<Client> {
-        const ws = new WebSocket(`ws://localhost:${relay.port}/${query}`)
+    static async open(query = "", forwardedFor?: string): Promise<Client> {
+        const ws = new WebSocket(`ws://localhost:${relay.port}/${query}`, {
+            headers: forwardedFor ? { "x-forwarded-for": forwardedFor } : {},
+        } as any)
         await new Promise((resolve, reject) => {
             ws.addEventListener("open", resolve)
             ws.addEventListener("error", reject)

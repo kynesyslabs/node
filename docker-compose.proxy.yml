@@ -36,6 +36,8 @@ services:
       # not published below, so only the host and containers on the network
       # reach the node's RPC from this range.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
+      # Caddy sets X-Forwarded-For and the messaging port stays unpublished.
+      L2PS_MESSAGING_TRUST_PROXY: "true"
       PROXY_ALLOW_PLACEHOLDER_AUTH: ${PROXY_ALLOW_PLACEHOLDER_AUTH:-}
       METRICS_BASIC_AUTH_HASH: ${METRICS_BASIC_AUTH_HASH:-}
       MCP_BASIC_AUTH_HASH: ${MCP_BASIC_AUTH_HASH:-}

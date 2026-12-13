@@ -24,15 +24,22 @@ import {
 } from "./relayHarness"
 
 // After the harness: importing the server first would load the real datasource.
-const { MAX_TRACKED_ADDRESSES } = await import("../L2PSMessagingServer")
+const {
+    HISTORY_FRAMES_PER_SOCKET,
+    HISTORY_FRAMES_PER_KEY,
+    HISTORY_FRAMES_PER_ADDRESS,
+    MAX_TRACKED_ADDRESSES,
+} = await import("../L2PSMessagingServer")
 
 beforeAll(startRelayServer)
 afterAll(stopRelayServer)
 beforeEach(resetRelay)
 
 const REAL_NOW = Date.now
+const REAL_MONOTONIC_NOW = performance.now
 afterEach(() => {
     Date.now = REAL_NOW
+    performance.now = REAL_MONOTONIC_NOW
     delete process.env.L2PS_MESSAGING_TRUST_PROXY
 })
 const advance = (ms: number) => {
@@ -85,6 +92,8 @@ describe("registration is rate limited before any signature is checked", () => {
         const codes: string[] = []
         // Twenty bad proofs, then ten good ones: all thirty count.
         for (let i = 0; i < 30; i++) {
+            // Spread the attempts across registration verification windows.
+            performance.now = () => Math.floor(i / 10) * 1_000
             const client = await Client.open()
             const id = identity()
             const ts = Date.now()
@@ -96,6 +105,7 @@ describe("registration is rate limited before any signature is checked", () => {
         expect(codes.filter(c => c === "INVALID_PROOF")).toHaveLength(20)
         expect(codes.filter(c => c === "ok")).toHaveLength(10)
 
+        performance.now = () => 3_000
         const over = await register(identity())
         expect(over.reply.payload.code).toBe("RATE_LIMITED")
         expect(over.reply.payload.retryAfterMs).toBeGreaterThan(0)
@@ -123,8 +133,11 @@ describe("registration is rate limited before any signature is checked", () => {
         })
         const client = new Client(ws)
         const id = identity()
-        client.frame("register", { publicKey: id.publicKey, l2psUid: "subnet_a", proof: proofFor(id, Date.now()) })
-        await client.next("registered")
+        const timestamp = Date.now()
+        client.frame("register", { publicKey: id.publicKey, l2psUid: "subnet_a", proof: proofFor(id, timestamp) }, timestamp)
+        expect((await client.next("registered")).type).toBe("registered")
+        client.frame("history", { peerKey: identity().publicKey, proof: "ab".repeat(64) })
+        await client.next("history_response")
         client.close()
     }
 
@@ -135,11 +148,35 @@ describe("registration is rate limited before any signature is checked", () => {
         expect(limiter().size).toBe(1)
     })
 
-    it("keys on the hop the trusted proxy appended, not on what the client claimed", async () => {
-        process.env.L2PS_MESSAGING_TRUST_PROXY = "true"
+    it("documents proxy trust as opt-in in the example environment", async () => {
+        const example = await Bun.file(new URL("../../../../.env.example", import.meta.url)).text()
+        expect(example).toMatch(/^# .*L2PS_MESSAGING_TRUST_PROXY=true.*X-Forwarded-For/m)
+        expect(example).not.toMatch(/^L2PS_MESSAGING_TRUST_PROXY=true/m)
+    })
+
+    it("passes proxy trust through direct Docker deployments with an empty default", async () => {
+        const file = Bun.file(new URL("../../../../docker-compose.yml", import.meta.url))
+        const compose = Bun.YAML.parse(await file.text()) as {
+            services: { node: { environment: Record<string, string> } }
+        }
+        expect(compose.services.node.environment.L2PS_MESSAGING_TRUST_PROXY)
+            .toBe("${L2PS_MESSAGING_TRUST_PROXY:-}")
+    })
+
+    it("uses Caddy's last hop for registration and history in Docker proxy mode", async () => {
+        const file = Bun.file(new URL("../../../../docker-compose.proxy.yml", import.meta.url))
+        const compose = Bun.YAML.parse(await file.text()) as {
+            services: { node: { environment: Record<string, string> } }
+        }
+        const trustProxy = compose.services.node.environment.L2PS_MESSAGING_TRUST_PROXY
+        expect(trustProxy).toBe("true")
+        process.env.L2PS_MESSAGING_TRUST_PROXY = trustProxy
         await withForwardedFor("198.51.100.7, 203.0.113.9")
         expect(limiter().windows.has("203.0.113.9")).toBe(true)
         expect(limiter().windows.has("198.51.100.7")).toBe(false)
+        const history = (relay.server as any).historyByAddress
+        expect(history.windows.has("203.0.113.9")).toBe(true)
+        expect(history.windows.has("198.51.100.7")).toBe(false)
     })
 })
 
@@ -406,6 +443,106 @@ describe("a history read needs a fresh proof and has a bounded reply", () => {
 
     it("accepts a proof inside the window", async () => {
         expect((await ask(Date.now() - 60_000)).type).toBe("history_response")
+    })
+
+    it("bounds history attempts on one connection and accepts a fresh read after the window", async () => {
+        performance.now = () => 0
+        const me = identity()
+        const peer = identity()
+        const m = await register(me)
+        const timestamp = Date.now()
+        const proof = historyProofFor(me, peer.publicKey, timestamp - 1)
+        let limited = false
+        for (let i = 0; i < 30; i++) {
+            m.client.frame("history", { peerKey: peer.publicKey, proof }, timestamp)
+            const reply = await m.client.next("history_response")
+            if (reply.payload?.code === "RATE_LIMITED") {
+                expect(reply.payload.retryAfterMs).toBeGreaterThan(0)
+                limited = true
+                break
+            }
+            expect(reply.payload.code).toBe("INVALID_PROOF")
+        }
+        expect(limited).toBe(true)
+
+        performance.now = () => 11_000
+        const later = Date.now()
+        m.client.frame("history", { peerKey: peer.publicKey, proof: historyProofFor(me, peer.publicKey, later) }, later)
+        expect((await m.client.next("history_response")).type).toBe("history_response")
+        m.client.close()
+    })
+
+    it("counts history attempts for a key across connections despite wall-clock rollback", async () => {
+        performance.now = () => 0
+        const me = identity()
+        const peer = identity()
+        for (let socket = 0; socket < HISTORY_FRAMES_PER_KEY / HISTORY_FRAMES_PER_SOCKET; socket++) {
+            performance.now = () => socket * 1_000
+            const m = await register(me, "subnet_a", Date.now() + socket)
+            for (let i = 0; i < HISTORY_FRAMES_PER_SOCKET; i++) {
+                const timestamp = Date.now() + socket * HISTORY_FRAMES_PER_SOCKET + i
+                m.client.frame("history", {
+                    peerKey: peer.publicKey,
+                    proof: historyProofFor(me, peer.publicKey, timestamp - 1),
+                }, timestamp)
+                expect((await m.client.next("history_response")).payload.code).toBe("INVALID_PROOF")
+            }
+            m.client.close()
+        }
+        const later = await register(me, "subnet_a", Date.now() + HISTORY_FRAMES_PER_KEY)
+        advance(-600_000)
+        const timestamp = Date.now()
+        later.client.frame("history", { peerKey: peer.publicKey, proof: historyProofFor(me, peer.publicKey, timestamp) }, timestamp)
+        const reply = await later.client.next("history_response")
+        expect(reply.payload.code).toBe("RATE_LIMITED")
+        expect(reply.payload.retryAfterMs).toBeGreaterThan(0)
+        expect(reply.payload.retryAfterMs).toBeLessThanOrEqual(60_000)
+
+        performance.now = () => 60_000
+        const fresh = Date.now() + 1
+        later.client.frame("history", { peerKey: peer.publicKey, proof: historyProofFor(me, peer.publicKey, fresh) }, fresh)
+        expect((await later.client.next("history_response")).type).toBe("history_response")
+        later.client.close()
+    })
+
+    it("counts history attempts for an address across keys and bounds tracking", async () => {
+        const peer = identity()
+        for (let socket = 0; socket < HISTORY_FRAMES_PER_ADDRESS / HISTORY_FRAMES_PER_SOCKET; socket++) {
+            performance.now = () => socket * 1_000
+            const me = identity()
+            const m = await register(me)
+            for (let i = 0; i < HISTORY_FRAMES_PER_SOCKET; i++) {
+                const timestamp = Date.now() + socket * HISTORY_FRAMES_PER_SOCKET + i
+                m.client.frame("history", {
+                    peerKey: peer.publicKey,
+                    proof: historyProofFor(me, peer.publicKey, timestamp - 1),
+                }, timestamp)
+                expect((await m.client.next("history_response")).payload.code).toBe("INVALID_PROOF")
+            }
+            m.client.close()
+        }
+        const over = await register(identity())
+        over.client.frame("history", { peerKey: peer.publicKey, proof: "ab".repeat(64) })
+        const reply = await over.client.next("history_response")
+        expect(reply.payload.code).toBe("RATE_LIMITED")
+        expect(reply.payload.retryAfterMs).toBeGreaterThan(0)
+        over.client.close()
+
+        const keyLimiter = (relay.server as any).historyByKey as { clear(): void; take(key: string, now: number): number; size: number }
+        keyLimiter.clear()
+        for (let i = 0; i < MAX_TRACKED_ADDRESSES; i++) {
+            expect(keyLimiter.take(`key-${i}`, performance.now())).toBe(0)
+        }
+        expect(keyLimiter.take("next-key", performance.now())).toBe(0)
+        expect(keyLimiter.size).toBe(MAX_TRACKED_ADDRESSES)
+
+        const addressLimiter = (relay.server as any).historyByAddress as { clear(): void; take(key: string, now: number): number; size: number }
+        addressLimiter.clear()
+        for (let i = 0; i < MAX_TRACKED_ADDRESSES; i++) {
+            expect(addressLimiter.take(`address-${i}`, performance.now())).toBe(0)
+        }
+        expect(addressLimiter.take("next-address", performance.now())).toBe(0)
+        expect(addressLimiter.size).toBe(MAX_TRACKED_ADDRESSES)
     })
 
     it("reads one page per proof, and only on the subnet the proof names", async () => {
