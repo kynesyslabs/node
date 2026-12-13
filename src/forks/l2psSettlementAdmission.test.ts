@@ -84,6 +84,10 @@ const { default: GCR } = await import("@/libs/blockchain/gcr/gcr")
 const { default: HandleGCR } = await import("@/libs/blockchain/gcr/handleGCR")
 const { StateReadError } = await import("@/libs/blockchain/gcr/stateReadError")
 const { default: Mempool } = await import("@/libs/blockchain/mempool")
+const { default: TxValidatorPool } = await import("@/libs/blockchain/validation/txValidatorPool")
+const { verifySystemRelayTx } = await import("@/libs/blockchain/validation/systemRelayTx")
+TxValidatorPool.getInstance().verifyRelayTx = (tx, refuseSmallOrderEd25519) =>
+    verifySystemRelayTx(tx, refuseSmallOrderEd25519)
 // An empty pool by usage: merges here are not held to the ceiling
 Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 const { default: Chain } = (await import("src/libs/blockchain/chain")) as { default: Record<string, unknown> }

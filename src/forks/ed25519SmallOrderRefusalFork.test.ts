@@ -7,6 +7,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
+import { once } from "node:events"
+import { Worker } from "node:worker_threads"
+import type { WorkerRequest } from "@/libs/blockchain/validation/types"
 import { createHash, generateKeyPairSync, sign as edSign } from "node:crypto"
 import type { Block, Transaction } from "@kynesyslabs/demosdk/types"
 import { isForkActive } from "@/forks/forkGates"
@@ -28,12 +31,15 @@ import template from "../../docs/mainnet/genesis.template.json"
 mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({
     default: {
         getInstance: () => ({
+            verifyRelayTx: (tx: Transaction, refuse: boolean) =>
+                verifySystemRelayTx(JSON.parse(JSON.stringify(tx)), refuse),
             validate: (txs: Transaction[], isPostFork: boolean, domain: any) =>
                 Promise.all(txs.map(tx => validateTx(tx, null, isPostFork, domain))),
         }),
     },
 }))
 
+const { verifyRelayTxInPool } = await import("@/libs/blockchain/validation/relayVerifyPool")
 const { signatureRulesAt } = await import("@/libs/blockchain/validation/txSignatureRules")
 const { verifyBlockTxSignatures } = await import(
     "@/libs/blockchain/validation/verifyBlockTxSignatures"
@@ -71,7 +77,12 @@ function txFrom(from: string, sign: (preimage: Uint8Array) => string, nonce = 1)
 }
 
 /** An `l2psBatch` relay tx, hashed and signed the way the batch aggregator does. */
-function relayFrom(from: string, sign: (message: Uint8Array) => string): Transaction {
+function relayFrom(
+    from: string,
+    sign: (message: Uint8Array) => string,
+    extra: Record<string, unknown> = {},
+    fields: Partial<Record<"nonce" | "amount", null>> = {},
+): Transaction {
     const content = {
         type: "l2psBatch",
         from,
@@ -81,7 +92,8 @@ function relayFrom(from: string, sign: (message: Uint8Array) => string): Transac
         timestamp: 1_760_000_000_123,
         nonce: 1_760_000_000_123,
         fee: 0,
-        data: ["l2psBatch", { block_number: 7, batch_hash: "ab".repeat(32), transaction_count: 3 }],
+        ...fields,
+        data: ["l2psBatch", { block_number: 7, batch_hash: "ab".repeat(32), transaction_count: 3, ...extra }],
         transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null },
     }
     const contentString = JSON.stringify(content)
@@ -213,6 +225,79 @@ describe("ed25519SmallOrderRefusal fork", () => {
     })
 
     describe("system relay transactions", () => {
+        it("ignores a legacy verifier callback supplied by a JavaScript caller", async () => {
+            const { from, sign } = honestKey()
+            const tx = relayFrom(from, sign)
+            const verdict = await Reflect.apply(verifySystemRelayTx, undefined, [
+                tx,
+                true,
+                async () => false,
+            ])
+            expect(verdict).toEqual({ hash: tx.hash, valid: true })
+        })
+
+        for (const [field, reason] of [
+            ["nonce", "Transaction nonce is not an int8 Postgres reads"],
+            ["amount", "Transaction amount is not an integer"],
+        ] as const) {
+            it(`refuses an overflowing relay ${field} before JSON turns it into null`, async () => {
+                const { from, sign } = honestKey()
+                const signed = relayFrom(from, sign, {}, { [field]: null })
+                expect((await verifySystemRelayTx(signed, true)).valid).toBe(true)
+
+                const wire = JSON.stringify(signed).replace(`"${field}":null`, `"${field}":1e400`)
+                const tx = JSON.parse(wire)
+                expect(tx.content[field]).toBe(Infinity)
+                expect(await verifyRelayTxInPool(tx, true)).toEqual({
+                    hash: signed.hash,
+                    valid: false,
+                    reason,
+                })
+            })
+        }
+
+        it("checks a signed relay and rejects a mismatched hash in a real worker", async () => {
+            const { from, sign } = honestKey()
+            const tx = relayFrom(from, sign, {
+                nested: [[1, -0], ["雪🌍", "\ud800", "90071992547409931234567890"]],
+                keys: { ["__proto__"]: "own", "10": "ten", "2": "two" },
+            })
+            const worker = new Worker(
+                new URL("../libs/blockchain/validation/txValidatorWorker.ts", import.meta.url),
+                { workerData: { masterSeed: new Uint8Array(64).fill(1) } },
+            )
+            async function verify(batch: Transaction) {
+                const reply = once(worker, "message")
+                const txJson = JSON.stringify(batch)
+                expect(JSON.stringify(JSON.parse(txJson).content)).toBe(JSON.stringify(batch.content))
+                worker.postMessage({
+                    type: "verifyRelayTx",
+                    requestId: batch.hash,
+                    txJson,
+                    refuseSmallOrderEd25519: true,
+                } satisfies WorkerRequest)
+                const [message] = await reply
+                expect(message.type).toBe("verifyRelayTxResult")
+                expect(message.requestId).toBe(batch.hash)
+                expect(message.result).toEqual(await verifySystemRelayTx(batch, true))
+                return message.result
+            }
+
+            try {
+                const [ready] = await once(worker, "message")
+                expect(ready.type).toBe("ready")
+                expect(await verify(tx)).toEqual({ hash: tx.hash, valid: true })
+                const hash = "00".repeat(32)
+                expect(await verify({ ...tx, hash })).toEqual({
+                    hash,
+                    valid: false,
+                    reason: "Transaction is not coherent",
+                })
+            } finally {
+                await worker.terminate()
+            }
+        }, 15_000)
+
         const forged = () => relayFrom(IDENTITY_POINT, () => ZERO_S)
 
         it("refuses a small-order sender or zero S when asked, and leaves it to the library when not", async () => {

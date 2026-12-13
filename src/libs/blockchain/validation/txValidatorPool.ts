@@ -288,6 +288,8 @@ export default class TxValidatorPool {
             pending.resolve(msg.signedObject)
         } else if (msg.type === "verifyResult") {
             pending.resolve(msg.result)
+        } else if (msg.type === "verifyRelayTxResult") {
+            pending.resolve(msg.result)
         }
     }
 
@@ -455,6 +457,27 @@ export default class TxValidatorPool {
             type: "verify",
             requestId,
             signedObject: signed,
+        })
+    }
+
+    /** Judge the complete relay transaction in a worker, including its hash. */
+    async verifyRelayTx(
+        tx: Transaction,
+        refuseSmallOrderEd25519: boolean,
+        lane: PoolLane = "consensus",
+    ): Promise<TxValidationResult> {
+        if (!this.started || this.workers.length === 0) {
+            throw new Error("TxValidatorPool.verifyRelayTx() called but pool is not started")
+        }
+        const handle = this.pickWorker(lane)
+        if (!handle) throw new Error("no workers available")
+        const requestId = randomUUID()
+        return this.dispatchOne<TxValidationResult>(handle, requestId, {
+            type: "verifyRelayTx",
+            requestId,
+            // Avoid cloning every nested object on the merge thread.
+            txJson: JSON.stringify(tx),
+            refuseSmallOrderEd25519,
         })
     }
 

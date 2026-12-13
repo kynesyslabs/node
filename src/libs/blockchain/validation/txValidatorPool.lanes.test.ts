@@ -13,21 +13,46 @@ mock.module("./prefetchIdentities", () => ({ __esModule: true, default: async ()
 const { default: TxValidatorPool, GENERAL_LANE_MAX_PENDING, GENERAL_LANE_RESERVED } = await import("./txValidatorPool")
 const { PoolBusyError } = await import("./txValidatorPool.errors")
 
-/** Workers that never answer: each posted request stays pending. */
+/** Fake workers return only the responses a test supplies. */
 function poolWith(workerCount: number) {
     const posted: number[] = []
+    const messages: unknown[] = []
     const pool = new (TxValidatorPool as any)()
     pool.started = true
     pool.workers = Array.from({ length: workerCount }, (_, slot) => ({
         pending: new Map(),
-        worker: { postMessage: () => posted.push(slot) },
+        worker: {
+            postMessage: (msg: unknown) => {
+                posted.push(slot)
+                messages.push(msg)
+            },
+        },
     }))
-    return { pool, posted }
+    return { pool, posted, messages }
 }
 
 const signed = { algorithm: "ed25519", message: new Uint8Array(1), signature: new Uint8Array(1), publicKey: new Uint8Array(1) }
 
 describe("TxValidatorPool lanes", () => {
+    it("sends complete relay verdict requests to a worker", async () => {
+        const { pool, posted, messages } = poolWith(2)
+        const tx = { hash: "0xbatch", content: { type: "l2psBatch" } }
+        const verdict = pool.verifyRelayTx(tx, true)
+        expect(posted).toEqual([0])
+        expect(messages[0]).toMatchObject({
+            type: "verifyRelayTx",
+            txJson: JSON.stringify(tx),
+            refuseSmallOrderEd25519: true,
+        })
+        expect(messages[0]).not.toHaveProperty("tx")
+        pool.handleMessage(pool.workers[0], {
+            type: "verifyRelayTxResult",
+            requestId: (messages[0] as { requestId: string }).requestId,
+            result: { hash: tx.hash, valid: true },
+        })
+        expect(await verdict).toEqual({ hash: tx.hash, valid: true })
+    })
+
     it("keeps general signs and verifies off slot 0", () => {
         const { pool, posted } = poolWith(4)
         for (let i = 0; i < 30; i++) {

@@ -1,68 +1,70 @@
-/**
- * Relay signatures in a merged pool are checked in the validator workers,
- * off the thread that runs consensus; when no worker can run the check it
- * runs here, with the same verdict.
- */
+/** Relay dispatch and worker verdict handling. */
 
 import { beforeEach, describe, expect, it, mock } from "bun:test"
 
-let poolVerdict: () => Promise<boolean>
+let poolVerdict: () => Promise<{ hash: string; valid: boolean }>
 let poolCalls = 0
 let poolLane: unknown
+let poolTx: unknown
 mock.module("./txValidatorPool", () => ({
     __esModule: true,
     default: {
         getInstance: () => ({
-            verify: (_signed: unknown, lane?: unknown) => {
+            verifyRelayTx: (tx: unknown, _refuse: boolean, lane?: unknown) => {
                 poolCalls++
                 poolLane = lane
+                poolTx = tx
                 return poolVerdict()
             },
         }),
     },
 }))
 
-let localCalls = 0
-mock.module("./systemRelayTx", () => ({
-    verifyRelaySignatureHere: async () => {
-        localCalls++
-        return true
+const { verifyRelayTxInPool } = await import("./relayVerifyPool")
+const tx = {
+    hash: "0xbatch",
+    signature: { type: "ed25519", data: "abcd" },
+    content: {
+        type: "l2psBatch",
+        from: "0xabc",
+        to: "0xabc",
+        timestamp: 1_760_000_000_123,
+        amount: 0,
+        transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0 },
     },
-}))
-
-const { verifyRelayInPool } = await import("./relayVerifyPool")
-
-const signed = {
-    algorithm: "ed25519",
-    message: new Uint8Array([1]),
-    signature: new Uint8Array(64),
-    publicKey: new Uint8Array(32),
 }
 
 beforeEach(() => {
     poolCalls = 0
-    localCalls = 0
 })
 
-describe("verifyRelayInPool", () => {
-    it("takes the worker's verdict, false included", async () => {
-        poolVerdict = async () => false
-        expect(await verifyRelayInPool(signed)).toBe(false)
+describe("verifyRelayTxInPool", () => {
+    it("passes the complete transaction to the worker and keeps its verdict", async () => {
+        poolVerdict = async () => ({ hash: tx.hash, valid: true })
+        expect(await verifyRelayTxInPool(tx as never, true)).toEqual({
+            hash: tx.hash,
+            valid: true,
+        })
         expect(poolCalls).toBe(1)
-        expect(localCalls).toBe(0)
+        expect(poolTx).toBe(tx)
     })
 
     it("runs on the consensus lane, which outside requests cannot fill", async () => {
-        poolVerdict = async () => true
-        await verifyRelayInPool(signed)
+        poolVerdict = async () => ({ hash: tx.hash, valid: true })
+        await verifyRelayTxInPool(tx as never, true)
         expect(poolLane).toBe("consensus")
     })
 
-    it("checks on this thread when the pool cannot run the check", async () => {
+    it("does not admit a transaction when the worker cannot judge it", async () => {
         poolVerdict = async () => {
-            throw new Error("TxValidatorPool.verify() called but pool is not started")
+            throw new Error("worker unavailable")
         }
-        expect(await verifyRelayInPool(signed)).toBe(true)
-        expect(localCalls).toBe(1)
+        expect(await verifyRelayTxInPool(tx as never, true)).toMatchObject({
+            hash: tx.hash,
+            valid: false,
+            undecided: true,
+            reason: "relay verification unavailable: worker unavailable",
+        })
+        expect(poolCalls).toBe(1)
     })
 })

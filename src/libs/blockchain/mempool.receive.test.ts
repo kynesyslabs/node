@@ -103,7 +103,7 @@ const poolValidate = jest.fn(async (txs: Array<{ hash: string }>, ..._rules: any
 })
 jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
     __esModule: true,
-    default: { getInstance: () => ({ validate: poolValidate }) },
+    default: { getInstance: () => ({ validate: poolValidate, verifyRelayTx }) },
 }))
 
 let relayRefusals = new Map<string, string>()
@@ -112,10 +112,14 @@ const verifySystemRelayTx = jest.fn(async (t: { hash: string }) =>
         ? { valid: false, hash: t.hash, reason: relayRefusals.get(t.hash) }
         : { valid: true, hash: t.hash },
 )
+const verifyRelayTx = jest.fn(async (t: { hash: string }) =>
+    relayRefusals.has(t.hash)
+        ? { valid: false, hash: t.hash, reason: relayRefusals.get(t.hash) }
+        : { valid: true, hash: t.hash },
+)
 jest.mock("src/libs/blockchain/validation/systemRelayTx", () => ({
     isSystemRelayTx: (t: any) => t?.content?.type === "l2psBatch",
     verifySystemRelayTx,
-    verifyRelaySignatureHere: async () => true,
 }))
 
 const editsVerdict: { ok: boolean; reason?: string } = { ok: true }
@@ -212,11 +216,26 @@ const tx = (hash: string, referenceBlock: number, status = "pending") =>
         },
     }) as any
 
+const relayBatch = (hash: string) => {
+    const batch = tx(hash, 100)
+    batch.signature = { type: "ed25519", data: "abcd" }
+    batch.content = {
+        ...batch.content,
+        type: "l2psBatch",
+        from: "0xabc",
+        to: "0xabc",
+        amount: 0,
+        transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0 },
+    }
+    return batch
+}
+
 function resetReceiveState() {
     onChainHashes = new Set()
     badSignatures = new Set()
     relayRefusals = new Map()
     verifySystemRelayTx.mockClear()
+    verifyRelayTx.mockClear()
     insertedRows = []
     mempoolRows = []
     logError.mockClear()
@@ -1217,7 +1236,7 @@ describe("Mempool per-sender cap: what stays queued past it", () => {
     })
 
     const fromSender = (hash: string, nonce: number, from = SENDER, type = "demoswork") => {
-        const t = tx(hash, 100)
+        const t = type === "l2psBatch" ? relayBatch(hash) : tx(hash, 100)
         t.content = { ...t.content, from, nonce, type }
         return t
     }
@@ -1399,8 +1418,15 @@ describe("Mempool per-sender cap: the txs of a running round's lists", () => {
 describe("Mempool.receive: system relay txs", () => {
     beforeEach(resetReceiveState)
 
-    const batch = (hash: string) =>
-        ({ ...tx(hash, 100), content: { ...tx(hash, 100).content, type: "l2psBatch" } }) as any
+    const batch = relayBatch
+
+    it("refuses an unstorable relay before dispatch and keeps the other rows", async () => {
+        const bad = batch("0xbad")
+        bad.content.nonce = Infinity
+        await Mempool.receive([bad, batch("0xbatch"), tx("0xa", 100)])
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xbatch", "0xa"])
+        expect(verifyRelayTx).toHaveBeenCalledTimes(1)
+    })
 
     it("admits a peer's l2psBatch that its producer's rule verifies", async () => {
         // Every member forms the block from its own merged pool: a batch only
@@ -1408,7 +1434,8 @@ describe("Mempool.receive: system relay txs", () => {
         // others', and no block reaches agreement while it stays pooled.
         await Mempool.receive([batch("0xbatch"), tx("0xa", 100)])
         expect(insertedRows.map(r => r.hash)).toEqual(["0xbatch", "0xa"])
-        expect(verifySystemRelayTx).toHaveBeenCalledTimes(1)
+        expect(verifyRelayTx).toHaveBeenCalledTimes(1)
+        expect(verifySystemRelayTx).not.toHaveBeenCalled()
     })
 
     it("drops a relay tx its producer's rule refuses and keeps the rest", async () => {
@@ -1420,6 +1447,17 @@ describe("Mempool.receive: system relay txs", () => {
                 String(c[0]).includes("Invalid tx 0xforged: Transaction is not coherent"),
             ),
         ).toBe(true)
+    })
+
+    it("leaves a relay tx out when no worker verdict is available", async () => {
+        verifyRelayTx.mockRejectedValueOnce(new Error("worker unavailable"))
+        await Mempool.receive([batch("0xbatch"), tx("0xa", 100)])
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xa"])
+        expect(verifyRelayTx).toHaveBeenCalledTimes(1)
+        expect(logError).toHaveBeenCalledWith(
+            "[Mempool.receive] Skipped tx 0xbatch: relay verification unavailable: worker unavailable",
+        )
+        expect(logError.mock.calls.some(c => String(c[0]).includes("Invalid tx 0xbatch"))).toBe(false)
     })
 
     it("still judges a standard tx by the standard rule", async () => {
@@ -1435,10 +1473,10 @@ describe("Mempool.receive: system relay txs", () => {
         } finally {
             smallOrderFork = true
         }
-        expect(verifySystemRelayTx).toHaveBeenCalledWith(
+        expect(verifyRelayTx).toHaveBeenCalledWith(
             expect.objectContaining({ hash: "0xbatch" }),
             true,
-            expect.any(Function),
+            "consensus",
         )
     })
 
@@ -1462,17 +1500,17 @@ describe("Mempool.receive: system relay txs", () => {
 
     it("judges a block being rebuilt by ed25519SmallOrderRefusal at tip + 1", async () => {
         for (const on of [false, true]) {
-            verifySystemRelayTx.mockClear()
+            verifyRelayTx.mockClear()
             smallOrderFork = on
             try {
                 await Mempool.receive([batch(`0xbatch${on}`)], false, { rebuild: true })
             } finally {
                 smallOrderFork = true
             }
-            expect(verifySystemRelayTx).toHaveBeenCalledWith(
+            expect(verifyRelayTx).toHaveBeenCalledWith(
                 expect.objectContaining({ hash: `0xbatch${on}` }),
                 on,
-                expect.any(Function),
+                "consensus",
             )
         }
     })

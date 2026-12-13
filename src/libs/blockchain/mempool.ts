@@ -14,8 +14,8 @@ import { GCREditBalance, Transaction, ValidityData } from "@kynesyslabs/demosdk/
 import { getSharedState } from "@/utilities/sharedState"
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
 import TxValidatorPool from "./validation/txValidatorPool"
-import { isSystemRelayTx, verifySystemRelayTx } from "./validation/systemRelayTx"
-import { verifyRelayInPool } from "./validation/relayVerifyPool"
+import { isSystemRelayTx } from "./validation/systemRelayTx"
+import { verifyRelayTxInPool } from "./validation/relayVerifyPool"
 import type { TxValidationResult } from "./validation/types"
 import { chunkedInsert } from "./chainDb"
 import {
@@ -2171,18 +2171,16 @@ export default class Mempool {
         )
         const verdictByTx = new Map<Transaction, TxValidationResult>()
         standardTxs.forEach((tx, i) => verdictByTx.set(tx, standardResults[i]))
-        // The signature check runs in the pool's workers, all at once: a
-        // relay tx can be as large as a block, and its verify on this thread
-        // stalls everything else the node does.
+        // The main thread checks the original row and serializes each relay to JSON.
+        // The worker parses it and verifies the content hash and signature.
         const relayVerdicts = await Promise.all(
             unseenTransactions
                 .filter(isSystemRelayTx)
                 .map(async tx => [
                     tx,
-                    await verifySystemRelayTx(
+                    await verifyRelayTxInPool(
                         tx,
                         signatureDomain.ed25519SmallOrderRefusal,
-                        verifyRelayInPool,
                     ),
                 ] as const),
         )
@@ -2197,7 +2195,8 @@ export default class Mempool {
         for (let i = 0; i < unseenTransactions.length; i++) {
             const r = results[i]
             if (!r.valid) {
-                log.error(`[Mempool.receive] Invalid tx ${r.hash}: ${r.reason}`)
+                const status = r.undecided ? "Skipped" : "Invalid"
+                log.error(`[Mempool.receive] ${status} tx ${r.hash}: ${r.reason}`)
                 continue
             }
             validTransactions.push(unseenTransactions[i])
@@ -2224,6 +2223,8 @@ export default class Mempool {
             // peers keep.
             await loadAdmissionReads(validTransactions, reads)
             for (const tx of validTransactions) {
+                // Relay integrity and signature checks ran in workers. Settlement
+                // proof verification remains on the main thread at admission.
                 const edits = await verifyAdmissionEdits(tx, reads)
                 if (!edits.ok) {
                     log.error(
