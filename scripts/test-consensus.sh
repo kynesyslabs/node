@@ -41,6 +41,8 @@ SUITE_FILES=(
     src/features/web2/proxy/Proxy.concurrency.test.ts
     src/features/metrics/dbProbe.test.ts
     src/features/metrics/MetricsCollector.dbProbe.test.ts
+    src/config/nodeUrl.test.ts
+    src/features/metrics/MetricsCollector.peerInfo.test.ts
     src/features/InstantMessagingProtocol/signalingServer/chainWriteBudget.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.limits.test.ts

@@ -713,7 +713,7 @@ export class MetricsCollector {
             this.metricsService.setGauge("peers_connected", onlinePeers.length)
             this.metricsService.setGauge("peers_total", allPeers.length)
 
-            // Individual peer info (limit to avoid cardinality explosion)
+            this.metricsService.resetGauge("peer_info")
             const peersToReport = allPeers.slice(0, MAX_PEERS_TO_REPORT)
             for (const peer of peersToReport) {
                 const status = onlinePeers.some(

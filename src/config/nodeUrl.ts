@@ -82,7 +82,11 @@ export function isLoopbackHost(hostname: string): boolean {
  * credentials is accepted.
  */
 export function parseNodeUrl(value: unknown): URL | null {
-    if (typeof value !== "string" || !/^https?:\/\//i.test(value)) {
+    if (
+        typeof value !== "string" ||
+        !/^https?:\/\//i.test(value) ||
+        Buffer.byteLength(value, "utf8") > 2048
+    ) {
         return null
     }
 
@@ -95,6 +99,7 @@ export function parseNodeUrl(value: unknown): URL | null {
 
     if (
         !url.hostname ||
+        url.hostname.length > (url.hostname.endsWith(".") ? 254 : 253) ||
         url.username ||
         url.password ||
         url.search ||
