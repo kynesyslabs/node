@@ -234,6 +234,17 @@ export const RATE_LIMIT_VERIFIES_IN_FLIGHT = 16
 /** The same for requests that claim a validator or whitelisted key. */
 export const RATE_LIMIT_EXEMPT_VERIFIES_IN_FLIGHT = 64
 
+/**
+ * Storage Program reads (getStorageProgram*, searchStoragePrograms, proofs)
+ * running at once across all callers. Each holds a database connection while
+ * it matches the reader against ACLs, and the pool is shared with block
+ * apply, so a burst from many addresses waits in a short queue and past it
+ * is told the node is busy.
+ */
+export const STORAGE_READS_MAX_CONCURRENT = 4
+export const STORAGE_READS_MAX_QUEUE = 32
+export const STORAGE_READS_ACQUIRE_TIMEOUT_MS = 2000
+
 // /identities is an expensive full-table read; throttle it far below the
 // default GET allowance (per-IP) and cap how many can run at once (global).
 export const RATE_LIMIT_IDENTITIES_MAX_REQUESTS = 30

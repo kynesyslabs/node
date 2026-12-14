@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Changed
+- New fork `storageAclCap` (dormant by default; height `0` in the mainnet genesis template): a Storage Program ACL, which the fee does not price and every read matches against, keeps its shape (mode, address lists, groups of distinct read/write/delete permissions), fits 8 KiB and 128 entries, and lists addresses in lowercase hex, on create and on `updateAcl`.
+- Storage Program reads run at most a few at a time across all callers; past a short queue the caller is told the node is busy.
 - `SIGNALING_REGISTER_MODE` selects `transitional` (default) or `strict`.
 - Clients request a `register_challenge` by sending `{type:"register_challenge",payload:{}}`; in `strict`, registration requires an ed25519-signed proof over that challenge, and the client ID must be the `0x`-prefixed hex of the signing key.
 - A connection may register one client ID.
