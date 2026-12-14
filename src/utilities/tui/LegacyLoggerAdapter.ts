@@ -81,18 +81,20 @@ function stringify(value: unknown): string {
  * unknown brackets (e.g. "[broadcastBlockHash]" or "[abc123]") are preserved
  * so the user sees the original message intact.
  *
- * Regex uses {1,50} length limit to avoid ReDoS.
+ * Match the bounded tag separately from the message body.
  */
 function parseMessage(message: string): {
     category: LogCategory
     cleanMessage: string
 } {
-    const match = message.match(/^\[([A-Za-z0-9_ ]{1,50})\]\s*(.*)$/i)
+    const match = message.match(/^\[([A-Za-z0-9_ ]{1,50})\]/i)
     if (match) {
         const tag = match[1].trim().toUpperCase()
         const category = TAG_TO_CATEGORY[tag]
         if (category) {
-            return { category, cleanMessage: match[2] }
+            const remainder = message.slice(match[0].length).trimStart()
+            const body = remainder.match(/^(.*)$/)
+            if (body) return { category, cleanMessage: body[1] }
         }
     }
     return { category: "CORE", cleanMessage: message }
