@@ -145,6 +145,7 @@ SUITE_FILES=(
     src/libs/network/consensusSenderCase.test.ts
     src/libs/network/demosWorkScript.execute.test.ts
     src/libs/network/endpointValidation.admissionReason.test.ts
+    src/libs/network/handlers/atomicWorkHandlers.test.ts
     src/libs/network/handlers/blockHandlers.test.ts
     src/libs/network/handlers/getAddressInfo.test.ts
     src/libs/network/handlers/getMempool.test.ts

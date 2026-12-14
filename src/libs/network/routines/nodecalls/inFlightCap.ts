@@ -165,6 +165,9 @@ export const l2psHistoryReads = new KeyedInFlightCap(2, 8, 8, 256, 10_000, {
     waiting: 192,
 })
 
+/** Keep atomic Work status and receipt reads bounded per caller and node-wide. */
+export const atomicWorkReads = new KeyedInFlightCap(2, 8, 4, 64, 10_000)
+
 /** getBlockSegment: up to 8 MiB of block content each. */
 export const segmentBuilds = new InFlightCap(4)
 /** getTransactionProof: every result leaf of a block each. */
