@@ -3,6 +3,7 @@ import type Block from "../block"
 import Chain from "../chain"
 import hashGCRTables from "../gcr/gcr_routines/hashGCR"
 import TxValidatorPool from "../validation/txValidatorPool"
+import { restoreBatchDomain } from "../validation/unhashedFields"
 import { isSystemRelayTx, verifySystemRelayTx } from "../validation/systemRelayTx"
 import {
     isReferenceBlockAllowed,
@@ -106,7 +107,9 @@ export async function verifyBlockTransactions(
     try {
         const refuseSmallOrder = isForkActive("ed25519SmallOrderRefusal", block.number)
         for (const tx of relayTxs) {
-            verdicts.set(tx.hash, await verifySystemRelayTx(tx, refuseSmallOrder))
+            // Older peers may serve a stripped signature. Normalize only the sync copy.
+            const signature = restoreBatchDomain(tx.signature, tx.content?.type)
+            verdicts.set(tx.hash, await verifySystemRelayTx({ ...tx, signature }, refuseSmallOrder))
         }
 
         if (userTxs.length > 0) {

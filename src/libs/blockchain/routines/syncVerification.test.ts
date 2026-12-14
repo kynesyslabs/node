@@ -67,8 +67,13 @@ mock.module("../validation/txValidatorPool", () => ({
     },
 }))
 
+// eslint-disable-next-line @typescript-eslint/naming-convention
+const { default: Transaction } = await import("../transaction")
+const { verifySystemRelayTx } = await import("../validation/systemRelayTx")
+const { BATCH_SIGNATURE_DOMAIN } = await import("../../l2ps/constants")
 const { getSharedState } = await import("@/utilities/sharedState")
 const {
+    // eslint-disable-next-line @typescript-eslint/naming-convention
     SyncBlockRejectedError,
     checkResultsAgainstNextBlock,
     localStatuses,
@@ -957,6 +962,57 @@ describe("L2PS batch transactions", () => {
         } as any
     }
 
+    it("drops the batch domain when storing and serving a native transaction", () => {
+        const tx = batchTx()
+        tx.content.type = "native"
+        const row = Transaction.toRawTransaction(tx)
+        const { type, data } = tx.signature
+        expect(JSON.parse(row.signature)).toEqual({ type, data })
+        expect(Transaction.fromRawTransaction(row).signature).toEqual({ type, data })
+    })
+
+    it("syncs a batch served by a legacy peer without a domain label", async () => {
+        const tx = batchTx()
+        delete tx.signature.domain
+        expect((await verifySystemRelayTx(tx, true)).valid).toBe(false)
+        await verifyBlockTransactions(makeBlock([tx]), [tx])
+        expect(tx.signature).not.toHaveProperty("domain")
+    })
+
+    for (const legacy of [false, true]) {
+        it(`verifies a stored batch ${legacy ? "without" : "with"} a domain label`, async () => {
+            const tx = batchTx()
+            const block = makeBlock([tx])
+            const row = Transaction.toRawTransaction(tx)
+            if (legacy) {
+                const { type, data } = tx.signature
+                row.signature = JSON.stringify({ type, data })
+            } else {
+                expect(JSON.parse(row.signature)).toEqual(tx.signature)
+            }
+
+            const served = Transaction.fromRawTransaction(row)
+            expect((await verifySystemRelayTx(served, true)).valid).toBe(true)
+            await verifyBlockTransactions(block, [served])
+        })
+    }
+
+    it("keeps only the exact batch domain and refuses a different stored label", async () => {
+        for (const domain of [BATCH_SIGNATURE_DOMAIN + " ", "OTHER", null, 1]) {
+            const tx = batchTx()
+            tx.signature.domain = domain
+            const row = Transaction.toRawTransaction(tx)
+            expect(JSON.parse(row.signature)).not.toHaveProperty("domain")
+
+            row.signature = JSON.stringify(tx.signature)
+            const served = Transaction.fromRawTransaction(row)
+            expect((await verifySystemRelayTx(served, true)).valid).toBe(false)
+            await expect(
+                verifyBlockTransactions(makeBlock([served]), [served]),
+            ).rejects.toBeInstanceOf(SyncBlockRejectedError)
+        }
+    })
+
     it("is not a transaction a receiving mempool accepts", async () => {
         getSharedState.forkConfig.osDenomination.activationHeight = null
         expect((await validateTx(batchTx(), null, false)).valid).toBe(false)
@@ -1012,6 +1068,8 @@ describe("L2PS batch transactions", () => {
         const tx = batchTx()
         tx.content.from = "l2ps:consensus"
         tx.signature = { type: "ed25519", data: "" }
+        const served = Transaction.fromRawTransaction(Transaction.toRawTransaction(tx))
+        expect(served.signature).toEqual(tx.signature)
 
         await expect(verifyBlockTransactions(makeBlock([tx]), [tx])).rejects.toBeInstanceOf(
             SyncBlockRejectedError,
