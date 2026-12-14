@@ -142,6 +142,14 @@ describe("Mempool.receive", () => {
         await Mempool.receive([row(bad)], false)
         expect(inserted.map(r => r.hash)).toEqual([bad.hash])
     })
+
+    it("refuses a merged web2 result whose body does not match its signed response hash", async () => {
+        allowList(0)
+        const forged = await web2WithBody("admin")
+        const honest = await web2WithBody("hello")
+        await Mempool.receive([row(forged), row(honest)], false)
+        expect(inserted.map(r => r.hash)).toEqual([honest.hash])
+    })
 })
 
 describe("Mempool.receive under instantMessagingBinding", () => {

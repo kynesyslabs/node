@@ -18,6 +18,25 @@ export function bodyMatchesResponseHash(result: Partial<IWeb2Result>): boolean {
     )
 }
 
+/**
+ * Why a web2Request transaction is refused at admission, or null: a result
+ * it carries must hold the body its signed response hash names. Checked on
+ * every admission path (RPC, gossip, mempool merge) alike.
+ */
+export function web2ResultRefusal(tx: { content?: { type?: unknown; data?: unknown } }): string | null {
+    if (tx?.content?.type !== "web2Request") return null
+    const data = tx.content.data
+    const payload = Array.isArray(data)
+        ? (data[1] as { message?: { web2Request?: { result?: unknown } } } | undefined)
+        : undefined
+    const result = payload?.message?.web2Request?.result
+    if (result == null) return null
+    if (typeof result !== "object" || !bodyMatchesResponseHash(result as Partial<IWeb2Result>)) {
+        return "web2 result body does not match response hash"
+    }
+    return null
+}
+
 /** Hash the same canonical headers used by the proxy's responseHeadersHash. */
 export function canonicalizeHeaders(headers: IncomingHttpHeaders): string {
     const volatile = new Set([

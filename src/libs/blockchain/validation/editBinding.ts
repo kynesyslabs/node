@@ -59,6 +59,7 @@ import {
 } from "@/forks/nftValidatorGatingGate"
 import { awardBucketRefusal } from "@/libs/blockchain/gcr/awardBuckets"
 import { getSharedState } from "@/utilities/sharedState"
+import { web2ResultRefusal } from "@/features/web2/dahr/responseMatch"
 import { carriesWorkEdits } from "@/libs/atomic-work/atomicApply"
 import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
 import { generateGcrEdits } from "./generateGcrEdits"
@@ -786,6 +787,8 @@ export async function verifyAdmissionEdits(
         if (governanceRefusal) return refuse(governanceRefusal)
         const stakingRefusal = tokenStakingRefusal(tx, state.stakingOpen)
         if (stakingRefusal) return refuse(stakingRefusal)
+        const web2Refusal = web2ResultRefusal(tx)
+        if (web2Refusal) return refuse(web2Refusal)
         // A fee judged on parameters a failed read left behind a governance
         // change would refuse what every peer accepts. A batch loaded them
         // first; a single intake refuses until they can be read.
@@ -872,6 +875,8 @@ export async function verifyRpcEdits(tx: Transaction): Promise<EditVerdict> {
         if (governanceRefusal) return refuse(governanceRefusal)
         const stakingRefusal = tokenStakingRefusal(tx, state.stakingOpen)
         if (stakingRefusal) return refuse(stakingRefusal)
+        const web2Refusal = web2ResultRefusal(tx)
+        if (web2Refusal) return refuse(web2Refusal)
         if (active) return await verifyAdmissionEdits(tx)
         if (state.feeBound) await ensureNetworkParametersCurrent()
         const valueRefusal = await valueRulesRefusal(tx, state)

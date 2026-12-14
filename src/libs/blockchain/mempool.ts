@@ -27,8 +27,6 @@ import {
 } from "./validation/editBinding"
 import { checkTxAdmissible } from "./validation/txAdmission"
 import { clientTxTypeRefusal, genesisTxRefusal } from "./validation/txTypes"
-import { bodyMatchesResponseHash } from "src/features/web2/dahr/responseMatch"
-import type { IWeb2Result } from "@kynesyslabs/demosdk/types"
 import { feePayer } from "./validation/feePayer"
 import { legacyGasRetired, withoutLegacyGas } from "./validation/legacyGas"
 import { deriveFeeEditsForApply } from "./gcr/gcr_routines/applyFeeEdits"
@@ -993,15 +991,6 @@ export default class Mempool {
         const typeRefusal = clientTxTypeRefusal(tx, nftGatingActive(head))
         if (typeRefusal) {
             return { accepted: false, reason: typeRefusal }
-        }
-
-        if (tx.content.type === "web2Request") {
-            const payload = tx.content.data[1] as { message?: { web2Request?: { result?: unknown } } } | undefined
-            const result = payload?.message?.web2Request?.result
-            if (result != null &&
-                (typeof result !== "object" || !bodyMatchesResponseHash(result as Partial<IWeb2Result>))) {
-                return { accepted: false, reason: "web2 result body does not match response hash" }
-            }
         }
 
         // handleGCR applies gcr_edits of any type as written, so every type
