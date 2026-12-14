@@ -32,6 +32,7 @@ import {
     nonCanonicalSignalError,
 } from "@/features/zk/proof/publicSignals"
 import { verifyProofGate } from "@/features/zk/proof/verifyProofGate"
+import { attestationKey } from "@/features/zk/proof/attestationAdmission"
 
 const PROTECTED_ENDPOINTS = SUDO_METHODS
 
@@ -276,6 +277,7 @@ export async function processPayload(
                 const admitted = await verifyProofGate().run(
                     `ip:${rateLimitSubject(clientIP || "unknown")}`,
                     () => ProofVerifier.verifyProofOnly(checked.proof, checked.publicSignals),
+                    attestationKey(checked.proof, checked.publicSignals),
                 )
                 if ("status" in admitted) {
                     return {
@@ -288,7 +290,7 @@ export async function processPayload(
                         extra: admitted.retryAfterMs ? { retryAfterMs: admitted.retryAfterMs } : null,
                     }
                 }
-                const isValid = (admitted as { value: boolean }).value
+                const isValid = admitted.value
 
                 return {
                     result: isValid ? 200 : 400,
