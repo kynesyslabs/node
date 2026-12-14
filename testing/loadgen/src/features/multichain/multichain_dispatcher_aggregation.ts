@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "../../../../../src/features/multichain/routines/readAbiBudget"
 import { getRunConfig, writeJson } from "../../framework/io"
 import MultichainDispatcher from "../../../../../src/features/multichain/XMDispatcher"
 import XMParser from "../../../../../src/features/multichain/routines/XMParser"
@@ -37,7 +38,7 @@ export async function runMultichainDispatcherAggregation() {
   try {
     for (const testCase of cases) {
       (XMParser as any).execute = async () => testCase.fakeResults
-      const actual = await MultichainDispatcher.execute({ operations: {} } as any)
+      const actual = await MultichainDispatcher.execute({ operations: {} } as any, new ReadAbiBudget())
       results.push({
         label: testCase.label,
         actual,

@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "./routines/readAbiBudget"
 /**
  * MultichainDispatcher.digest takes only a script whose operations are a
  * plain object of at most MAX_XM_OPERATIONS entries; anything else gets the
@@ -184,7 +185,7 @@ describe("XMParser.execute", () => {
             script.operations.added = op(9)
             return { result: "ok" }
         })
-        const results = await parser.execute(script)
+        const results = await parser.execute(script, new ReadAbiBudget())
         expect(Object.keys(results)).toEqual(["first", "second"])
         expect(executeOperation).toHaveBeenCalledTimes(2)
     })

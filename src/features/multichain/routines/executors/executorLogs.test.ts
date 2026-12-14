@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "../readAbiBudget"
 /**
  * The Aptos and Ripple XM executors log no params, call arguments, results,
  * signed payloads or full errors: SDK and chain errors can quote any of them.
@@ -71,7 +72,7 @@ describe("Aptos contract_read logging", () => {
         spyOn(axios, "post").mockResolvedValue({ data: [RESULT] })
         const res = await xmParser.execute({
             operations: { read: aptos("contract_read", viewParams) },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         expect(res.read).toMatchObject({ result: [RESULT], status: "success" })
         expectNotLogged(ARG, RESULT)
@@ -83,7 +84,7 @@ describe("Aptos contract_read logging", () => {
         )
         const res = await xmParser.execute({
             operations: { read: aptos("contract_read", viewParams) },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         expect(res.read.error).toContain(ARG)
         expectNotLogged(ARG)
@@ -112,7 +113,7 @@ describe("Aptos contract_read logging", () => {
             operations: {
                 read: aptos("contract_read", { ...viewParams, args: "null", typeArguments: "null" }),
             },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         expect(res.read as unknown).toEqual({ status: "failed", error: nodeRejection })
         expect(post).toHaveBeenCalledTimes(1)
@@ -147,7 +148,7 @@ describe("Aptos balance_query logging", () => {
                     coinType: "0x1::aptos_coin::AptosCoin",
                 }),
             },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         expect(res.balance.error).toContain(ARG)
         expectNotLogged(ARG)
@@ -196,7 +197,7 @@ describe("Ripple pay logging", () => {
                     task: { type: "pay", signedPayloads: [TX_BLOB] },
                 },
             },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         // A submit that throws may still have reached the ledger
         expect(res.pay).toMatchObject({ result: "unknown" })
@@ -228,7 +229,7 @@ describe("Ripple pay logging", () => {
                     task: { type: "pay", signedPayloads: [TX_BLOB] },
                 },
             },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         // The caller's URL was used, and the caller still gets it in the error
         expect(connect).toHaveBeenCalledTimes(1)

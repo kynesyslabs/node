@@ -1,5 +1,6 @@
+import { MAX_READ_ABI_FRAGMENTS, ReadAbiBudget, ReadAbiBudgetError } from "../readAbiBudget"
 import type { IOperation } from "@kynesyslabs/demosdk/types"
-import { Interface, type FunctionFragment, type ParamType } from "ethers"
+import { Interface, FunctionFragment, type ParamType } from "ethers"
 import { EVM } from "@kynesyslabs/demosdk/xm-localsdk"
 import { configuredEvmUrl } from "./rpcUrl"
 import { handleAptosContractReadRest } from "./aptos_contract_read"
@@ -72,13 +73,122 @@ function abiListWords(types: readonly ParamType[]): number {
     return words
 }
 
+const MAX_FRAGMENT_BYTES = 4096
+
+function checkDepth(depth: number): void {
+    if (depth > MAX_READ_ABI_DEPTH) {
+        throw new Error(`ABI nested over ${MAX_READ_ABI_DEPTH} levels`)
+    }
+}
+
+// Count list starts, separators and array dimensions across overloads.
+// Even shallow, byte-bounded lists can otherwise contain thousands of types.
+function textStructure(text: string, depth = 0, isFunction = false): number {
+    const stack: string[] = []
+    let count = 0
+    let dimensions = 0
+    for (const char of text) {
+        if (char === "(" || char === "[") {
+            stack.push(char)
+            // Input and return lists count toward structure, but only their types nest.
+            const outerList = isFunction && stack[0] === "(" ? 1 : 0
+            checkDepth(depth + stack.length - outerList)
+            if (char === "[") checkDepth(depth + ++dimensions)
+            count++
+        } else if (char === ")" || char === "]") {
+            if (stack.pop() !== (char === ")" ? "(" : "[")) {
+                throw new Error("Unbalanced ABI fragment")
+            }
+        } else if (char === ",") {
+            count++
+        }
+        if (char === "," || char === "(" || char === ")") dimensions = 0
+    }
+    if (stack.length) throw new Error("Unbalanced ABI fragment")
+    return count
+}
+
+function parameterStructure(params: unknown, depth = 0): number {
+    if (!Array.isArray(params)) return 0
+    checkDepth(depth)
+    let count = params.length
+    for (const param of params) {
+        if (typeof param === "string") {
+            count += textStructure(param, depth)
+        } else if (param && typeof param === "object") {
+            if (typeof param.type === "string") {
+                count += textStructure(param.type, depth)
+            }
+            count += parameterStructure(param.components, depth + 1)
+        }
+    }
+    return count
+}
+
+// Count the entire supplied ABI before selecting the requested overloads.
+function boundedReadFunction(
+    abi: unknown,
+    method: string,
+    budget: ReadAbiBudget,
+): FunctionFragment | null {
+    if (!budget.fragments) budget.exhaust("No ABI fragments left in transaction")
+    const entries = typeof abi === "string" ? JSON.parse(budget.chargeBytes(abi)) : abi
+    if (!Array.isArray(entries)) throw new Error("Expected an ABI array")
+    if (entries.length > budget.fragments) {
+        budget.exhaust(`ABI exceeds ${MAX_READ_ABI_FRAGMENTS} fragments per transaction`)
+    }
+    if (typeof abi !== "string") budget.chargeBytes(JSON.stringify(entries))
+    budget.fragments -= entries.length
+
+    const selector = /^0x[0-9a-fA-F]{8}$/.test(method)
+    const name = method.split("(", 1)[0].trim().replace(/^function\s+/, "")
+    const matches = []
+    for (const entry of entries) {
+        if (typeof entry !== "string" && entry?.type !== "function") continue
+        const candidate = typeof entry === "string"
+            ? /^\s*function\s+([a-zA-Z_$][\w$]*)\s*\(/.exec(entry)?.[1]
+            : entry.name
+        if (!candidate || (!selector && candidate !== name)) continue
+        const text = typeof entry === "string" ? entry : JSON.stringify(entry)
+        if (Buffer.byteLength(text) > MAX_FRAGMENT_BYTES) {
+            throw new Error(`ABI fragment exceeds ${MAX_FRAGMENT_BYTES} bytes`)
+        }
+        const cost = typeof entry === "string"
+            ? textStructure(entry, 0, true)
+            : parameterStructure(entry.inputs) + parameterStructure(entry.outputs)
+        budget.chargeStructure(cost)
+        if (selector) {
+            let fragment: FunctionFragment
+            try {
+                fragment = FunctionFragment.from(entry)
+            } catch {
+                // Interface also skips malformed entries.
+                continue
+            }
+            if (fragment.selector === method.toLowerCase()) return fragment
+        } else {
+            matches.push(entry)
+        }
+    }
+    if (!matches.length) return null
+    // ethers also parses the lookup key when it is a full signature.
+    if (method.includes("(")) {
+        if (Buffer.byteLength(method) > MAX_FRAGMENT_BYTES) {
+            throw new Error(`ABI method exceeds ${MAX_FRAGMENT_BYTES} bytes`)
+        }
+        budget.chargeBytes(method)
+        budget.chargeStructure(textStructure(method, 0, true))
+    }
+    return new Interface(matches).getFunction(method)
+}
+
 /**
  * The view or pure ABI function a read names and its arguments, or why the
  * read is refused. The caller supplies the ABI, so the method is looked up in
  * it rather than on the contract object, whose own members (connect, runner,
  * getAddress, ...) would otherwise answer to the same name.
  */
-export function evmReadCall(params: unknown): EvmReadCall {
+export function evmReadCall(params: unknown, budget = new ReadAbiBudget()): EvmReadCall {
     if (params === null || typeof params !== "object") {
         return { ok: false, error: "Missing contract read params" }
     }
@@ -91,8 +201,9 @@ export function evmReadCall(params: unknown): EvmReadCall {
 
     let fragment: FunctionFragment | null
     try {
-        fragment = new Interface(p.abi as string).getFunction(p.method)
+        fragment = boundedReadFunction(p.abi, p.method, budget)
     } catch (e) {
+        if (e instanceof ReadAbiBudgetError) return { ok: false, error: e.message }
         return {
             ok: false,
             error: `Invalid contract ABI or ambiguous method: ${
@@ -135,10 +246,11 @@ export function evmReadCall(params: unknown): EvmReadCall {
  * connection of its own: the SDK's per-chain instance, which pay and
  * contract_write broadcast through, is never created or replaced here.
  */
-async function handleEvmContractRead(operation: IOperation, chainID: number) {
-    const call = evmReadCall(operation.task?.params)
-    if (call.ok === false) return { result: "error", error: call.error }
-
+async function handleEvmContractRead(
+    operation: IOperation,
+    chainID: number,
+    budget: ReadAbiBudget,
+) {
     const providerUrl = configuredEvmUrl(operation.chain, operation.subchain)
     if (!providerUrl) {
         return {
@@ -146,13 +258,19 @@ async function handleEvmContractRead(operation: IOperation, chainID: number) {
             error: `RPC URL not found for ${operation.chain}.${operation.subchain}`,
         }
     }
+
+    const call = evmReadCall(operation.task?.params, budget)
+    if (call.ok === false) return { result: "error", error: call.error }
+
     const params = operation.task.params
     const evmInstance = new EVM(providerUrl, chainID)
     try {
         await evmInstance.connect()
         const contractInstance = await evmInstance.getContractInstance(
             params.address,
-            params.abi,
+            typeof call.fragment.gas === "bigint"
+                ? JSON.stringify([call.fragment.format("full")])
+                : `[${call.fragment.format("json")}]`,
         )
         const method = contractInstance.getFunction(call.fragment.format())
         const raw: string = await evmInstance.provider.call(
@@ -189,12 +307,13 @@ async function handleEvmContractRead(operation: IOperation, chainID: number) {
 export default async function handleContractRead(
     operation: IOperation,
     chainID: number,
+    budget = new ReadAbiBudget(),
 ) {
     log.debug(
         `[XM Method] Read contract on ${logField(operation.chain)}.${logField(operation.subchain)}`,
     )
     if (operation.is_evm) {
-        return await handleEvmContractRead(operation, chainID)
+        return await handleEvmContractRead(operation, chainID, budget)
     }
     if (operation.chain === "aptos") {
         return await handleAptosContractReadRest(operation)
