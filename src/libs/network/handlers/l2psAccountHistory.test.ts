@@ -66,8 +66,8 @@ const row = (id: number, overrides: Record<string, unknown> = {}) => ({
 
 const request = () => ({
     l2psUid: "subnet-1",
-    address: "0xfrom",
-    signature: "0xsig",
+    address: "0x" + "f0".repeat(32),
+    signature: "0x" + "51".repeat(64),
     timestamp: String(Date.now()),
 })
 
