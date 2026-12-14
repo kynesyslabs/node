@@ -109,6 +109,20 @@ describe("seat watch", () => {
         expect(evidence).toHaveBeenCalledWith(MINT)
     })
 
+    it("keeps judging the other seats when one seat's reads throw", async () => {
+        const other = "0x" + "77".repeat(32)
+        rows = [seat(SOLD), seat(other), seat(SELF_ADDR)]
+        owner.mockImplementation(async () => ({ status: "invalid", reason: "nft.owner no longer holds the NFT" }))
+        let call = 0
+        evidence.mockImplementation(async () => {
+            if (call++ === 0) throw new Error("no two hosts agree")
+            return HOLDER_ATA
+        })
+        expect(await watchSeatsOnce(noWait)).toEqual({ checked: 2, filed: 1 })
+        expect(built).toHaveLength(1)
+        expect(built[0].content).toMatchObject({ to: other })
+    })
+
     it("reads every seat but its own, and files nothing while each holds or is unanswered", async () => {
         owner.mockImplementation(async () => ({ status: "unreachable", reason: "split" }))
         expect(await watchSeatsOnce(noWait)).toEqual({ checked: 2, filed: 0 })

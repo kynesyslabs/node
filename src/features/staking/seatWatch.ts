@@ -51,10 +51,15 @@ export async function watchSeatsOnce(
     for (const seat of await seatedRows()) {
         if (seat.address === self) continue
         run.checked++
-        const held = await verifyCurrentOwner(seat.nft_mint as string, seat.nft_owner as string, { lane: "pool" })
-        // Split or unanswered reads wait for the next pass.
-        if (held.status !== "invalid") continue
-        if (await fileChallenge(seat, wait)) run.filed++
+        // One seat whose reads fail waits for the next pass; the rest are still judged
+        try {
+            const held = await verifyCurrentOwner(seat.nft_mint as string, seat.nft_owner as string, { lane: "pool" })
+            // Split or unanswered reads wait for the next pass.
+            if (held.status !== "invalid") continue
+            if (await fileChallenge(seat, wait)) run.filed++
+        } catch (e) {
+            log.warning(`[seatWatch] seat ${seat.address} not judged this pass: ${e instanceof Error ? e.message : String(e)}`)
+        }
     }
     return run
 }
