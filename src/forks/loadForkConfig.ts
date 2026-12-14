@@ -570,9 +570,6 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             getSharedState.forkConfig.executedTxsOnly =
                 config as ExecutedTxsOnlyConfig
             return
-        case "tlsnProofHash":
-            getSharedState.forkConfig.tlsnProofHash = config
-            return
         case "tlsnVerified":
             getSharedState.forkConfig.tlsnVerified = config as TlsnVerifiedConfig
             return
@@ -830,8 +827,6 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as ReferenceBlockRoom10Config
         case "executedTxsOnly":
             return base as ExecutedTxsOnlyConfig
-        case "tlsnProofHash":
-            return base
         case "tlsnVerified":
             return validateTlsnVerifiedEntry(base, entry)
         case "keylessWeb2Identity":

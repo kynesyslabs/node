@@ -75,11 +75,10 @@ export async function hashSubnetsTxsTable(): Promise<string> {
 }
 
 /**
- * Before `tlsnProofHash`, both formats include the full proof text.
- * The original format includes the node-local `createdAt`, so sync skips
- * the comparison. With `tlsnVerified`, only chain fields contribute.
- * Once `tlsnProofHash` activates, hashTLSNotaryTable bypasses this helper
- * and uses the stored proof digest.
+ * Digest of TLSNotary rows over the full proof text, for comparing in-memory
+ * tables. The state hash does not use it: hashTLSNotaryTable commits to the
+ * stored proof digest instead. Unverified rows also cover the node-local
+ * `createdAt`; verified rows cover only chain fields.
  */
 export function tlsnTableDigest(rows: GCRTLSNotary[], verified: boolean): string {
     const records = [...rows].sort(byKeyBytes(r => r.tokenId))
@@ -129,48 +128,37 @@ function chainFieldsDigest(
 }
 
 /**
- * Hash the TLSNotary rows in token ID order before applying `blockHeight`.
- * With `tlsnProofHash` active, read only chain fields and the stored SHA-256
- * digest in place of each proof. An absent proof contributes JSON null.
+ * Hash the TLSNotary rows in token ID order: only chain fields, with the
+ * stored SHA-256 digest in place of each proof. An absent proof contributes
+ * JSON null.
  */
-export async function hashTLSNotaryTable(
-    blockHeight: number = getSharedState.lastBlockNumber ?? 0,
-): Promise<string> {
+export async function hashTLSNotaryTable(): Promise<string> {
     const db = await Datasource.getInstance()
     const repository = db.getDataSource().getRepository(GCRTLSNotary)
 
-    if (isForkActive("tlsnProofHash", blockHeight)) {
-        const rows = await repository.find({
-            select: {
-                tokenId: true,
-                owner: true,
-                domain: true,
-                status: true,
-                requestHeight: true,
-                expiresAtHeight: true,
-                proofHash: true,
-                storageType: true,
-                txhash: true,
-                proofTimestamp: true,
-                attestationId: true,
-                storedAtHeight: true,
-            },
-        })
-        return chainFieldsDigest(rows.sort(byKeyBytes(r => r.tokenId)), r => {
-            if (r.proofHash === null) return null
-            if (typeof r.proofHash !== "string" || !/^[0-9a-f]{64}$/.test(r.proofHash)) {
-                throw new Error("Invalid TLSNotary proof hash")
-            }
-            return r.proofHash
-        })
-    }
-
-    const records = await repository.find({
-        order: {
-            tokenId: "ASC",
+    const rows = await repository.find({
+        select: {
+            tokenId: true,
+            owner: true,
+            domain: true,
+            status: true,
+            requestHeight: true,
+            expiresAtHeight: true,
+            proofHash: true,
+            storageType: true,
+            txhash: true,
+            proofTimestamp: true,
+            attestationId: true,
+            storedAtHeight: true,
         },
     })
-    return tlsnTableDigest(records, isForkActive("tlsnVerified", blockHeight))
+    return chainFieldsDigest(rows.sort(byKeyBytes(r => r.tokenId)), r => {
+        if (r.proofHash === null) return null
+        if (typeof r.proofHash !== "string" || !/^[0-9a-f]{64}$/.test(r.proofHash)) {
+            throw new Error("Invalid TLSNotary proof hash")
+        }
+        return r.proofHash
+    })
 }
 
 /**
@@ -192,7 +180,7 @@ export default async function hashGCRTables(
     // REVIEW: The below was GCRTracker without "", which was causing an error as is not an entity
     const subnetsTxsHash = await hashSubnetsTxsTable()
     // REVIEW: TLSNotary proofs included in GCR integrity hash
-    const tlsnotaryHash = await hashTLSNotaryTable(blockHeight)
+    const tlsnotaryHash = await hashTLSNotaryTable()
     const hashes = {
         native_subnets_txs: subnetsTxsHash,
         native_tlsnotary: tlsnotaryHash,

@@ -33,7 +33,7 @@ export class GCRTLSNotary {
     @Column({ type: "text", name: "proof", nullable: true })
     proof: string | null
 
-    /** The state hash uses this stored digest once `tlsnProofHash` activates. */
+    /** The state hash commits to this stored digest in place of the proof. */
     @Column({
         type: "text",
         asExpression: "tlsn_proof_hash(\"proof\")",

@@ -12,7 +12,6 @@ import {
     LAUNCH_SHARD_SIZE,
     MAINNET_CHAIN_ID,
     MAINNET_FORKS,
-    mainnetForkReasons,
     NON_MAINNET_CHAIN_IDS,
     REFUSED_MAINNET_CHAIN_IDS,
     launchGenesisExpectations,
@@ -105,14 +104,6 @@ describe("mainnet genesis template", () => {
                 )
             } else expect(payload).toEqual([])
         }
-    })
-
-    it("reports tlsnProofHash when the mainnet template disables it", () => {
-        const genesis = readTemplate()
-        genesis.forks.tlsnProofHash.activationHeight = null
-        expect(mainnetForkReasons(genesis)).toContain(
-            "fork tlsnProofHash is not scheduled at activationHeight 0 in the genesis (found null)",
-        )
     })
 
     it("declares every fork this build knows and no other", () => {

@@ -19,7 +19,7 @@ const rowsOf: Record<string, (key: string) => object> = {
         tokenId: key,
         owner: "o",
         domain: "d",
-        proof: "p",
+        proofHash: "a".repeat(64),
         storageType: "onchain",
         txhash: "t",
         proofTimestamp: "1",
@@ -87,7 +87,24 @@ describe("table hashes and the database collation", () => {
             sha256Hex(JSON.stringify(BYTE_ORDER.map(rowsOf.GCRSubnetsTxs))),
         )
         expect(hashes.tlsn).toBe(
-            sha256Hex(JSON.stringify(BYTE_ORDER.map(rowsOf.GCRTLSNotary))),
+            sha256Hex(
+                JSON.stringify(
+                    BYTE_ORDER.map(tokenId => ({
+                        tokenId,
+                        owner: "o",
+                        domain: "d",
+                        status: null,
+                        requestHeight: null,
+                        expiresAtHeight: null,
+                        proof: "a".repeat(64),
+                        storageType: "onchain",
+                        txhash: "t",
+                        proofTimestamp: "1",
+                        attestationId: null,
+                        storedAtHeight: null,
+                    })),
+                ),
+            ),
         )
     })
 })

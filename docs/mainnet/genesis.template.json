@@ -143,9 +143,6 @@
     "tlsnDisabled": {
       "activationHeight": null
     },
-    "tlsnProofHash": {
-      "activationHeight": 0
-    },
     "tlsnVerified": {
       "activationHeight": 0,
       "notaryKeys": [

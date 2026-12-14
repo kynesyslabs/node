@@ -1202,7 +1202,6 @@ export type ForkName =
     | "referenceBlockRoom10"
     | "nftValidatorGating"
     | "executedTxsOnly"
-    | "tlsnProofHash"
     | "tlsnVerified"
     | "keylessWeb2Identity"
     | "peerlistFloor"
@@ -1269,7 +1268,6 @@ export interface ForkConfigByName {
     referenceBlockRoom10: ReferenceBlockRoom10Config
     nftValidatorGating: NftValidatorGatingConfig
     executedTxsOnly: ExecutedTxsOnlyConfig
-    tlsnProofHash: BaseForkConfig
     tlsnVerified: TlsnVerifiedConfig
     keylessWeb2Identity: KeylessWeb2IdentityConfig
     peerlistFloor: PeerlistFloorConfig
@@ -1679,10 +1677,6 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A block no longer lists a transaction whose reference block has expired or " +
             "whose nonce is used: it is dropped from the pool, not recorded as failed.",
     },
-    tlsnProofHash: {
-        activationHeight: null,
-        description: "The TLSNotary table hash commits to SHA-256 of each proof and chain fields only.",
-    },
     tlsnVerified: {
         // Dormant by default and without keys: a node cannot verify a
         // presentation without the notary keys the chain agreed on, and a
@@ -1915,7 +1909,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         referenceBlockRoom10: { ...DEFAULT_FORK_CONFIG.referenceBlockRoom10 },
         nftValidatorGating: { ...DEFAULT_FORK_CONFIG.nftValidatorGating },
         executedTxsOnly: { ...DEFAULT_FORK_CONFIG.executedTxsOnly },
-        tlsnProofHash: { ...DEFAULT_FORK_CONFIG.tlsnProofHash },
         tlsnVerified: { ...DEFAULT_FORK_CONFIG.tlsnVerified },
         keylessWeb2Identity: { ...DEFAULT_FORK_CONFIG.keylessWeb2Identity },
         peerlistFloor: { ...DEFAULT_FORK_CONFIG.peerlistFloor },

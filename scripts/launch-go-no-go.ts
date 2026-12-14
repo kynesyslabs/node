@@ -216,7 +216,6 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "referenceBlockRoom10",
     "executedTxsOnly",
     "l2psSettlement",
-    "tlsnProofHash",
     "tlsnVerified",
     "keylessWeb2Identity",
     "peerlistFloor",

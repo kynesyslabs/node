@@ -121,7 +121,6 @@ describe("loadForkConfigFromGenesis", () => {
         expect(defaults.xmProofBinding.activationHeight).toBeNull()
         expect(defaults.l2psGate.activationHeight).toBeNull()
         expect(defaults.tlsnDisabled.activationHeight).toBeNull()
-        expect(defaults.tlsnProofHash.activationHeight).toBeNull()
         expect(defaults.tlsnVerified.activationHeight).toBeNull()
     })
 

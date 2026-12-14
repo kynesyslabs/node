@@ -215,27 +215,7 @@ describe("verifyNativeTablesHashes", () => {
         )
     })
 
-    it("leaves the TLSNotary entry out, whose hash carries a node-local timestamp, and compares the rest strictly", async () => {
-        hashGCRTables.mockResolvedValue({
-            native_subnets_txs: "a",
-            native_tlsnotary: "local-clock",
-        })
-
-        await verifyNativeTablesHashes(
-            makeBlock([], { native_subnets_txs: "a", native_tlsnotary: "forger-clock" }),
-        )
-        await verifyNativeTablesHashes(makeBlock([], { native_subnets_txs: "a" }))
-
-        const rejection = await verifyNativeTablesHashes(
-            makeBlock([], { native_subnets_txs: "b", native_tlsnotary: "local-clock" }),
-        ).catch(e => e)
-        expect(rejection).toBeInstanceOf(SyncBlockRejectedError)
-        expect(rejection.message).toContain("native_subnets_txs")
-        expect(rejection.message).not.toContain("native_tlsnotary")
-    })
-
-    it("compares the TLSNotary entry from tlsnVerified on, whose table hash carries no clock", async () => {
-        getSharedState.forkConfig.tlsnVerified.activationHeight = HEIGHT
+    it("compares the TLSNotary entry, whose table hash carries no clock", async () => {
         hashGCRTables.mockResolvedValue({ native_subnets_txs: "a", native_tlsnotary: "t" })
 
         await verifyNativeTablesHashes(makeBlock([], { native_subnets_txs: "a", native_tlsnotary: "t" }))
@@ -249,21 +229,6 @@ describe("verifyNativeTablesHashes", () => {
         await expect(
             verifyNativeTablesHashes(makeBlock([], { native_subnets_txs: "a" })),
         ).rejects.toBeInstanceOf(SyncBlockRejectedError)
-    })
-
-    it("compares the TLSNotary proof hash from its own activation height", async () => {
-        getSharedState.forkConfig.tlsnProofHash.activationHeight = HEIGHT
-        hashGCRTables.mockResolvedValue({ native_subnets_txs: "a", native_tlsnotary: "t" })
-        await expect(
-            verifyNativeTablesHashes(makeBlock([], { native_subnets_txs: "a", native_tlsnotary: "u" })),
-        ).rejects.toBeInstanceOf(SyncBlockRejectedError)
-    })
-
-    it("still leaves the TLSNotary entry out of a block before tlsnVerified activates", async () => {
-        getSharedState.forkConfig.tlsnVerified.activationHeight = HEIGHT + 1
-        hashGCRTables.mockResolvedValue({ native_subnets_txs: "a", native_tlsnotary: "t" })
-
-        await verifyNativeTablesHashes(makeBlock([], { native_subnets_txs: "a", native_tlsnotary: "u" }))
     })
 
     it("rejects a block that carries no table hashes", async () => {

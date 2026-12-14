@@ -1,10 +1,5 @@
 import { afterEach, expect, it, mock } from "bun:test"
 import { createHash } from "node:crypto"
-import { cloneDefaultForkConfig } from "@/forks/forkConfig"
-import { isForkActive } from "@/forks/forkGates"
-import { loadForkConfigFromGenesis } from "@/forks/loadForkConfig"
-import { getSharedState } from "@/utilities/sharedState"
-import template from "../../../../../docs/mainnet/genesis.template.json"
 
 const row = {
     tokenId: "a",
@@ -37,6 +32,7 @@ const repo = {
     },
 }
 mock.module("@/model/datasource", () => ({
+    dataSource: { getRepository: () => repo },
     default: {
         getInstance: async () => ({
             getDataSource: () => ({ getRepository: () => repo }),
@@ -44,49 +40,18 @@ mock.module("@/model/datasource", () => ({
     },
 }))
 const { hashTLSNotaryTable } = await import("./hashGCR")
-const saved = getSharedState.forkConfig
 afterEach(() => {
-    getSharedState.forkConfig = saved
     rows = [row]
     projected = rows.map(project)
 })
 
-it("uses the stored proof hash starting at the configured height", async () => {
-    getSharedState.forkConfig = cloneDefaultForkConfig()
-    expect(await hashTLSNotaryTable(99)).toBe(
-        "f8613afa10e0bef4afbb60f7170b5764283e37ae697754a121815e1ac18c51ac",
-    )
-    getSharedState.forkConfig.tlsnVerified.activationHeight = 0
-    const golden =
-        "44b6b32abb0c678ff7eb4a990ec3c35668e672bd2a6373f2fcb1be3702344d4b"
-    expect(await hashTLSNotaryTable(100)).toBe(golden)
-    loadForkConfigFromGenesis({
-        forks: { tlsnProofHash: { activationHeight: 100 } },
-    })
-    expect(await hashTLSNotaryTable(99)).toBe(golden)
-    expect(await hashTLSNotaryTable(100)).toBe(
+it("commits to the stored proof hash with no fork scheduled", async () => {
+    expect(await hashTLSNotaryTable()).toBe(
         "8a4a0c47ba658c84b5018868015a7ce36bc6361a87dd819c70afda210398b6dc",
     )
-    loadForkConfigFromGenesis({
-        forks: { tlsnProofHash: template.forks.tlsnProofHash },
-    })
-    expect(isForkActive("tlsnProofHash", 0)).toBe(true)
-})
-
-it("rejects a fractional proof hash activation height", () => {
-    getSharedState.forkConfig = cloneDefaultForkConfig()
-    expect(() =>
-        loadForkConfigFromGenesis({
-            forks: { tlsnProofHash: { activationHeight: 1.5 } },
-        }),
-    ).toThrow()
 })
 
 it("commits to 4000 proof hashes in token order across nodes", async () => {
-    getSharedState.forkConfig = cloneDefaultForkConfig()
-    loadForkConfigFromGenesis({
-        forks: { tlsnProofHash: template.forks.tlsnProofHash },
-    })
     rows = Array.from({ length: 4000 }, (_, i) => ({
         ...row,
         tokenId: String(i),
@@ -94,15 +59,15 @@ it("commits to 4000 proof hashes in token order across nodes", async () => {
     }))
     projected = rows.map(project)
     const start = performance.now()
-    const digest = await hashTLSNotaryTable(1)
+    const digest = await hashTLSNotaryTable()
     expect(performance.now() - start).toBeLessThan(500)
     projected = rows
         .reverse()
         .map(r => project({ ...r, createdAt: new Date(1) }))
-    expect(await hashTLSNotaryTable(1)).toBe(digest)
+    expect(await hashTLSNotaryTable()).toBe(digest)
     rows[1987].proof = "changed"
     projected[1987] = project(rows[1987])
-    expect(await hashTLSNotaryTable(1)).not.toBe(digest)
+    expect(await hashTLSNotaryTable()).not.toBe(digest)
     projected[1987].proofHash = ""
-    await expect(hashTLSNotaryTable(1)).rejects.toThrow()
+    await expect(hashTLSNotaryTable()).rejects.toThrow()
 }, 30000)
