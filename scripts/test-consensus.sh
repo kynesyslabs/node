@@ -205,6 +205,9 @@ SUITE_FILES=(
     src/utilities/nodeVersion.test.ts
     src/utilities/shutdownExitStatus.test.ts
     src/utilities/tui/CategorizedLogger.level.test.ts
+    src/utilities/tui/LegacyLoggerAdapter.tags.test.ts
+    src/utilities/tui/LegacyLoggerAdapter.tail.test.ts
+    src/utilities/tui/TUIManager.tags.test.ts
     testing/monitoring/metricsExposure.test.ts
     testing/consensus/forkScheduleAbstainRoutine.test.ts
     testing/forks/disableForkMachineryFlag.test.ts

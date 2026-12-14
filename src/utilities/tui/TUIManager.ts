@@ -370,7 +370,7 @@ export class TUIManager extends EventEmitter {
 
     /**
      * Extract tag from message and infer category using shared TAG_TO_CATEGORY mapping.
-     * Regex uses {1,50} limit to prevent ReDoS from unbounded backtracking.
+     * Match the bounded tag separately so parsing stays linear in the message length.
      */
     private extractCategoryFromMessage(message: string): {
         category: LogCategory
@@ -381,14 +381,15 @@ export class TUIManager extends EventEmitter {
         const safeMessage =
             typeof message === "string" ? message : String(message ?? "")
 
-        // Try to extract tag from message like "[PeerManager] ..."
-        // Limit tag to 50 chars max to prevent ReDoS
-        const match = safeMessage.match(/^\[([A-Za-z0-9_ ]{1,50})\]\s*(.*)$/i)
+        const match = safeMessage.match(/^\[([A-Za-z0-9_ ]{1,50})\]/i)
         if (match) {
-            const tag = match[1].trim().toUpperCase()
-            const cleanMessage = match[2]
-            const category = TAG_TO_CATEGORY[tag] ?? "CORE"
-            return { category, cleanMessage }
+            // Skip leading whitespace once, then leave multiline bodies intact.
+            const body = safeMessage.slice(match[0].length).trimStart()
+            if (/^.*$/.test(body)) {
+                const tag = match[1].trim().toUpperCase()
+                const category = TAG_TO_CATEGORY[tag] ?? "CORE"
+                return { category, cleanMessage: body }
+            }
         }
 
         return { category: "CORE", cleanMessage: safeMessage }
