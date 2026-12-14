@@ -53,7 +53,7 @@ import {
     validateRelease,
 } from "../routines/peerlistEvidence"
 import { BLOCK_MAX_TXS } from "@/utilities/constants"
-import { noteUntakenTxs } from "../routines/roundTxs"
+import { noteUntakenTxs, roundTxHashes, untakenTxs as untakenAtHeight } from "../routines/roundTxs"
 import { quorumThreshold } from "../quorum"
 
 /** The phase whose greenlight carries the secretary's merged peerlist. */
@@ -435,10 +435,16 @@ export default class SecretaryManager {
      * height leaves them out (see noteUntakenTxs); only hashes we listed
      * count, so a report names nothing else.
      */
-    public receiveUntakenTxs(memberKey: string, list: unknown): void {
+    public receiveUntakenTxs(memberKey: string, list: unknown, carried = false): void {
         const named = parseReleasedTxSet(list)
-        if (!named || !this.ownTxSet || !this.checkIfWeAreSecretary()) return
-        const listed = new Set(this.ownTxSet)
+        if (!named || !this.checkIfWeAreSecretary()) return
+        // A report carried from an earlier attempt names what a list at this
+        // height named, which this node made or took then; a last-phase
+        // report, what we listed in this attempt.
+        let listed: Set<string>
+        if (carried) listed = roundTxHashes(this.shard.blockRef)
+        else if (this.ownTxSet) listed = new Set(this.ownTxSet)
+        else return
         const untaken = named.filter(hash => listed.has(hash))
         if (untaken.length === 0) return
         log.warning(
@@ -1830,11 +1836,16 @@ export default class SecretaryManager {
                 seed: this.shard.CVSA,
                 blockRef,
             }
-            // The last report names what we could not forge of the list.
+            // The last report names what we could not forge of the list; the
+            // first, what members could not forge of an earlier list at this
+            // height, so a new secretary leaves it out before it lists.
+            const carried = phase === 1 ? [...untakenAtHeight(blockRef)] : []
             const untaken =
                 phase === LAST_PHASE && this.untakenTxs.length > 0
                     ? this.untakenTxs
-                    : null
+                    : carried.length > 0
+                      ? carried
+                      : null
             const request: RPCRequest = {
                 method: "consensus_routine",
                 params: [

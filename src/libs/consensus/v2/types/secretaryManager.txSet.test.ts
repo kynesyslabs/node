@@ -40,7 +40,7 @@ const { default: SecretaryManager, parseReleasedTxSet } = await import("./secret
 const { Waiter } = await import("src/utilities/waiter")
 /* eslint-enable @typescript-eslint/naming-convention */
 const { LAST_PHASE, TX_SET_PHASE } = await import("./validationStatusTypes")
-const { resetRoundTxs, untakenTxs } = await import("../routines/roundTxs")
+const { holdRoundTxs, noteUntakenTxs, resetRoundTxs, untakenTxs } = await import("../routines/roundTxs")
 const { BLOCK_MAX_TXS } = await import("src/utilities/constants")
 
 type Member = {
@@ -342,6 +342,36 @@ describe("a member's last phase report", () => {
     })
 })
 
+describe("a member's first phase report", () => {
+    beforeEach(() => resetRoundTxs())
+
+    const firstReport = async (manager: InstanceType<typeof SecretaryManager>) => {
+        const secretary = manager.shard.members[0] as unknown as Member
+        secretary.longCall = jest.fn(async () => ({
+            result: 200,
+            response: "ok",
+            require_reply: false,
+            extra: { greenlight: false, timestamp: NOW, blockRef: 101 },
+        }))
+        manager.ourValidatorPhase = phase(1, true) as any
+        const sent = manager.sendOurValidatorPhaseToSecretary(1)
+        await sleep(10)
+        await manager.receiveGreenLight(NOW, 1, undefined, undefined)
+        await sent
+        return (secretary.longCall.mock.calls[0][0] as any).params[0].params
+    }
+
+    test("carries what could not be forged of an earlier list at this height to the next secretary", async () => {
+        noteUntakenTxs(101, ["hash-2"])
+        expect(await firstReport(memberRound())).toEqual([1, "seed", 101, ["hash-2"], NONCE])
+    })
+
+    test("names nothing from another height", async () => {
+        noteUntakenTxs(100, ["hash-2"])
+        expect(await firstReport(memberRound())).toEqual([1, "seed", 101, null, NONCE])
+    })
+})
+
 describe("what a member could not forge of the secretary's list", () => {
     beforeEach(() => resetRoundTxs())
 
@@ -370,6 +400,26 @@ describe("what a member could not forge of the secretary's list", () => {
         }
         manager.ownTxSet = null
         manager.receiveUntakenTxs(MEMBER_A, ["hash-1"])
+
+        expect(untakenTxs(101).size).toBe(0)
+    })
+
+    test("carried from an earlier attempt, is taken before the secretary lists, for what a list at this height named", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(1, false), [MEMBER_A]: phase(1, false) })
+        manager.ownTxSet = null
+        // As a member of the failed attempt, this node took its secretary's list
+        holdRoundTxs(101, ["hash-1", "hash-2"])
+
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-2", "hash-9"], true)
+
+        expect([...untakenTxs(101)]).toEqual(["hash-2"])
+    })
+
+    test("carried, names nothing when no list at this height was made or taken here", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(1, false), [MEMBER_A]: phase(1, false) })
+        manager.ownTxSet = null
+
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-2"], true)
 
         expect(untakenTxs(101).size).toBe(0)
     })
