@@ -40,7 +40,7 @@ const { default: SecretaryManager, parseReleasedTxSet } = await import("./secret
 const { Waiter } = await import("src/utilities/waiter")
 /* eslint-enable @typescript-eslint/naming-convention */
 const { LAST_PHASE, TX_SET_PHASE } = await import("./validationStatusTypes")
-const { holdRoundTxs, noteUntakenTxs, resetRoundTxs, untakenTxs } = await import("../routines/roundTxs")
+const { endRoundTxs, holdRoundTxs, noteUntakenTxs, resetRoundTxs, untakenTxs } = await import("../routines/roundTxs")
 const { BLOCK_MAX_TXS } = await import("src/utilities/constants")
 
 type Member = {
@@ -407,8 +407,10 @@ describe("what a member could not forge of the secretary's list", () => {
     test("carried from an earlier attempt, is taken before the secretary lists, for what a list at this height named", () => {
         const { manager } = secretaryRound({ [OUR_KEY]: phase(1, false), [MEMBER_A]: phase(1, false) })
         manager.ownTxSet = null
-        // As a member of the failed attempt, this node took its secretary's list
+        // As a member of the failed attempt, this node took its secretary's
+        // list; that attempt's round has ended since
         holdRoundTxs(101, ["hash-1", "hash-2"])
+        endRoundTxs(101)
 
         manager.receiveUntakenTxs(MEMBER_A, ["hash-2", "hash-9"], true)
 

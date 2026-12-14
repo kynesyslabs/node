@@ -607,6 +607,28 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
             expect(insertedRows.map(r => r.hash)).toContain("0xother")
         })
 
+        it("checks the identity proofs of our merge's replies within the budget of the member each came from", async () => {
+            // The budget refills with time; held still so the request below
+            // finds what the replies left
+            const clock = spyOn(Date, "now").mockReturnValue(Date.now())
+            restores.push(() => {
+                clock.mockRestore()
+                __resetIdentityProofBudget()
+            })
+            __resetIdentityProofBudget()
+            const member = "0x" + "74".repeat(32)
+            const txs = await Promise.all(
+                Array.from({ length: MERGE_IDENTITY_PROOFS_BURST + 16 }, (_, i) => xmTx(`0xreply${i}`)),
+            )
+            const replySources = new Map(txs.map(tx => [tx.hash, member]))
+            await Mempool.receive(txs, true, { replySources })
+            expect(insertedRows).toHaveLength(MERGE_IDENTITY_PROOFS_BURST)
+
+            // Its requests draw on the same budget
+            await Mempool.receive([await xmTx("0xrequest")], false, { mergePeer: member })
+            expect(insertedRows.map(r => r.hash)).not.toContain("0xrequest")
+        })
+
         it("refuses identity edits that differ from the ones the payload implies", async () => {
             editsMatch.match = false
             await Mempool.receive([ethosTx("0xswapped", 1450)])
@@ -677,6 +699,23 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
             const MOST = IDENTITY_TX_MAX_BYTES
             const aShare = (name: string) =>
                 Array.from({ length: SPARE_BYTES_PER_SENDER / MOST }, (_, i) => sized(`${name}.${i}`, MOST))
+
+            it("keeps a tx left over its members' proof budgets aside, and adopts it once a quorum vouched", async () => {
+                __resetIdentityProofBudget()
+                for (const member of MEMBERS) {
+                    const spent = Array.from({ length: MERGE_IDENTITY_PROOFS_BURST }, (_, i) =>
+                        ethosTx(`0xspent-${member.slice(2, 4)}-${i}`, 1450),
+                    )
+                    await Mempool.receive(spent, false, { mergePeer: member })
+                }
+                const tx = ethosTx("0xq-over-budget", 1450)
+                for (const member of MEMBERS) {
+                    await Mempool.receive([tx], false, { from: member, round: 101, mergePeer: member })
+                }
+                expect(insertedRows.map(r => r.hash)).not.toContain("0xq-over-budget")
+                const { adopt } = settleIdentityQuorum(101, COMMITTEE, 3)
+                expect(adopt.map(t => t.hash)).toEqual(["0xq-over-budget"])
+            })
 
             it("pools a tx at the size limit from a voucher's copy, and counts no vouch of a member past its share", async () => {
                 // `late` is as large as a tx may be; `wide` is a byte

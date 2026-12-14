@@ -186,6 +186,12 @@ export interface ReceiveOptions {
     listChecks?: ProofChecks
     /** The validator a merge transport authenticated as this merge request's sender. */
     mergePeer?: string
+    /**
+     * Our own merge's replies: the committee member each tx came from (by
+     * hash). Their full identity proof checks come out of that member's
+     * budget, as its requests' do.
+     */
+    replySources?: ReadonlyMap<string, string>
 }
 
 const AGE_SWEEP_MIN_INTERVAL_MS = 2_000
@@ -2310,16 +2316,20 @@ export default class Mempool {
             // A merge sender's full proof checks come out of its budget; a tx
             // over it is left for a later round, not refused
             const judged = validTransactions.filter(tx => {
+                const source = options.mergePeer ?? options.replySources?.get(tx.hash)
                 if (
-                    options.mergePeer === undefined ||
+                    source === undefined ||
                     !runsFullIdentityProof(tx, mode) ||
-                    takeIdentityProofCheck(options.mergePeer)
+                    takeIdentityProofCheck(source)
                 ) {
                     return true
                 }
                 log.warning(
-                    `[Mempool.receive] Leaving out tx ${tx.hash} for now: over the identity proof budget of ${options.mergePeer}`,
+                    `[Mempool.receive] Leaving out tx ${tx.hash} for now: over the identity proof budget of ${source}`,
                 )
+                // Its vouch is counted (noteOffers): kept aside like a refused
+                // one, so the round can still take it if a quorum vouches
+                if (offeredBy !== null) keepSpare(options.round, offeredBy, tx)
                 return false
             })
             const verdicts = await Promise.all(

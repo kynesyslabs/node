@@ -53,7 +53,7 @@ import {
     validateRelease,
 } from "../routines/peerlistEvidence"
 import { BLOCK_MAX_TXS } from "@/utilities/constants"
-import { noteUntakenTxs, roundTxHashes, untakenTxs as untakenAtHeight } from "../routines/roundTxs"
+import { listedTxHashes, noteUntakenTxs, untakenTxs as untakenAtHeight } from "../routines/roundTxs"
 import { quorumThreshold } from "../quorum"
 
 /** The phase whose greenlight carries the secretary's merged peerlist. */
@@ -441,8 +441,8 @@ export default class SecretaryManager {
         // A report carried from an earlier attempt names what a list at this
         // height named, which this node made or took then; a last-phase
         // report, what we listed in this attempt.
-        let listed: Set<string>
-        if (carried) listed = roundTxHashes(this.shard.blockRef)
+        let listed: ReadonlySet<string>
+        if (carried) listed = listedTxHashes(this.shard.blockRef)
         else if (this.ownTxSet) listed = new Set(this.ownTxSet)
         else return
         const untaken = named.filter(hash => listed.has(hash))
