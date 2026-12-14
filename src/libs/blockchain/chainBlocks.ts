@@ -188,6 +188,45 @@ export async function getLastBlockSigners(): Promise<string[]> {
     return sigs ? Object.keys(sigs) : []
 }
 
+/** The hash, signatures and round of stored block `number`, or null. */
+export async function getBlockCertificate(
+    number: number,
+): Promise<Pick<Blocks, "hash" | "validation_data"> | null> {
+    return await getBlocksRepo().findOne({
+        where: { number },
+        select: ["hash", "validation_data"],
+    })
+}
+
+/**
+ * Adds `signer`'s signature to stored block `number` with hash `hash`, in
+ * one statement. False when the block is not stored or already carries it.
+ */
+export async function addBlockSignature(
+    number: number,
+    hash: string,
+    signer: string,
+    signature: string,
+): Promise<boolean> {
+    const result = await getBlocksRepo().query(
+        `UPDATE blocks
+            SET validation_data = jsonb_set(
+                validation_data::jsonb,
+                ARRAY['signatures', $3::text],
+                to_jsonb($4::text),
+                true
+            )::json
+          WHERE number = $1
+            AND hash = $2
+            AND NOT jsonb_exists(validation_data::jsonb -> 'signatures', $3::text)
+          RETURNING id`,
+        [number, hash, signer, signature],
+    )
+    // The driver answers [rows, count] for a write and rows alone for a read.
+    const rows = Array.isArray(result?.[0]) ? result[0] : result
+    return Array.isArray(rows) && rows.length > 0
+}
+
 export async function getBlocks(
     start: "latest" | number,
     limit: number,

@@ -3,6 +3,7 @@ import { TX_MAX_NESTING } from "src/libs/blockchain/validation/postgresStorable"
 export const HEIGHTS_TOPIC = "demos/heights/1"
 export const BLOCKS_TOPIC = "demos/blocks/1"
 export const TXS_TOPIC = "demos/txs/1"
+export const PRECOMMITS_TOPIC = "demos/precommits/1"
 
 export const HEIGHTS_MAX_BYTES = 1024
 export const BLOCKS_MAX_BYTES = 1024 * 1024 + 4096
@@ -15,6 +16,9 @@ export const BLOCKS_MAX_BYTES = 1024 * 1024 + 4096
 export const TXS_MAX_BYTES = 256 * 1024
 // The validity envelope and its data object wrap the transaction.
 export const TX_ENVELOPE_DEPTH = TX_MAX_NESTING + 2
+
+/** One precommit per message; a post-quantum signature in hex is under 10 KB. */
+export const PRECOMMITS_MAX_BYTES = 16 * 1024
 
 /**
  * Accepted tx envelopes remembered for duplicate detection. Entries leave
@@ -34,6 +38,7 @@ export const TOPIC_MAX_BYTES: Readonly<Record<string, number>> = {
     [HEIGHTS_TOPIC]: HEIGHTS_MAX_BYTES,
     [BLOCKS_TOPIC]: BLOCKS_MAX_BYTES,
     [TXS_TOPIC]: TXS_MAX_BYTES,
+    [PRECOMMITS_TOPIC]: PRECOMMITS_MAX_BYTES,
 }
 
 /**
@@ -77,6 +82,7 @@ export const TOPIC_MAX_INFLIGHT: Readonly<Record<string, number>> = {
     [HEIGHTS_TOPIC]: 64,
     [BLOCKS_TOPIC]: 8,
     [TXS_TOPIC]: 256,
+    [PRECOMMITS_TOPIC]: 64,
 }
 
 /**
@@ -96,6 +102,16 @@ export const HEIGHTS_ORIGIN_RATE_PER_SEC = HEIGHTS_PUBKEY_RATE_PER_SEC
 export const HEIGHTS_ORIGIN_BURST = HEIGHTS_PUBKEY_BURST
 export const HEIGHTS_UNVERIFIED_RATE_PER_SEC = 200
 export const HEIGHTS_UNVERIFIED_BURST = 400
+
+/**
+ * Precommits topic limits. A committee member publishes one precommit per
+ * block, so a transport origin gets a few blocks' worth of a committee's
+ * relays in a burst and one committee's worth a second after that.
+ */
+export const PRECOMMITS_ORIGIN_RATE_PER_SEC = 20
+export const PRECOMMITS_ORIGIN_BURST = 100
+export const PRECOMMITS_UNVERIFIED_RATE_PER_SEC = 200
+export const PRECOMMITS_UNVERIFIED_BURST = 400
 
 /**
  * Blocks topic limits, charged to a message's origin before its payload is

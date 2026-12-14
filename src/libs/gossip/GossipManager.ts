@@ -29,9 +29,11 @@ import {
     validateTxMessage,
 } from "./validators"
 import type { GossipVerdict } from "./validators"
+import type { PrecommitRecord } from "./precommits"
 import {
     BLOCKS_TOPIC,
     HEIGHTS_TOPIC,
+    PRECOMMITS_TOPIC,
     TOPIC_MAX_BYTES,
     TX_ENVELOPE_DEPTH,
     TOPIC_MAX_INFLIGHT,
@@ -63,15 +65,19 @@ import {
 import { getStakedSet } from "src/libs/consensus/stakedSet"
 import { markSubsystem, subsystemError } from "src/utilities/subsystemRegistry"
 
-const TOPIC_LABELS: Readonly<Record<string, "heights" | "blocks" | "txs">> = {
+const TOPIC_LABELS: Readonly<
+    Record<string, "heights" | "blocks" | "txs" | "precommits">
+> = {
     [HEIGHTS_TOPIC]: "heights",
     [BLOCKS_TOPIC]: "blocks",
     [TXS_TOPIC]: "txs",
+    [PRECOMMITS_TOPIC]: "precommits",
 }
 
 // v2: remember_block, which a v1 sidecar does not know.
 // v3: verdict, which a v2 sidecar does not know.
-const PROTOCOL_VERSION = 3
+// v4: the precommits topic, which a v3 sidecar does not carry.
+const PROTOCOL_VERSION = 4
 const READY_TIMEOUT_MS = 10_000
 const IPC_RETRY_INTERVAL_MS = 100
 const STOP_KILL_ESCALATION_MS = 2000
@@ -1242,6 +1248,20 @@ export class GossipManager {
         return true
     }
 
+    /** Publishes one committee member's precommit for a committed block. */
+    async publishPrecommit(record: PrecommitRecord): Promise<boolean> {
+        if (!(await this.mayPublish(PRECOMMITS_TOPIC))) return false
+        this.send({
+            type: "publish",
+            topic: PRECOMMITS_TOPIC,
+            data: Buffer.from(JSON.stringify(record)).toString("base64"),
+        })
+        log.debug(
+            `[GOSSIP] published precommit for block ${record.height} (${record.hash})`,
+        )
+        return true
+    }
+
     private lastReady = false
     private lastMeshCount = -1
 
@@ -1346,6 +1366,14 @@ export class GossipManager {
             this.sendVerdict(id, result)
             if (result !== "accept" || !validityData) return
             await withAdmissionCaller({ kind: "peer", id: String(from) }, () => this.applyTx(validityData))
+        } else if (topic === PRECOMMITS_TOPIC) {
+            // Loaded on first use: the precommit gate pulls in the chain and peer modules.
+            const { validatePrecommitMessage } = await import("./precommits")
+            const { result } = await validatePrecommitMessage(
+                new Uint8Array(data),
+                from,
+            )
+            this.sendVerdict(id, result)
         } else {
             this.sendVerdict(id, "ignore")
         }
