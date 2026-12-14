@@ -60,7 +60,8 @@ import {
 import { awardBucketRefusal } from "@/libs/blockchain/gcr/awardBuckets"
 import { getSharedState } from "@/utilities/sharedState"
 import { web2ResultRefusal } from "@/features/web2/dahr/responseMatch"
-import { carriesWorkEdits } from "@/libs/atomic-work/atomicApply"
+import { carriesWorkEdits, WORK_DORMANT_REFUSAL } from "@/libs/atomic-work/atomicApply"
+import { tlsnArgsRefusal, tlsnVerifiedAtTip } from "@/libs/blockchain/gcr/tlsnTransitions"
 import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
 import { generateGcrEdits } from "./generateGcrEdits"
 import { valueRulesRefusal, type ValueRules } from "./nativeValueRules"
@@ -181,6 +182,8 @@ export interface EditBindingState extends ValueRules {
     settlementBound: boolean
     /** txShapeBinding: the signed body has the shape its rules read (`txShapeRefusal`). */
     shapeBound: boolean
+    /** atomicWork: Work edits apply. */
+    workActive?: boolean
     tip: number
 }
 
@@ -204,6 +207,7 @@ export async function editBindingState(): Promise<EditBindingState> {
         shapeBound: isForkActive("txShapeBinding", tip),
         sendBound: isForkActive("nativeSendBinding", tip),
         feeBound: isForkActive("feeBinding", tip),
+        workActive: isForkActive("atomicWork", tip),
         tip,
     }
 }
@@ -775,6 +779,17 @@ export async function verifyAdmissionEdits(
         if (genesisRefusal) return refuse(genesisRefusal)
         const featureRefusal = featureGateRefusal(tx, state)
         if (featureRefusal) return refuse(featureRefusal)
+        // Apply refuses a Work while the fork is dormant, and the refused
+        // transaction is still stored in the block, its fee unpaid: the pool
+        // takes none in, by whichever path it comes.
+        if (state.workActive !== true && carriesWorkEdits(tx)) {
+            return refuse(WORK_DORMANT_REFUSAL)
+        }
+        // Likewise a TLSNotary request or store apply refuses for its
+        // arguments alone. Its proof is judged where broadcasts are and at
+        // apply, under the block's presentation budget.
+        const tlsnRefusal = tlsnVerifiedAtTip() ? tlsnArgsRefusal(tx) : null
+        if (tlsnRefusal) return refuse(tlsnRefusal)
         if (messageBinding && isNodeMessage(tx)) {
             const messageRefusal = nodeMessageRefusal(tx, await reads.validators())
             if (messageRefusal) return refuse(messageRefusal)
