@@ -225,6 +225,20 @@ describe("seat intake by source", () => {
         expect(seatIntakeRefusal(T0 + SEAT_INTAKE_REFILL_MS, false, client(`192.0.2.${id++}`))).toBeNull()
     })
 
+    it("leaves room for another client while five client sources ask as fast as they may", () => {
+        const flooders = ["192.0.2.1", "192.0.2.2", "192.0.2.3", "2001:db8:1::1", "2001:db8:2::1"]
+        let admitted = 0
+        // Two minutes: the five ask every 200 ms, an honest sixth every 2 s
+        for (let t = 0; t <= 120_000; t += 200) {
+            for (const f of flooders) seatIntakeRefusal(T0 + t, false, client(f))
+            if (t % 2_000 === 0 && t >= 2_000) {
+                if (seatIntakeRefusal(T0 + t, false, client("203.0.113.50")) === null) admitted++
+            }
+        }
+        // The sixth takes its share whenever it asks within it
+        expect(admitted).toBeGreaterThanOrEqual(SEAT_INTAKE_SOURCE_BURST + 1)
+    })
+
     it("spends nothing of the lane when the source is refused", () => {
         for (let i = 0; i < SEAT_INTAKE_SOURCE_BURST; i++) seatIntakeRefusal(T0, false, client("198.51.100.7"))
         for (let i = 0; i < 10; i++) seatIntakeRefusal(T0, false, client("198.51.100.7"))
