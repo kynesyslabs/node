@@ -122,3 +122,12 @@ describe("MessageFramer small request caps", () => {
         expect((framer.extractMessage()?.payload as Buffer).length).toBe(SMALL_REQUEST_MAX_PAYLOAD_SIZE + 1)
     })
 })
+
+describe("PROTO_ERROR frame cap", () => {
+    it("refuses an unauthenticated protocol error over the small request cap from its header", () => {
+        const framer = capped()
+        framer.addData(frame(OmniOpcode.PROTO_ERROR, SMALL_REQUEST_MAX_PAYLOAD_SIZE + 1).subarray(0, 16))
+        expect(() => framer.extractMessage()).toThrow(FrameTooLargeError)
+        expect(framer.getBufferSize()).toBe(0)
+    })
+})

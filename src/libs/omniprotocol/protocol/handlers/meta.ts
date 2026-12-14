@@ -11,6 +11,7 @@ import {
     CapabilityDescriptor,
 } from "../../serialization/meta"
 import log from "src/utilities/logger"
+import { PROTO_ERROR_LOGGED_CHARS } from "../../constants"
 
 const CURRENT_PROTOCOL_VERSION = 0x0001
 
@@ -96,7 +97,7 @@ export const handleProtoError: OmniHandler<Buffer> = async ({
         try {
             const decoded = decodeProtocolError(message.payload)
             log.error(
-                `[ProtoError] Peer ${context.peerIdentity} reported error ${decoded.errorCode}: ${decoded.message}`,
+                `[ProtoError] Peer ${context.peerIdentity} reported error ${decoded.errorCode}: ${peerText(decoded.message)}`,
             )
         } catch (error) {
             log.error("[ProtoError] Failed to decode payload", error)
@@ -104,6 +105,17 @@ export const handleProtoError: OmniHandler<Buffer> = async ({
     }
 
     return Buffer.alloc(0)
+}
+
+/**
+ * A peer's text as one bounded log line: the sender chose it, so it is cut
+ * and loses control characters before it can push out or forge log lines.
+ */
+export function peerText(text: string): string {
+    const clean = String(text ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+    return clean.length > PROTO_ERROR_LOGGED_CHARS
+        ? `${clean.slice(0, PROTO_ERROR_LOGGED_CHARS)}... (${clean.length} characters)`
+        : clean
 }
 
 export const handleProtoPing: OmniHandler<Buffer> = async ({ message }) => {
@@ -130,7 +142,7 @@ export const handleProtoDisconnect: OmniHandler<Buffer> = async ({
         try {
             const decoded = decodeProtocolDisconnect(message.payload)
             log.info(
-                `[ProtoDisconnect] Peer ${context.peerIdentity} disconnected: reason=${decoded.reason} message=${decoded.message}`,
+                `[ProtoDisconnect] Peer ${context.peerIdentity} disconnected: reason=${decoded.reason} message=${peerText(decoded.message)}`,
             )
         } catch (error) {
             log.error("[ProtoDisconnect] Failed to decode payload", error)
