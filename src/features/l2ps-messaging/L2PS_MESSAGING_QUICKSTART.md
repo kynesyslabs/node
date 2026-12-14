@@ -116,6 +116,8 @@ The frame `timestamp` is the one signed in the proof. It must be within 5 minute
 
 ### 3.2 Send Message
 
+In `encrypted`, send nonempty strings for `ciphertext` (up to 128 KiB) and `nonce` (up to 16 bytes). The optional `ephemeralKey` must be a string of at most 66 bytes. Limits count UTF-8 bytes of the encoded strings. The relay rejects extra fields and `null` values in `encrypted`.
+
 ```json
 {
   "type": "send",
@@ -175,11 +177,17 @@ Messages arrive as:
   },
   "timestamp": 1709312400000
 }
-```text
+```
 
 `offline: true` means the message was delivered from the offline queue.
 
 ### 3.4 Get History
+
+The relay allows up to three concurrent history reads per registered key across conversations and subnets. Further concurrent reads receive an error frame with `RATE_LIMITED` and `retryAfterMs`. Each response is limited to 1 MiB, including the frame and request ID.
+
+Omit `before` or set it to zero to start with the newest messages. When `hasMore` is true, send the last message's `timestamp` as `before` and its `id` as `beforeId` to continue in descending timestamp and ID order. A positive `before` without `beforeId` returns strictly earlier timestamps.
+
+Without `beforeId`, the relay can exceed the requested message count to finish the first timestamp group within the byte limit. If that group spans pages, a timestamp-only client skips the remaining messages at that timestamp. The relay skips individual stored rows too large for a history page.
 
 ```json
 {
@@ -208,7 +216,7 @@ Messages arrive as:
         "encrypted": { "ciphertext": "...", "nonce": "..." },
         "l2psUid": "testnet_l2ps_001",
         "l2psTxHash": "<l2ps_tx_hash>",
-        "timestamp": 1709312400000,
+        "timestamp": 1709312399999,
         "status": "delivered"
       }
     ],
@@ -404,7 +412,9 @@ src/features/l2ps-messaging/
 | `L2PS_NOT_FOUND` | L2PS network UID not loaded |
 | `L2PS_DISABLED` | L2PS is off on this network (fork `l2psGate` active at the node's tip) |
 | `L2PS_SUBMIT_FAILED` | Failed to submit to L2PS mempool |
-| `RATE_LIMITED` | Too many offline messages from sender |
+| `RATE_LIMITED` | Registration, send, offline sender quota, or history limit reached. When present, `retryAfterMs` gives the delay in milliseconds before retrying. |
+| `RATE_LIMITED` | History attempt limit reached (12 per socket per 10 seconds, 60 per registered key per minute or 120 per address per minute). Wait `retryAfterMs` milliseconds before retrying. |
+| `RATE_LIMITED` | The node has exhausted its shared proof verification budget for history (15 per second) or registration (10 per second). Wait `retryAfterMs` milliseconds before retrying. |
 | `INTERNAL_ERROR` | Unexpected server error |
 
 ---

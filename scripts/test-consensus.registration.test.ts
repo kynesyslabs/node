@@ -37,3 +37,11 @@ it("runs the staking admission, lane and intake budget tests in CI", () => {
         expect(files).toContain(expected)
     }
 })
+
+it("runs the block reader budget and queue tests in CI", () => {
+    const files = execFileSync("bash", [join(import.meta.dir, "test-consensus.sh"), "--list"], {
+        encoding: "utf8",
+    }).trim().split("\n")
+
+    expect(files).toContain("src/libs/network/handlers/blockHandlers.test.ts")
+})

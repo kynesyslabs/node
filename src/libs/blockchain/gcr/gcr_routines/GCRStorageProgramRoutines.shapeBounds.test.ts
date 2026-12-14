@@ -185,3 +185,54 @@ describe("storage metadata under storageMetadataCap", () => {
         expect((await create({ data: { a: 1 } }, metadataOf(500_000))).success).toBe(true)
     })
 })
+
+describe("storage ACL key comparisons", () => {
+    const bare = "ab".repeat(32)
+    const key = "0x" + bare
+    const read = GCRStorageProgramRoutines.checkReadPermission
+
+    it("applies public exclusions to canonical keys", () => {
+        const p = program()
+        p.acl = { mode: "public", blacklisted: [key] }
+        expect(read(p, key)).toBe(false)
+        expect(read(p, bare)).toBe(false)
+        expect(read(p, OWNER)).toBe(true)
+        expect(read(p)).toBe(true)
+    })
+
+    it("matches stored readers and groups and gives exclusions precedence", () => {
+        const p = program()
+        p.acl = { mode: "restricted", allowed: [bare.toUpperCase()] }
+        expect(read(p, key)).toBe(true)
+        expect(read(p)).toBe(false)
+        p.acl.allowed = []
+        p.acl.groups = { team: { members: [key], permissions: ["read"] } }
+        expect(read(p, bare)).toBe(true)
+        p.acl.blacklisted = [bare.toUpperCase()]
+        expect(read(p, key)).toBe(false)
+        expect(read(p, OWNER.slice(2))).toBe(true)
+    })
+
+    for (const operation of ["WRITE_STORAGE", "DELETE_STORAGE_PROGRAM", "SET_FIELD"]) {
+        for (const active of [false, true]) {
+            it(`${operation} requires exact owner and group keys with txShapeBinding=${active}`, async () => {
+                bound(active)
+                const p = program()
+                p.acl = {
+                    mode: "restricted",
+                    groups: { team: { members: [bare], permissions: ["write", "delete"] } },
+                }
+                const variables = operation === "SET_FIELD"
+                    ? { field: "n", value: 2 }
+                    : { data: { n: 2 } }
+                for (const sender of [key, OWNER.slice(2)]) {
+                    const e = edit(operation, variables)
+                    e.context.sender = sender
+                    const result = await GCRStorageProgramRoutines.apply(e, p, true)
+                    expect(result.success).toBe(false)
+                    expect(result.message).toContain("No permission")
+                }
+            })
+        }
+    }
+})

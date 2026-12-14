@@ -5,8 +5,9 @@
  */
 
 import { mock } from "bun:test"
+import type { Transaction } from "@kynesyslabs/demosdk/types"
 
-export function installPoolStorageMocks(): Array<Record<string, unknown>> {
+export function installPoolStorageMocks(mockInsert = true): Array<Record<string, unknown>> {
     const inserted: Array<Record<string, unknown>> = []
     mock.module("@/model/datasource", () => ({
         __esModule: true,
@@ -20,7 +21,7 @@ export function installPoolStorageMocks(): Array<Record<string, unknown>> {
             checkTxExists: async () => false,
         },
     }))
-    mock.module("src/libs/blockchain/chainDb", () => ({
+    if (mockInsert) mock.module("src/libs/blockchain/chainDb", () => ({
         chunkedInsert: async (_repo: unknown, _entity: unknown, rows: Array<Record<string, unknown>>) => {
             inserted.push(...rows)
             return { inserted: rows.length }
@@ -47,6 +48,10 @@ export function installPoolValidationMocks(): void {
         default: {
             getInstance: () => ({
                 validate: async (txs: Array<{ hash: string }>) => txs.map(t => ({ valid: true, hash: t.hash })),
+                verifyRelayTx: async (tx: Transaction, refuseSmallOrderEd25519: boolean) => {
+                    const { verifySystemRelayTx } = await import("./validation/systemRelayTx")
+                    return verifySystemRelayTx(tx, refuseSmallOrderEd25519)
+                },
             }),
         },
     }))

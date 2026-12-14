@@ -535,6 +535,7 @@ export function decodePeerlistSyncResponse(
 export interface OmniErrorReply {
     error: string
     code?: number
+    retryAfterMs?: number
 }
 
 /**
@@ -547,9 +548,11 @@ export function decodeOmniErrorReply(buffer: Buffer): OmniErrorReply | null {
     try {
         const body = parseBoundedJson(buffer.toString("utf8"))
         if (!body || typeof body.error !== "string") return null
-        return typeof body.code === "number"
-            ? { error: body.error, code: body.code }
-            : { error: body.error }
+        return {
+            error: body.error,
+            ...(typeof body.code === "number" ? { code: body.code } : {}),
+            ...(typeof body.retryAfterMs === "number" ? { retryAfterMs: body.retryAfterMs } : {}),
+        }
     } catch {
         return null
     }

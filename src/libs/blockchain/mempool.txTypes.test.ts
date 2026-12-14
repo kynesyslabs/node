@@ -51,6 +51,15 @@ const freeMessage = async (timestamp: number) => {
 }
 const escrow = async () => onTheWire(await handMade("escrow", { platform: "github", username: "u", amount: "5", operation: "deposit" }))
 const pay = async () => onTheWire(await DemosTransactions.pay(PEER, 3n, demos))
+const web2WithBody = async (data: string) => onTheWire(await handMade("web2Request", {
+    message: {
+        sessionId: "s", payload: "", authorization: "",
+        web2Request: {
+            raw: { url: "https://example.com/", method: "GET" },
+            result: { status: 200, responseHash: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", data },
+        },
+    },
+}))
 /** The `genesis` transaction the tests judge. */
 const genesisTx = async () => {
     const tx = onTheWire(await handMade("genesis", {}))
@@ -82,6 +91,18 @@ afterEach(() => {
 })
 
 describe("Mempool.ingestGossiped", () => {
+    it("refuses a web2 result whose body does not match its signed response hash", async () => {
+        allowList(0)
+        const out = await Mempool.ingestGossiped(validity(await web2WithBody("admin")))
+        expect(out.accepted).toBe(false)
+        expect(out.reason).toContain("response hash")
+    })
+
+    it("admits a web2 result whose body matches its signed response hash", async () => {
+        allowList(0)
+        expect(await Mempool.ingestGossiped(validity(await web2WithBody("hello")))).toMatchObject({ accepted: true })
+    })
+
     for (const height of [null, 0]) {
         const label = height === null ? "fork dormant" : "fork active"
 
@@ -120,6 +141,14 @@ describe("Mempool.receive", () => {
         const bad = await escrow()
         await Mempool.receive([row(bad)], false)
         expect(inserted.map(r => r.hash)).toEqual([bad.hash])
+    })
+
+    it("refuses a merged web2 result whose body does not match its signed response hash", async () => {
+        allowList(0)
+        const forged = await web2WithBody("admin")
+        const honest = await web2WithBody("hello")
+        await Mempool.receive([row(forged), row(honest)], false)
+        expect(inserted.map(r => r.hash)).toEqual([honest.hash])
     })
 })
 

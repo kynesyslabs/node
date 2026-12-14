@@ -51,18 +51,44 @@ function newBudget(): TxRateLimiter {
     })
 }
 
+const budgetKey = (sender: string) => sender.toLowerCase().replace(/^0x/, "")
+
+const asMergeBytes = (verdict: string) => verdict.replace("publisher_bytes", "publisher_merge_bytes")
+
+/**
+ * Spend `wireBytes` of `sender`'s byte budget on a frame before anything in
+ * it is decoded, for good: a frame that then fails to decode has still cost
+ * its decoding. Null when it fits, else why not.
+ */
+export function reserveMergeBytes(sender: string, wireBytes: number): string | null {
+    const verdict = bytesBudget.admit(budgetKey(sender), wireBytes)
+    return verdict === "ok" ? null : asMergeBytes(verdict)
+}
+
 /**
  * Charge one merge request of `txs` to `sender`; null when admitted, else why
- * not. A refused request charges neither budget.
+ * not. A refused request charges neither budget. With `reservedBytes`, the
+ * request's frame already spent that much through reserveMergeBytes, and
+ * only the txs as decoded beyond it are charged.
  */
-export function chargeMerge(sender: string, txs: readonly unknown[]): string | null {
-    const key = sender.toLowerCase().replace(/^0x/, "")
-    const bytes = txs.reduce<number>((sum, tx) => sum + txWireBytes(tx), 0)
-    const byBytes = bytesBudget.peek(key, bytes)
-    if (byBytes !== "ok") return byBytes.replace("publisher_bytes", "publisher_merge_bytes")
+export function chargeMerge(sender: string, txs: readonly unknown[], reservedBytes?: number): string | null {
+    const key = budgetKey(sender)
+    const decoded = txs.reduce<number>((sum, tx) => sum + txWireBytes(tx), 0)
+    if (reservedBytes === undefined) {
+        const byBytes = bytesBudget.peek(key, decoded)
+        if (byBytes !== "ok") return asMergeBytes(byBytes)
+        const verdict = budget.admit(key, txs.length)
+        if (verdict !== "ok") return verdict.replace("publisher_bytes", "publisher_txs")
+        bytesBudget.admit(key, decoded)
+        return null
+    }
+    const extra = Math.max(0, decoded - reservedBytes)
+    if (extra > 0 && !bytesBudget.takeBytes(key, extra)) return "publisher_merge_bytes"
     const verdict = budget.admit(key, txs.length)
-    if (verdict !== "ok") return verdict.replace("publisher_bytes", "publisher_txs")
-    bytesBudget.admit(key, bytes)
+    if (verdict !== "ok") {
+        if (extra > 0) bytesBudget.takeBytes(key, -extra)
+        return verdict.replace("publisher_bytes", "publisher_txs")
+    }
     return null
 }
 

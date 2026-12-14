@@ -79,7 +79,7 @@ import {
     takeReleasedSet,
     withoutUntaken,
 } from "./routines/releasedTxSet"
-import { endRoundTxs } from "./routines/roundTxs"
+import { endRoundTxs, holdRoundTxs } from "./routines/roundTxs"
 import { LAST_PHASE, TX_SET_PHASE } from "./types/validationStatusTypes"
 import { blockCapsActive } from "@/forks/blockCapsGate"
 import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
@@ -108,11 +108,14 @@ import {
     DoubleSignError,
     SigningRecordError,
 } from "@/libs/identity/signingRecord"
-import { commitLockActive } from "./commitLock/domain"
+import { readLockReply } from "./commitLock/getLock"
+import { commitLockActive, isRound, roundAheadRefusal } from "./commitLock/domain"
 import { CommitLockError, type LockInputs } from "./commitLock/lockStore"
 import { FinalityCommitmentError } from "src/libs/blockchain/finality/commitments"
 import {
     gatherRetryCandidates,
+    releasedCandidate,
+    type PhaseCandidate,
     rebuildSources,
     rebuildTransactions,
     LOCK_REBUILD_FETCH_MS,
@@ -313,6 +316,32 @@ export async function consensusRoutine(): Promise<void> {
             capped,
             osDenominationActive: isForkActive("osDenomination", blockRef),
         })
+        const lockOn = commitLockActive(blockRef)
+        const sharedCandidate = lockOn && released
+        const leader = sharedCandidate && manager.checkIfWeAreSecretary()
+        let prepared: Awaited<ReturnType<typeof forgeLockedCandidate>> = null
+        let preparedRound: number
+        if (leader) {
+            preparedRound = manager.blockTimestamp
+            const secretary = manager.candidateSecretary()
+            if (!secretary || !manager.boundCommittee?.includes(secretary.identity) ||
+                !isRound(preparedRound) || roundAheadRefusal(preparedRound, getNetworkTimestamp())) {
+                throw new AbortConsensusError("Invalid phase 4 secretary or round")
+            }
+            prepared = await forgeLockedCandidate(
+                blockRef, retrying, preparedRound, manager.boundCommittee, manager,
+            )
+            preventForgingEnded(blockRef)
+            // Members fetch the proof block from us even when our fresh list omits its rows.
+            if (prepared?.lock) {
+                holdRoundTxs(blockRef, prepared.lock.inputs.orderedTransactions, prepared.txs.txs)
+            }
+            const proposal: PhaseCandidate = {
+                height: blockRef, parent: getSharedState.lastBlockHash, attempt: preparedRound,
+                secretary: secretary.identity, lock: prepared?.lock ?? null, reporter: prepared?.reporter,
+            }
+            if (!manager.keepCandidate(proposal)) throw new AbortConsensusError("Phase 4 candidate changed")
+        }
         // Null when this member cannot forge the round's list: it then
         // prevotes only a block its lock binds (see below).
         const judged = released
@@ -369,17 +398,17 @@ export async function consensusRoutine(): Promise<void> {
 
         // INFO: CONSENSUS ACTION 5: Forge the block
         markStep("consensus", "forgeBlock")
-        const lockOn = commitLockActive(blockRef)
         // The round is the secretary timestamp as forging starts; a later
         // greenlight may move blockTimestamp, but not this attempt's round.
         const round = manager.blockTimestamp
         let block: Block | null = null
         if (lockOn) {
-            const rebuilt = await forgeLockedCandidate(
-                blockRef,
-                retrying,
-                round,
-                manager.boundCommittee,
+            if (sharedCandidate && (!manager.candidateSecretary() || leader !== manager.checkIfWeAreSecretary() ||
+                (leader && preparedRound !== round))) {
+                throw new AbortConsensusError("Phase 4 secretary or round changed")
+            }
+            const rebuilt = leader ? prepared : await forgeLockedCandidate(
+                blockRef, retrying, round, manager.boundCommittee, sharedCandidate ? manager : undefined,
             )
             if (rebuilt) {
                 block = rebuilt.block
@@ -413,7 +442,7 @@ export async function consensusRoutine(): Promise<void> {
                 blockTxs,
                 round,
                 mergedPeerlist,
-                lockOn ? { round } : {},
+                lockOn ? { round, checkRelease: sharedCandidate ? releaseCheck(manager, round) : undefined } : {},
             ) // NOTE The GCR hash is calculated here and added to the block
         }
         preventForgingEnded(blockRef)
@@ -1369,6 +1398,15 @@ async function forgeBlock(
     return block
 }
 
+function releaseCheck(manager: SecretaryManager, round: number) {
+    return () => {
+        if (manager.ended || manager.blockTimestamp !== round || !manager.candidateSecretary() ||
+            !manager.candidateForPhase(TX_SET_PHASE)) {
+            throw new AbortConsensusError("Phase 4 release no longer valid")
+        }
+    }
+}
+
 /**
  * The candidate step 1 of a commitLock round decides on before a fresh
  * block: our locked block, or a block with a later proof of lock that the
@@ -1382,7 +1420,8 @@ export async function forgeLockedCandidate(
     retrying: boolean,
     round: number,
     committee: string[] | null,
-): Promise<{ block: Block; txs: RebuiltTransactions } | null> {
+    manager?: SecretaryManager,
+): Promise<{ block: Block; txs: RebuiltTransactions; lock: PhaseCandidate["lock"]; reporter?: string } | null> {
     if (!committee || committee.length === 0) {
         throw new AbortConsensusError(
             `[commitLock] No bound committee for block ${blockRef}; not forging`,
@@ -1391,7 +1430,14 @@ export async function forgeLockedCandidate(
 
     let gathered: Awaited<ReturnType<typeof gatherRetryCandidates>>
     try {
-        gathered = await gatherRetryCandidates(blockRef, retrying, committee)
+        if (manager && !manager.checkIfWeAreSecretary()) {
+            gathered = await releasedCandidate(
+                manager.candidateForPhase(TX_SET_PHASE), blockRef, round,
+                committee, manager.candidateSecretary(),
+            )
+        } else {
+            gathered = await gatherRetryCandidates(blockRef, retrying, committee, !!manager)
+        }
     } catch (e) {
         if (e instanceof CommitLockError || e instanceof SigningRecordError) {
             throw new AbortConsensusError(`[commitLock] ${e.message}`)
@@ -1411,6 +1457,11 @@ export async function forgeLockedCandidate(
     for (const option of gathered.options) {
         const sources = rebuildSources(option.sources, members)
         for (const inputs of option.variants) {
+            const lock = { height: blockRef, hash: option.hash, round: option.round, pol: option.pol, inputs }
+            if (manager?.checkIfWeAreSecretary() && option.origin === "lock") {
+                const reply = { result: 200, response: "", require_reply: false, extra: { lock } }
+                if (!await readLockReply(reply, blockRef, committee, manager.secretary)) continue
+            }
             let txs = await rebuildTransactions(
                 blockRef,
                 inputs,
@@ -1427,7 +1478,11 @@ export async function forgeLockedCandidate(
                     txs.txs,
                     inputs.timestamp,
                     inputs.peerlist,
-                    { round, expectedHash: option.hash },
+                    {
+                        round, expectedHash: option.hash,
+                        checkRelease: manager && !manager.checkIfWeAreSecretary()
+                            ? releaseCheck(manager, round) : undefined,
+                    },
                 )
                 if (txs.held.length > 0) {
                     txs = await poolHeldTransactions(block, option.hash, inputs, txs.held)
@@ -1436,7 +1491,7 @@ export async function forgeLockedCandidate(
                     `[commitLock] Prevoting ${option.origin === "lock" ? "our locked" : "a proof-of-lock"} block ${option.hash} ` +
                         `(proof of lock round ${option.round}) at height ${blockRef} in round ${round}`,
                 )
-                return { block, txs }
+                return { block, txs, lock, reporter: option.sources[0]?.identity }
             } catch (e) {
                 if (
                     !(e instanceof CommitLockError) &&

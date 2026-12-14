@@ -247,6 +247,8 @@ pending.
 
 ## External database
 
+The stored generated column for TLSNotary proof hashes requires PostgreSQL 12 or later.
+
 An external database (`EXTERNAL_DB` true: `./run -e` or `./run --external-db`)
 is **never** migrated by any launcher, including with `-c true`. The launchers
 only create the schema on the Postgres they start themselves. On an external database, run

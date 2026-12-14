@@ -6,6 +6,7 @@
  */
 
 import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
+import { createHash } from "node:crypto"
 
 const OUR_KEY = "aa".repeat(32)
 const HASH = "0x" + "11".repeat(32)
@@ -72,9 +73,10 @@ const FETCHED = {
     statusText: "OK",
     headers: {},
     data: "ok",
-    responseHash: "aa".repeat(32),
-    responseHeadersHash: "bb".repeat(32),
+    responseHash: createHash("sha256").update("ok").digest("hex"),
+    responseHeadersHash: createHash("sha256").update("").digest("hex"),
 }
+const SIGNED = { ...FETCHED, targetUrl: "https://example.com/" }
 let fetched: Record<string, unknown> = { ...FETCHED }
 let createdSessions = 0
 function fakeDahr(sessionId: string) {
@@ -217,9 +219,30 @@ describe("a web2Request broadcast with no attested response behind it", () => {
     })
 
     it("is admitted when the result it carries is the response fetched now", async () => {
-        const { data: _data, headers: _headers, ...claimed } = FETCHED
+        const { data: _data, ...claimed } = SIGNED
         const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result: claimed }), "rpc")
         expect(reply.success).toBe(true)
+        expect(originRequests).toHaveLength(1)
+    })
+
+    it("admits a re-fetch when only the origin's Date header changes", async () => {
+        const signed = { ...SIGNED, headers: { date: "Thu, 01 Jan 2026 00:00:00 GMT" } }
+        fetched = { ...FETCHED, headers: { date: "Thu, 01 Jan 2026 00:00:09 GMT" } }
+        const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result: signed }), "rpc")
+        expect(reply.success).toBe(true)
+        expect(originRequests).toHaveLength(1)
+    })
+
+    it("requires any claimed body and the status text to match the fetched response", async () => {
+        for (const result of [
+            { ...SIGNED, data: "different" },
+            { ...SIGNED, data: { forged: true } },
+            { ...SIGNED, statusText: "Different" },
+        ]) {
+            const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result }), "rpc")
+            expect(reply.success).toBe(false)
+            expect(reply.response?.result).toBe(409)
+        }
     })
 
     it("is refused when the origin's answer cannot be attested", async () => {

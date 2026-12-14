@@ -38,6 +38,8 @@ export interface CandidateOptions {
      * different hash is refused before anything is signed.
      */
     expectedHash?: string
+    /** Recheck the phase 4 release under the prevote mutex. */
+    checkRelease?: () => void
 }
 
 export async function resolveBlockTimestamp(
@@ -228,6 +230,7 @@ async function prevoteCandidate(
                 `${ahead}; refusing to prevote block ${block.number}`,
             )
         }
+        options.checkRelease?.()
         recordPrevoteRound(getSharedState.identityFile, {
             genesisHash,
             height: block.number,

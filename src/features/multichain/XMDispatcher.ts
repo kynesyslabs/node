@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "./routines/readAbiBudget"
 /* eslint-disable no-unused-vars */
 // INFO Entry point for multichain requests
 
@@ -15,7 +16,7 @@ type XmResults = Awaited<ReturnType<typeof XMParser.execute>>
 
 export default class MultichainDispatcher {
     // INFO Digesting the request from the server
-    static async digest(data: XMScript) {
+    static async digest(data: XMScript, readBudget = new ReadAbiBudget()) {
         const disabled = featureDisabledMessage("xm")
         if (disabled) {
             return { success: false, message: disabled, results: {} as XmResults }
@@ -41,7 +42,7 @@ export default class MultichainDispatcher {
                         `${logField(op?.task?.type)} on ${logField(op?.chain)}.${logField(op?.subchain)}`,
                 ),
         )
-        return await MultichainDispatcher.execute(script)
+        return await MultichainDispatcher.execute(script, readBudget)
     }
 
     // INFO Check syntax of xM Script
@@ -59,8 +60,8 @@ export default class MultichainDispatcher {
      * with its verdict, and each operation's outcome (and hash, when one was
      * sent) travels in the reply.
      */
-    static async execute(script: XMScript) {
-        const results = await XMParser.execute(script)
+    static async execute(script: XMScript, readBudget: ReadAbiBudget) {
+        const results = await XMParser.execute(script, readBudget)
         // NOTE Keep this: it refuses results that cannot be serialised before admission
         const resultsSize = JSON.stringify(results).length
         log.debug(`[XM EXECUTE] results serialised, ${resultsSize} chars`)

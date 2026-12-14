@@ -263,6 +263,24 @@ describe("l2psBatch settlement under the fork", () => {
         }
     })
 
+    it("charges the shipped fee when a seated batch fails its state check", async () => {
+        const { shippedNetworkFee } = await import("@/libs/l2ps/settlement/batchFee")
+        for (const name of ["uniformTxFee", "feeBinding"]) {
+            ;(getSharedState.forkConfig as any)[name].activationHeight = 0
+        }
+        ;(getSharedState.forkConfig as any).l2psBatchSeats = { activationHeight: 0 }
+        caches.accounts.get(NODE.account)!.balance = (5n * OS) as never
+        const tx = batch(proven([pay(ALICE, BOB.account, 1n * OS, 6n)]))
+        tx.content.transaction_fee = (await shippedNetworkFee(101)) as never
+
+        const out = await apply([tx])
+
+        expect(out.failedTxs).toEqual([tx.hash])
+        expect(balanceOf(NODE.account)).toBe(2n * OS)
+        expect(balanceOf(BURN) + balanceOf(TREASURY)).toBe(3n * OS)
+        expect(l2psNonce(ALICE.account)).toBe(4)
+    })
+
     it("fails the whole batch under l2psBatchSeats when its submitter cannot pay the fee", async () => {
         const { shippedNetworkFee } = await import("@/libs/l2ps/settlement/batchFee")
         for (const name of ["uniformTxFee", "feeBinding"]) {

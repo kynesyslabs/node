@@ -10,6 +10,8 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test"
+import { createHash } from "node:crypto"
+import { TlsnProofHash1794614400000 } from "@/migrations/1794614400000-TlsnProofHash"
 import { DataSource, type QueryRunner } from "typeorm"
 import { GCRTLSNotary } from "@/model/entities/GCRv2/GCR_TLSNotary"
 import { BaselineSchema1779062400000 } from "@/migrations/1779062400000-BaselineSchema"
@@ -63,6 +65,7 @@ describe.skipIf(!PG_URL)("TLSNotary token table on Postgres", () => {
             // The migrations name tables unqualified.
             extra: { options: `-c search_path=${SCHEMA}` },
             entities: [GCRTLSNotary],
+            migrations: [TlsnProofHash1794614400000],
         })
         await ds.initialize()
         await ds.query(`CREATE SCHEMA "${SCHEMA}"`)
@@ -74,6 +77,7 @@ describe.skipIf(!PG_URL)("TLSNotary token table on Postgres", () => {
              VALUES ('legacy-1','0xold','example.com','{}','onchain','tx-legacy',1)`,
         )
         await migration.up(runner)
+        await ds.runMigrations()
     })
 
     afterAll(async () => {
@@ -92,6 +96,24 @@ describe.skipIf(!PG_URL)("TLSNotary token table on Postgres", () => {
         const sql = await ds.driver.createSchemaBuilder().log()
         const tlsn = sql.upQueries.map(q => q.query).filter(q => q.includes("gcr_tlsnotary"))
         expect(tlsn).toEqual([])
+    })
+
+    it("projects SHA-256 for existing and updated proofs and null for pending tokens", async () => {
+        const read = (tokenId: string) => repo().findOneOrFail({
+            select: { tokenId: true, proofHash: true },
+            where: { tokenId },
+        })
+        const sha = (s: string) => createHash("sha256").update(s).digest("hex")
+        const legacy = await read("legacy-1")
+        expect(legacy.proofHash).toBe(sha("{}"))
+        expect(legacy.proof).toBeUndefined()
+        const id = hash("ab")
+        await repo().save(pending(id))
+        expect((await read(id)).proofHash).toBeNull()
+        for (const proof of ["", "café", "00".repeat(65536), null]) {
+            await repo().update({ tokenId: id }, { proof })
+            expect((await read(id)).proofHash).toBe(proof === null ? null : sha(proof))
+        }
     })
 
     it("keeps a pre-fork row, which reads as no token", async () => {
@@ -138,6 +160,7 @@ describe.skipIf(!PG_URL)("TLSNotary token table on Postgres", () => {
     it("rolls back to the old schema, dropping pending tokens, and forward again", async () => {
         await repo().save(pending(hash("d1")))
 
+        await ds.undoLastMigration()
         await migration.down(runner)
         const left = await ds.query(`SELECT "tokenId" FROM "gcr_tlsnotary"`)
         expect(left.map((r: { tokenId: string }) => r.tokenId)).toEqual(["legacy-1"])
@@ -146,6 +169,7 @@ describe.skipIf(!PG_URL)("TLSNotary token table on Postgres", () => {
         ).rejects.toThrow()
 
         await migration.up(runner)
+        await ds.runMigrations()
         await repo().save(pending(hash("d2")))
         expect(await repo().count()).toBe(2)
     })

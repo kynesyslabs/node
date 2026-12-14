@@ -21,6 +21,7 @@ import {
     boundedEd25519Signature,
     boundedTxAttrs,
     boundedTxSignature,
+    restoreBatchDomain,
 } from "src/libs/blockchain/validation/unhashedFields"
 import {
     RawTransaction,
@@ -423,7 +424,7 @@ export default class Transaction implements ITransaction {
             blockNumber: tx.blockNumber,
             // The unsigned parts a peer may serve padded are cut to what
             // is signed or verified
-            signature: JSON.stringify(boundedTxSignature(tx.signature)),
+            signature: JSON.stringify(boundedTxSignature(tx.signature, tx.content.type)),
             ed25519_signature: boundedEd25519Signature(tx.signature, tx.ed25519_signature),
             status: tx.status,
             hash: tx.hash,
@@ -472,6 +473,7 @@ export default class Transaction implements ITransaction {
         // Keys the signer left out stay out: adding one from its column
         // changes the hash.
         tx.content = JSON.parse(rawTx.content) as TransactionContent
+        tx.signature = restoreBatchDomain(tx.signature, tx.content?.type)
         tx.ed25519_signature = rawTx.ed25519_signature
         tx.attrs = typeof rawTx.attrs === "string" ? JSON.parse(rawTx.attrs) : rawTx.attrs
 

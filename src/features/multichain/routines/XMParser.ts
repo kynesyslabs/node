@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "./readAbiBudget"
 // INFO In this module is offloaded the parsing of XM requests
 import * as fs from "fs"
 import * as multichain from "@kynesyslabs/demosdk/xm-localsdk"
@@ -65,9 +66,10 @@ class XMParser {
     }
 
     // INFO This returns the results of the execution of the XMScript
-    static async execute(fullscript: XMScript): Promise<{
+    static async execute(fullscript: XMScript, readBudget: ReadAbiBudget): Promise<{
         [operationId: string]: {
             result: string
+            status?: boolean
             error?: string
         }
     }> {
@@ -86,7 +88,7 @@ class XMParser {
                         `[XMParser] Operation ${id + 1}: ${logField(operation?.task?.type)} on ${logField(operation?.chain)}.${logField(operation?.subchain)}`,
                     )
                 }
-                const result = await XMParser.executeOperation(operation)
+                const result = await XMParser.executeOperation(operation, readBudget)
                 results[name] = result
                 // NOTE A read's result is its data: only the outcome is logged
                 if (listed) {
@@ -110,7 +112,10 @@ class XMParser {
     }
 
     // INFO Only executes one operation
-    static async executeOperation(operation: IOperation): Promise<any> {
+    static async executeOperation(
+        operation: IOperation,
+        readBudget = new ReadAbiBudget(),
+    ): Promise<any> {
         // chainID is 0 except for EVM chains
         // NOTE This snippet is what we need to support all the EVM chains
         let chainID = 0
@@ -166,7 +171,7 @@ class XMParser {
             // ANCHOR MVP
             // INFO Read contract task
             case "contract_read":
-                return await handleContractRead(operation, chainID)
+                return await handleContractRead(operation, chainID, readBudget)
             case "contract_write": {
                 return await handleContractWrite(operation, chainID)
             }

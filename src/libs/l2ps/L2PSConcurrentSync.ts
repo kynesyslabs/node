@@ -1,3 +1,5 @@
+import { l2psHistoryReads } from "@/libs/network/routines/nodecalls/inFlightCap"
+import { DEFAULT_RPC_TIMEOUT_MS } from "@/libs/peer/rpcTimeout"
 import { Peer } from "@/libs/peer"
 import { getSharedState } from "@/utilities/sharedState"
 import log from "@/utilities/logger"
@@ -132,9 +134,9 @@ export function clearL2PSSyncCursors(): void {
 export const MAX_SYNC_PAGES_PER_RUN = 20
 
 /**
- * Pause before the next run when a run stopped at the page cap with the peer
- * still reporting more. Nothing else would start that run: block sync does
- * not, and discovery skips peers it already knows.
+ * Pause before retrying a busy read or continuing past the page cap.
+ * A caught-up node may have no further block download to trigger another
+ * run, and discovery skips peers it already knows.
  */
 let continueDelayMs = 1_000
 export function setL2PSSyncContinueDelay(ms: number): void {
@@ -145,7 +147,7 @@ export function setL2PSSyncContinueDelay(ms: number): void {
  * Rows asked of a peer per page. Sent so the page size is this node's choice,
  * and enforced on the answer, since the peer is free to ignore it.
  */
-export const SYNC_PAGE_LIMIT = 100
+export const SYNC_PAGE_LIMIT = 32
 
 /**
  * Consecutive self-scheduled runs allowed for one peer and subnet before the
@@ -155,7 +157,8 @@ export const SYNC_PAGE_LIMIT = 100
  * regular trigger starts a fresh budget, so a long backlog still drains in one
  * trigger's chain at a time, while the peer alone can never extend it.
  */
-export const MAX_SYNC_CONTINUATIONS = 5
+// Including the initial run, 19 runs cover 12,160 small rows at 32 per page.
+export const MAX_SYNC_CONTINUATIONS = 18
 
 /** Runs in progress, by peer and subnet, so a scheduled one never overlaps another. */
 const running = new Set<string>()
@@ -189,8 +192,16 @@ async function runSync(peer: Peer, l2psUid: string, selfScheduled: boolean): Pro
                     },
                     muid: `l2ps_sync_${Date.now()}`,
                 }],
+            }, true, {
+                timeoutMs: l2psHistoryReads.waitMs + DEFAULT_RPC_TIMEOUT_MS,
+                offlineOnTimeout: false,
             })
 
+            if (response?.result === 503 && response.extra?.reason === "busy") {
+                // Retry from the same cursor. The local delay also caps retryAfterSeconds.
+                more = true
+                break
+            }
             if (response?.result !== 200 || !response.response?.transactions) return
 
             const body = response.response as {
@@ -243,12 +254,10 @@ async function runSync(peer: Peer, l2psUid: string, selfScheduled: boolean): Pro
         return
     }
 
-    // Stopped at the cap with more to come: carry on shortly, from the
-    // stored cursor, rather than leave the rest missing until the next
-    // trigger — but only a bounded number of times in a row.
+    // Busy reads and full runs share one continuation budget.
     const scheduled = continuations.get(cursorKey) ?? 0
     if (scheduled >= MAX_SYNC_CONTINUATIONS) {
-        log.info(`[L2PS-SYNC] ${peer.identity} still reports more for ${l2psUid} after ${scheduled} continuations; resuming on the next sync trigger`)
+        log.info(`[L2PS-SYNC] ${peer.identity} still has pending sync for ${l2psUid} after ${scheduled} continuations; resuming on the next sync trigger`)
         return
     }
     continuations.set(cursorKey, scheduled + 1)

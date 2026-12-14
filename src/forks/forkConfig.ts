@@ -873,6 +873,7 @@ export type GenesisTxBindingConfig = BaseForkConfig
  *  - The consensus mempool merge holds each sender to the admission cap
  *    (MEMPOOL_MAX_PENDING_PER_SENDER), keeping the sender's lowest nonces,
  *    so every member that has seen the same txs keeps the same ones.
+ *  - With committeeBinding active, a non-genesis block's signature map has at most 2 × genesis shardSize keys.
  *
  * Activation at H applies to block H and later; the merge reads the block
  * it prepares (tip + 1). Dormant by default (`activationHeight: null`): it
@@ -1557,7 +1558,8 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         activationHeight: null,
         description:
             "A block takes a bounded, deterministic share of the pool by tx count and " +
-            "content bytes, and the mempool merge holds each sender to the admission cap.",
+            "content bytes, and the mempool merge holds each sender to the admission cap. " +
+            "With committeeBinding active, a non-genesis block's signature map has at most 2 × genesis shardSize keys.",
     },
     canonicalSigners: {
         // Dormant by default: it changes which signatures count toward a

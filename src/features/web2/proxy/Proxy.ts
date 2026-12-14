@@ -19,6 +19,7 @@ import {
 import required from "src/utilities/required"
 import SharedState from "@/utilities/sharedState"
 import Hashing from "src/libs/crypto/hashing"
+import { canonicalizeHeaders } from "src/features/web2/dahr/responseMatch"
 import log from "@/utilities/logger"
 import { WEB2_REQUEST_TIMEOUT_MS } from "@/libs/abstraction/web2/boundedFetch"
 import {
@@ -212,7 +213,7 @@ export class Proxy {
                         Buffer.from(data, "utf8"),
                     )
                     const responseHeadersHash = Hashing.sha256(
-                        this.canonicalizeHeaders(responseHeaders),
+                        canonicalizeHeaders(responseHeaders),
                     )
 
                     // The SDK signs these headers into the on-chain tx, and a
@@ -680,48 +681,5 @@ export class Proxy {
         }
 
         return headers
-    }
-
-    /**
-     * Canonicalize headers for deterministic hashing:
-     * - Lowercase keys
-     * - Omit volatile headers (date, set-cookie)
-     * - Join array values with ", "
-     * - Trim whitespace
-     * - Sort by key
-     */
-    private canonicalizeHeaders(headers: http.IncomingHttpHeaders): string {
-        const volatile = new Set([
-            "date",
-            "set-cookie",
-            "connection",
-            "keep-alive",
-            "transfer-encoding",
-            "upgrade",
-            "proxy-authenticate",
-            "proxy-authorization",
-            "te",
-            "trailer",
-            "via",
-            "warning",
-            "server",
-            // Optional: content-length can vary across intermediaries
-            "content-length",
-        ]) // omit volatile/hop-by-hop headers
-        const entries: Array<{ key: string; value: string }> = []
-        for (const [rawKey, rawVal] of Object.entries(headers)) {
-            const key = rawKey.toLowerCase()
-            if (volatile.has(key)) continue
-            if (rawVal == null) continue
-            let value: string
-            if (Array.isArray(rawVal)) {
-                value = rawVal.join(", ")
-            } else {
-                value = String(rawVal)
-            }
-            entries.push({ key, value: value.trim() })
-        }
-        entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-        return entries.map(e => `${e.key}:${e.value}`).join("\n")
     }
 }

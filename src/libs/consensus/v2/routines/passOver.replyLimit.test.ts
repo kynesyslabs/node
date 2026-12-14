@@ -13,6 +13,7 @@
  */
 
 import { createHash } from "node:crypto"
+import { gzipSync } from "node:zlib"
 import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import { mockCore } from "src/utilities/testSupport/coreMocks"
@@ -88,6 +89,15 @@ beforeAll(() => {
         async fetch(request) {
             const headers = { "Content-Type": "application/json" }
             const path = new URL(request.url).pathname
+            if (path === "/nested" || path === "/compressed") {
+                const nested = `{"result":200,"response":${"[".repeat(1000)}0${"]".repeat(1000)}}`
+                const body = path === "/compressed" ? gzipSync(nested) : nested
+                return new Response(body, {
+                    headers: path === "/compressed"
+                        ? { ...headers, "Content-Encoding": "gzip" }
+                        : headers,
+                })
+            }
             if (path === "/member") {
                 // The member's consensus_routine "passOver", as the RPC server serves it.
                 const body = (await request.json()) as { params: { params: [number, Statements] }[] }
@@ -133,6 +143,10 @@ async function call(path: string, maxResponseBytes?: number) {
 }
 
 describe("an HTTP call with maxResponseBytes", () => {
+    it("bounds nested and encoded replies", async () => {
+        expect((await call("/nested")).result).not.toBe(200)
+        expect((await call("/compressed")).result).not.toBe(200)
+    })
     for (const path of ["/", "/stream"]) {
         it(`fails on an answer over the limit (${path})`, async () => {
             const response = await call(path, 10_000)
@@ -150,6 +164,13 @@ describe("an HTTP call with maxResponseBytes", () => {
             expect(response.result).toBe(200)
         })
     }
+})
+
+it("bounds peer info replies", async () => {
+    const peer = new peerModule.default(`http://127.0.0.1:${server.port}`, MEMBER)
+    expect((await peer.fetch("info")).result).toBe(200)
+    expect((await peer.fetch("nested")).status).toBe(0)
+    expect((await peer.fetch("compressed")).status).toBe(0)
 })
 
 describe("the pass-over exchange through a real Peer and its reply limit", () => {

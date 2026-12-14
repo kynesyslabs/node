@@ -49,6 +49,12 @@ export type WorkerRequest =
           requestId: string
           signedObject: signedObject
       }
+    | {
+          type: "verifyRelayTx"
+          requestId: string
+          txJson: string
+          refuseSmallOrderEd25519: boolean
+      }
     | { type: "shutdown" }
 
 /** Worker → parent messages. */
@@ -67,6 +73,11 @@ export type WorkerResponse =
           type: "verifyResult"
           requestId: string
           result: boolean
+      }
+    | {
+          type: "verifyRelayTxResult"
+          requestId: string
+          result: TxValidationResult
       }
     | {
           type: "fatal"

@@ -1,3 +1,5 @@
+import { TX_MAX_NESTING } from "src/libs/blockchain/validation/postgresStorable"
+
 /**
  * JSON from the network is parsed only when its shape is one a protocol
  * message can have. JSON.parse runs on the main thread, which the node's RPC,
@@ -9,8 +11,14 @@
  * payloads carry byte arrays as long lists of numbers.
  */
 
-/** Deepest nesting any protocol message uses, with ample room; a tx is about 6 deep. */
-export const MAX_JSON_DEPTH = 64
+/**
+ * Deepest nesting a message may have: the deepest transaction admission
+ * takes, plus room for the RPC, block and envelope objects that carry it.
+ * A reply carrying a valid transaction must parse wherever it arrives, or a
+ * block holding one could not be fetched. Parse cost is held by the
+ * per-byte container bound below, not by depth.
+ */
+export const MAX_JSON_DEPTH = TX_MAX_NESTING + 16
 
 /**
  * Bytes of document per array or object it may open. Transactions, blocks
@@ -31,6 +39,11 @@ export class JsonShapeError extends SyntaxError {
     }
 }
 
+interface JsonLimits {
+    maxDepth: number
+    maxContainers: number
+}
+
 const QUOTE = 34
 const BACKSLASH = 92
 const OPEN_ARRAY = 91
@@ -45,8 +58,9 @@ const CLOSE_OBJECT = 125
  * refused document costs almost nothing and an accepted one a small part of
  * its parse. It does not validate JSON: JSON.parse still does.
  */
-export function jsonShapeProblem(text: string): string | null {
-    const maxContainers = Math.max(
+export function jsonShapeProblem(text: string, limits?: JsonLimits): string | null {
+    const maxDepth = limits?.maxDepth ?? MAX_JSON_DEPTH
+    const maxContainers = limits?.maxContainers ?? Math.max(
         MIN_JSON_CONTAINERS,
         Math.floor(text.length / JSON_BYTES_PER_CONTAINER),
     )
@@ -60,8 +74,8 @@ export function jsonShapeProblem(text: string): string | null {
             if (end < 0) return null
             i = end
         } else if (c === OPEN_ARRAY || c === OPEN_OBJECT) {
-            if (++depth > MAX_JSON_DEPTH) {
-                return `nested deeper than ${MAX_JSON_DEPTH}`
+            if (++depth > maxDepth) {
+                return `nested deeper than ${maxDepth}`
             }
             if (++containers > maxContainers) {
                 return `more than ${maxContainers} arrays and objects`
@@ -87,8 +101,8 @@ function closingQuote(text: string, open: number): number {
 
 /** JSON.parse for network input: throws JsonShapeError past the bounds. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function parseBoundedJson<T = any>(text: string): T {
-    const problem = jsonShapeProblem(text)
+export function parseBoundedJson<T = any>(text: string, limits?: JsonLimits): T {
+    const problem = jsonShapeProblem(text, limits)
     if (problem !== null) throw new JsonShapeError(problem)
     return JSON.parse(text) as T
 }

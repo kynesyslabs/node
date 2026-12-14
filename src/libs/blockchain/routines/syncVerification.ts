@@ -3,6 +3,7 @@ import type Block from "../block"
 import Chain from "../chain"
 import hashGCRTables from "../gcr/gcr_routines/hashGCR"
 import TxValidatorPool from "../validation/txValidatorPool"
+import { restoreBatchDomain } from "../validation/unhashedFields"
 import { isSystemRelayTx, verifySystemRelayTx } from "../validation/systemRelayTx"
 import {
     isReferenceBlockAllowed,
@@ -106,7 +107,9 @@ export async function verifyBlockTransactions(
     try {
         const refuseSmallOrder = isForkActive("ed25519SmallOrderRefusal", block.number)
         for (const tx of relayTxs) {
-            verdicts.set(tx.hash, await verifySystemRelayTx(tx, refuseSmallOrder))
+            // Older peers may serve a stripped signature. Normalize only the sync copy.
+            const signature = restoreBatchDomain(tx.signature, tx.content?.type)
+            verdicts.set(tx.hash, await verifySystemRelayTx({ ...tx, signature }, refuseSmallOrder))
         }
 
         if (userTxs.length > 0) {
@@ -144,18 +147,6 @@ export async function verifyBlockTransactions(
 }
 
 /**
- * Left out of the comparison before `tlsnVerified`: its hash covers a
- * `createdAt` the database stamps with each node's own clock, so no two nodes
- * hold the same value for the same row. Under the fork the hash covers only
- * chain-written columns and the chain writes the table, so it is compared.
- */
-const TLSN_TABLE_HASH = "native_tlsnotary"
-
-function nodeLocalTableHash(key: string, blockNumber: number): boolean {
-    return key === TLSN_TABLE_HASH && !isForkActive("tlsnVerified", blockNumber)
-}
-
-/**
  * The storage root. A difference is counted before the block is refused, so
  * a root that diverges on a live network shows up in the metrics too.
  */
@@ -179,7 +170,7 @@ export async function verifyNativeTablesHashes(block: Block): Promise<void> {
     const keys = new Set([...Object.keys(committed ?? {}), ...Object.keys(local)])
     const differing = [...keys].filter(
         key =>
-            !nodeLocalTableHash(key, block.number) && committed?.[key] !== local[key],
+            committed?.[key] !== local[key],
     )
     if (
         differing.includes(STORAGE_ROOT_KEY) &&

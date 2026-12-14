@@ -57,6 +57,7 @@ jest.mock("@/features/staking/solanaRpc", () => ({
 import {
     CACHE_CAP,
     keepOutage,
+    OWNER_SLOT_MAX_LEAD,
     proofSupersedes,
     readRecordedProofSlot,
     resetSolanaProofCacheForTesting,
@@ -490,9 +491,9 @@ describe("verifyCurrentOwner across endpoints", () => {
     })
 
     it("holds back two held answers behind one host that read gone at a later slot", async () => {
-        // Two hosts still at slot 40 have not seen the transfer the third read at 900
+        // Two hosts still at slot 40 have not seen the transfer the third read at 150
         const stale = { ...holds, context: { slot: 40 } }
-        use(stale, stale, { context: { slot: 900 }, value: [] })
+        use(stale, stale, { context: { slot: 150 }, value: [] })
         const r = await verifyCurrentOwner(MINT, OWNER, fresh)
         expect(r.status).toBe("unreachable")
         expect((r as { reason: string }).reason).toContain("later slot")
@@ -515,6 +516,14 @@ describe("verifyCurrentOwner across endpoints", () => {
     it("does not believe a slot far past every other host", async () => {
         use(holds, holds, { context: { slot: Number.MAX_SAFE_INTEGER }, value: [] })
         expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
+    })
+
+    it("does not hold a verdict back for a host that leads the others by more than a minute of slots", async () => {
+        const lead = (slot: number) => ({ ...holds, context: { slot } })
+        use(lead(1000), lead(1000), { context: { slot: 1000 + OWNER_SLOT_MAX_LEAD + 1 }, value: [] })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1000 })
+        use(lead(2000), lead(2000), { context: { slot: 2000 + OWNER_SLOT_MAX_LEAD }, value: [] })
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
     })
 
     it("refuses on two hosts that say gone against one that says held", async () => {

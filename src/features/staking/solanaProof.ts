@@ -554,10 +554,12 @@ function holdingByHost(poll: SolanaPoll<Holding>): HostHolding[] {
 
 /**
  * How far past the slot of every answer on the other side an answer may be
- * read and still count as newer: about an hour of slots. Two independent
- * hosts that far behind are not lagging, so the claim is not believed.
+ * read and still count as newer: about a minute of slots. Finalized slots of
+ * honest hosts stay within seconds of each other, and every node holds a
+ * verdict back for as long as one host may lead, so one host answering some
+ * nodes alone must not hold them for longer than a lagging host could.
  */
-export const OWNER_SLOT_MAX_LEAD = 9_000
+export const OWNER_SLOT_MAX_LEAD = 150
 
 /**
  * A minority answer read at a later slot than every answer of the majority
@@ -898,6 +900,46 @@ export async function verifyChallengeEvidence(
         return invalid("evidence does not move the NFT out of the recorded owner")
     }
     return { status: "valid", slot: evidence.slot }
+}
+
+/**
+ * Evidence for a challenge this node files against a seat whose owner no
+ * longer holds its NFT (seatWatch): the mint when two hosts agree it is
+ * burned, else the token account that holds the NFT now, as most hosts
+ * name it. Null when no host names a holder; throws when Solana cannot be
+ * read. Whether the evidence counts is decided by verifyChallengeEvidence,
+ * when the challenge is judged.
+ */
+export async function findChallengeEvidence(mint: string, lane: SolanaReadLane = "pool"): Promise<string | null> {
+    const minted = await readMintState(mint, lane)
+    if (!("reason" in minted) && minted.state.supply === "0") return mint
+    const asked = await askEverySolana("getTokenLargestAccounts", connection =>
+        connection.getTokenLargestAccounts(new PublicKey(mint), "finalized"),
+    lane, SOLANA_ACCOUNT_MAX_BYTES)
+    return mostNamedHolder(asked.answers, asked.hostKeys)
+}
+
+type LargestAccounts = Awaited<ReturnType<Connection["getTokenLargestAccounts"]>>
+
+/** The token account holding exactly one token that the most host names report. */
+export function mostNamedHolder(answers: LargestAccounts[], hostKeys: (string | null)[]): string | null {
+    const named = new Map<string, Set<string>>()
+    answers.forEach((answer, i) => {
+        const host = hostKeys[i] ?? `#${i}`
+        for (const entry of answer?.value ?? []) {
+            if (entry?.amount !== "1") continue
+            const address = entry.address.toBase58()
+            const hosts = named.get(address) ?? new Set<string>()
+            hosts.add(host)
+            named.set(address, hosts)
+        }
+    })
+    let best: string | null = null
+    let most = 0
+    for (const [address, hosts] of named) {
+        if (hosts.size > most) [best, most] = [address, hosts.size]
+    }
+    return best
 }
 
 /**

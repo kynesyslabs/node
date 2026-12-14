@@ -1,3 +1,5 @@
+import { TX_MAX_NESTING } from "src/libs/blockchain/validation/postgresStorable"
+
 export const HEIGHTS_TOPIC = "demos/heights/1"
 export const BLOCKS_TOPIC = "demos/blocks/1"
 export const TXS_TOPIC = "demos/txs/1"
@@ -11,6 +13,8 @@ export const BLOCKS_MAX_BYTES = 1024 * 1024 + 4096
  * single tx can never be what makes a block message oversized.
  */
 export const TXS_MAX_BYTES = 256 * 1024
+// The validity envelope and its data object wrap the transaction.
+export const TX_ENVELOPE_DEPTH = TX_MAX_NESTING + 2
 
 /**
  * Accepted tx envelopes remembered for duplicate detection. Entries leave

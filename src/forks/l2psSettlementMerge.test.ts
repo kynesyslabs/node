@@ -18,7 +18,7 @@
  * verifying and counts its calls.
  */
 
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 import { createHash } from "node:crypto"
 
 import { installPoolStorageMocks, installPoolValidationMocks } from "@/libs/blockchain/mempool.fixtures"
@@ -27,7 +27,7 @@ import { BATCH_SIGNATURE_DOMAIN } from "@/libs/l2ps/constants"
 import { MAX_SETTLEMENT_BATCHES_PER_BLOCK as MAX } from "@/libs/l2ps/settlement/blockCap"
 import { mockLogger } from "@/utilities/testSupport/coreMocks"
 
-const inserted = installPoolStorageMocks()
+const inserted = installPoolStorageMocks(false)
 installPoolValidationMocks()
 mockLogger()
 // PEER is merge-eligible, in any case, as the real check reads a sender.
@@ -55,7 +55,15 @@ const { CHAIN_ID, batchTx, key, recordOf, signedTransfer } = await import(
     "@/libs/l2ps/settlement/__fixtures__/settlementKit"
 )
 const admission = await import("@/libs/l2ps/settlement/admission")
-const { verifyAdmissionEdits } = await import("@/libs/blockchain/validation/editBinding")
+const editBinding = await import("@/libs/blockchain/validation/editBinding")
+const { verifyAdmissionEdits } = editBinding
+const originalAdmissionReads = editBinding.admissionReads
+const readsSpy = spyOn(editBinding, "admissionReads").mockImplementation(options => {
+    const reads = originalAdmissionReads(options)
+    reads.producerFeeRefusal = async () => null
+    reads.tipL2PSNonces = async signers => new Map(signers.map(signer => [signer, 0n]))
+    return reads
+})
 const { default: log } = (await import("src/utilities/logger")) as unknown as {
     default: { error: { mock: { calls: unknown[][] }; mockClear: () => void } }
 }
@@ -152,6 +160,17 @@ beforeEach(() => {
     pool.pooledBatchesChecked = true
     pool.unprovenLocked = new Set()
     pool.repo = {
+        manager: { connection: { getMetadata: () => ({ columns: [{}] }) } },
+        createQueryBuilder: () => ({
+            insert: () => ({ into: () => ({ values: (rows: Record<string, unknown>[]) => ({
+                orIgnore: () => {},
+                orUpdate: () => {},
+                execute: async () => {
+                    inserted.push(...rows)
+                    return { identifiers: rows.map(row => ({ hash: row.hash })) }
+                },
+            }) }) }),
+        }),
         find: async ({ where }: { where: { hash?: { value: string[] } } }) =>
             where.hash ? inserted.filter(row => where.hash!.value.includes(row.hash as string)) : [...inserted],
         delete: async ({ hash }: { hash: { value: string[] } }) => {
@@ -199,8 +218,26 @@ afterEach(() => {
     ;(getSharedState as any).feeDistribution = saved.feeDistribution
 })
 
+afterAll(() => readsSpy.mockRestore())
+
 describe("one sender's settlement batches in peers' merges, with releasedTxSet active", () => {
     beforeEach(releasedSchedule)
+
+    it("pools both released-list batches served later-first with batch seats active or inactive", async () => {
+        const first = batch(1n)
+        const second = batch(2n)
+        for (const seats of [null, 0]) {
+            inserted.length = 0
+            admission.__resetSettlementProofChecks()
+            releasedSchedule()
+            getSharedState.forkConfig.l2psBatchSeats.activationHeight = seats
+            await Mempool.receive(structuredClone([second, first]) as never, false, {
+                rebuild: true,
+                listChecks: { started: 0 },
+            })
+            expect(pooled()).toEqual(hashes([first, second]))
+        }
+    })
 
     it("is a schedule under which members forge from the secretary's released list", () => {
         expect(releasedTxSetActive(100)).toBe(true)

@@ -25,6 +25,8 @@ const { buildGenesisBlock } = await import(
     "src/libs/blockchain/genesis/buildGenesisBlock"
 )
 const { loadForkConfigFromGenesis } = await import("src/forks")
+const { cloneDefaultForkConfig } = await import("src/forks/forkConfig")
+const { getSharedState } = await import("src/utilities/sharedState")
 
 const REPO = join(import.meta.dir, "../../../..")
 
@@ -84,6 +86,8 @@ function filledMainnetTemplate(): any {
 
 /** Block 0 built from `genesis`, as its stored row reaches a syncing peer. */
 function storedGenesisOf(genesis: any): any {
+    // A node loads one genesis into default fork state, not over another's
+    getSharedState.forkConfig = cloneDefaultForkConfig()
     loadForkConfigFromGenesis(genesis)
     const { genesisBlock } = buildGenesisBlock(genesis)
     return JSON.parse(JSON.stringify(genesisBlock))

@@ -3,7 +3,7 @@
  * claims, and an origin that keeps forging runs out of signature checks.
  */
 
-import { afterEach, beforeEach, describe, expect, it, jest, setSystemTime } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, jest, setSystemTime, spyOn } from "bun:test"
 
 const PUBLISHER = "aa".repeat(32)
 
@@ -59,8 +59,14 @@ describe("validateTxMessage origin budget", () => {
         }
         expect(verify).toHaveBeenCalledTimes(TXS_ORIGIN_BURST)
 
-        expect((await validateTxMessage(envelope(TXS_ORIGIN_BURST), "forger")).result).toBe("ignore")
-        expect((await validateTxMessage(envelope(TXS_ORIGIN_BURST + 1), "forger")).result).toBe("ignore")
+        const parse = spyOn(JSON, "parse")
+        try {
+            expect((await validateTxMessage(envelope(TXS_ORIGIN_BURST), "forger")).result).toBe("ignore")
+            expect((await validateTxMessage(envelope(TXS_ORIGIN_BURST + 1), "forger")).result).toBe("ignore")
+            expect(parse).not.toHaveBeenCalled()
+        } finally {
+            parse.mockRestore()
+        }
         expect(verify).toHaveBeenCalledTimes(TXS_ORIGIN_BURST)
 
         verify.mockImplementation(async () => true)
@@ -136,7 +142,22 @@ describe("validateTxMessage admission", () => {
         expect(verify).not.toHaveBeenCalled()
     })
 
-    it("rejects an envelope nested past the transaction bound before any signature check, and takes one at it", async () => {
+    it("parses a dense envelope once within the topic byte limit", async () => {
+        const message = signedEnvelope("0x" + "ef".repeat(64), {
+            values: Array.from({ length: 5000 }, () => []),
+        }, undefined, { hash: hashOf(82) })
+        const parse = spyOn(JSON, "parse")
+        try {
+            expect((await validateTxMessage(message, "dense")).result).toBe("accept")
+            expect(parse).toHaveBeenCalledTimes(1)
+        } finally {
+            parse.mockRestore()
+        }
+    })
+
+    // Exercise the node independently of the sidecar. Even a direct IPC delivery
+    // must stop before JSON.parse and signature verification above the limit.
+    it("enforces the tx depth bound independently on the main thread", async () => {
         const { TX_MAX_NESTING } = await import("src/libs/blockchain/validation/postgresStorable")
         // A tx whose content.data nests `levels` arrays, as raw JSON text: a
         // value this deep cannot be built and stringified in the test.
@@ -154,9 +175,17 @@ describe("validateTxMessage admission", () => {
                     PUBLISHER +
                     '"}}',
             )
-        const started = performance.now()
         expect((await validateTxMessage(nested(100_000, 30), "e")).result).toBe("reject")
-        expect(performance.now() - started).toBeLessThan(200)
+        const parse = spyOn(JSON, "parse")
+        try {
+            expect((await validateTxMessage(nested(TX_MAX_NESTING - 1, 30), "e")).result).toBe("reject")
+            expect(parse).not.toHaveBeenCalled()
+        } finally {
+            parse.mockRestore()
+        }
+        expect(quietLog.debug).toHaveBeenCalledWith(
+            expect.stringContaining(`nested deeper than ${TX_MAX_NESTING + 2}`),
+        )
         expect(verify).not.toHaveBeenCalled()
         // tx (1) > content (2) > data arrays: the deepest tx admission takes
         expect((await validateTxMessage(nested(TX_MAX_NESTING - 2, 31), "e")).result).toBe("accept")

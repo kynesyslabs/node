@@ -1,4 +1,4 @@
-import { verifiedSignersOf } from "@/libs/blockchain/validation/verifyBlock"
+import { exceedsSignatureLimit, verifiedSignersOf } from "@/libs/blockchain/validation/verifyBlock"
 import { isForkActive } from "@/forks/forkGates"
 import { verifierThreshold } from "../quorum"
 import { certificateMessageOf } from "../commitLock/domain"
@@ -21,6 +21,9 @@ export async function committeeCommitShortfall(
     committee: string[],
     shardSize: number,
 ): Promise<string | null> {
+    if (exceedsSignatureLimit(block, shardSize)) {
+        return `block ${block.number} exceeds the signature key limit`
+    }
     const signatures = block.validation_data?.signatures
     // Under commitLock sync counts one round's precommits, so they are what
     // the producer must count too, compared in the case sync compares them.
@@ -48,7 +51,7 @@ export async function committeeCommitShortfall(
 /**
  * The producer's commit gate: the reason to abort instead of committing
  * `block`, or null to proceed. `committee` is the round's bound committee,
- * null before committeeBinding, when the vote tally alone decides.
+ * or null before committeeBinding, when the vote tally alone decides.
  */
 export async function producerCommitRefusal(
     block: SignedBlock,

@@ -92,6 +92,7 @@ mock.module("./validators", () => ({
 const degradedGauge: boolean[] = []
 let relaunchFailures = 0
 let recoveries = 0
+const recordVerdict = mock(() => undefined)
 mock.module("./metrics", () => ({
     registerGossipMetrics: () => undefined,
     countHeightsRecord: () => undefined,
@@ -110,7 +111,7 @@ mock.module("./metrics", () => ({
         degradedGauge.push(d)
     },
     countInbound: () => undefined,
-    recordVerdict: () => undefined,
+    recordVerdict,
     countSilenceProbe: () => undefined,
 }))
 
@@ -219,6 +220,15 @@ afterEach(async () => {
 })
 
 describe("GossipManager sidecar lifecycle", () => {
+    it("records the sidecar's tx depth refusals once per stats batch", async () => {
+        const gm = manager() as any
+        recordVerdict.mockClear()
+        await gm.onIpcMessage({ type: "stats", txDepthRefusals: 3 })
+        await gm.onIpcMessage({ type: "stats", txDepthRefusals: 0 })
+        expect(recordVerdict).toHaveBeenCalledTimes(1)
+        expect(recordVerdict).toHaveBeenCalledWith("txs", "depth_refusal", 3)
+    })
+
     it("allows retry after applying is skipped or fails", async () => {
         const gm = manager() as any
         const send = spyOn(gm, "send").mockImplementation(() => undefined)

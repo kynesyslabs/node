@@ -592,7 +592,7 @@ export async function handleExecuteTransaction(
             // what the chain records as attested.
             result.success =
                 web2Result?.result === 200 &&
-                claimedResultMatches(recorded?.result, web2Result.response)
+                claimedResultMatches(recorded?.result, web2Result.response, recorded?.raw?.url)
             if (web2Result?.result === 200 && !result.success) {
                 result.response = {
                     result: 409,

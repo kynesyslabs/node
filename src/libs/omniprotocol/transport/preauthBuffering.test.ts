@@ -37,10 +37,12 @@ mock.module("src/libs/network/manageNodeCall", () => ({
 }))
 
 const { PeerConnection } = await import("./PeerConnection")
+const { ConnectionPool } = await import("./ConnectionPool")
 const { ConnectionState } = await import("./types")
 const { MessageFramer } = await import("./MessageFramer")
 const { PEER_CLOSE_GRACE_MS, PREAUTH_MAX_PAYLOAD_SIZE } = await import("../constants")
-const { encodeNodeCallRequest, decodeNodeCallResponse } = await import("../serialization/control")
+const { encodeNodeCallRequest, decodeNodeCallResponse, decodeOmniErrorReply } = await import("../serialization/control")
+const { nodeCallBudget } = await import("./nodeCallBudget")
 const log: any = (await import("src/utilities/logger")).default
 
 /** A client that ignores our FIN: end() never leads to "close". */
@@ -80,7 +82,58 @@ function partialFrame(payloadLength: number, bodyBytes: number): Buffer {
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 const bufferedBytes = (conn: any): number => conn.framer.getBufferSize()
 
+beforeEach(() => nodeCallBudget.reset())
+
 describe("PeerConnection small request caps", () => {
+    it("accepts an old peer's unsigned 1,000-hash transaction request", () => {
+        const socket = new StubbornSocket()
+        const conn = new PeerConnection("pending:old-peer", "", socket as any)
+        const hashes = Array.from({ length: 1000 }, (_, i) => "0x" + i.toString(16).padStart(64, "0"))
+        const payload = encodeNodeCallRequest({ method: "getTxsByHashes", params: [{ hashes }] })
+        expect(payload.length).toBeGreaterThan(64 * 1024)
+        socket.emit("data", MessageFramer.encodeMessage(
+            { version: 1, opcode: OmniOpcode.NODE_CALL, sequence: 1, payloadLength: payload.length }, payload,
+        ))
+        expect(socket.ended).toBe(false)
+        expect(bufferedBytes(conn)).toBe(0)
+        conn.close()
+    })
+
+    it("does not budget a proven validator's 100-block sync page", async () => {
+        PeerConnection.validatorLookup = async () => true
+        const socket = new StubbornSocket()
+        const conn: any = new PeerConnection("pending:validator", "", socket as any)
+        await conn.adoptVerifiedIdentity("0x" + "ab".repeat(32))
+        const hashes = Array.from({ length: 1000 }, (_, i) => "0x" + i.toString(16).padStart(64, "0"))
+        const payload = encodeNodeCallRequest({ method: "getTxsByHashes", params: [{ hashes }] })
+        for (let i = 0; i < 100; i++) {
+            socket.emit("data", MessageFramer.encodeMessage(
+                { version: 1, opcode: OmniOpcode.NODE_CALL, sequence: i + 1, payloadLength: payload.length }, payload,
+            ))
+        }
+        expect(socket.ended).toBe(false)
+        expect(bufferedBytes(conn)).toBe(0)
+        conn.close()
+    })
+
+    it("counts unsigned NODE_CALL bytes from the same IP across connections without closing", () => {
+        const payload = encodeNodeCallRequest({ method: "ping", params: [{ fill: "x".repeat(60 * 1024) }] })
+        const send = (socket: StubbornSocket, sequence: number) => socket.emit("data", MessageFramer.encodeMessage(
+            { version: 1, opcode: OmniOpcode.NODE_CALL, sequence, payloadLength: payload.length }, payload,
+        ))
+        const firstSocket = new StubbornSocket()
+        const first = new PeerConnection("pending:first", "", firstSocket as any)
+        for (let i = 0; i < 70; i++) send(firstSocket, i + 1)
+        expect(firstSocket.ended).toBe(false)
+        first.close()
+
+        const secondSocket = new StubbornSocket()
+        const second = new PeerConnection("pending:second", "", secondSocket as any)
+        for (let i = 0; i < 70; i++) send(secondSocket, i + 71)
+        expect(secondSocket.ended).toBe(false)
+        second.close()
+    })
+
     it("holds query requests to the small cap on outbound connections too", async () => {
         const { SMALL_REQUEST_MAX_PAYLOAD_SIZE } = await import("../constants")
         const outbound = new PeerConnection("peer", "tcp://127.0.0.1:1")
@@ -172,6 +225,20 @@ describe("PeerConnection pre-auth buffering", () => {
 
         expect(bufferedBytes(conn)).toBe(0)
         expect(conn.getState()).toBe(ConnectionState.READY)
+        conn.close()
+    })
+
+    it("does not close a ready peer for a different small-request cap", async () => {
+        PeerConnection.validatorLookup = async () => false
+        const socket = new StubbornSocket()
+        const conn: any = new PeerConnection("pending:test", "", socket as any)
+        await conn.adoptVerifiedIdentity("0x" + "ab".repeat(32))
+        const size = 64 * 1024 + 1
+        socket.emit("data", MessageFramer.encodeMessage(
+            { version: 1, opcode: OmniOpcode.GET_BLOCK_BY_NUMBER, sequence: 1, payloadLength: size },
+            Buffer.alloc(size),
+        ))
+        expect(socket.ended).toBe(false)
         conn.close()
     })
 
@@ -286,8 +353,7 @@ describe("PeerConnection large first request", () => {
         const sent = outbound.sendAuthenticated(OmniOpcode.NODE_CALL, payload, privateKey, publicKey, { timeout: 300 })
 
         await expect(sent).rejects.toThrow()
-        // The proof ping went through; the large frame did not get buffered.
-        expect(inbound.getState()).toBe(ConnectionState.READY)
+        // The proof ping did not grant validator trust; no large frame remains buffered.
         expect(bufferedBytes(inbound)).toBeLessThan(PREAUTH_MAX_PAYLOAD_SIZE)
         await outbound.close()
         await inbound.close()
@@ -308,6 +374,99 @@ describe("PeerConnection large first request", () => {
         expect(inbound.getState()).toBe(ConnectionState.READY)
         expect(inbound.peerIdentity).toBe("0x" + publicKey.toString("hex"))
         expect(inSocket.destroyed).toBe(false)
+        await outbound.close()
+    })
+
+    it("proves a validator before unsigned 100-block sync batches", async () => {
+        const { outbound, inbound, outSocket } = connected()
+        const pool: any = new ConnectionPool()
+        pool.acquire = async () => outbound
+        pool.release = () => {}
+        const hashes = Array.from({ length: 1000 }, (_, i) => "0x" + i.toString(16).padStart(64, "0"))
+        const payload = encodeNodeCallRequest({ method: "getTxsByHashes", params: [{ hashes }] })
+        const address = "tcp://198.51.100.2:53551"
+        expect(decodeNodeCallResponse(await pool.sendWithProof(
+            "0x" + "cd".repeat(32), address, OmniOpcode.NODE_CALL, payload, privateKey, publicKey,
+        )).status).toBe(200)
+        for (let i = 1; i < 100; i++) {
+            expect(decodeNodeCallResponse(await pool.send(
+                "0x" + "cd".repeat(32), address, OmniOpcode.NODE_CALL, payload,
+            )).status).toBe(200)
+        }
+        expect(inbound.isProvenValidator()).toBe(true)
+        expect(opcodesSent(outSocket).filter(opcode => opcode === OmniOpcode.PROTO_PING)).toHaveLength(1)
+        await pool.shutdown()
+        await outbound.close()
+    })
+
+    it("serves a non-validator's unsigned 100-block page and returns busy after its budget", async () => {
+        PeerConnection.validatorLookup = async () => false
+        const { outbound, inbound } = connected()
+        const hashes = Array.from({ length: 1000 }, (_, i) => "0x" + i.toString(16).padStart(64, "0"))
+        const payload = encodeNodeCallRequest({ method: "getTxsByHashes", params: [{ hashes }] })
+        for (let i = 0; i < 100; i++) {
+            expect(decodeNodeCallResponse(await outbound.send(OmniOpcode.NODE_CALL, payload)).status).toBe(200)
+        }
+        let busy = false
+        for (let i = 100; i < 130; i++) {
+            const response = await outbound.send(OmniOpcode.NODE_CALL, payload)
+            if (decodeOmniErrorReply(response)?.code === 0xf429) {
+                // The base client checks for a JSON refusal before toRpcResponse.
+                // It only marks a peer HTTP-only if that decoder returns null.
+                const oldDecoder = (body: Buffer) => {
+                    if (body[0] !== 0x7b) return null
+                    const parsed = JSON.parse(body.toString("utf8"))
+                    return typeof parsed.error === "string" ? parsed : null
+                }
+                let markedHttpPeer = false
+                const oldResponse = oldDecoder(response)
+                    ? { result: 500 }
+                    : (markedHttpPeer = true, { result: 502 })
+                expect(oldResponse.result).toBe(500)
+                expect(markedHttpPeer).toBe(false)
+                busy = true
+                break
+            }
+        }
+        expect(busy).toBe(true)
+        expect(inbound.getState()).not.toBe(ConnectionState.CLOSING)
+        const realNow = Date.now
+        Date.now = () => realNow() + 10_001
+        try {
+            expect(decodeNodeCallResponse(await outbound.send(OmniOpcode.NODE_CALL, payload)).status).toBe(200)
+        } finally {
+            Date.now = realNow
+        }
+        await outbound.close()
+    })
+
+    it("keeps a proved throwaway key under the same byte budget", async () => {
+        PeerConnection.validatorLookup = async () => false
+        const { outbound, inbound } = connected()
+        const hashes = Array.from({ length: 1000 }, (_, i) => "0x" + i.toString(16).padStart(64, "0"))
+        const payload = encodeNodeCallRequest({ method: "getTxsByHashes", params: [{ hashes }] })
+        await outbound.proveIdentity(privateKey, publicKey, {})
+        let busy = false
+        for (let i = 0; i < 200; i++) {
+            const response = await outbound.send(OmniOpcode.NODE_CALL, payload)
+            if (decodeOmniErrorReply(response)?.code === 0xf429) { busy = true; break }
+        }
+        expect(inbound.isProvenValidator()).toBe(false)
+        expect(busy).toBe(true)
+        await outbound.close()
+    })
+
+    it("proves a signed 1 MiB NODE_CALL before its first frame", async () => {
+        const { outbound, inbound, outSocket } = connected()
+        const payload = encodeNodeCallRequest({
+            method: "nodeCall",
+            params: [{ message: "mempool", data: { blob: "x".repeat(1024 * 1024) } }],
+        })
+        expect(decodeNodeCallResponse(await outbound.sendAuthenticated(
+            OmniOpcode.NODE_CALL, payload, privateKey, publicKey,
+        )).status).toBe(200)
+        expect(opcodesSent(outSocket).slice(0, 2)).toEqual([OmniOpcode.PROTO_PING, OmniOpcode.NODE_CALL])
+        expect(inbound.isProvenValidator()).toBe(true)
         await outbound.close()
     })
 

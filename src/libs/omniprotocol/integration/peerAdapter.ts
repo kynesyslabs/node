@@ -70,7 +70,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         request: RPCRequest,
         isAuthenticated = true,
         timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
-        onTimeout: { offlineOnTimeout?: boolean } = {},
+        onTimeout: Pick<CallOptions, "offlineOnTimeout" | "maxResponseBytes"> = {},
     ): Promise<RPCResponse> {
         if (!this.shouldUseOmni(peer.identity, peer.connection.string)) {
             // Use httpCall directly to avoid recursion through call()
@@ -91,7 +91,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
                 peer,
                 request,
                 isAuthenticated,
-                { timeoutMs, deadline },
+                { timeoutMs, deadline, onTimeout },
                 error,
             )
         }
@@ -100,12 +100,20 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
             return peer.httpCall(request, isAuthenticated, timeoutMs, onTimeout)
         }
         const refusal = decodeOmniErrorReply(responseBuffer)
+        if (refusal?.code === 0xf429 && refusal.error === "NODE_CALL byte budget exceeded") {
+            return {
+                result: 429,
+                response: refusal.error,
+                require_reply: false,
+                extra: { code: "NODE_CALL_BUSY", retryAfterMs: refusal.retryAfterMs ?? 10_000 },
+            }
+        }
         if (refusal && refusedBeforeHandler(refusal)) {
             return this.omniFailure(
                 peer,
                 request,
                 isAuthenticated,
-                { timeoutMs, deadline },
+                { timeoutMs, deadline, onTimeout },
                 new PeerRefusedRequestError(refusal.error),
             )
         }
@@ -141,6 +149,18 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         })
 
         if (!isAuthenticated) {
+            // Catch-up sends unsigned batches, but its own outbound socket can
+            // first prove a validator identity to lift the receiver's budget.
+            if (request.params?.[0]?.message === "getTxsByHashes") {
+                const privateKey = this.getPrivateKey()
+                const publicKey = this.getPublicKey()
+                if (privateKey && publicKey) {
+                    return this.connectionPool.sendWithProof(
+                        peer.identity, tcpConnectionString, OmniOpcode.NODE_CALL,
+                        payload, privateKey, publicKey, { timeout: timeoutMs },
+                    )
+                }
+            }
             return this.connectionPool.send(
                 peer.identity,
                 tcpConnectionString,
@@ -213,7 +233,11 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         peer: Peer,
         request: RPCRequest,
         isAuthenticated: boolean,
-        { timeoutMs, deadline }: { timeoutMs: number; deadline: number },
+        { timeoutMs, deadline, onTimeout }: {
+            timeoutMs: number
+            deadline: number
+            onTimeout: Pick<CallOptions, "offlineOnTimeout" | "maxResponseBytes">
+        },
         error: unknown,
     ): RPCResponse | Promise<RPCResponse> {
         // A slow answer on a live connection is what HTTP reports as a 504.
@@ -276,6 +300,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         // on a budget the connect already cut short says nothing about the
         // peer, so it does not take the peer offline.
         return peer.httpCall(request, isAuthenticated, remainingMs, {
+            ...onTimeout,
             offlineOnTimeout: false,
         })
     }

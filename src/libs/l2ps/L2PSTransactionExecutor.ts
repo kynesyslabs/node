@@ -531,6 +531,7 @@ export default class L2PSTransactionExecutor {
      * @param since - Only transactions stamped after this millisecond
      * timestamp. Lets a client that already holds history ask for the tail
      * instead of paging back through all of it.
+     * @param after - Position for later batches of the same history page.
      */
     static async getAccountTransactions(
         l2psUid: string,
@@ -538,6 +539,7 @@ export default class L2PSTransactionExecutor {
         limit = 100,
         offset = 0,
         since = 0,
+        after?: Pick<L2PSTransaction, "timestamp" | "id">,
     ): Promise<L2PSTransaction[]> {
         await this.init()
         const dsInstance = await Datasource.getInstance()
@@ -564,6 +566,15 @@ export default class L2PSTransactionExecutor {
             query.andWhere("tx.timestamp > :since", { since: String(since) })
         }
 
+        if (after) {
+            // Expose the inclusive range to the index while keeping the tie-break below.
+            query.andWhere("tx.timestamp <= :afterTimestamp", { afterTimestamp: String(after.timestamp) })
+            query.andWhere(
+                "(tx.timestamp < :afterTimestamp OR (tx.timestamp = :afterTimestamp AND tx.id < :afterId))",
+                { afterTimestamp: String(after.timestamp), afterId: after.id },
+            )
+        }
+
         // Several rows can share a timestamp (a batch lands in one tick), so
         // the id breaks the tie. Without it two pages can disagree on where a
         // tied run ends and a row is served twice or never.
@@ -571,7 +582,7 @@ export default class L2PSTransactionExecutor {
             .orderBy("tx.timestamp", "DESC")
             .addOrderBy("tx.id", "DESC")
             .take(limit)
-            .skip(offset)
+            .skip(after ? 0 : offset)
             .getMany()
     }
 
@@ -590,11 +601,12 @@ export default class L2PSTransactionExecutor {
      *
      * @param from.afterId - A cursor this node issued, echoed back by the peer.
      * @param from.sinceMs - A record time, for peers that predate the cursor.
+     * @param from.keepSince - Retain the cutoff when afterId advances within a time-based request.
      */
     static async getSubnetTransactions(
         l2psUid: string,
         limit = 100,
-        from: { afterId?: number; sinceMs?: number } = {},
+        from: { afterId?: number; sinceMs?: number; keepSince?: boolean } = {},
     ): Promise<{ rows: L2PSTransaction[]; nextCursor: number; hasMore: boolean }> {
         await this.init()
         const dsInstance = await Datasource.getInstance()
@@ -607,7 +619,8 @@ export default class L2PSTransactionExecutor {
 
         if (afterId > 0) {
             query.andWhere("tx.id > :afterId", { afterId })
-        } else if (from.sinceMs && from.sinceMs > 0) {
+        }
+        if ((!afterId || from.keepSince) && from.sinceMs && from.sinceMs > 0) {
             // `created_at` has no zone and is written by the database's
             // `now()`. A JS Date parameter is serialised in the node process's
             // local zone and the offset dropped on the cast, so the instant is

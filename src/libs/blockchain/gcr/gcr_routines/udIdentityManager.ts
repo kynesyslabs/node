@@ -5,6 +5,7 @@ import IdentityManager from "./identityManager"
 import readGCRForUser from "./readGCRForUser"
 import { detectSignatureType } from "./signatureDetector"
 import { SolanaDomainResolver } from "./udSolanaResolverHelper"
+import { checkUdDomain } from "./udDomain"
 import { SavedUdIdentity } from "@/model/entities/types/IdentityTypes"
 
 import {
@@ -280,6 +281,7 @@ export class UDIdentityManager {
     public static async resolveUDDomain(
         domain: string,
     ): Promise<UnifiedDomainResolution> {
+        checkUdDomain(domain)
         // Convert domain to tokenId using namehash algorithm
         const tokenId = namehash(domain)
 

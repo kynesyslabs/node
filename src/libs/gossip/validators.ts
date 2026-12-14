@@ -34,6 +34,7 @@ import {
     TXS_ACCEPTED_ENVELOPES_MAX,
     TXS_GLOBAL_BURST,
     TXS_GLOBAL_RATE_PER_SEC,
+    TX_ENVELOPE_DEPTH,
     TXS_MAX_BYTES,
     TXS_ORIGIN_BURST,
     TXS_ORIGIN_BYTES_BURST,
@@ -51,10 +52,7 @@ import { countTxRateLimited, recordVerdict } from "./metrics"
 import { TxRateLimiter } from "./rateLimit"
 import type { ValidityData } from "@kynesyslabs/demosdk/types"
 import { verifyValidityDataSignature } from "src/libs/blockchain/validation/validityData"
-import {
-    TX_MAX_NESTING,
-    nestsDeeperThan,
-} from "src/libs/blockchain/validation/postgresStorable"
+import { parseBoundedJson } from "src/libs/network/boundedJson"
 import {
     deepWindowCutoff,
     signedReferenceBlock,
@@ -655,11 +653,27 @@ export async function validateTxMessage(
         recordVerdict("txs", "reject")
         return { result: "reject" }
     }
+    // IPC supplies the transport origin. The staked key is inside the envelope.
+    const originBudget = originRateLimiter.preflight(origin || "unknown", data.length)
+    if (originBudget !== "ok") {
+        countTxRateLimited(`origin_${originBudget}`)
+        recordVerdict("txs", "ignore")
+        return { result: "ignore" }
+    }
+    if (txRateLimiter.preflight() !== "ok") {
+        countTxRateLimited("global_rate")
+        recordVerdict("txs", "ignore")
+        return { result: "ignore" }
+    }
     let parsed: unknown
     try {
-        parsed = JSON.parse(new TextDecoder().decode(data))
-    } catch {
-        log.debug("[GOSSIP] tx reject: payload is not JSON")
+        parsed = parseBoundedJson<unknown>(new TextDecoder().decode(data), {
+            maxDepth: TX_ENVELOPE_DEPTH,
+            // Each container needs at least two bytes on the wire.
+            maxContainers: TXS_MAX_BYTES / 2,
+        })
+    } catch (e) {
+        log.debug(`[GOSSIP] tx reject: ${e instanceof Error ? e.message : String(e)}`)
         recordVerdict("txs", "reject")
         return { result: "reject" }
     }
@@ -670,16 +684,6 @@ export async function validateTxMessage(
     }
     const validityData = parsed
     const publisher = validityData.rpc_public_key.data
-
-    // The signature digest serializes the envelope recursively, and one
-    // nested past the stack costs most of a second to throw on: refuse it
-    // first, walked without recursion. The envelope wraps its tx two levels
-    // down, so a tx the mempool admits always fits.
-    if (nestsDeeperThan(validityData, TX_MAX_NESTING + 2)) {
-        log.debug(`[GOSSIP] tx reject: envelope from ${publisher} nests past ${TX_MAX_NESTING} levels`)
-        recordVerdict("txs", "reject")
-        return { result: "reject" }
-    }
 
     // A publisher signs its refusals too; only an approval goes on the topic.
     if (validityData.data.valid !== true) {

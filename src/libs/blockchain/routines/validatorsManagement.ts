@@ -285,6 +285,19 @@ export default class ValidatorsManagement {
                 message: "A top-up cannot carry an NFT proof",
             }
         }
+        // A top-up re-activates an unstaking seat, so it passes only while
+        // the seat's wallet still holds the NFT: otherwise a seat whose NFT
+        // was sold could undo its own unstake and keep sitting.
+        if (
+            existing!.status === VALIDATOR_STATUS_UNSTAKING &&
+            existing!.nft_mint &&
+            existing!.nft_owner &&
+            (await seatHolderChallenge(options))
+        ) {
+            const owner = await verifyCurrentOwner(existing!.nft_mint, existing!.nft_owner, withIntakeBudget(options))
+            keepOutage(owner)
+            if (owner.status !== "valid") return fromCheck(owner, "NFT ownership")
+        }
         return { valid: true, message: "Validator stake increase valid" }
     }
 

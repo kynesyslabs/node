@@ -57,7 +57,7 @@ jest.mock("@/features/metrics/consensusMetrics", () => ({
     setConsensusAbstaining: () => undefined,
 }))
 jest.mock("src/libs/utils/calibrateTime", () => ({
-    getNetworkTimestamp: () => 2000,
+    getNetworkTimestamp: () => now,
 }))
 jest.mock("src/libs/blockchain/validation/verifyBlockTxSignatures", () => ({
     verifyBlockTxSignatures: async () => ({ valid: true }),
@@ -77,6 +77,7 @@ const lockStore = await import("./lockStore")
 const { prevoteRecordPath, recordPrevoteRound } = await import("./prevoteRecord")
 type PrevoteState = import("./roundState").PrevoteState
 
+let now = 2000
 const H = 10
 const R1 = 5000
 const R2 = 5010
@@ -485,3 +486,119 @@ async function precommitPairs(members: Member[], round: number, hash: string) {
     for (const m of members) out[m.signer.identity] = await m.signer.sign(domain.precommitMessage(H, round, hash))
     return out
 }
+
+describe("phase 4 candidate agreement", () => {
+    const attempt = 1900
+    const parent = "hash-9"
+    const { releasedCandidate } = require("./candidate") as typeof import("./candidate")
+
+    async function proof(group: Signer[], hash: string, round: number) {
+        const signatures = await Promise.all(group.slice(0, votes.commitQuorum(group.length)).map(async signer =>
+            [signer.identity, await signer.sign(domain.prevoteMessage(H, round, hash))],
+        ))
+        return { height: H, hash, round, inputs: inputsOf(hash), pol: Object.fromEntries(signatures) }
+    }
+
+    beforeEach(() => {
+        sharedState.identityFile = A.file
+    })
+    afterEach(() => {
+        now = 2000
+        sharedState.shardSize = 4
+        delete sharedState.identityFile
+    })
+
+    it("releases X at 5020 so all four members can prevote it", async () => {
+        now = 5030
+        const ids = keys.map(k => k.identity)
+        const x = await proof(keys, blocks.X.hash, 5000)
+        const y = await proof(keys, blocks.Y.hash, 5010)
+        const later = await proof(keys, blocks.X.hash, 5020)
+        const locks = [x, y, later, later].map(lock => ({
+            ...lock, genesisHash: "hash-0", lockedAt: Date.now(),
+        }))
+        all.forEach((member, i) => lockStore.writeCommitLock(member.file, locks[i]))
+        const reports = locks.slice(1).map((lock, i) => ({ ...lock, source: ids[i + 1] }))
+        const [choice] = chooseCandidates(locks[0], reports)
+        const lock = {
+            height: H, hash: choice.hash, round: choice.round,
+            inputs: choice.variants[0], pol: choice.pol,
+        }
+        expect(lock).toEqual(later)
+        const proposal = { height: H, parent, attempt: now, secretary: ids[0], lock }
+        const signatures = {}
+        for (const member of all) {
+            sharedState.identityFile = member.file
+            const accepted = await releasedCandidate(proposal, H, now, ids, { identity: ids[0] } as any)
+            const [id, signature] = await prevote(member, now, accepted.options[0].hash)
+            signatures[id] = signature
+        }
+        expect(Object.keys(signatures)).toHaveLength(4)
+    })
+
+    for (const size of [4, 10]) {
+        const title = size === 10
+            ? "uses the secretary's choice for three to six recipients"
+            : "uses the secretary's choice for every recipient set in a committee of 4"
+        it(title, async () => {
+            sharedState.shardSize = size
+            const group = [...keys]
+            while (group.length < size) group.push(await makeSigner("phase4-" + group.length, 80 + group.length))
+            const ids = group.map(s => s.identity)
+            const secretary = { identity: ids[0] } as any
+            const lock = await proof(group, blocks.Y.hash, 1800)
+            const report = await readLockReply(
+                { result: 200, response: "", require_reply: false, extra: { lock } },
+                H, ids, { identity: ids[size - 1] }, 2000,
+            )
+            expect(report).not.toBeNull()
+            let checked = 0
+            for (let mask = 0; mask < 1 << (size - 1); mask++) {
+                const recipients = ids.slice(0, -1).map((_, i) => mask & (1 << i) ? [report!] : [])
+                const count = recipients.filter(r => r.length).length
+                if (size === 10 && (count < 3 || count > 6)) continue
+                const [choice] = chooseCandidates(null, recipients[0])
+                const proposal = { height: H, parent, attempt, secretary: ids[0], lock: choice ?
+                    { height: H, hash: choice.hash, round: choice.round, pol: choice.pol, inputs: choice.variants[0] } : null }
+                const hashes = new Set([choice?.hash ?? blocks.Z.hash])
+                for (let i = 1; i < size - 1; i++) {
+                    sharedState.identityFile = path.join(dir, i + ".identity")
+                    const accepted = await releasedCandidate(proposal, H, attempt, ids, secretary)
+                    hashes.add(accepted.options[0]?.hash ?? blocks.Z.hash)
+                    expect(lockStore.lockAt(sharedState.identityFile, "hash-0", H)).toBeNull()
+                }
+                expect([...hashes]).toEqual([mask & 1 ? blocks.Y.hash : blocks.Z.hash])
+                checked++
+            }
+            expect(checked).toBe(size === 4 ? 8 : 420)
+        }, 120000)
+    }
+
+    it("requires a matching attempt, parent, secretary and committee proof within the clock bound", async () => {
+        const ids = keys.map(k => k.identity)
+        const secretary = { identity: ids[0] } as any
+        const lock = await proof(keys, blocks.X.hash, 1800)
+        const descriptor = { height: H, parent, attempt, secretary: ids[0], lock }
+        const check = (d: unknown, committee = ids, round = attempt) =>
+            releasedCandidate(d, H, round, committee, secretary)
+        for (const bad of [null, { ...descriptor, attempt: attempt - 1 }, { ...descriptor, parent: "other" },
+            { ...descriptor, secretary: ids[1] }, { ...descriptor, height: H - 1 },
+            ...[{ ...lock, hash: blocks.Y.hash }, { ...lock, pol: [] }, { ...lock, round: 1799 },
+                { ...lock, height: H - 1 }, await proof(keys, blocks.X.hash, 9000),
+                { ...lock, inputs: { ...lock.inputs, previousHash: "other" } },
+            ].map(lock => ({ ...descriptor, lock }))]) {
+            await expect(check(bad)).rejects.toThrow()
+        }
+        await expect(check(descriptor, [ids[0], ids[1], "other", ids[3]])).rejects.toThrow()
+        await expect(check({ ...descriptor, attempt: 9000 }, ids, 9000)).rejects.toThrow()
+        lockStore.writeCommitLock(A.file, { ...lock, genesisHash: "hash-0", lockedAt: Date.now() })
+        await expect(check({ ...descriptor, lock: null })).rejects.toThrow()
+        for (const round of [1799, 1800]) {
+            await expect(check({ ...descriptor, lock: await proof(keys, blocks.Y.hash, round) })).rejects.toThrow()
+        }
+        const later = await proof(keys, blocks.Y.hash, 1801)
+        const result = await check({ ...descriptor, lock: later })
+        expect(result.options[0].hash).toBe(blocks.Y.hash)
+        expect(lockStore.lockAt(A.file, "hash-0", H)?.hash).toBe(blocks.X.hash)
+    })
+})

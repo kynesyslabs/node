@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { InFlightCap } from "./inFlightCap"
+import { InFlightCap, l2psHistoryReads } from "./inFlightCap"
 
 const ok = { result: 200, response: "built", require_reply: false, extra: null }
 
@@ -26,5 +26,50 @@ describe("a node-wide in-flight cap", () => {
         const cap = new InFlightCap(1)
         await expect(cap.run(async () => { throw new Error("read failed") })).rejects.toThrow("read failed")
         expect((await cap.run(async () => ok)).result).toBe(200)
+    })
+})
+
+describe("L2PS history admission", () => {
+    it("reserves active and waiting capacity for trusted peer reads", async () => {
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        const ok = { result: 200, response: [], extra: {} }
+        let active = 0
+        let peak = 0
+        const anonymous = async () => {
+            peak = Math.max(peak, ++active)
+            await held
+            active--
+            return ok
+        }
+        // Four IPs each request two active reads and one queued read.
+        const calls = Array.from({ length: 12 }, (_, i) =>
+            l2psHistoryReads.run(`ip:192.0.2.${i % 4}`, anonymous),
+        )
+        await Promise.resolve()
+        const initial = active
+        // Six calls are already waiting. Fill the anonymous queue and overflow it.
+        for (let i = 0; i < 192; i++) {
+            calls.push(l2psHistoryReads.run(`ip:198.51.100.${i}`, anonymous))
+        }
+        let served = 0
+        const peers = Array.from({ length: 3 }, () =>
+            l2psHistoryReads.run("trusted:key:abc", async () => {
+                served++
+                return ok
+            }),
+        )
+        // The third read must get through the queue before any IP releases.
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const beforeRelease = served
+        release()
+        const replies = await Promise.all(calls)
+        const peerReplies = await Promise.all(peers)
+        expect(initial).toBe(6)
+        expect(peak).toBe(6)
+        expect(beforeRelease).toBe(3)
+        expect(peerReplies.map(reply => reply.result)).toEqual([200, 200, 200])
+        expect(replies.filter(reply => reply.result === 200)).toHaveLength(6 + 192)
+        expect(replies.filter(reply => reply.result === 503)).toHaveLength(6)
     })
 })

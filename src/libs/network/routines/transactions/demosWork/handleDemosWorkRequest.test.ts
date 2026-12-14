@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "src/features/multichain/routines/readAbiBudget"
 /**
  * A received DemoScript is logged by its step count and step contexts only:
  * its steps carry signed XM payloads and web2 requests. At most 10 contexts
@@ -160,7 +161,7 @@ describe("DemosWork step logging", () => {
             description: "pay\nforged " + "y".repeat(1000),
             content: {},
             output: {},
-        } as any)
+        } as any, undefined, new ReadAbiBudget())
 
         expect(res.success).toBe(false)
         expect(logged.filter(line => line.includes("forged"))).toEqual([
@@ -177,7 +178,7 @@ describe("DemosWork step logging", () => {
             description: 7,
             content: {},
             output: {},
-        } as any)
+        } as any, undefined, new ReadAbiBudget())
 
         expect(logged).toContain(
             "[demosWork] [handleStep] Handling a step with context: object and description: number",

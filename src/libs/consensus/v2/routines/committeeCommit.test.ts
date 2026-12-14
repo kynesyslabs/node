@@ -73,6 +73,25 @@ beforeEach(async () => {
 })
 
 describe("committeeCommitShortfall", () => {
+    it("uses the supplied shard size for the signature key limit", async () => {
+        const block = await signedBy(makeBlock("a"), [])
+        const signatures = block.validation_data.signatures
+        expect(sharedState.shardSize).toBe(4)
+        sharedState.forkConfig.blockCaps = { activationHeight: block.number }
+        try {
+            for (let i = 0; i < 12; i++) signatures[i] = ""
+            expect(await committeeCommitShortfall(block, committee, 10)).toContain(
+                "carries 0 verified signatures",
+            )
+            for (let i = 12; i < 21; i++) signatures[i] = ""
+            expect(await committeeCommitShortfall(block, committee, 10)).toContain(
+                "exceeds the signature key limit",
+            )
+        } finally {
+            delete sharedState.forkConfig.blockCaps
+        }
+    })
+
     it("allows a commit carrying a quorum of committee signatures", async () => {
         const block = await signedBy(makeBlock("a"), committeeSigners.slice(0, 3))
         expect(await committeeCommitShortfall(block, committee, 4)).toBeNull()
@@ -110,6 +129,20 @@ describe("committeeCommitShortfall", () => {
 })
 
 describe("producerCommitRefusal", () => {
+    it("applies the blockCaps signature limit only with a bound committee", async () => {
+        const block = await signedBy(makeBlock("a"), committeeSigners)
+        for (let i = 0; i < 5; i++) block.validation_data.signatures[i] = ""
+        sharedState.forkConfig.blockCaps = { activationHeight: block.number }
+        try {
+            expect(await producerCommitRefusal(block, null, 4)).toBeNull()
+            expect(await producerCommitRefusal(block, committee, 4)).toContain(
+                "exceeds the signature key limit",
+            )
+        } finally {
+            delete sharedState.forkConfig.blockCaps
+        }
+    })
+
     it("lets the vote tally decide before the fork, without checking signatures", async () => {
         expect(await producerCommitRefusal(makeBlock("a"), null, 4)).toBeNull()
     })

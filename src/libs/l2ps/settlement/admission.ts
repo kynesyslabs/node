@@ -5,7 +5,7 @@ import { canonicallyOrderable } from "@/libs/consensus/v2/routines/deterministic
 import { chooseSenderOverflow } from "@/libs/blockchain/mempoolLimits"
 import log from "@/utilities/logger"
 import { MAX_SETTLEMENT_BATCHES_PER_BLOCK } from "./blockCap"
-import { settledTransferRefusal } from "./batchSeats"
+import { producerFeeRefusal, settledTransferRefusal, tipL2PSNonces, type TipL2PSNonces } from "./batchSeats"
 import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
 import {
     nativeTransferFeeOs,
@@ -22,6 +22,11 @@ import {
 export interface SettlementAdmissionContext {
     /** The tip the batch is judged at: a proof's verdict is kept for that height. */
     tip: number
+    /** Batches already held locally that can advance a signer's next nonce. */
+    pendingBatches?: () => Promise<readonly { hash: string; content?: unknown }[]>
+    pendingProjection?: (settlement: ParsedSettlement, hash: string, readNonces: TipL2PSNonces) => Promise<string | null>
+    producerFeeRefusal?: typeof producerFeeRefusal
+    tipNonces?: TipL2PSNonces
     /** The batch restores a locked or proof-of-lock candidate: its proof is left to block apply, which fails only the batch. */
     lockedCandidate?: boolean
     /** The batch is fetched for the round's released list: its new proof checks are counted for the list (see proofAdmission). */
@@ -58,28 +63,117 @@ export async function settlementAdmissionRefusal(
     validators: ReadonlySet<string>,
     context: SettlementAdmissionContext,
 ): Promise<string | null> {
-    if (!canonicallyOrderable(tx as never)) return "settlement batch has no sender address to order it by"
-    const content = tx.content as { from?: unknown; from_ed25519_address: string }
-    if (typeof content.from !== "string" || validatorKey(content.from) !== validatorKey(content.from_ed25519_address)) {
-        return "settlement batch is ordered under a key other than its signer's"
-    }
-    const sender = validatorKey(content.from)
-    if (!validators.has(sender)) {
-        return "settlement batch is not signed by a validator staked at the tip"
-    }
-    const parsed = parseSettlement(tx as never)
-    if (parsed.ok === false) return parsed.reason
+    const checked = await settlementCheapRefusal(tx, validators)
+    if (checked.refusal) return checked.refusal
+    const { parsed, sender } = checked
     return (
+        (l2psBatchSeatsActive(context.tip + 1) && !context.lockedCandidate
+            ? await (context.producerFeeRefusal ?? producerFeeRefusal)(tx as never) : null) ??
+        (l2psBatchSeatsActive(context.tip + 1) && !context.lockedCandidate && !context.listChecks
+            ? await pendingTransferRefusal(parsed!, String(tx.hash), context.pendingBatches, context.tipNonces, context.pendingProjection)
+            : null) ??
+        (context.lockedCandidate ? null : await proofAdmission(sender!, String(tx.hash), parsed!, context))
+    )
+}
+
+/** Checks that require no pending-pool or tip-account read, in admission order. */
+export async function settlementCheapRefusal(
+    tx: { hash?: unknown; content?: unknown }, validators: ReadonlySet<string>,
+): Promise<{ refusal: string | null; parsed?: ParsedSettlement; sender?: string }> {
+    if (!canonicallyOrderable(tx as never)) return { refusal: "settlement batch has no sender address to order it by" }
+    const content = tx.content as { from?: unknown; from_ed25519_address: string }
+    if (typeof content.from !== "string" || validatorKey(content.from) !== validatorKey(content.from_ed25519_address))
+        return { refusal: "settlement batch is ordered under a key other than its signer's" }
+    const sender = validatorKey(content.from)
+    if (!validators.has(sender)) return { refusal: "settlement batch is not signed by a validator staked at the tip" }
+    const parsed = parseSettlement(tx as never)
+    if (parsed.ok === false) return { refusal: parsed.reason }
+    const refusal = (
         settlementFeeRefusal(parsed.value, await nativeTransferFeeOs()) ??
         settlementFeeCreditRefusal(parsed.value) ??
-        settlementSignatureRefusal(parsed.value, settlementChainId(), true) ??
-        // A batch the tip settled can never apply. A locked candidate or a
-        // released list is forged as bound, so only fresh intake is judged.
-        (l2psBatchSeatsActive(context.tip + 1) && !context.lockedCandidate && !context.listChecks
-            ? await settledTransferRefusal(parsed.value)
-            : null) ??
-        (context.lockedCandidate ? null : await proofAdmission(sender, String(tx.hash), parsed.value, context))
+        settlementSignatureRefusal(parsed.value, settlementChainId(), true)
     )
+    return { refusal, parsed: parsed.value, sender }
+}
+
+async function pendingTransferRefusal(
+    settlement: ParsedSettlement,
+    hash: string,
+    readPending?: () => Promise<readonly { hash: string; content?: unknown }[]>,
+    readNonces: TipL2PSNonces = tipL2PSNonces,
+    pendingProjection?: SettlementAdmissionContext["pendingProjection"],
+): Promise<string | null> {
+    const nonces = await readNonces([...new Set(settlement.transfers.map(t => t.signer))], settlement.l2psUid)
+    const done = settlement.transfers.find(t => t.nonce <= (nonces.get(t.signer) ?? 0n))
+    if (done) return `transfer nonce ${done.nonce} of ${done.signer} is already settled in subnet ${settlement.l2psUid}`
+    const tipRefusal = await settledTransferRefusal(settlement, async () => nonces)
+    if (tipRefusal === null || (!readPending && !pendingProjection)) return tipRefusal
+    return pendingProjection ? pendingProjection(settlement, hash, readNonces)
+        : createPendingProjection(readPending!).refusal(settlement, hash, readNonces)
+}
+
+export function createPendingProjection(
+    readPending: () => Promise<readonly { hash: string; content?: unknown }[]>,
+    parse: typeof parseSettlement = parseSettlement,
+) {
+    type Batch = { hash: string; value: ParsedSettlement }
+    let rows: Promise<{ bySubnet: Map<string, Batch[]>; hashes: Set<string> }> | undefined
+    const projected = new Map<string, { nonces: Map<string, bigint>; remaining: Batch[]; seen: number }>()
+    const added: Batch[] = []
+    const load = () => (rows ??= (async () => {
+        const bySubnet = new Map<string, Batch[]>()
+        const hashes = new Set<string>()
+        for (const tx of await readPending()) {
+            hashes.add(tx.hash)
+            const parsed = parse(tx as never)
+            if (!parsed.ok) continue
+            const list = bySubnet.get(parsed.value.l2psUid) ?? []
+            list.push({ hash: tx.hash, value: parsed.value })
+            bySubnet.set(parsed.value.l2psUid, list)
+        }
+        return { bySubnet, hashes }
+    })())
+    const advance = async (state: { nonces: Map<string, bigint>; remaining: Batch[] }) => {
+        for (let changed = true; changed;) {
+            changed = false
+            for (let i = 0; i < state.remaining.length; i++) {
+                const batch = state.remaining[i]
+                if (await settledTransferRefusal(batch.value, async () => state.nonces)) continue
+                for (const transfer of batch.value.transfers) state.nonces.set(transfer.signer, transfer.nonce)
+                state.remaining.splice(i--, 1)
+                changed = true
+            }
+        }
+    }
+    return {
+        addAccepted(tx: { hash: string; content?: unknown }) {
+            const parsed = parse(tx as never)
+            if (parsed.ok) added.push({ hash: tx.hash, value: parsed.value })
+        },
+        async refusal(settlement: ParsedSettlement, hash: string, readNonces: TipL2PSNonces): Promise<string | null> {
+            const { bySubnet, hashes } = await load()
+            let state = projected.get(settlement.l2psUid)
+            // Exclude a re-received row from its own nonce projection.
+            const ownRow = hashes.has(hash)
+            if (!state || ownRow) {
+                const extra = added.filter(b => b.value.l2psUid === settlement.l2psUid && !hashes.has(b.hash))
+                const all = [...(bySubnet.get(settlement.l2psUid) ?? []), ...extra].filter(b => b.hash !== hash)
+                const signers = [...new Set([...all, { value: settlement }].flatMap(b => b.value.transfers.map(t => t.signer)))]
+                state = { nonces: await readNonces(signers, settlement.l2psUid), remaining: all, seen: added.length }
+                await advance(state)
+                if (!ownRow) projected.set(settlement.l2psUid, state)
+            } else {
+                const extra = added.slice(state.seen).filter(b => b.value.l2psUid === settlement.l2psUid && !hashes.has(b.hash))
+                const missing = [...new Set([...extra, { value: settlement }].flatMap(b => b.value.transfers.map(t => t.signer)))]
+                    .filter(s => !state!.nonces.has(s))
+                if (missing.length) for (const [s, n] of await readNonces(missing, settlement.l2psUid)) state.nonces.set(s, n)
+                state.remaining.push(...extra)
+                state.seen = added.length
+                if (extra.length) await advance(state)
+            }
+            return settledTransferRefusal(settlement, async () => state!.nonces)
+        },
+    }
 }
 
 /**

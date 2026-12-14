@@ -1,5 +1,6 @@
 import { parentPort, workerData } from "worker_threads"
 import { validateTx } from "./txValidator"
+import { verifySystemRelayTx } from "./systemRelayTx"
 import type {
     TxValidationResult,
     WorkerInitData,
@@ -67,9 +68,28 @@ port.on("message", async (msg: WorkerRequest) => {
         }
 
         if (msg.type === "verify") {
-            const result = await ucrypto.verify(msg.signedObject)
+            // A key or signature the library cannot read does not verify;
+            // it is the sender's input, never a reason to fail the request.
+            let result = false
+            try {
+                result = await ucrypto.verify(msg.signedObject)
+            } catch {
+                result = false
+            }
             port.postMessage({
                 type: "verifyResult",
+                requestId: msg.requestId,
+                result,
+            } satisfies WorkerResponse)
+            return
+        }
+        if (msg.type === "verifyRelayTx") {
+            const result = await verifySystemRelayTx(
+                JSON.parse(msg.txJson),
+                msg.refuseSmallOrderEd25519,
+            )
+            port.postMessage({
+                type: "verifyRelayTxResult",
                 requestId: msg.requestId,
                 result,
             } satisfies WorkerResponse)

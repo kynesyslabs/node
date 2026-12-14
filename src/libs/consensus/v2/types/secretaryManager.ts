@@ -36,6 +36,8 @@ import { TimeoutError, AbortError, NotInShardError } from "@/errors"
 import getCommonValidatorSeed from "../routines/getCommonValidatorSeed"
 import { getNetworkTimestamp } from "src/libs/utils/calibrateTime"
 import { checkCosignTimestamp } from "../routines/cosignTimestamp"
+import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
+import { commitLockActive } from "../commitLock/domain"
 import { isForkActive } from "@/forks/forkGates"
 import { getErrorMessage } from "@/utilities/errorMessage"
 import { debugAssertionsEnabled } from "@/libs/debug/nonceTrace"
@@ -266,6 +268,31 @@ export default class SecretaryManager {
      * a phase later is released on its report.
      */
     private releasedPhase = 0
+    private candidateKey: string | null = null
+    private candidateJSON: string | undefined
+    private candidateConflict = false
+
+    public candidateSecretary() {
+        const key = this.drawnSecretary ?? this.candidateKey ?? this.shard.secretaryKey
+        return key && key === this.shard.secretaryKey && this.secretary?.identity === key
+            ? this.secretary : null
+    }
+
+    public keepCandidate(value: unknown): boolean {
+        const encoded = JSON.stringify(value)
+        if (this.candidateJSON !== undefined && this.candidateJSON !== encoded) {
+            this.candidateConflict = true
+            log.warning(`[commitLock] Conflicting phase 4 candidates for block ${this.shard.blockRef} in round ${this.blockTimestamp} from ${this.shard.secretaryKey}`)
+        }
+        this.candidateKey ??= this.shard.secretaryKey
+        this.candidateJSON ??= encoded
+        return !this.candidateConflict
+    }
+
+    public candidateForPhase(phase: number): unknown {
+        if (phase !== TX_SET_PHASE || this.candidateConflict || !this.candidateJSON) return undefined
+        return JSON.parse(this.candidateJSON)
+    }
     /** Member only: a newer round of the secretary for this height, once seen. */
     public supersededBy: number | null = null
     /**
@@ -505,6 +532,9 @@ export default class SecretaryManager {
         this.clearPhaseGrace()
         this.missedPhaseMembers = new Set<string>()
         this.releasedPhase = 0
+        this.candidateKey = null
+        this.candidateJSON = undefined
+        this.candidateConflict = false
         this.supersededBy = null
         this.registerUnderShardBlockRef()
         freezeLocalSyncObservations(this.shard.blockRef)
@@ -1002,6 +1032,10 @@ export default class SecretaryManager {
             }
         }
 
+        if (this.candidateKey) {
+            throw new AbortConsensusError("Cannot replace the secretary after phase 4 candidate release")
+        }
+
         // Under committeeEvidence no member picks a replacement from its own
         // view: the attempt ends and signs the target's pass-over, and the
         // next target is drawn once a quorum signed.
@@ -1023,8 +1057,16 @@ export default class SecretaryManager {
 
         const exSecretary = this.secretary.identity
         const rest = this.shard.members.filter(m => m.identity !== exSecretary)
-        this.shard.secretaryKey = (rest.find(m => this.canLead(m)) ?? rest[0])
-            .identity
+        const replacement = (rest.find(m => this.canLead(m)) ?? rest[0]).identity
+        // Only the leader entering phase 4 prepared a candidate for release.
+        if (
+            replacement === getSharedState.publicKeyHex &&
+            this.ourValidatorPhase.currentPhase >= TX_SET_PHASE &&
+            commitLockActive(this.shard.blockRef) && releasedTxSetActive(this.shard.blockRef)
+        ) {
+            throw new AbortConsensusError("Cannot take over as secretary during or after phase 4")
+        }
+        this.shard.secretaryKey = replacement
         if (passOver) {
             this.passedOverSecretaries.add(exSecretary)
             log.warning(
@@ -1403,7 +1445,8 @@ export default class SecretaryManager {
         // The transaction list travels with the phase 4 greenlight, the
         // same list to every member of the round.
         const released = this.txSetForPhase(phase)
-        const txSet = released ? [released] : []
+        const candidate = this.candidateForPhase(phase)
+        const txSet = candidate !== undefined ? [released, candidate] : released ? [released] : []
 
         // INFO: Release the waiting members
         // When members are provided, skip check
@@ -1527,6 +1570,7 @@ export default class SecretaryManager {
         validatorPhase?: number,
         peerlist?: unknown,
         txSet?: unknown,
+        candidate?: unknown,
     ) {
         if (!this.ourValidatorPhase) {
             log.debug("Our phase is undefined, doing nothing")
@@ -1567,6 +1611,12 @@ export default class SecretaryManager {
                 "Greenlight received for an older block,returning false ...",
             )
             return false
+        }
+
+        if (validatorPhase === TX_SET_PHASE && candidate !== undefined &&
+            commitLockActive(this.shard.blockRef) && releasedTxSetActive(this.shard.blockRef)) {
+            if (secretaryBlockTimestamp !== this.blockTimestamp || !this.candidateSecretary() ||
+                !this.keepCandidate(candidate)) return false
         }
 
         // A released list is the list of one round. We keep it, and let it

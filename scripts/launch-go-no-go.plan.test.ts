@@ -176,6 +176,8 @@ describe("mainnet genesis template", () => {
     it("refuses a placeholder treasury that block 0 would migrate, unless the snapshot carries the fork", async () => {
         const g = filledTemplate()
         g.forks.gasFeeSeparation = { activationHeight: null, treasuryAddress: "0x" + "0".repeat(64) }
+        // Batch seats need the fee forks scheduled; this case is about the treasury only
+        g.forks.l2psBatchSeats = { activationHeight: null }
         // The loader accepts the zero address on a null height
         expect((await launchGenesisExpectations(g)).genesisFileProblems).toEqual([])
 

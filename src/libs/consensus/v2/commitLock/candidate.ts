@@ -15,8 +15,10 @@ import {
     type FailedTranscation,
     type MempoolTransaction,
 } from "../routines/mempoolFilters"
-import { fetchLocks, type ReportedLock } from "./getLock"
-import { type CommitLock, type LockInputs, lockAt } from "./lockStore"
+import { isRound, roundAheadRefusal } from "./domain"
+import { getNetworkTimestamp } from "src/libs/utils/calibrateTime"
+import { readLockReply, fetchLocks, type ReportedLock } from "./getLock"
+import { CommitLockError, type CommitLock, type LockInputs, lockAt } from "./lockStore"
 import { committeePeers } from "./precommit"
 import { blockCapsRefusal, DEFAULT_BLOCK_CAPS } from "../routines/blockCaps"
 import { leaveOutRefusedPqcTxs } from "../routines/blockTransactions"
@@ -36,6 +38,7 @@ export interface RebuildOption<P = Peer> {
     origin: "lock" | "pol"
     hash: string
     round: number
+    pol: CommitLock["pol"]
     variants: LockInputs[]
     /** Members that reported the block, to fetch missing transactions from. */
     sources: P[]
@@ -51,8 +54,8 @@ function addVariant(variants: LockInputs[], inputs: LockInputs): void {
 
 /**
  * Candidates in the order the attempt tries them (step 1 of a round).
- * Locked on X with proof-of-lock round p: a block whose proof of lock is
- * from a round above p, highest first, then X itself; a locked member
+ * Locked on X at round p: X and proofs above p for other blocks. The
+ * secretary ranks all by proof round after merging reports for X. A locked member
  * never falls back to a fresh block. Unlocked: the reported blocks by
  * round, highest first, and the caller forges a fresh block when none of
  * them can be rebuilt.
@@ -60,6 +63,7 @@ function addVariant(variants: LockInputs[], inputs: LockInputs): void {
 export function chooseCandidates<P>(
     ownLock: CommitLock | null,
     reported: ReportedLock<P>[],
+    secretaryChoice = true,
 ): RebuildOption<P>[] {
     const byHash = new Map<string, RebuildOption<P>>()
     for (const lock of reported) {
@@ -69,11 +73,13 @@ export function chooseCandidates<P>(
                 origin: "pol",
                 hash: lock.hash,
                 round: lock.round,
+                pol: lock.pol,
                 variants: [lock.inputs],
                 sources: [lock.source],
             })
             continue
         }
+        if (lock.round > option.round) option.pol = lock.pol
         option.round = Math.max(option.round, lock.round)
         addVariant(option.variants, lock.inputs)
         if (!option.sources.includes(lock.source)) {
@@ -87,17 +93,18 @@ export function chooseCandidates<P>(
 
     const above = [...byHash.values()]
         .filter(o => o.hash !== ownLock.hash && o.round > ownLock.round)
-        .sort(byRound)
     const same = byHash.get(ownLock.hash)
     const own: RebuildOption<P> = {
         origin: "lock",
         hash: ownLock.hash,
         round: Math.max(ownLock.round, same?.round ?? 0),
+        pol: same && same.round > ownLock.round ? same.pol : ownLock.pol,
         variants: [ownLock.inputs],
         sources: same ? [...same.sources] : [],
     }
     for (const v of same?.variants ?? []) addVariant(own.variants, v)
-    return [...above, own]
+    // Before released lists each member tries its own hash last.
+    return secretaryChoice ? [...above, own].sort(byRound) : [...above.sort(byRound), own]
 }
 
 export interface RetryCandidates {
@@ -123,29 +130,29 @@ export function chooseRecordBoundCandidates<P>(
     record: SigningRecord,
     height: number,
     reported: ReportedLock<P>[],
+    secretaryChoice = true,
 ): RebuildOption<P>[] {
     if (record.height > height) return []
     const options = chooseCandidates(null, reported)
-    const above = options.filter(
-        o => o.hash !== record.hash && o.round > record.timestamp,
-    )
-    const same = options
-        .filter(o => o.hash === record.hash)
-        .map(o => ({ ...o, origin: "lock" as const }))
-    return [...above, ...same]
+    const eligible = options.filter(o => o.hash === record.hash || o.round > record.timestamp)
+    const same = eligible.find(o => o.hash === record.hash)
+    if (same) {
+        same.origin = "lock"
+        if (!secretaryChoice) return [...eligible.filter(o => o !== same), same]
+    }
+    return eligible
 }
 
-/**
- * Close the previous attempt's prevote and gather what decides this
- * attempt's candidate. The other members' locks are asked for only on a
- * retry or while our own lock or a precommit in the signing record binds
- * the height: on a first attempt nobody can hold a lock at it yet.
- */
-export async function gatherRetryCandidates(
-    height: number,
-    retrying: boolean,
-    committee: string[],
-): Promise<RetryCandidates> {
+export interface PhaseCandidate {
+    height: number
+    parent: string
+    attempt: number
+    secretary: string
+    lock: Pick<CommitLock, "height" | "hash" | "round" | "pol" | "inputs"> | null
+    reporter?: string
+}
+
+async function localBounds(height: number) {
     // Under the mutex, so no precommit for the previous attempt can be
     // signed once the candidate of this one is being chosen.
     await withLockMutex(() => closePrevotes())
@@ -167,6 +174,65 @@ export async function gatherRetryCandidates(
             record = last
         }
     }
+    return { locked, record }
+}
+
+/** Only the released option may be rebuilt, including when our lock matches. */
+export async function releasedCandidate(
+    value: unknown,
+    height: number,
+    attempt: number,
+    committee: string[],
+    secretary: Peer,
+): Promise<RetryCandidates> {
+    const proposal = value as PhaseCandidate
+    if (!secretary || !proposal || proposal.height !== height || proposal.parent !== getSharedState.lastBlockHash ||
+        proposal.secretary !== secretary.identity || !committee.includes(secretary.identity) ||
+        proposal.attempt !== attempt || !isRound(attempt) || roundAheadRefusal(attempt, getNetworkTimestamp())) {
+        throw new CommitLockError("Invalid phase 4 candidate")
+    }
+    const { locked, record } = await localBounds(height)
+    const result: RetryCandidates = { locked, options: [], bound: null, committed: [] }
+    if (proposal.lock === null) {
+        if (locked || record) throw new CommitLockError("Fresh candidate conflicts with local bound")
+        return result
+    }
+    const proof = await readLockReply(
+        { result: 200, response: "", require_reply: false, extra: { lock: proposal.lock } },
+        height, committee, secretary,
+    )
+    if (!proof || proof.inputs.previousHash !== proposal.parent) {
+        throw new CommitLockError("Invalid phase 4 proof or parent")
+    }
+    const bound = locked ?? record
+    const floor = locked?.round ?? record?.timestamp
+    if (bound && (bound.height !== height || (bound.hash !== proof.hash && proof.round <= floor))) {
+        throw new CommitLockError(`Candidate ${proof.hash} round ${proof.round} conflicts with bound on ${bound.hash} at height ${height}`)
+    }
+    const reporter = proposal.reporter && proposal.reporter !== secretary.identity
+        ? committeePeers(committee).find(p => p.identity === proposal.reporter) : undefined
+    result.options.push({
+        origin: bound?.hash === proof.hash ? "lock" : "pol",
+        hash: proof.hash, round: proof.round, pol: proof.pol, variants: [proof.inputs],
+        sources: reporter ? [secretary, reporter] : [secretary],
+    })
+    result.bound = "Phase 4 requires the released proof block"
+    return result
+}
+
+/**
+ * Close the previous attempt's prevote and gather what decides this
+ * attempt's candidate. The other members' locks are asked for only on a
+ * retry or while our own lock or a precommit in the signing record binds
+ * the height: on a first attempt nobody can hold a lock at it yet.
+ */
+export async function gatherRetryCandidates(
+    height: number,
+    retrying: boolean,
+    committee: string[],
+    secretaryChoice = true,
+): Promise<RetryCandidates> {
+    const { locked, record } = await localBounds(height)
     if (!retrying && !locked && !record) {
         return { locked: null, bound: null, options: [], committed: [] }
     }
@@ -189,8 +255,8 @@ export async function gatherRetryCandidates(
         committeePeers(committee),
     )
     const options = record
-        ? chooseRecordBoundCandidates(record, height, locks)
-        : chooseCandidates(locked, locks)
+        ? chooseRecordBoundCandidates(record, height, locks, secretaryChoice)
+        : chooseCandidates(locked, locks, secretaryChoice)
     return { locked, bound, options, committed }
 }
 
@@ -261,6 +327,10 @@ async function fetchMissingTransactions(
                         `[commitLock] getTxsByHashes from ${source.identity} failed: ${e instanceof Error ? e.message : String(e)}`,
                     )
                     return null
+                }
+                if (response?.result === 429 &&
+                    (response.extra as any)?.code === "NODE_CALL_BUSY") {
+                    return { retryAfterMs: (response.extra as any).retryAfterMs ?? 10_000 }
                 }
                 if (
                     response?.result !== 200 ||

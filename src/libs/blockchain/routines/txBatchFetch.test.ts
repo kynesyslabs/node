@@ -21,6 +21,47 @@ function source(holds: string[], perReply: number) {
 }
 
 describe("fetchTxsInBatches", () => {
+    it("retries a 10 second hint within a real 4 second deadline", async () => {
+        let calls = 0
+        const complete = await fetchTxsInBatches(["a"], 1, async batch => {
+            calls++
+            return calls === 1 ? { retryAfterMs: 10_000 } : batch
+        }, { deadline: Date.now() + 4_000 })
+        expect(complete).toBe(true)
+        expect(calls).toBe(2)
+    })
+
+    it("retries a busy batch without dropping its hashes", async () => {
+        let calls = 0
+        const complete = await fetchTxsInBatches(["a", "b"], 2, async batch => {
+            calls++
+            return calls === 1 ? { retryAfterMs: 1 } : batch
+        }, { deadline: Date.now() + 1_000 })
+        expect(complete).toBe(true)
+        expect(calls).toBe(2)
+    })
+    it("gives up a source after three busy or lost retries", async () => {
+        let calls = 0
+        const complete = await fetchTxsInBatches(["a"], 1, async () => {
+            calls++
+            return { retryAfterMs: 1 }
+        }, { deadline: Date.now() + 1_000 })
+        expect(complete).toBe(false)
+        expect(calls).toBe(4)
+    })
+    it("ends a busy backoff promptly when the caller stops", async () => {
+        let stop = false
+        let calls = 0
+        setTimeout(() => { stop = true }, 10)
+        const started = Date.now()
+        const complete = await fetchTxsInBatches(["a"], 1, async () => {
+            calls++
+            return { retryAfterMs: 2_000 }
+        }, { stop: () => stop, deadline: started + 5_000 })
+        expect(complete).toBe(false)
+        expect(calls).toBe(1)
+        expect(Date.now() - started).toBeLessThan(500)
+    })
     it("asks again for what a cut reply left out", async () => {
         const hashes = ["a", "b", "c", "d", "e"]
         const s = source(hashes, 2)

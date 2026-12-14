@@ -6,6 +6,7 @@
  * Also manages offline message storage and delivery.
  */
 
+import type { SelectQueryBuilder } from "typeorm"
 import { dataSource } from "@/model/datasource"
 import log from "@/utilities/logger"
 import Transaction from "@/libs/blockchain/transaction"
@@ -33,8 +34,7 @@ const MESSAGING_CLAIM = { origin: "messaging" } as const
 const MAX_QUEUED_PER_RECIPIENT = 1_000
 /** Rows loaded and sent per step of an offline delivery. */
 export const QUEUED_DELIVERY_PAGE = 100
-/** Ciphertext bytes one history page may carry; 200 full-size rows would be about 25 MB. */
-const MAX_HISTORY_PAGE_BYTES = 1024 * 1024
+export const MAX_MESSAGE_PAGE_BYTES = 1024 * 1024
 const DEFAULT_HISTORY_PAGE = 50
 const MAX_HISTORY_PAGE = 200
 
@@ -611,15 +611,95 @@ export class L2PSMessagingService {
         l2psUid: string,
         limit = QUEUED_DELIVERY_PAGE,
     ): Promise<StoredMessage[]> {
-        const repo = dataSource.getRepository(L2PSMessage)
-        // Rows are stored canonically (persist boundary + one-shot migration),
-        // so a single canonical lookup covers every key variant.
-        const messages = await repo.find({
-            where: { toKey: canonicalizeKey(toKey), l2psUid, status: "queued" },
-            order: { timestamp: "ASC" },
-            take: limit,
+        const page = await this.readPage(
+            qb => qb.where("m.to_key = :toKey AND m.l2ps_uid = :l2psUid AND m.status = 'queued'",
+                { toKey: canonicalizeKey(toKey), l2psUid })
+                .orderBy("m.timestamp", "ASC")
+                .addOrderBy("m.id", "ASC"),
+            Math.min(limit, QUEUED_DELIVERY_PAGE),
+        )
+        return page.messages
+    }
+
+    private async readPage(
+        query: (qb: SelectQueryBuilder<L2PSMessage>) => SelectQueryBuilder<L2PSMessage>,
+        limit: number,
+        historyHeaderBytes?: number,
+        keepLeadingGroup = false,
+    ): Promise<{ messages: StoredMessage[]; hasMore: boolean }> {
+        const history = historyHeaderBytes !== undefined
+        const failed: string[] = []
+        const page = await dataSource.transaction("REPEATABLE READ", async manager => {
+            const repo = manager.getRepository(L2PSMessage)
+            const budget = MAX_MESSAGE_PAGE_BYTES - (historyHeaderBytes ?? 0)
+            let remaining = budget
+            type Candidate = { id: string; timestamp: string }
+            const selected: Candidate[] = []
+            let cursor: Candidate | undefined
+            let hasMore = false
+
+            batches: for (;;) {
+                const qb = query(repo.createQueryBuilder("m"))
+                if (cursor) {
+                    qb.andWhere(`(m.timestamp, m.id) ${history ? "<" : ">"} (:cursorTime, :cursorId)`,
+                        { cursorTime: cursor.timestamp, cursorId: cursor.id })
+                }
+                // Limit before serialization, even when PostgreSQL sorts the entire conversation.
+                const take = cursor && history ? MAX_HISTORY_PAGE + 1 : limit + 1
+                const candidates: Candidate[] = await qb.select("m.id", "id")
+                    .addSelect("m.timestamp", "timestamp")
+                    .take(take)
+                    .getRawMany()
+                if (!candidates.length) break
+                const sizes = await repo.createQueryBuilder("m")
+                    .select("m.id", "id")
+                    .addSelect("octet_length(row_to_json(m)::text)", "bytes")
+                    .where("m.id = ANY(:ids)", { ids: candidates.map(row => row.id) })
+                    .getRawMany<{ id: string; bytes: number }>()
+                const bytesById = new Map(sizes.map(row => [row.id, row.bytes]))
+
+                for (const row of candidates) {
+                    const bytes = bytesById.get(row.id)
+                    if (!bytes || !Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid message size")
+                    if (bytes + 1 > budget) {
+                        if (!history) failed.push(row.id)
+                        continue
+                    }
+                    const extend = keepLeadingGroup && selected[0]?.timestamp === row.timestamp
+                    if (bytes + 1 > remaining || (selected.length >= limit && !extend)) {
+                        // Move a trailing partial group to the next page. A leading
+                        // group can only be split in descending id order.
+                        if (history && selected[0]?.timestamp !== row.timestamp) {
+                            while (selected.at(-1)?.timestamp === row.timestamp) selected.pop()
+                        }
+                        hasMore = true
+                        break batches
+                    }
+                    remaining -= bytes + 1
+                    selected.push(row)
+                }
+                if (candidates.length < take) break
+                if (!history && selected.length) break
+                cursor = candidates.at(-1)
+            }
+            if (failed.length) await repo.update(failed, { status: "failed" })
+            if (!selected.length) return { messages: [], hasMore: false }
+            const ids = selected.map(({ id }) => ({ id }))
+            const rows = await repo.find({ where: ids })
+            const byId = new Map(rows.map(row => [row.id, row]))
+            const messages = ids.map(({ id }) => {
+                const row = byId.get(id)
+                if (!row) throw new Error("Missing message in page")
+                return this.storedMessage(row)
+            })
+            return { messages, hasMore }
         })
-        return messages.map(m => ({
+        for (const id of failed) this.releaseSlot(id)
+        return page
+    }
+
+    private storedMessage(m: L2PSMessage): StoredMessage {
+        return {
             id: m.id,
             from: m.fromKey,
             to: m.toKey,
@@ -629,7 +709,7 @@ export class L2PSMessagingService {
             l2psTxHash: m.l2psTxHash,
             timestamp: Number(m.timestamp),
             status: m.status,
-        }))
+        }
     }
 
     /**
@@ -670,63 +750,26 @@ export class L2PSMessagingService {
         l2psUid: string,
         before?: number,
         limit?: number,
+        headerBytes = 128,
+        beforeId?: string,
     ): Promise<{ messages: StoredMessage[]; hasMore: boolean }> {
-        const repo = dataSource.getRepository(L2PSMessage)
-        // Rows are stored canonically, so both sides of the pair must be
-        // canonicalised for the lookup to match.
         const a = canonicalizeKey(peerA)
         const b = canonicalizeKey(peerB)
-        // A page is bounded because the conversation is the caller's to
-        // fill, and a read that loads all of it is a way to exhaust the
-        // node's memory. The values were checked by `parseHistoryPage`.
         const pageSize = Math.min(Math.max(1, Math.floor(limit ?? DEFAULT_HISTORY_PAGE)), MAX_HISTORY_PAGE)
-        const cursor = before ?? 0
-        const qb = repo.createQueryBuilder("m")
-            .where("m.l2ps_uid = :l2psUid", { l2psUid })
-            .andWhere(
-                "((m.from_key = :a AND m.to_key = :b) OR (m.from_key = :b AND m.to_key = :a))",
-                { a, b },
-            )
-            // The id makes the order total, so a cursor that carries it can be added later.
-            .orderBy("m.timestamp", "DESC")
-            .addOrderBy("m.id", "DESC")
-            .take(pageSize + 1)
-
-        if (cursor > 0) {
-            qb.andWhere("m.timestamp < :before", { before: String(cursor) })
-        }
-
-        const results = await qb.getMany()
-        // Rows can each be 128 KB, so a count limit alone allows a reply of
-        // tens of megabytes. The first row always goes out so a page cannot be empty.
-        const candidates = results.slice(0, pageSize)
-        let end = 0
-        let bytes = 0
-        while (end < candidates.length) {
-            bytes += candidates[end].encrypted?.ciphertext?.length ?? 0
-            if (end > 0 && bytes > MAX_HISTORY_PAGE_BYTES) break
-            end++
-        }
-        // The client continues with `before` = the last timestamp, a strict
-        // comparison, so rows sharing that timestamp but left out of the page
-        // would never be served. The page therefore runs to the end of a
-        // timestamp group and may exceed the byte budget by that group.
-        while (end < candidates.length && candidates[end].timestamp === candidates[end - 1].timestamp) end++
-        const page = candidates.slice(0, end)
-        const hasMore = results.length > page.length
-        const messages = page.map(m => ({
-            id: m.id,
-            from: m.fromKey,
-            to: m.toKey,
-            messageHash: m.messageHash,
-            encrypted: m.encrypted,
-            l2psUid: m.l2psUid,
-            l2psTxHash: m.l2psTxHash,
-            timestamp: Number(m.timestamp),
-            status: m.status,
-        }))
-
-        return { messages, hasMore }
+        return this.readPage(qb => {
+            qb.where("m.l2ps_uid = :l2psUid", { l2psUid })
+                .andWhere(
+                    "((m.from_key = :a AND m.to_key = :b) OR (m.from_key = :b AND m.to_key = :a))",
+                    { a, b },
+                )
+                .orderBy("m.timestamp", "DESC")
+                .addOrderBy("m.id", "DESC")
+            if (before && beforeId) {
+                qb.andWhere("(m.timestamp, m.id) < (:before, :beforeId)", { before: String(before), beforeId })
+            } else if (before) {
+                qb.andWhere("m.timestamp < :before", { before: String(before) })
+            }
+            return qb
+        }, pageSize, headerBytes, beforeId === undefined)
     }
-
 }

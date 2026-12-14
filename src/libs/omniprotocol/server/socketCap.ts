@@ -20,6 +20,14 @@ export function nativeSocketCap(maxConnections: number): number {
 /** How long a refused socket may take to read its refusal before it is cut. */
 const REFUSAL_FLUSH_MS = 500
 
+const capacityPayload = Buffer.from(
+    JSON.stringify({ error: "Connection limit reached", code: ERROR_CODE_POOL_CAPACITY }),
+)
+
+export function isCapacityRefusal(payload: Buffer): boolean {
+    return payload.equals(capacityPayload)
+}
+
 /**
  * Close a socket the server has no room for, telling the peer first: the
  * refusal comes before the server read anything, so the peer knows no
@@ -27,9 +35,7 @@ const REFUSAL_FLUSH_MS = 500
  * leave it unable to tell this from a peer that acted and then went away.
  */
 export function refuseAtCapacity(socket: Socket): void {
-    const payload = Buffer.from(
-        JSON.stringify({ error: "Connection limit reached", code: ERROR_CODE_POOL_CAPACITY }),
-    )
+    const payload = capacityPayload
     const frame = MessageFramer.encodeMessage(
         { version: 1, opcode: 0xff, sequence: CONNECTION_REPLY_SEQUENCE, payloadLength: payload.length },
         payload,

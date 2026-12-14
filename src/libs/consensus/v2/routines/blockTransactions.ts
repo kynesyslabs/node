@@ -134,8 +134,18 @@ async function judgeWithinCaps(
     // Each sender keeps a prefix of its admitted txs, so none changes verdict.
     const selectedRef = filterMempoolByRefBlock(selected, true)
     const selectedNonce = await filterMempoolByNonce(selectedRef.validTxs)
+    let txs = selectedNonce.validTxs
+    if (seatBatches) {
+        for (;;) {
+            const seats = await batchSeats(txs.filter(isBatch), true)
+            const kept = txs.filter(tx => !seats.leftOut(tx.hash))
+            if (kept.length === txs.length) break
+            txs = kept
+        }
+        // Freed cap slots are not refilled in this round.
+    }
     return {
-        txs: selectedNonce.validTxs,
+        txs,
         failedTxs: [
             ...failedTxs,
             ...selectedRef.failedTxs,

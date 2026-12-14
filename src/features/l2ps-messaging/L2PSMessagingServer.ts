@@ -6,7 +6,7 @@
  */
 
 import type { Server, ServerWebSocket } from "bun"
-import { randomBytes } from "crypto"
+import { createHash, randomBytes } from "crypto"
 import { ucrypto } from "@kynesyslabs/demosdk/encryption"
 import { Config } from "src/config"
 import { getSharedState } from "@/utilities/sharedState"
@@ -18,6 +18,7 @@ import { l2psOff, L2PS_GATE_REFUSAL } from "@/forks/l2psGate"
 import {
     L2PSMessagingService,
     parseHistoryPage,
+    MAX_MESSAGE_PAGE_BYTES,
     QUEUED_DELIVERY_PAGE,
     type ProcessMessageResult,
 } from "./L2PSMessagingService"
@@ -88,6 +89,21 @@ const REGISTER_SOCKET_WINDOW_MS = 10_000
  */
 const REGISTER_FRAMES_PER_ADDRESS = 30
 const REGISTER_ADDRESS_WINDOW_MS = 60_000
+/** History attempts count before proof verification, including refused proofs. */
+export const HISTORY_FRAMES_PER_SOCKET = 12
+const HISTORY_SOCKET_WINDOW_MS = 10_000
+export const HISTORY_FRAMES_PER_KEY = 60
+const HISTORY_KEY_WINDOW_MS = 60_000
+export const HISTORY_FRAMES_PER_ADDRESS = 120
+const HISTORY_ADDRESS_WINDOW_MS = 60_000
+/** At ~6.4 ms per ed25519 check on Bun 1.4.4, both budgets cost ~160 ms/s combined.
+ * Actual event-loop time varies by host. All clients on this node share two separate
+ * budgets, one for history and one for registration. While either budget is exhausted,
+ * clients requesting that verification receive RATE_LIMITED with retryAfterMs.
+ */
+export const MAX_HISTORY_VERIFICATIONS_PER_SECOND = 15
+export const MAX_REGISTER_VERIFICATIONS_PER_SECOND = 10
+const MAX_REJECTED_HISTORY_PROOFS = 10_000
 /**
  * Signed hellos one remote address may get per window. Opening a socket is
  * free and comes before any other limit, so without it an address could keep
@@ -111,11 +127,13 @@ const IDLE_TIMEOUT_SECONDS = 120
 export const REGISTER_PROOF_MAX_SKEW_MS = 5 * 60_000
 
 interface WSData {
+    closed?: boolean
     publicKey: string | null
     l2psUid: string | null
     /** Last hop named by x-forwarded-for; only read when the relay is told it sits behind a trusted proxy. */
     forwardedFor: string | null
     registerWindow: { count: number; resetAt: number }
+    historyWindow: { count: number; resetAt: number }
     /** The client's nonce for our signed `hello`, from the upgrade URL. */
     helloNonce: string | null
 }
@@ -129,11 +147,7 @@ function helloNonceOf(url: string): string | null {
     }
 }
 
-/**
- * Fixed-window counters per key, bounded in size. Evicting the oldest key when
- * full forgets a count, which lets that address through a little more, but it
- * never refuses an address that has not earned it.
- */
+/** Fixed-window counters evict the oldest key when all tracked windows are live. */
 class FrameLimiter {
     private windows = new Map<string, { count: number; resetAt: number }>()
 
@@ -290,7 +304,15 @@ function checkSendFrame(payload: SendMessage["payload"], senderKey: string): Sen
     if (!encrypted.ciphertext || !encrypted.nonce) {
         return refusal("INVALID_MESSAGE", "Encrypted payload must have ciphertext and nonce")
     }
-    if (encrypted.ciphertext.length > MAX_CIPHERTEXT_SIZE) {
+    if (
+        Object.keys(encrypted).some(key => !["ciphertext", "nonce", "ephemeralKey"].includes(key)) ||
+        Buffer.byteLength(encrypted.nonce) > 16 ||
+        (encrypted.ephemeralKey !== undefined &&
+            (typeof encrypted.ephemeralKey !== "string" || Buffer.byteLength(encrypted.ephemeralKey) > 66))
+    ) {
+        return refusal("INVALID_MESSAGE", "Invalid encrypted fields")
+    }
+    if (Buffer.byteLength(encrypted.ciphertext) > MAX_CIPHERTEXT_SIZE) {
         return refusal("INVALID_MESSAGE", `Ciphertext too large (max ${MAX_CIPHERTEXT_SIZE} bytes)`)
     }
     const toKey = canonicalizeKey(to) // canonical recipient identity for routing
@@ -309,6 +331,8 @@ export class L2PSMessagingServer {
     private usedRegisterProofs = new Map<string, Map<string, number>>()
     /** History proofs already accepted, by peer and subnet and then proof bytes, until their timestamp leaves the window. */
     private usedHistoryProofs = new Map<string, Map<string, number>>()
+    private rejectedHistoryProofs = new Map<string, number>()
+    private historyReads = new Map<string, number>()
     /**
      * Named in every proof and sent in `hello`. A restart clears the replay
      * memory and picks a new session, so a proof from before it is refused.
@@ -328,6 +352,10 @@ export class L2PSMessagingServer {
         REGISTER_ADDRESS_WINDOW_MS,
         MAX_TRACKED_ADDRESSES,
     )
+    private historyByKey = new FrameLimiter(HISTORY_FRAMES_PER_KEY, HISTORY_KEY_WINDOW_MS, MAX_TRACKED_ADDRESSES)
+    private historyByAddress = new FrameLimiter(HISTORY_FRAMES_PER_ADDRESS, HISTORY_ADDRESS_WINDOW_MS, MAX_TRACKED_ADDRESSES)
+    private historyVerifications = new FrameLimiter(MAX_HISTORY_VERIFICATIONS_PER_SECOND, 1_000, 1)
+    private registerVerifications = new FrameLimiter(MAX_REGISTER_VERIFICATIONS_PER_SECOND, 1_000, 1)
     // Bun.Server / Bun.serve dropped the WSData generic; the cast on
     // `ws.data` accesses at call sites still narrows correctly because
     // we set ws.data in `upgrade()`.
@@ -347,6 +375,7 @@ export class L2PSMessagingServer {
                     l2psUid: null,
                     forwardedFor: trustsProxy() ? lastForwardedHop(req.headers.get("x-forwarded-for")) : null,
                     registerWindow: { count: 0, resetAt: 0 },
+                    historyWindow: { count: 0, resetAt: 0 },
                     helloNonce: helloNonceOf(req.url),
                 }
                 if (server.upgrade(req, { data })) {
@@ -377,6 +406,11 @@ export class L2PSMessagingServer {
     stop(): void {
         this.server.stop()
         this.peers.clear()
+        this.historyByKey.clear()
+        this.historyByAddress.clear()
+        this.historyVerifications.clear()
+        this.registerVerifications.clear()
+        this.rejectedHistoryProofs.clear()
         log.info("[L2PS-IM] Messaging server stopped")
     }
 
@@ -550,6 +584,9 @@ export class L2PSMessagingServer {
         const now = Date.now()
         const skewed = proofTimestampRefusal(msg.timestamp, now, "Register")
         if (skewed) return skewed
+
+        const proofLimit = this.takeProofVerification(this.registerVerifications)
+        if (proofLimit) return proofLimit
 
         // Tracked per subnet, so one subnet filling its memory does not
         // refuse the others.
@@ -801,6 +838,9 @@ export class L2PSMessagingServer {
             return
         }
 
+        const limited = this.historyRateRefusal(ws, myKey, performance.now())
+        if (limited) return this.refuse(ws, limited, msg.requestId)
+
         const { peerKey, before, limit, proof } = msg.payload
         if (!peerKey || !proof) {
             this.sendError(ws, "INVALID_MESSAGE", "Missing peerKey or proof", msg.requestId)
@@ -825,18 +865,37 @@ export class L2PSMessagingServer {
 
         const l2psUid = ws.data.l2psUid!
         const now = Date.now()
-        this.pruneProofs(now)
-        const used = this.historyProofsOf(peerId(l2psUid, myKey))
-        if (used.size >= MAX_USED_HISTORY_PROOFS_PER_PEER) {
-            this.refuse(ws, refusal("RATE_LIMITED", "Too many recent history reads, retry later", REGISTER_PROOF_MAX_SKEW_MS), msg.requestId)
-            return
-        }
-
+        const owner = peerId(l2psUid, myKey)
+        let used: Map<string, number>
         const proofMessage = historyProofMessage(getSharedState.publicKeyHex, this.session, l2psUid, peerKey, msg.timestamp)
         let proofKey: string
+        let rejectedKey: string
         try {
             const publicKey = this.hexToUint8Array(myKey)
             const signature = this.hexToUint8Array(proof)
+            proofKey = Buffer.from(signature).toString("hex")
+            if (this.usedHistoryProofs.get(owner)?.has(proofKey)) {
+                this.sendError(ws, "INVALID_PROOF", "History proof already used", msg.requestId)
+                return
+            }
+            rejectedKey = createHash("sha256")
+                .update(JSON.stringify([getSharedState.signingAlgorithm, myKey, proofMessage, proofKey]))
+                .digest("hex")
+            if (this.rejectedHistoryProofs.has(rejectedKey)) {
+                this.sendError(ws, "INVALID_PROOF", "History proof failed", msg.requestId)
+                return
+            }
+            const proofLimit = this.takeProofVerification(this.historyVerifications)
+            if (proofLimit) {
+                this.refuse(ws, proofLimit, msg.requestId)
+                return
+            }
+            this.pruneProofs(now)
+            used = this.historyProofsOf(owner)
+            if (used.size >= MAX_USED_HISTORY_PROOFS_PER_PEER) {
+                this.refuse(ws, refusal("RATE_LIMITED", "Too many recent history reads, retry later", REGISTER_PROOF_MAX_SKEW_MS), msg.requestId)
+                return
+            }
             const valid =
                 !(getSharedState.signingAlgorithm === "ed25519" && isRefusedEd25519(publicKey, signature)) &&
                 (await ucrypto.verify({
@@ -846,10 +905,10 @@ export class L2PSMessagingServer {
                     signature,
                 }))
             if (!valid) {
+                this.rememberRejectedHistoryProof(rejectedKey, msg.timestamp + REGISTER_PROOF_MAX_SKEW_MS)
                 this.sendError(ws, "INVALID_PROOF", "History proof failed", msg.requestId)
                 return
             }
-            proofKey = Buffer.from(signature).toString("hex")
         } catch (error) {
             // Log the underlying error before we collapse it into the
             // generic INVALID_PROOF response. Auth failures here are
@@ -867,7 +926,10 @@ export class L2PSMessagingServer {
             this.sendError(ws, "INVALID_PROOF", "History proof already used", msg.requestId)
             return
         }
-        used.set(proofKey, msg.timestamp + REGISTER_PROOF_MAX_SKEW_MS)
+        if (used.size >= MAX_USED_HISTORY_PROOFS_PER_PEER) {
+            this.refuse(ws, refusal("RATE_LIMITED", "Too many recent history reads, retry later", REGISTER_PROOF_MAX_SKEW_MS), msg.requestId)
+            return
+        }
 
         const page = parseHistoryPage(before, limit)
         if ("error" in page) {
@@ -875,16 +937,37 @@ export class L2PSMessagingServer {
             return
         }
 
-        // getHistory canonicalises both keys for the lookup; peerKey stays raw
-        // here because the proof above was signed over the client's own form.
-        const result = await this.service.getHistory(myKey, peerKey, l2psUid, page.before, page.limit)
-
-        this.send(ws, {
-            type: "history_response",
-            payload: { messages: result.messages, hasMore: result.hasMore },
-            timestamp: Date.now(),
-            requestId: msg.requestId,
-        })
+        const beforeId = msg.payload.beforeId ?? undefined
+        if (beforeId !== undefined && (!page.before || typeof beforeId !== "string" || !beforeId || beforeId.includes("\0"))) {
+            this.sendError(ws, "INVALID_MESSAGE", "Invalid history cursor", msg.requestId)
+            return
+        }
+        // The socket may have closed during proof verification.
+        if (ws.data.closed) return
+        const active = this.historyReads.get(myKey) ?? 0
+        if (active >= 3) {
+            this.refuse(ws, refusal("RATE_LIMITED", "Too many active history reads", 100), msg.requestId)
+            return
+        }
+        this.historyReads.set(myKey, active + 1)
+        try {
+            used.set(proofKey, msg.timestamp + REGISTER_PROOF_MAX_SKEW_MS)
+            const header = { type: "history_response", timestamp: Date.now(), requestId: msg.requestId }
+            const headerBytes = Buffer.byteLength(JSON.stringify({ ...header, payload: { messages: [], hasMore: false } }))
+            const payload = await this.service.getHistory(
+                myKey, peerKey, l2psUid, page.before, page.limit, headerBytes, beforeId,
+            )
+            if (ws.data.closed) return
+            const response = { ...header, payload }
+            if (Buffer.byteLength(JSON.stringify(response)) > MAX_MESSAGE_PAGE_BYTES) {
+                throw new Error("History response exceeds page budget")
+            }
+            this.send(ws, response)
+        } finally {
+            const count = this.historyReads.get(myKey)!
+            if (count === 1) this.historyReads.delete(myKey)
+            else this.historyReads.set(myKey, count - 1)
+        }
     }
 
     // ─── Discover ────────────────────────────────────────────────
@@ -937,6 +1020,7 @@ export class L2PSMessagingServer {
     // ─── Connection Close ────────────────────────────────────────
 
     private handleClose(ws: ServerWebSocket<WSData>): void {
+        ws.data.closed = true
         this.detach(ws)
     }
 
@@ -988,8 +1072,9 @@ export class L2PSMessagingServer {
             previousFirstId = page[0].id
 
             const deliveredIds: string[] = []
+            let remaining = MAX_MESSAGE_PAGE_BYTES
             for (const msg of page) {
-                const sent = this.send(ws, {
+                const frame = {
                     type: "message",
                     payload: {
                         from: msg.from,
@@ -998,8 +1083,9 @@ export class L2PSMessagingServer {
                         offline: true,
                     },
                     timestamp: Date.now(),
-                })
-                if (!sent) break // Maintain order — stop on first failure
+                }
+                remaining -= Buffer.byteLength(JSON.stringify(frame))
+                if (remaining < 0 || !this.send(ws, frame)) break
                 deliveredIds.push(msg.id)
             }
 
@@ -1009,7 +1095,7 @@ export class L2PSMessagingServer {
                 await this.service.markDelivered(deliveredIds)
                 delivered += deliveredIds.length
             }
-            if (deliveredIds.length < page.length || page.length < QUEUED_DELIVERY_PAGE) break
+            if (deliveredIds.length < page.length) break
         }
 
         if (delivered > 0) {
@@ -1030,6 +1116,41 @@ export class L2PSMessagingServer {
                 if (used.size === 0) memory.delete(owner)
             }
         }
+        for (const [proof, expiresAt] of this.rejectedHistoryProofs) {
+            if (expiresAt < now) this.rejectedHistoryProofs.delete(proof)
+        }
+    }
+
+    private historyRateRefusal(ws: ServerWebSocket<WSData>, key: string, now: number): Refusal | null {
+        const window = ws.data.historyWindow
+        if (window.resetAt <= now) {
+            window.count = 0
+            window.resetAt = now + HISTORY_SOCKET_WINDOW_MS
+        }
+        if (window.count >= HISTORY_FRAMES_PER_SOCKET) {
+            return refusal("RATE_LIMITED", "Too many history attempts on this connection", window.resetAt - now)
+        }
+        window.count++
+
+        const keyWait = this.historyByKey.take(key, now)
+        if (keyWait > 0) return refusal("RATE_LIMITED", "Too many history attempts for this key", keyWait)
+        const address = ws.data.forwardedFor ?? ws.remoteAddress ?? "unknown"
+        const addressWait = this.historyByAddress.take(address, now)
+        if (addressWait > 0) return refusal("RATE_LIMITED", "Too many history attempts from this address", addressWait)
+        return null
+    }
+
+    private takeProofVerification(limiter: FrameLimiter): Refusal | null {
+        const wait = limiter.take("server", performance.now())
+        return wait > 0 ? refusal("RATE_LIMITED", "Too many proof verifications, retry later", Math.ceil(wait)) : null
+    }
+
+    private rememberRejectedHistoryProof(proof: string, expiresAt: number): void {
+        if (this.rejectedHistoryProofs.size >= MAX_REJECTED_HISTORY_PROOFS) {
+            const oldest = this.rejectedHistoryProofs.keys().next().value
+            if (oldest !== undefined) this.rejectedHistoryProofs.delete(oldest)
+        }
+        this.rejectedHistoryProofs.set(proof, expiresAt)
     }
 
     private historyProofsOf(peer: string): Map<string, number> {

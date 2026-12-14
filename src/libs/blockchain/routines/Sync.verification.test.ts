@@ -86,6 +86,7 @@ const {
     assertNoUnreconciledGcrState,
     syncLock,
     askTxsForBlocksBatch,
+    askTxsForBlock,
 } = await import("./Sync")
 
 const HEIGHT = 12
@@ -863,7 +864,90 @@ describe("a block whose parent was stored with a wrong failure code", () => {
     const storedRow = { hash: TX, status: "failed", attrs: { code: "TX_NONCE_INVALID_LOW" }, blockNumber: HEIGHT - 1 }
     const HONEST = "TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE"
 
-    async function syncChild(servedCode: string) {
+    function childNeedingRepair() {
+        const child = makeBlock([])
+        child.content.parent_results_root = "cd".repeat(32)
+        spyOn(Chain, "getBlockByNumber").mockImplementation((async (n: number) =>
+            n === HEIGHT - 1 ? parent : null) as any)
+        verifyBlock
+            .mockResolvedValueOnce({ valid: false, parentResultsMismatch: true, reason: "parent_results_root mismatch" })
+            .mockResolvedValueOnce({ valid: true })
+        return child
+    }
+
+    for (const stage of ["first check", "per-block check", "hash fallback"]) {
+        it(`cools down the catch-up source without discrediting it when repair times out at the ${stage}`, async () => {
+            if (stage === "per-block check") verifyBlock.mockResolvedValueOnce({ valid: true })
+            const child = childNeedingRepair()
+            const identity = "cancel-repair-" + stage
+            let parentRequests = 0
+            const peer = {
+                identity,
+                connection: { string: "http://source" },
+                sync: { block: HEIGHT - 1 },
+                gossip: { height: HEIGHT },
+                longCall: async (request: any) => {
+                    const { message } = request.params[0]
+                    if (message === "getBlocks") return { result: 200, response: [child] }
+                    if (message === "getBlockTransactions") {
+                        if (stage === "hash fallback") return { result: 200, response: [] }
+                    }
+                    if (message === "getBlockTransactions" || message === "getTxsByHashes") {
+                        parentRequests++
+                        getSharedState.fastSyncAborted = true
+                        return { result: 200, response: [clone(storedRow)] }
+                    }
+                    return { result: 200, response: [] }
+                },
+            } as any
+            getSharedState.fastSyncCount = 1
+            markCatchUp(peer, HEIGHT)
+            spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+            spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+            ;(log.warning as any).mockClear()
+            ;(log.error as any).mockClear()
+            try {
+                expect(credibleHeight(peer)).toBe(HEIGHT)
+                await fastSync([], "test")
+                expect(parentRequests).toBe(1)
+                expect(credibleHeight(peer)).toBe(HEIGHT)
+                expect(log.warning).toHaveBeenCalledWith(expect.stringContaining(
+                    `cooling down peer ${identity} for 60s: parent repair unfinished at the fast sync timeout`,
+                ))
+                expect(log.error).not.toHaveBeenCalledWith(expect.stringContaining("[batchDownloadBlocks] Rejecting block"))
+                expect(insertBlock).not.toHaveBeenCalled()
+            } finally {
+                getSharedState.fastSyncAborted = false
+                clearDiscreditedHeights()
+            }
+        })
+    }
+
+    for (const endpoint of ["getBlockTransactions", "getTxsByHashes"]) {
+        it(`does not retry ${endpoint} when shutdown starts during repair`, async () => {
+            const { default: Peer } = await import("@/libs/peer/Peer")
+            const child = childNeedingRepair()
+            const attempts: string[] = []
+            const peer = {
+                identity: "shutdown-source",
+                connection: { string: "http://source" },
+                longCall: Peer.prototype.longCall,
+                call: async (request: any) => {
+                    const { message } = request.params[0]
+                    attempts.push(message)
+                    if (message !== endpoint) return { result: 200, response: [] }
+                    getSharedState.isShuttingDown = true
+                    return { result: 503, response: [] }
+                },
+            } as any
+            expect(await syncBlock(child, peer)).toBe(false)
+            expect(attempts).toEqual(endpoint === "getBlockTransactions"
+                ? ["getBlockTransactions"]
+                : ["getBlockTransactions", "getTxsByHashes"])
+        })
+    }
+
+    async function syncChild(servedCode: string, source?: any) {
         const { resultsRoot, __resetCommitmentCache } = await import("../finality/commitments")
         __resetCommitmentCache()
         const committed = await resultsRoot(
@@ -884,11 +968,42 @@ describe("a block whose parent was stored with a wrong failure code", () => {
             .mockResolvedValueOnce({ valid: true })
             .mockResolvedValueOnce({ valid: true })
         applyResult({})
-        const peer = servingPeer([{ hash: TX, status: "failed", attrs: { code: servedCode } }])
+        const peer = source ?? servingPeer([{ hash: TX, status: "failed", attrs: { code: servedCode } }])
 
         const synced = await syncBlock(child, peer)
         return { synced, setFailureCodes }
     }
+
+    it("repairs a pushed block while a previous fast sync is aborted", async () => {
+        getSharedState.fastSyncAborted = true
+        try {
+            const { synced, setFailureCodes } = await syncChild(HONEST)
+            expect(synced).toBe(true)
+            expect(setFailureCodes).toHaveBeenCalledWith(HEIGHT - 1, new Map([[TX, HONEST]]))
+        } finally {
+            getSharedState.fastSyncAborted = false
+        }
+    })
+
+    it("repairs the parent after a transient hash fetch failure", async () => {
+        const { default: Peer } = await import("@/libs/peer/Peer")
+        let attempts = 0
+        const { synced, setFailureCodes } = await syncChild(HONEST, {
+            identity: "retry-source",
+            connection: { string: "http://source" },
+            longCall: Peer.prototype.longCall,
+            call: async (request: any) => {
+                if (request.params[0].message === "getBlockTransactions") {
+                    return { result: 200, response: [] }
+                }
+                if (++attempts === 1) return { result: 503, response: [] }
+                return { result: 200, response: [{ hash: TX, status: "failed", attrs: { code: HONEST } }] }
+            },
+        })
+        expect(attempts).toBe(2)
+        expect(synced).toBe(true)
+        expect(setFailureCodes).toHaveBeenCalledWith(HEIGHT - 1, new Map([[TX, HONEST]]))
+    })
 
     it("rewrites the code to the one the verified block commits to, then stores the block", async () => {
         const { synced, setFailureCodes } = await syncChild(HONEST)
@@ -905,6 +1020,237 @@ describe("a block whose parent was stored with a wrong failure code", () => {
         expect(synced).toBe(false)
         expect(setFailureCodes).not.toHaveBeenCalled()
         expect(insertBlock).not.toHaveBeenCalled()
+    })
+
+    for (const [scenario, expectedReplies] of [
+        ["repair deadline", 6],
+        ["earlier caller deadline", 2],
+        ["unrelated fast sync abort followed by repair deadline", 6],
+        ["shutdown", 1],
+    ] as const) {
+        it(`stops padded partial parent replies on ${scenario}`, async () => {
+            const hashes = Array.from({ length: 20 }, (_, i) => `parent-tx-${i}`)
+            const storedParent = { ...parent, content: { ordered_transactions: hashes } }
+            const child = makeBlock([])
+            child.content.parent_results_root = "cd".repeat(32)
+            spyOn(Chain, "getBlockByNumber").mockImplementation((async (n: number) =>
+                n === HEIGHT - 1 ? storedParent : null) as any)
+            const write = spyOn(Chain, "setFailureCodes").mockResolvedValue(undefined)
+            write.mockClear()
+            verifyBlock
+                .mockResolvedValueOnce({ valid: false, parentResultsMismatch: true, reason: "parent_results_root mismatch" })
+                .mockResolvedValueOnce({ valid: true })
+
+            const padding = "x".repeat(3 * 1024 * 1024 + 1)
+            const realNow = Date.now
+            const start = realNow()
+            let now = start
+            let replies = 0
+            const peer = {
+                identity: "peer-1",
+                longCall: async (request: any) => {
+                    const call = request.params[0]
+                    if (call.message === "getBlockTransactions") {
+                        return { result: 200, response: [] }
+                    }
+                    now += 5_000
+                    replies++
+                    if (scenario.startsWith("unrelated")) getSharedState.fastSyncAborted = true
+                    if (scenario === "shutdown") getSharedState.isShuttingDown = true
+                    return { result: 200, response: [{ hash: call.data.hashes[0], padding }] }
+                },
+            } as any
+            const deadline = scenario === "earlier caller deadline" ? start + 10_000 : undefined
+            Date.now = () => now
+            try {
+                expect(await syncBlock(child, peer, deadline)).toBe(false)
+                expect(replies).toBe(expectedReplies)
+                expect(now - start).toBeLessThanOrEqual(30_000)
+                expect(write).not.toHaveBeenCalled()
+                expect(insertBlock).not.toHaveBeenCalled()
+            } finally {
+                Date.now = realNow
+                getSharedState.fastSyncAborted = false
+            }
+        })
+    }
+
+    it("keeps the stored codes when the parent transaction set is incomplete", async () => {
+        const { resultsRoot, __resetCommitmentCache } = await import("../finality/commitments")
+        __resetCommitmentCache()
+        const other = { ...storedRow, hash: "cd".repeat(32), attrs: { code: HONEST } }
+        const parentWithTwo = {
+            ...parent,
+            content: { ordered_transactions: [TX, other.hash] },
+        }
+        const committed = await resultsRoot(
+            parentWithTwo.content.ordered_transactions,
+            new Map([
+                [TX, { ...storedRow, attrs: { code: HONEST } }],
+                [other.hash, other],
+            ]),
+            HEIGHT - 1,
+        )
+        const child = makeBlock([])
+        child.content.parent_results_root = committed
+        spyOn(Chain, "getBlockByNumber").mockImplementation((async (n: number) =>
+            n === HEIGHT - 1 ? parentWithTwo : null) as any)
+        spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([clone(storedRow), clone(other)] as any)
+        const setFailureCodes = spyOn(Chain, "setFailureCodes").mockResolvedValue(undefined)
+        setFailureCodes.mockClear()
+        verifyBlock
+            .mockResolvedValueOnce({ valid: false, parentResultsMismatch: true, reason: "parent_results_root mismatch" })
+            .mockResolvedValueOnce({ valid: true })
+            .mockResolvedValueOnce({ valid: true })
+        applyResult({})
+
+        expect(await syncBlock(child, servingPeer([{ hash: TX, attrs: { code: HONEST } }]))).toBe(false)
+        expect(setFailureCodes).not.toHaveBeenCalled()
+        expect(insertBlock).not.toHaveBeenCalled()
+    })
+})
+
+describe("transaction fetch limits", () => {
+    const hashes = Array.from({ length: 20 }, (_, i) => `tx-${i}`)
+    const block = { number: HEIGHT, hash: "fetch-block", content: { ordered_transactions: hashes } } as any
+
+    it("ends a fetch after repeated small partial replies", async () => {
+        ;(log.warning as any).mockClear()
+        let replies = 0
+        const peer = {
+            identity: "peer-1",
+            longCall: jest.fn(async (request: any) => {
+                if (request.params[0].message === "getBlockTransactions") {
+                    return { result: 200, response: [] }
+                }
+                return { result: 200, response: [{ hash: hashes[replies++] }] }
+            }),
+        } as any
+
+        const served = await askTxsForBlock(block, peer)
+        expect(served.length).toBeLessThan(hashes.length)
+        expect(replies).toBeLessThanOrEqual(2)
+        expect((log.warning as any).mock.calls.map((call: unknown[]) => String(call[0]))).toContain(
+            `Peer peer-1 served 2 small partial replies for block ${HEIGHT}; stopping the fetch`,
+        )
+    })
+
+    it("counts many small rows without serializing the whole reply", async () => {
+        let replies = 0
+        const peer = {
+            identity: "peer-1",
+            longCall: jest.fn(async (request: any) => {
+                if (request.params[0].message === "getBlockTransactions") {
+                    return { result: 200, response: [] }
+                }
+                const start = replies++ * 8
+                return {
+                    result: 200,
+                    response: hashes.slice(start, start + 8).map(hash => ({ hash, content: "small" })),
+                }
+            }),
+        } as any
+        const stringify = JSON.stringify
+        let serializedRowArrays = 0
+        JSON.stringify = ((value: any, ...args: any[]) => {
+            if (Array.isArray(value) && value.some(row => hashes.includes(row?.hash))) {
+                serializedRowArrays++
+            }
+            return stringify(value, ...args)
+        }) as typeof JSON.stringify
+        try {
+            const served = await askTxsForBlock(block, peer)
+            expect(served).toHaveLength(16)
+            expect(replies).toBe(2)
+            expect(serializedRowArrays).toBe(0)
+        } finally {
+            JSON.stringify = stringify
+        }
+    })
+
+    it("counts distinct hashes when checking reply progress", async () => {
+        let replies = 0
+        const peer = {
+            identity: "peer-1",
+            longCall: jest.fn(async (request: any) => {
+                if (request.params[0].message === "getBlockTransactions") {
+                    return { result: 200, response: [] }
+                }
+                const tx = { hash: hashes[replies++], content: "x".repeat(200 * 1024) }
+                return { result: 200, response: Array(20).fill(tx) }
+            }),
+        } as any
+
+        const served = await askTxsForBlock(block, peer)
+        expect(served.length).toBeLessThan(hashes.length)
+        expect(replies).toBeLessThanOrEqual(2)
+    })
+
+    it("keeps fetching after a small partial reply followed by a substantial one", async () => {
+        let replies = 0
+        const peer = {
+            identity: "peer-1",
+            longCall: jest.fn(async (request: any) => {
+                if (request.params[0].message === "getBlockTransactions") {
+                    return { result: 200, response: [] }
+                }
+                replies++
+                if (replies === 1) {
+                    return { result: 200, response: [{ hash: hashes[0] }] }
+                }
+                return {
+                    result: 200,
+                    response: replies === 2
+                        ? [{ hash: hashes[1], content: "x".repeat(4 * 1024 * 1024) }]
+                        : hashes.slice(2).map(hash => ({ hash })),
+                }
+            }),
+        } as any
+
+        const served = await askTxsForBlock(block, peer)
+        expect(served.map(tx => tx.hash)).toEqual(hashes)
+        expect(replies).toBe(3)
+    })
+
+    it("ends a fetch at its overall deadline", async () => {
+        const realNow = Date.now
+        let now = realNow()
+        Date.now = () => now
+        let replies = 0
+        const peer = {
+            identity: "peer-1",
+            longCall: jest.fn(async (request: any) => {
+                if (request.params[0].message === "getBlockTransactions") {
+                    return { result: 200, response: [] }
+                }
+                now += 61_000
+                return { result: 200, response: [{ hash: hashes[replies++] }] }
+            }),
+        } as any
+        try {
+            await expect(askTxsForBlock(block, peer)).rejects.toThrow("fetch deadline")
+            expect(replies).toBe(1)
+        } finally {
+            Date.now = realNow
+        }
+    })
+
+    it("checks the deadline after a complete reply", async () => {
+        const realNow = Date.now
+        let now = realNow()
+        Date.now = () => now
+        const peer = {
+            identity: "peer-1",
+            longCall: jest.fn(async () => {
+                now += 61_000
+                return { result: 200, response: hashes.map(hash => ({ hash })) }
+            }),
+        } as any
+        try {
+            await expect(askTxsForBlock(block, peer)).rejects.toThrow("fetch deadline")
+        } finally {
+            Date.now = realNow
+        }
     })
 })
 
@@ -1094,6 +1440,21 @@ describe("a peer that serves data the block does not add up to", () => {
         expect(synced).toBe(false)
         expect(insertBlock).not.toHaveBeenCalled()
         expect(coolingDown("peer-1")).toBe(true)
+    })
+
+    it("stores the summary this node derives when a copy comes without one, so it never serves an empty one", async () => {
+        for (const attrs of [undefined, null, {}]) {
+            const tx = makeTx(alice)
+            applyResult({ successfulTxs: [tx.hash] })
+            insertBlock.mockClear()
+
+            expect(await syncBlock({ ...makeBlock([tx]), attrs }, servingPeer([tx]))).toBe(true)
+
+            const stored = insertBlock.mock.calls[0][0] as any
+            expect(stored.attrs.gcrAppliedTxCount).toBe(1)
+            expect(stored.attrs.gcrAppliedTxs).toEqual([tx.hash])
+            expect(stored.attrs.gcrAppliedTxsHash).toBe(createHash("sha256").update(JSON.stringify([tx.hash])).digest("hex"))
+        }
     })
 
     it("is not retried in a loop: the block is synced from the next peer", async () => {
@@ -1660,6 +2021,38 @@ describe("a sync source that serves one transaction per reply", () => {
         } as any
         return { peer, replies: () => replies }
     }
+
+    it("retries a busy batch and retains every hash", async () => {
+        const peer = {
+            identity: "busy-peer",
+            call: jest.fn(async (request: any) => {
+                const batch = request.params[0].data.hashes
+                if (peer.call.mock.calls.length === 1) {
+                    return { result: 429, response: "busy", extra: { code: "NODE_CALL_BUSY", retryAfterMs: 1 } }
+                }
+                return { result: 200, response: batch.map((hash: string) => ({ hash })) }
+            }),
+        } as any
+        const txs = await askTxsForBlocksBatch(blocks as any, peer)
+        expect(Object.keys(txs)).toHaveLength(hashes.length)
+        expect(peer.call).toHaveBeenCalledTimes(2)
+        expect(peer.call.mock.calls[0][1]).toBe(false)
+    })
+
+    it("retries an old peer's lost unsigned batch", async () => {
+        const peer = {
+            identity: "old-peer",
+            call: jest.fn(async (request: any) => {
+                if (peer.call.mock.calls.length === 1) {
+                    return { result: 503, extra: { code: "ECONNRESET", transport: "omni" } }
+                }
+                return { result: 200, response: request.params[0].data.hashes.map((hash: string) => ({ hash })) }
+            }),
+        } as any
+        const txs = await askTxsForBlocksBatch(blocks as any, peer)
+        expect(Object.keys(txs)).toHaveLength(hashes.length)
+        expect(peer.call).toHaveBeenCalledTimes(2)
+    })
 
     it("is no longer asked once the fast sync it serves was aborted and the grace is over", async () => {
         const clock = { now: 1_000_000 }

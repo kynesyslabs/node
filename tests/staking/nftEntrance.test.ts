@@ -242,6 +242,32 @@ describe("topping up", () => {
         expect(r.message).toContain("cannot carry an NFT proof")
         expect(solana.proof).not.toHaveBeenCalled()
     })
+
+    it("re-activates an unstaking seat only while its wallet still holds the NFT", async () => {
+        const holder = { seatHolderChallenge: true } as const
+        asMock(GCR.getGCRValidatorStatus).mockResolvedValue(seat({ status: VALIDATOR_STATUS_UNSTAKING }) as never)
+
+        solana.owner.mockResolvedValue({ status: "invalid", reason: "nft.owner no longer holds the NFT" })
+        const sold = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({}), holder)
+        expect(sold.valid).toBe(false)
+        expect(sold.message).toContain("NFT ownership rejected")
+        expect(solana.owner).toHaveBeenCalledWith(MINT, OWNER, expect.anything())
+
+        solana.owner.mockResolvedValue({ status: "unreachable", reason: "down" })
+        const unread = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({}), holder)
+        expect(unread).toMatchObject({ valid: false, unreachable: true })
+
+        solana.owner.mockResolvedValue({ status: "valid", slot: 11 })
+        expect((await ValidatorsManagement.manageValidatorStakeTx(stakeTx({}), holder)).valid).toBe(true)
+    })
+
+    it("reads no ownership for an active seat's top-up, nor before seatHolderChallenge", async () => {
+        asMock(GCR.getGCRValidatorStatus).mockResolvedValue(seat() as never)
+        expect((await ValidatorsManagement.manageValidatorStakeTx(stakeTx({}), { seatHolderChallenge: true })).valid).toBe(true)
+        asMock(GCR.getGCRValidatorStatus).mockResolvedValue(seat({ status: VALIDATOR_STATUS_UNSTAKING }) as never)
+        expect((await ValidatorsManagement.manageValidatorStakeTx(stakeTx({}), { seatHolderChallenge: false })).valid).toBe(true)
+        expect(solana.owner).not.toHaveBeenCalled()
+    })
 })
 
 describe("challenging a seat", () => {

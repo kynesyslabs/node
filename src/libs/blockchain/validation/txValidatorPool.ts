@@ -129,6 +129,9 @@ function chunkContiguous<T>(items: T[], buckets: number): T[][] {
  *     to inline execution and logs a warning. (Defensive only; `start()`
  *     succeeding implies all workers are ready.)
  */
+/** The algorithms unifiedCrypto.verify knows. */
+const VERIFY_ALGORITHMS: ReadonlySet<unknown> = new Set(["ed25519", "falcon", "ml-dsa"])
+
 export default class TxValidatorPool {
     private static _instance: TxValidatorPool | null = null
     private workers: WorkerHandle[] = []
@@ -288,6 +291,8 @@ export default class TxValidatorPool {
             pending.resolve(msg.signedObject)
         } else if (msg.type === "verifyResult") {
             pending.resolve(msg.result)
+        } else if (msg.type === "verifyRelayTxResult") {
+            pending.resolve(msg.result)
         }
     }
 
@@ -446,6 +451,9 @@ export default class TxValidatorPool {
                 "TxValidatorPool.verify() called but pool is not started",
             )
         }
+        // The algorithm comes from whoever sent the signature: one the crypto
+        // library does not know is an invalid signature, not a worker failure.
+        if (!VERIFY_ALGORITHMS.has(signed?.algorithm)) return false
         const handle = this.pickWorker(lane)
         if (!handle) {
             throw new Error("no workers available")
@@ -455,6 +463,27 @@ export default class TxValidatorPool {
             type: "verify",
             requestId,
             signedObject: signed,
+        })
+    }
+
+    /** Judge the complete relay transaction in a worker, including its hash. */
+    async verifyRelayTx(
+        tx: Transaction,
+        refuseSmallOrderEd25519: boolean,
+        lane: PoolLane = "consensus",
+    ): Promise<TxValidationResult> {
+        if (!this.started || this.workers.length === 0) {
+            throw new Error("TxValidatorPool.verifyRelayTx() called but pool is not started")
+        }
+        const handle = this.pickWorker(lane)
+        if (!handle) throw new Error("no workers available")
+        const requestId = randomUUID()
+        return this.dispatchOne<TxValidationResult>(handle, requestId, {
+            type: "verifyRelayTx",
+            requestId,
+            // Avoid cloning every nested object on the merge thread.
+            txJson: JSON.stringify(tx),
+            refuseSmallOrderEd25519,
         })
     }
 

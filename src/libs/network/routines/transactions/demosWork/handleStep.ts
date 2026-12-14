@@ -1,3 +1,4 @@
+import type { ReadAbiBudget } from "src/features/multichain/routines/readAbiBudget"
 import { WorkStep } from "@kynesyslabs/demosdk/demoswork"
 import log from "src/utilities/logger"
 import { StepResult } from "./handleDemosWorkRequest"
@@ -21,7 +22,8 @@ const handleXMRequest = multichainDispatcher
 // This method is responsible for handling the step and compiling the result
 export default async function handleStep(
     step: WorkStep,
-    web2Caller?: Web2FetchCaller,
+    web2Caller: Web2FetchCaller | undefined,
+    readBudget: ReadAbiBudget,
 ): Promise<StepResult> {
     const stepResult: StepResult = {
         step: step,
@@ -52,7 +54,7 @@ export default async function handleStep(
     if (context === "xm") {
         // REVIEW Implement the logic for xm steps
         const xmScript = task as XMScript
-        result = await handleXMRequest.digest(xmScript)
+        result = await handleXMRequest.digest(xmScript, readBudget)
         // A refused or fully failed XM script must stop the operation like
         // any other failed step.
         if (result?.success !== true) {

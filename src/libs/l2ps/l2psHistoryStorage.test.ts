@@ -19,6 +19,7 @@ const whereClauses: Array<{ clause: string; params: any }> = []
 const orderings: string[] = []
 
 const queryBuilder = {
+    limit: 0,
     where(clause: string, params: any) {
         whereClauses.push({ clause, params })
         return this
@@ -41,7 +42,8 @@ const queryBuilder = {
         orderings.push(`${column} ${direction}`)
         return this
     },
-    take() {
+    take(count: number) {
+        this.limit = count
         return this
     },
     skip() {
@@ -215,6 +217,39 @@ describe("pruneHistory", () => {
 })
 
 describe("getSubnetTransactions", () => {
+    it("keeps the legacy time cutoff across internal subnet history batches", async () => {
+        jest.mock("../blockchain/l2ps_mempool", () => ({
+            default: { getByOriginalHashes: async () => [] },
+            L2PS_STATUS: {},
+        }))
+        jest.mock("src/utilities/sharedState", () => ({ getSharedState: {} }))
+        const { l2psHandlers } = await import("../network/handlers/l2psHandlers")
+        const cutoff = 1_700_000_000_000
+        const rows = Array.from({ length: 34 }, (_, index) => ({
+            id: index + 1,
+            hash: String(index + 1),
+            created_at: cutoff + (index === 32 ? -1 : 1),
+            encrypted_payload: "ciphertext",
+        }))
+        const readBatch = async () => {
+            const clauses = whereClauses.splice(0)
+            const afterId = clauses.find(w => w.clause.includes("tx.id >"))?.params.afterId ?? 0
+            const since = clauses.find(w => w.clause.includes("tx.created_at >"))?.params.since ?? 0
+            return rows.filter(row => row.id > afterId && row.created_at > since)
+                .slice(0, queryBuilder.limit) as never[]
+        }
+        getMany.mockImplementationOnce(readBatch).mockImplementationOnce(readBatch)
+        const response: any = {}
+        await l2psHandlers.getL2PSTransactions(
+            { l2psUid: "subnet-1", limit: 33, since_timestamp: cutoff } as any,
+            response,
+        )
+        expect(response.result).toBe(200)
+        expect(response.response.transactions.map((tx: { hash: string }) => Number(tx.hash)))
+            .toEqual([...Array.from({ length: 32 }, (_, i) => i + 1), 34])
+        expect(response.response).toMatchObject({ nextCursor: 34, hasMore: false })
+    })
+
     it("pages oldest first after a row id this node issued", async () => {
         // Newest-first paging cannot drain a backlog: every round hands back
         // the same newest page while everything older stays behind whatever
@@ -300,6 +335,21 @@ describe("getAccountTransactions", () => {
         await L2PSTransactionExecutor.getAccountTransactions("subnet-1", "sender")
 
         expect(orderings).toEqual(["tx.timestamp DESC", "tx.id DESC"])
+    })
+
+    it("reads after a row by timestamp and id while retaining since", async () => {
+        await L2PSTransactionExecutor.getAccountTransactions("subnet-1", "sender", 33, 99, 1000,
+            { timestamp: 2000n, id: 42 })
+
+        expect(whereClauses).toContainEqual({
+            clause: "tx.timestamp <= :afterTimestamp",
+            params: { afterTimestamp: "2000" },
+        })
+        expect(whereClauses).toContainEqual({
+            clause: "(tx.timestamp < :afterTimestamp OR (tx.timestamp = :afterTimestamp AND tx.id < :afterId))",
+            params: { afterTimestamp: "2000", afterId: 42 },
+        })
+        expect(whereClauses).toContainEqual({ clause: "tx.timestamp > :since", params: { since: "1000" } })
     })
 })
 

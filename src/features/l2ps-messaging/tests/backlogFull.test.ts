@@ -23,7 +23,7 @@ const guard = { check: jest.fn(), claim: jest.fn(), release: jest.fn(), settle: 
 
 mock.module("@/model/datasource", () => ({
     __esModule: true,
-    dataSource: { getRepository: () => repo },
+    dataSource: { getRepository: () => repo, transaction: async () => ({ messages: [], hasMore: false }) },
     default: { getInstance: async () => ({ getDataSource: () => ({ getRepository: () => repo }) }) },
 }))
 mock.module("@/libs/l2ps/parallelNetworks", () => ({
@@ -106,6 +106,7 @@ beforeEach(() => {
     guard.release.mockReset()
     guard.settle.mockReset()
     service.offlineMessageCounts.clear()
+    service.heldSlots.clear()
     submitToL2PS.mockClear()
 })
 
@@ -221,6 +222,8 @@ describe("messaging relay with a full subnet queue", () => {
     })
 
     it("leaves no quota entry behind when a new offline message is refused for a full backlog", async () => {
+        expect(service.heldSlots.size).toBe(0)
+
         guard.check.mockResolvedValue({ admitted: false, count: 50_000, cap: 50_000, retryAfterMs: 10_000 })
 
         const result = await service.processMessage("alice", "bob", "subnet_a", "m6", "h8", encrypted, false)
