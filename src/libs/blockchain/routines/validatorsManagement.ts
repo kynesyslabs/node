@@ -3,6 +3,7 @@
 // lives in endpointExecution.ts; this module owns the validation rules that
 // sit between the tx and the GCR edits that mutate the Validators table.
 
+import { admissionCaller } from "src/libs/network/admissionCaller"
 import forge from "node-forge"
 
 import Chain from "src/libs/blockchain/chain"
@@ -634,7 +635,7 @@ function withIntakeBudget(options: SolanaReadOptions): SolanaReadOptions {
     let claimed = false
     const onBeforeRead = () => {
         if (claimed) return null
-        const busy = seatIntakeRefusal(Date.now(), options.local)
+        const busy = seatIntakeRefusal(Date.now(), options.local, admissionCaller())
         if (busy === null) claimed = true
         return busy
     }
