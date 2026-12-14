@@ -8,6 +8,7 @@ import {
     precommitMessage,
 } from "src/libs/consensus/v2/commitLock/domain"
 import { precommitBook } from "src/libs/consensus/v2/commitLock/votes"
+import { checkOwnSignature } from "src/libs/identity/foreignSignature"
 import { isForkActive } from "@/forks/forkGates"
 import { getSharedState } from "@/utilities/sharedState"
 import log from "src/utilities/logger"
@@ -160,6 +161,15 @@ export async function validatePrecommitMessage(
     }
     if (counted.size === 0) {
         return verdict("reject", `bad signature from ${signer}`)
+    }
+    // Our key signing a block this process never signed means a second copy
+    // of the key; the check stops our signing, and the signature goes nowhere.
+    const ownKey = getSharedState.publicKeyHex
+    if (typeof ownKey === "string" && signer.toLowerCase() === ownKey.toLowerCase()) {
+        const own = checkOwnSignature({ number: height, hash, timestamp: round })
+        if (own.kind !== "ours") {
+            return verdict("ignore", `our key signed block ${height} outside this process`)
+        }
     }
 
     if (stored) {

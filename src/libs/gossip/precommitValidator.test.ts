@@ -34,6 +34,8 @@ const countedSignatures = mock(
     },
 )
 const publishPrecommit = mock(async (_record: unknown) => true)
+let ownVerdict: { kind: "ours" } | { kind: "foreign"; reason: string } = { kind: "ours" }
+const checkOwnSignature = mock((_block: { number: number; hash: string; timestamp: number }) => ownVerdict)
 const quiet = () => undefined
 const messages = await import("src/libs/consensus/v2/commitLock/messages")
 
@@ -56,6 +58,7 @@ mock.module("src/libs/consensus/v2/commitLock/votes", () => ({
     precommitBook: { precommitsFor: () => bookPrecommits },
 }))
 mock.module("@/forks/forkGates", () => ({ isForkActive: () => false }))
+mock.module("src/libs/identity/foreignSignature", () => ({ checkOwnSignature }))
 mock.module("./metrics", () => ({ recordVerdict: quiet }))
 mock.module("./GossipManager", () => ({
     GossipManager: { isEnabled: () => true, getInstance: () => ({ publishPrecommit }) },
@@ -96,8 +99,9 @@ beforeEach(() => {
     blocks.clear()
     for (const key of Object.keys(bookPrecommits)) delete bookPrecommits[key]
     verifyThrows = false
+    ownVerdict = { kind: "ours" }
     __resetPrecommitGossip()
-    for (const fn of [getBlockCertificate, addBlockSignature, countedSignatures, publishPrecommit]) fn.mockClear()
+    for (const fn of [getBlockCertificate, addBlockSignature, countedSignatures, publishPrecommit, checkOwnSignature]) fn.mockClear()
 })
 
 describe("precommit gossip admission", () => {
@@ -119,6 +123,30 @@ describe("precommit gossip admission", () => {
         expect(await check(record({ signature: "another" }))).toBe("ignore")
         expect(countedSignatures).not.toHaveBeenCalled()
         expect(addBlockSignature).not.toHaveBeenCalled()
+    })
+
+    it("holds our own key's precommit against the signing record before adding it", async () => {
+        store(100, ["0xa", "0xb", "0xc"])
+        ownVerdict = { kind: "foreign", reason: "a second copy signed it" }
+        expect(await check(record({ signer: ME }))).toBe("ignore")
+        expect(checkOwnSignature).toHaveBeenCalledWith({ number: 100, hash: HASH, timestamp: ROUND })
+        expect(addBlockSignature).not.toHaveBeenCalled()
+
+        ownVerdict = { kind: "ours" }
+        expect(await check(record({ signer: ME }))).toBe("accept")
+        expect(blocks.get(100).validation_data.signatures[ME]).toBeDefined()
+    })
+
+    it("holds a pending precommit by our key against the signing record too", async () => {
+        ownVerdict = { kind: "foreign", reason: "a second copy signed it" }
+        expect(await check(record({ height: 101, signer: ME }))).toBe("ignore")
+        expect(checkOwnSignature).toHaveBeenCalledTimes(1)
+    })
+
+    it("leaves other signers' precommits out of the signing record check", async () => {
+        store(100, ["0xb", "0xc", ME])
+        expect(await check(record())).toBe("accept")
+        expect(checkOwnSignature).not.toHaveBeenCalled()
     })
 
     it("rejects a signer outside the committee", async () => {
