@@ -6,6 +6,7 @@ import readGCRForUser from "./readGCRForUser"
 import { detectSignatureType } from "./signatureDetector"
 import { SolanaDomainResolver } from "./udSolanaResolverHelper"
 import { checkUdDomain } from "./udDomain"
+import { verifyUdChallenge } from "./udChallenge"
 import { SavedUdIdentity } from "@/model/entities/types/IdentityTypes"
 
 import {
@@ -404,6 +405,13 @@ export class UDIdentityManager {
         sender: string,
     ): Promise<{ success: boolean; message: string }> {
         try {
+            if (!payload?.payload || typeof payload.payload !== "object") {
+                return {
+                    success: false,
+                    message: "Invalid UD identity payload",
+                }
+            }
+
             // Phase 5: Updated to use signingAddress + signatureType
             const {
                 domain,
@@ -414,6 +422,15 @@ export class UDIdentityManager {
                 network,
                 registryType,
             } = payload.payload
+
+            // Step 0: Enforce signedData length bound and challenge sender binding
+            const challengeCheck = verifyUdChallenge(signedData, sender)
+            if (challengeCheck.ok === false) {
+                return {
+                    success: false,
+                    message: challengeCheck.message,
+                }
+            }
 
             // Step 1: Resolve domain to get all authorized addresses
             const resolution = await this.resolveUDDomain(domain)
@@ -501,41 +518,6 @@ export class UDIdentityManager {
 
             if (!signatureValid.success) {
                 return signatureValid
-            }
-
-            // Step 7: Verify challenge contains correct Demos public key
-            // SECURITY: Use strict validation instead of substring matching to prevent attacks
-            // Expected format: "Link {signingAddress} to Demos identity {demosPublicKey}\n..."
-            try {
-                // Allow optional 0x prefix in the challenge message
-                const demosIdentityRegex =
-                    /Link .+ to Demos identity (?:0x)?([a-fA-F0-9]+)/
-                const match = signedData.match(demosIdentityRegex)
-
-                // Normalize both values by removing 0x prefix and lowercasing for comparison
-                const normalizedMatch = match?.[1]
-                    ?.replace(/^0x/i, "")
-                    .toLowerCase()
-                const normalizedSender = sender
-                    .replace(/^0x/i, "")
-                    .toLowerCase()
-
-                if (!match || normalizedMatch !== normalizedSender) {
-                    return {
-                        success: false,
-                        message:
-                            "Challenge message does not contain correct Demos public key or format is invalid",
-                    }
-                }
-            } catch (error) {
-                log.error(
-                    `Error parsing challenge message for sender validation: ${error}`,
-                )
-                return {
-                    success: false,
-                    message:
-                        "Invalid challenge message format - could not verify Demos public key",
-                }
             }
 
             log.info(
