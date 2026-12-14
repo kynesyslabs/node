@@ -18,6 +18,8 @@ jest.mock("src/libs/consensus/stakedSet", () => ({
     getStakedSetHeight: () => 100,
 }))
 jest.mock("src/libs/blockchain/validation/validityData", () => ({ verifyValidityDataSignature: verify }))
+const relayVerify = jest.fn(async (_vd: unknown, _onUnavailable?: () => void) => true)
+jest.mock("src/libs/blockchain/validation/txRelay", () => ({ verifyTxRelay: relayVerify }))
 jest.mock("src/libs/blockchain/validation/verifyBlock", () => ({ verifyBlock: async () => ({ valid: true }), checkKnownBlockOwnSignature: async () => {} }))
 jest.mock("src/libs/blockchain/chain", () => ({ __esModule: true, default: { getBlockByHash: async () => null } }))
 jest.mock("@/forks", () => ({ serializeBlockContent: () => "" }))
@@ -36,6 +38,7 @@ function envelope(n: number): Uint8Array {
             data: { valid: true, reference_block: 100, transaction: { hash: "0x" + n.toString(16).padStart(64, "0"), content: { reference_block: 100 } } },
             signature: { type: "ed25519", data: "0x" + "bb".repeat(64) },
             rpc_public_key: { type: "ed25519", data: PUBLISHER },
+            relay_signature: { type: "ed25519", data: "0x" + "dd".repeat(64) },
         }),
     )
 }
@@ -43,6 +46,8 @@ function envelope(n: number): Uint8Array {
 beforeEach(() => {
     verify.mockClear()
     verify.mockImplementation(async () => false)
+    relayVerify.mockClear()
+    relayVerify.mockImplementation(async () => true)
     // The budgets refill with the clock; a slow loop would earn the forger
     // fresh checks and the burst would never run out.
     setSystemTime(new Date(1_800_000_000_000))
@@ -91,6 +96,7 @@ function signedEnvelope(
                 },
                 signature: { type: "ed25519", data: sig },
                 rpc_public_key: { type: "ed25519", data: tx.publisher ?? PUBLISHER },
+                relay_signature: { type: "ed25519", data: "0x" + "dd".repeat(64) },
                 ...extra,
             },
             null,
@@ -98,6 +104,35 @@ function signedEnvelope(
         ),
     )
 }
+
+describe("validateTxMessage relay signature", () => {
+    it("ignores an envelope with no relay signature, as a client's confirm envelope is, and charges no publisher budget", async () => {
+        verify.mockImplementation(async () => true)
+        const sig = "0xc5" + "c5".repeat(63)
+        const tx = { hash: "0x" + "c5".repeat(32) }
+        expect((await validateTxMessage(signedEnvelope(sig, { relay_signature: undefined }, undefined, tx), "client")).result).toBe("ignore")
+        expect(relayVerify).not.toHaveBeenCalled()
+        // The relayed copy of the same envelope is still taken
+        expect((await validateTxMessage(signedEnvelope(sig, {}, undefined, tx), "node")).result).toBe("accept")
+    })
+
+    it("rejects an envelope whose relay signature does not verify", async () => {
+        verify.mockImplementation(async () => true)
+        relayVerify.mockImplementation(async () => false)
+        const sig = "0xc6" + "c6".repeat(63)
+        expect((await validateTxMessage(signedEnvelope(sig, {}, undefined, { hash: "0x" + "c6".repeat(32) }), "relay-forger")).result).toBe("reject")
+    })
+
+    it("ignores, without holding it against the peer, an envelope whose relay check cannot run", async () => {
+        verify.mockImplementation(async () => true)
+        relayVerify.mockImplementation(async (_vd: unknown, onUnavailable?: () => void) => {
+            onUnavailable?.()
+            return false
+        })
+        const sig = "0xc7" + "c7".repeat(63)
+        expect((await validateTxMessage(signedEnvelope(sig, {}, undefined, { hash: "0x" + "c7".repeat(32) }), "busy")).result).toBe("ignore")
+    })
+})
 
 describe("validateTxMessage byte-distinct copies", () => {
     it("accepts one envelope once, and ignores padded or re-spaced copies without a signature check", async () => {
@@ -173,6 +208,8 @@ describe("validateTxMessage admission", () => {
                     "d3".repeat(64) +
                     '"},"rpc_public_key":{"type":"ed25519","data":"' +
                     PUBLISHER +
+                    '"},"relay_signature":{"type":"ed25519","data":"0x' +
+                    "d4".repeat(64) +
                     '"}}',
             )
         expect((await validateTxMessage(nested(100_000, 30), "e")).result).toBe("reject")

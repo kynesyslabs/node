@@ -12,6 +12,7 @@ import { verifyRpcEdits } from "src/libs/blockchain/validation/editBinding"
 import { clientTxTypeRefusal } from "src/libs/blockchain/validation/txTypes"
 import { nftGatingAtTip } from "@/forks/nftValidatorGatingGate"
 import { getSharedState } from "src/utilities/sharedState"
+import { signTxRelay } from "src/libs/blockchain/validation/txRelay"
 import log from "src/utilities/logger"
 
 export interface TxSubmissionResult {
@@ -41,7 +42,9 @@ export function __resetUnpublished(): void {
 async function tryPublish(validityData: ValidityData): Promise<boolean> {
     if (!GossipManager.isEnabled()) return false
     try {
-        return await GossipManager.getInstance().publishTx(validityData)
+        // Peers take a tx from the topic only with our relay signature: our
+        // broadcast checks passed (see txRelay)
+        return await GossipManager.getInstance().publishTx(await signTxRelay(validityData))
     } catch (e) {
         log.warning(
             `[TX SUBMIT] gossip publish of ${validityData.data.transaction.hash} failed: ${
@@ -72,7 +75,11 @@ function holdForRetry(validityData: ValidityData): void {
  * once its reference block expired.
  */
 export function gossipSizeRefusal(validityData: ValidityData): string | null {
-    const bytes = Buffer.byteLength(JSON.stringify(validityData))
+    // As published: with the relay signature, the size of the envelope's own
+    // (the same key signs both)
+    const bytes = Buffer.byteLength(
+        JSON.stringify({ ...validityData, relay_signature: validityData.signature }),
+    )
     return bytes > TXS_MAX_BYTES
         ? `Transaction envelope is ${bytes} bytes, over the tx gossip limit of ${TXS_MAX_BYTES}: peers would not receive it`
         : null

@@ -47,6 +47,7 @@ const tx = (publisher = PUBLISHER, signatureType = "ed25519", keyType = "ed25519
         data: { valid: true, reference_block: 100, transaction: { hash: (++txNonce).toString(16).padStart(64, "0"), content: { reference_block: 100 } } },
         signature: { type: signatureType, data: signature },
         rpc_public_key: { type: keyType, data: publisher },
+        relay_signature: { type: keyType, data: "0x" + "d".repeat(128) },
     })
 const unavailable = async () => {
     throw new Error("validator request timed out after 30000ms")

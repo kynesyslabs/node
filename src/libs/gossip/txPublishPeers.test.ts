@@ -10,6 +10,10 @@ import { mockCore } from "src/utilities/testSupport/coreMocks"
 const state = { publicKeyHex: "00", exposedUrl: "", lastBlockNumber: 100 }
 mockCore(state)
 const stakedSet = await import("src/libs/consensus/stakedSet")
+// No signing worker here: the relay signature is the envelope's own
+mock.module("src/libs/blockchain/validation/txRelay", () => ({
+    signTxRelay: async (validityData: any) => ({ ...validityData, relay_signature: validityData.signature }),
+}))
 mock.module("src/libs/consensus/stakedSet", () => ({
     ...stakedSet,
     isSelfStaked: async () => true,

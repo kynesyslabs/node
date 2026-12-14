@@ -52,6 +52,7 @@ import { countTxRateLimited, recordVerdict } from "./metrics"
 import { TxRateLimiter } from "./rateLimit"
 import type { ValidityData } from "@kynesyslabs/demosdk/types"
 import { verifyValidityDataSignature } from "src/libs/blockchain/validation/validityData"
+import { type RelayedValidityData, verifyTxRelay } from "src/libs/blockchain/validation/txRelay"
 import { parseBoundedJson } from "src/libs/network/boundedJson"
 import {
     deepWindowCutoff,
@@ -788,6 +789,25 @@ async function checkTxEnvelope(
     }
     if (!signed) {
         log.debug(`[GOSSIP] tx reject: bad envelope signature from ${publisher}`)
+        return { result: "reject" }
+    }
+    // The confirm step signs the envelope before the broadcast checks run;
+    // only the relay signature says they passed (see txRelay). Missing on an
+    // older node's envelope: ignored, not held against the peer, and the tx
+    // still reaches the committee by the mempool merge.
+    if ((validityData as RelayedValidityData).relay_signature === undefined) {
+        log.debug(`[GOSSIP] tx ignore: no relay signature from ${publisher}`)
+        return { result: "ignore" }
+    }
+    const relayed = await verifyTxRelay(validityData, () => {
+        unavailable = true
+    })
+    if (unavailable) {
+        log.debug(`[GOSSIP] tx ignore: relay signature check unavailable for ${publisher}`)
+        return { result: "ignore" }
+    }
+    if (!relayed) {
+        log.debug(`[GOSSIP] tx reject: bad relay signature from ${publisher}`)
         return { result: "reject" }
     }
     const charged = txRateLimiter.admit(publisher, size)

@@ -26,6 +26,10 @@ installSubmissionMocks()
 
 // A publish is fire and forget: the mesh takes it whatever the receivers do.
 let gossipOn = true
+// No signing worker here: the relay signature is the envelope's own
+mock.module("src/libs/blockchain/validation/txRelay", () => ({
+    signTxRelay: async (validityData: any) => ({ ...validityData, relay_signature: validityData.signature }),
+}))
 mock.module("src/libs/gossip/GossipManager", () => ({
     __esModule: true,
     default: {
