@@ -554,10 +554,12 @@ function holdingByHost(poll: SolanaPoll<Holding>): HostHolding[] {
 
 /**
  * How far past the slot of every answer on the other side an answer may be
- * read and still count as newer: about an hour of slots. Two independent
- * hosts that far behind are not lagging, so the claim is not believed.
+ * read and still count as newer: about a minute of slots. Finalized slots of
+ * honest hosts stay within seconds of each other, and every node holds a
+ * verdict back for as long as one host may lead, so one host answering some
+ * nodes alone must not hold them for longer than a lagging host could.
  */
-export const OWNER_SLOT_MAX_LEAD = 9_000
+export const OWNER_SLOT_MAX_LEAD = 150
 
 /**
  * A minority answer read at a later slot than every answer of the majority
