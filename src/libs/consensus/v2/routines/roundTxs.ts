@@ -27,10 +27,28 @@ export function holdRoundTxs(
     if (held?.height !== height) {
         held = { height, hashes: new Set(), rows: new Map() }
     }
-    for (const hash of hashes) held.hashes.add(hash)
+    if (listed.height !== height) listed = { height, hashes: new Set() }
+    for (const hash of hashes) {
+        held.hashes.add(hash)
+        listed.hashes.add(hash)
+    }
     for (const row of rows) {
         if (held.hashes.has(row.hash)) held.rows.set(row.hash, row)
     }
+}
+
+/**
+ * The hashes of every list made or taken here at one height, across its
+ * attempts. Unlike the hold it outlives the round: a member reports in the
+ * next attempt's first phase what it could not forge of an earlier list, and
+ * the secretary judges that report before it makes or takes a list again.
+ * Counted in memory, for the height last listed.
+ */
+let listed = { height: -1, hashes: new Set<string>() }
+
+/** The hashes of the lists made or taken here at `height`, in any attempt. */
+export function listedTxHashes(height: number): ReadonlySet<string> {
+    return listed.height === height ? listed.hashes : new Set()
 }
 
 /** The hashes the round forging block `height` keeps pooled. */
@@ -87,5 +105,6 @@ export function untakenTxs(height: number): ReadonlySet<string> {
 /** Test support: forgets every hold and report. */
 export function resetRoundTxs(): void {
     held = null
+    listed = { height: -1, hashes: new Set() }
     untaken = { height: -1, hashes: new Set() }
 }

@@ -1,5 +1,6 @@
 // REVIEW: Transaction handlers for OmniProtocol binary communication
 import log from "src/utilities/logger"
+import { withAdmissionCaller } from "src/libs/network/admissionCaller"
 import { OmniHandler, type ReceiveContext } from "../../types/message"
 import {
     isConfirm,
@@ -103,10 +104,11 @@ export const handleExecute: OmniHandler<Buffer> = async ({
             await import("../../../network/manageExecution")
 
         // Call existing HTTP handler
-        const httpResponse = await manageExecution(
-            request.content,
-            context.peerIdentity,
-            { local: request.content.extra === "confirmTx" && (await isLocalOmniRequest(context)) },
+        const local = request.content.extra === "confirmTx" && (await isLocalOmniRequest(context))
+        // Budgets per source take the socket's address, as the HTTP path takes the client's
+        const httpResponse = await withAdmissionCaller(
+            { kind: "client", id: context.remoteAddress ?? "unknown" },
+            () => manageExecution(request.content, context.peerIdentity, { local }),
         )
 
         if (httpResponse.result === 200) {
@@ -295,9 +297,9 @@ export const handleBroadcast: OmniHandler<Buffer> = async ({
             await import("../../../network/manageExecution")
 
         // Call existing HTTP handler with broadcastTx mode
-        const httpResponse = await manageExecution(
-            broadcastContent,
-            context.peerIdentity,
+        const httpResponse = await withAdmissionCaller(
+            { kind: "client", id: context.remoteAddress ?? "unknown" },
+            () => manageExecution(broadcastContent, context.peerIdentity),
         )
 
         if (httpResponse.result === 200) {
@@ -359,10 +361,10 @@ export const handleConfirm: OmniHandler<Buffer> = async ({
             await import("../../../network/endpointHandlers")
 
         // Call validation handler directly (confirmTx flow)
-        const validityData = await serverHandlers.handleValidateTransaction(
-            request.transaction,
-            context.peerIdentity,
-            { local: await isLocalOmniRequest(context) },
+        const local = await isLocalOmniRequest(context)
+        const validityData = await withAdmissionCaller(
+            { kind: "client", id: context.remoteAddress ?? "unknown" },
+            () => serverHandlers.handleValidateTransaction(request.transaction, context.peerIdentity, { local }),
         )
 
         // ValidityData is always returned (with valid=false if validation fails)

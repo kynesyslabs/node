@@ -557,9 +557,10 @@ async function routeConsensusRoutine(
                 )
                 log.debug("Is us: " + isUs)
                 // A member's last report may name listed transactions it
-                // could not forge.
-                if (phase === LAST_PHASE && untakenTxs != null) {
-                    manager.receiveUntakenTxs(peerKey, untakenTxs)
+                // could not forge; its first, those of an earlier attempt at
+                // this height.
+                if ((phase === LAST_PHASE || phase === 1) && untakenTxs != null) {
+                    manager.receiveUntakenTxs(peerKey, untakenTxs, phase === 1)
                 }
                 const data = await manager.receiveValidatorPhase(peerKey, phase)
                 response.result = 200

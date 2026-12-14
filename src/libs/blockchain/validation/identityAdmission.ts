@@ -36,6 +36,19 @@ function nonCanonicalAttestation(tx: Transaction): string | null {
 }
 
 /**
+ * Whether checkIdentityAdmission runs a full proof check on `tx` in `mode`,
+ * rather than answering from the payload alone.
+ */
+export function runsFullIdentityProof(tx: Transaction, mode: IdentityAdmissionMode): boolean {
+    if (tx?.content?.type !== "identity") return false
+    const data = tx.content.data as unknown
+    if (Array.isArray(data) && data[0] === "awardPoints") return false
+    const sender = tx.content.from_ed25519_address
+    if (typeof sender !== "string" || sender.length === 0) return false
+    return !(mode === "merge" && proofRecheckedAtApply(tx))
+}
+
+/**
  * Runs the identity proof checks the RPC confirm path runs (signatures, web2
  * posts, provider scores) for a transaction reaching this node by gossip or by
  * the consensus mempool merge. Without it, a transaction pushed straight into
