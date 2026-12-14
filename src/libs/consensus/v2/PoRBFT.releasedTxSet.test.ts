@@ -111,7 +111,7 @@ const { default: TxValidatorPool } = await import("src/libs/blockchain/validatio
 const { default: SecretaryManager } = await import("./types/secretaryManager")
 /* eslint-enable @typescript-eslint/naming-convention */
 const { emptyValidationPhase } = await import("./types/validationStatusTypes")
-const { heldRoundTxs, noteUntakenTxs, resetRoundTxs, roundTxHashes } = await import("./routines/roundTxs")
+const { heldRoundTxs, noteUntakenReport, resetRoundTxs, roundTxHashes } = await import("./routines/roundTxs")
 const { __resetRoundState: resetRoundState, recordPrevote, withLockMutex } = await import("./commitLock/roundState")
 const { __resetSettlementProofChecks: resetProofChecks } = await import("@/libs/l2ps/settlement/admission")
 const { admissionReads, settlementBatchRefusal } = await import("src/libs/blockchain/validation/editBinding")
@@ -619,15 +619,31 @@ describe("what a member's own judgement failed", () => {
 })
 
 describe("the list the secretary makes at a height it tries again", () => {
-    it("leaves out what a member reported it could not forge, and holds the rows it released", async () => {
+    it("lists the same again when only one member of four reported a tx it could not forge", async () => {
+        getSharedState.forkConfig = forks(RULE)
+        openRound(getSharedState.publicKeyHex, NOW)
+        await consensusRoutine()
+
+        // One member's last report named every listed tx
+        noteUntakenReport(HEIGHT, "0x" + "e1".repeat(32), [a1.hash, a2.hash, b1.hash])
+        candidate = null
+        openRound(getSharedState.publicKeyHex, NOW + 1)
+        await consensusRoutine()
+
+        expect(manager.ownTxSet).toEqual([a1.hash, a2.hash, b1.hash])
+    }, 30000)
+
+    it("leaves out what enough members reported they could not forge, and holds the rows it released", async () => {
         getSharedState.forkConfig = forks(RULE)
         openRound(getSharedState.publicKeyHex, NOW)
         await consensusRoutine()
         expect(manager.ownTxSet).toEqual([a1.hash, a2.hash, b1.hash])
         expect(heldAtPhase4).toEqual({ kept: manager.ownTxSet, rows: manager.ownTxSet })
 
-        // A member's last report of that attempt named a2
-        noteUntakenTxs(HEIGHT, [a2.hash])
+        // Two members' last reports of that attempt named a2: one more than
+        // a committee of four can lose
+        noteUntakenReport(HEIGHT, "0x" + "e1".repeat(32), [a2.hash])
+        noteUntakenReport(HEIGHT, "0x" + "e2".repeat(32), [a2.hash])
         candidate = null
         openRound(getSharedState.publicKeyHex, NOW + 1)
         await consensusRoutine()
@@ -638,9 +654,10 @@ describe("the list the secretary makes at a height it tries again", () => {
         expect(removeFromPool.mock.calls.every(([hashes]) => hashes.length === 0)).toBe(true)
     }, 30000)
 
-    it("is its whole pool again as a member's report at another height says nothing here", async () => {
+    it("is its whole pool again as members' reports at another height say nothing here", async () => {
         getSharedState.forkConfig = forks(RULE)
-        noteUntakenTxs(HEIGHT - 1, [a2.hash])
+        noteUntakenReport(HEIGHT - 1, "0x" + "e1".repeat(32), [a2.hash])
+        noteUntakenReport(HEIGHT - 1, "0x" + "e2".repeat(32), [a2.hash])
         openRound(getSharedState.publicKeyHex, NOW)
 
         await consensusRoutine()
@@ -682,8 +699,9 @@ describe("the block the secretary forges at a height it tries again", () => {
         getSharedState.forkConfig = forks(RULE)
 
         const first = await attempt(0)
-        // A member's last report of the first attempt named a2
-        noteUntakenTxs(HEIGHT, [a2.hash])
+        // Two members' last reports of the first attempt named a2
+        noteUntakenReport(HEIGHT, "0x" + "e1".repeat(32), [a2.hash])
+        noteUntakenReport(HEIGHT, "0x" + "e2".repeat(32), [a2.hash])
         const second = await attempt(1)
         const third = await attempt(2)
 

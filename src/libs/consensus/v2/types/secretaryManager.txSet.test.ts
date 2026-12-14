@@ -40,7 +40,7 @@ const { default: SecretaryManager, parseReleasedTxSet } = await import("./secret
 const { Waiter } = await import("src/utilities/waiter")
 /* eslint-enable @typescript-eslint/naming-convention */
 const { LAST_PHASE, TX_SET_PHASE } = await import("./validationStatusTypes")
-const { endRoundTxs, holdRoundTxs, noteUntakenTxs, resetRoundTxs, untakenTxs } = await import("../routines/roundTxs")
+const { endRoundTxs, holdRoundTxs, noteOwnUntakenTxs, noteUntakenReport, resetRoundTxs, untakenTxs } = await import("../routines/roundTxs")
 const { BLOCK_MAX_TXS } = await import("src/utilities/constants")
 
 type Member = {
@@ -362,12 +362,18 @@ describe("a member's first phase report", () => {
     }
 
     test("carries what could not be forged of an earlier list at this height to the next secretary", async () => {
-        noteUntakenTxs(101, ["hash-2"])
+        noteOwnUntakenTxs(101, ["hash-2"])
+        expect(await firstReport(memberRound())).toEqual([1, "seed", 101, ["hash-2"], NONCE])
+    })
+
+    test("carries only what we could not forge, not what members reported to us as secretary", async () => {
+        noteOwnUntakenTxs(101, ["hash-2"])
+        noteUntakenReport(101, MEMBER_A, ["hash-3"])
         expect(await firstReport(memberRound())).toEqual([1, "seed", 101, ["hash-2"], NONCE])
     })
 
     test("names nothing from another height", async () => {
-        noteUntakenTxs(100, ["hash-2"])
+        noteOwnUntakenTxs(100, ["hash-2"])
         expect(await firstReport(memberRound())).toEqual([1, "seed", 101, null, NONCE])
     })
 })
@@ -381,8 +387,20 @@ describe("what a member could not forge of the secretary's list", () => {
         manager.receiveUntakenTxs(MEMBER_A, ["hash-2"])
         manager.receiveUntakenTxs(MEMBER_A, ["hash-3"])
 
-        expect([...untakenTxs(101)]).toEqual(["hash-2", "hash-3"])
-        expect(untakenTxs(102).size).toBe(0)
+        expect([...untakenTxs(101, 1)]).toEqual(["hash-2", "hash-3"])
+        expect(untakenTxs(102, 1).size).toBe(0)
+    })
+
+    test("counts each member once: one member's reports alone do not reach two", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(TX_SET_PHASE, false), [MEMBER_A]: phase(TX_SET_PHASE, false) })
+
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-1", "hash-2"])
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-1", "hash-2"])
+        manager.receiveUntakenTxs(MEMBER_A.toUpperCase().replace("0X", "0x"), ["hash-1"])
+        expect(untakenTxs(101, 2).size).toBe(0)
+
+        manager.receiveUntakenTxs(MEMBER_B, ["hash-2"])
+        expect([...untakenTxs(101, 2)]).toEqual(["hash-2"])
     })
 
     test("counts only transactions the secretary listed", () => {
@@ -390,7 +408,7 @@ describe("what a member could not forge of the secretary's list", () => {
 
         manager.receiveUntakenTxs(MEMBER_A, ["hash-9", "hash-1"])
 
-        expect([...untakenTxs(101)]).toEqual(["hash-1"])
+        expect([...untakenTxs(101, 1)]).toEqual(["hash-1"])
     })
 
     test("is not read from a malformed report, nor before the secretary made its list", () => {
@@ -401,7 +419,7 @@ describe("what a member could not forge of the secretary's list", () => {
         manager.ownTxSet = null
         manager.receiveUntakenTxs(MEMBER_A, ["hash-1"])
 
-        expect(untakenTxs(101).size).toBe(0)
+        expect(untakenTxs(101, 1).size).toBe(0)
     })
 
     test("carried from an earlier attempt, is taken before the secretary lists, for what a list at this height named", () => {
@@ -414,7 +432,7 @@ describe("what a member could not forge of the secretary's list", () => {
 
         manager.receiveUntakenTxs(MEMBER_A, ["hash-2", "hash-9"], true)
 
-        expect([...untakenTxs(101)]).toEqual(["hash-2"])
+        expect([...untakenTxs(101, 1)]).toEqual(["hash-2"])
     })
 
     test("carried, names nothing when no list at this height was made or taken here", () => {
@@ -423,7 +441,7 @@ describe("what a member could not forge of the secretary's list", () => {
 
         manager.receiveUntakenTxs(MEMBER_A, ["hash-2"], true)
 
-        expect(untakenTxs(101).size).toBe(0)
+        expect(untakenTxs(101, 1).size).toBe(0)
     })
 
     test("is not recorded by a member of the round", () => {
@@ -432,7 +450,7 @@ describe("what a member could not forge of the secretary's list", () => {
 
         manager.receiveUntakenTxs(MEMBER_A, ["hash-1"])
 
-        expect(untakenTxs(101).size).toBe(0)
+        expect(untakenTxs(101, 1).size).toBe(0)
     })
 
     test("a member that reports its last phase without a vote is released with the others, once all reported", async () => {

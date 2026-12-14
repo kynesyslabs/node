@@ -30,11 +30,13 @@ export const SEAT_INTAKE_REFILL_MS = 2_000
 export const SEAT_INTAKE_BUSY = "seat transaction intake busy"
 /**
  * What one source (a client address, an IPv6 /64, or a relaying peer) may
- * take of its lane: at most a fifth of the lane's refill, so a single source
- * cannot keep the lane empty for the others.
+ * take of its lane: one start a minute after a burst of two, a thirtieth of
+ * the lane's refill, so a handful of sources together cannot keep the lane
+ * empty for the others; it takes thirty. Clients behind one proxy share one
+ * source unless the node trusts the proxy's forwarded address.
  */
 export const SEAT_INTAKE_SOURCE_BURST = 2
-export const SEAT_INTAKE_SOURCE_REFILL_MS = 10_000
+export const SEAT_INTAKE_SOURCE_REFILL_MS = 60_000
 
 /**
  * Seat transactions one merge, one received batch or one own-pool re-judge

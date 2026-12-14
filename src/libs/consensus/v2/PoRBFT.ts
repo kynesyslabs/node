@@ -79,7 +79,7 @@ import {
     takeReleasedSet,
     withoutUntaken,
 } from "./routines/releasedTxSet"
-import { endRoundTxs, holdRoundTxs, noteUntakenTxs } from "./routines/roundTxs"
+import { endRoundTxs, holdRoundTxs, noteOwnUntakenTxs, noteUntakenReport } from "./routines/roundTxs"
 import { LAST_PHASE, TX_SET_PHASE } from "./types/validationStatusTypes"
 import { blockCapsActive } from "@/forks/blockCapsGate"
 import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
@@ -1205,8 +1205,10 @@ async function releasedSetOfRound(
     preventForgingEnded(blockRef)
     manager.untakenTxs = taken.untaken
     // Kept for the height, so the next attempt's secretary hears of them
-    // before it makes its list (see the phase 1 report)
-    noteUntakenTxs(blockRef, taken.untaken)
+    // before it makes its list (see the phase 1 report); and counted as our
+    // own report should we list at this height
+    noteOwnUntakenTxs(blockRef, taken.untaken)
+    noteUntakenReport(blockRef, getSharedState.publicKeyHex, taken.untaken)
     return taken.txs
 }
 

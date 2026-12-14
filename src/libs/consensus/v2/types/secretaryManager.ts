@@ -53,7 +53,7 @@ import {
     validateRelease,
 } from "../routines/peerlistEvidence"
 import { BLOCK_MAX_TXS } from "@/utilities/constants"
-import { listedTxHashes, noteUntakenTxs, untakenTxs as untakenAtHeight } from "../routines/roundTxs"
+import { listedTxHashes, noteUntakenReport, ownUntakenTxs } from "../routines/roundTxs"
 import { quorumThreshold } from "../quorum"
 
 /** The phase whose greenlight carries the secretary's merged peerlist. */
@@ -431,9 +431,10 @@ export default class SecretaryManager {
 
     /**
      * Secretary only: the transactions of the list we released that
-     * `memberKey` reports it could not forge. The next list we make at this
-     * height leaves them out (see noteUntakenTxs); only hashes we listed
-     * count, so a report names nothing else.
+     * `memberKey` reports it could not forge. Counted per member: the next
+     * list we make at this height leaves out what enough members reported
+     * (see withoutUntaken), never what one member names alone. Only hashes
+     * listed at this height count, so a report names nothing else.
      */
     public receiveUntakenTxs(memberKey: string, list: unknown, carried = false): void {
         const named = parseReleasedTxSet(list)
@@ -448,9 +449,9 @@ export default class SecretaryManager {
         const untaken = named.filter(hash => listed.has(hash))
         if (untaken.length === 0) return
         log.warning(
-            `[SECRETARY ROUTINE] ${memberKey} could not forge ${untaken.length} tx(s) of the list for block ${this.shard.blockRef}; our next list at this height leaves them out`,
+            `[SECRETARY ROUTINE] ${memberKey} could not forge ${untaken.length} tx(s) of the list for block ${this.shard.blockRef}`,
         )
-        noteUntakenTxs(this.shard.blockRef, untaken)
+        noteUntakenReport(this.shard.blockRef, memberKey, untaken)
     }
 
     /** Our view of the round, for the peer we are rejecting. */
@@ -1837,9 +1838,9 @@ export default class SecretaryManager {
                 blockRef,
             }
             // The last report names what we could not forge of the list; the
-            // first, what members could not forge of an earlier list at this
-            // height, so a new secretary leaves it out before it lists.
-            const carried = phase === 1 ? [...untakenAtHeight(blockRef)] : []
+            // first, what we could not forge of an earlier list at this
+            // height, so a new secretary counts it before it lists.
+            const carried = phase === 1 ? [...ownUntakenTxs(blockRef)] : []
             const untaken =
                 phase === LAST_PHASE && this.untakenTxs.length > 0
                     ? this.untakenTxs
