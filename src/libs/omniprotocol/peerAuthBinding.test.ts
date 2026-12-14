@@ -4,7 +4,7 @@
  * must not leave an identity behind for later auth-less messages to inherit.
  */
 
-import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { beforeEach, describe, expect, it, jest, spyOn } from "bun:test"
 import { EventEmitter } from "events"
 import forge from "node-forge"
 
@@ -23,6 +23,18 @@ jest.mock("src/utilities/logger", () => ({
 const SELF = "0x" + "5e".repeat(32)
 jest.mock("src/utilities/sharedState", () => ({
     getSharedState: {
+        omniConfig: {
+            rateLimit: {
+                enabled: true,
+                maxRequestsPerDayPerIP: 1,
+                maxRequestsPerSecondPerIP: 100,
+                maxRequestsPerSecondPerIdentity: 100,
+                maxConnectionsPerIP: 100,
+                windowMs: 1_000,
+                entryTTL: 60_000,
+                cleanupInterval: 60_000,
+            },
+        },
         genesisBlockHash: "d5".repeat(32),
         publicKeyHex: SELF,
         getConnectionString: async () => "",
@@ -74,6 +86,8 @@ jest.mock("src/libs/consensus/mergePeerEligibility", () => ({
     isMergePeerEligible: async (identity: string) => validators.has(identity),
 }))
 
+const { RateLimiter } = await import("./ratelimit/RateLimiter")
+const { omniAuthFailures } = await import("./transport/authFailures")
 const { PeerConnection } = await import("./transport/PeerConnection")
 const { InboundConnection } = await import("./server/InboundConnection")
 const { MessageFramer } = await import("./transport/MessageFramer")
@@ -205,6 +219,48 @@ const connections: { name: string; make: (s: FakeSocket) => any; identity: (c: a
         readsAfterClose: true,
     },
 ]
+
+it("answers the first signed request when a rerouted reply follows in the same read", async () => {
+    const peer = newKeys()
+    const socket = new FakeSocket()
+    const limiter = new RateLimiter()
+    limiter.checkIPRequest(socket.remoteAddress)
+    const checkIP = spyOn(limiter, "checkIPRequest")
+    const conn = new PeerConnection("pending:test", "", socket as any, limiter)
+    const request = frame(OmniOpcode.NODE_CALL, greenlight(), { claims: peer, signer: peer })
+    const reply = frame(0xff, Buffer.from("late"))
+    let release!: (eligible: boolean) => void
+    const eligibility = new Promise<boolean>(resolve => { release = resolve })
+    const lookup = spyOn(PeerConnection, "validatorLookup").mockReturnValue(eligibility)
+    const failure = spyOn(omniAuthFailures, "note")
+    const parse = spyOn(JSON, "parse")
+    try {
+        const response = exchange(socket, Buffer.concat([request, reply]))
+        expect(lookup).toHaveBeenCalledWith(idOf(peer))
+        expect(conn.hasPendingWork()).toBe(true)
+        expect(parse).not.toHaveBeenCalledWith("late")
+        expect(checkIP).toHaveBeenCalledTimes(1)
+        expect(failure).not.toHaveBeenCalled()
+        expect(socket.ended).toBe(false)
+        expect(socket.written).toHaveLength(0)
+
+        release(true)
+        expect(await response).toBe(200)
+        expect(conn.hasPendingWork()).toBe(false)
+        expect(socket.ended).toBe(false)
+        expect(conn.isReady()).toBe(true)
+        expect(conn["failedAuth"]).toBe(0)
+        expect(consensusCalls).toEqual([{ sender: idOf(peer), payload: expect.anything() }])
+    } finally {
+        release(false)
+        parse.mockRestore()
+        failure.mockRestore()
+        lookup.mockRestore()
+        checkIP.mockRestore()
+        limiter.stop()
+        await conn.close()
+    }
+})
 
 for (const kind of connections) {
     describe(`${kind.name} identity binding`, () => {
