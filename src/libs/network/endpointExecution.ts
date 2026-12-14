@@ -15,7 +15,12 @@ import { sanitizeForLog } from "src/utilities/logSafe"
 import handleDemosWorkRequest from "./routines/transactions/demosWork/handleDemosWorkRequest"
 import { demoScriptRefusal } from "./routines/transactions/demosWork/scriptLimits"
 import multichainDispatcher from "src/features/multichain/XMDispatcher"
-import { takeXmRun } from "src/features/multichain/xmRunBudget"
+import {
+    demoScriptXmOperations,
+    takeXmRun,
+    XM_OP_BURST,
+    xmScriptOperations,
+} from "src/features/multichain/xmRunBudget"
 import { DemoScript } from "@kynesyslabs/demosdk/types"
 import HandleGCR, { withDerivedFeeEdits } from "../blockchain/gcr/handleGCR"
 import { tlsnAdmissionCopy } from "../blockchain/gcr/tlsnTransitions"
@@ -96,6 +101,31 @@ function refusedAsDisabled(
     result.success = false
     result.response = { error: FEATURE_DISABLED, message }
     result.extra = { error: FEATURE_DISABLED, message }
+    return true
+}
+
+/**
+ * Marks `result` refused when `account` has no XM budget left for
+ * `operations` operations; otherwise they are counted against it, before any
+ * goes out, so a run refused after its reads still spends its share.
+ */
+function refusedByXmBudget(
+    result: ExecutionResult,
+    account: string,
+    operations: number,
+): boolean {
+    const retryAfterMs = takeXmRun(account, operations)
+    if (retryAfterMs === 0) return false
+    const message = Number.isFinite(retryAfterMs)
+        ? `Too many XM operations from this account; retry in ${Math.ceil(retryAfterMs / 1000)}s`
+        : `Too many XM operations in one tx: at most ${XM_OP_BURST}`
+    result.success = false
+    result.response = { error: "XM_RATE_LIMITED", message }
+    result.extra = {
+        error: "XM_RATE_LIMITED",
+        message,
+        ...(Number.isFinite(retryAfterMs) ? { retryAfterMs } : {}),
+    }
     return true
 }
 
@@ -415,12 +445,7 @@ export async function handleExecuteTransaction(
     switch (tx.content.type as string) {
         case "crosschainOperation": {
             if (refusedAsDisabled(result, "xm")) break
-            const xmRetryAfterMs = takeXmRun(String(tx.content.from))
-            if (xmRetryAfterMs > 0) {
-                const message = `Too many XM runs from this account; retry in ${Math.ceil(xmRetryAfterMs / 1000)}s`
-                result.success = false
-                result.response = { error: "XM_RATE_LIMITED", message }
-                result.extra = { error: "XM_RATE_LIMITED", message, retryAfterMs: xmRetryAfterMs }
+            if (refusedByXmBudget(result, String(tx.content.from), xmScriptOperations(tx.content.data?.[1]))) {
                 break
             }
             if (await refusedBeforeOutbound(result, validatedData, queriedTx, outboundRun)) {
@@ -602,6 +627,11 @@ export async function handleExecuteTransaction(
                 result.success = false
                 result.response = { error: "DEMOSWORK_SCRIPT_REFUSED", message }
                 result.extra = { error: "DEMOSWORK_SCRIPT_REFUSED", message }
+                break
+            }
+            // Its xm steps go out through the same dispatcher, under the same budget.
+            const xmOperations = demoScriptXmOperations(demosWorkScript)
+            if (xmOperations > 0 && refusedByXmBudget(result, String(tx.content.from), xmOperations)) {
                 break
             }
             if (await refusedBeforeOutbound(result, validatedData, queriedTx, outboundRun)) {

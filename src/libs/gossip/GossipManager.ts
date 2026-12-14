@@ -1294,15 +1294,11 @@ export class GossipManager {
         from: string,
         id?: string,
     ): Promise<void> {
+        // The payload is parsed once, by its topic's validator, after the
+        // budgets that bound how many a sender gets parsed.
         if (topic !== HEIGHTS_TOPIC) {
-            let seq: number | undefined
-            try {
-                seq = JSON.parse(data.toString())?.seq
-            } catch {
-                /* validator rejects unparseable payloads below */
-            }
             log.debug(
-                `[GOSSIP] message received on '${topic}' (${data.length} bytes) from ${this.senderUrl(from)}${seq !== undefined ? `, seq: ${seq}` : ""}`,
+                `[GOSSIP] message received on '${topic}' (${data.length} bytes) from ${this.senderUrl(from)}`,
             )
         }
         if (topic === HEIGHTS_TOPIC) {
@@ -1316,6 +1312,7 @@ export class GossipManager {
         } else if (topic === BLOCKS_TOPIC) {
             const { result, block, knownHash } = await validateBlockMessage(
                 new Uint8Array(data),
+                from,
             )
             this.sendVerdict(id, result)
             if (knownHash) this.send({ type: "remember_block", hash: knownHash })

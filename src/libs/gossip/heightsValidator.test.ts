@@ -13,9 +13,11 @@ const quietLog = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), warning: 
 
 jest.mock("src/utilities/logger", () => ({ __esModule: true, default: quietLog }))
 jest.mock("@/utilities/sharedState", () => ({ getSharedState: { signingAlgorithm: "ed25519", lastBlockNumber: 100 } }))
+// Every key is staked unless a case unstakes it.
+const unstaked = new Set<string>()
 jest.mock("src/libs/consensus/stakedSet", () => ({
-    isStaked: async () => true,
-    getStakedSet: async () => new Set([KEY]),
+    isStaked: async (key: string) => !unstaked.has(key),
+    getStakedSet: async () => ({ size: 1, has: (key: string) => !unstaked.has(key) }),
     getStakedSetHeight: () => 100,
 }))
 jest.mock("src/libs/blockchain/validation/validityData", () => ({ verifyValidityDataSignature: async () => false }))
@@ -26,8 +28,8 @@ jest.mock("src/libs/crypto/hashing", () => ({ __esModule: true, default: { sha25
 jest.mock("./records", () => ({ isHeightsRecordShape: () => true, verifyHeightsRecord: verify }))
 jest.mock("./metrics", () => ({ countTxRateLimited: jest.fn(), recordVerdict: jest.fn() }))
 
-const { validateHeightsMessage } = await import("./validators?heights-validator-test" as "./validators")
-const { HEIGHTS_ORIGIN_BURST, HEIGHTS_PUBKEY_BURST, HEIGHTS_UNVERIFIED_BURST } = await import("./topics")
+const { validateHeightsMessage, validateBlockMessage, resetBlockOriginBudgets } = await import("./validators?heights-validator-test" as "./validators")
+const { BLOCKS_UNKNOWN_BURST, HEIGHTS_ORIGIN_BURST, HEIGHTS_PUBKEY_BURST, HEIGHTS_UNVERIFIED_BURST } = await import("./topics")
 
 let nextSeq = 1
 function record(seq = nextSeq++, key = KEY, peerId?: string): Uint8Array {
@@ -115,6 +117,35 @@ describe("a forged flood under fresh origins", () => {
         expect((await validateHeightsMessage(genuine(stranger, "peer-e2"), "peer-e2")).result).toBe("ignore")
         for (let i = 0; i < 5; i++) {
             expect((await validateHeightsMessage(genuine(key, "peer-e1"), "peer-e1")).result).toBe("accept")
+        }
+    })
+
+    it("keeps a validator's own origin out of the blocks budget strangers share", async () => {
+        resetBlockOriginBudgets()
+        const key = "e4".repeat(32)
+        expect((await validateHeightsMessage(genuine(key, "peer-e4"), "peer-e4")).result).toBe("accept")
+        // Not JSON: a parsed message is a reject, one over budget an ignore
+        const junk = new TextEncoder().encode("{not json")
+        for (let i = 0; i < BLOCKS_UNKNOWN_BURST; i++) {
+            expect((await validateBlockMessage(junk, `stranger-${i}`)).result).toBe("reject")
+        }
+        expect((await validateBlockMessage(junk, "stranger-last")).result).toBe("ignore")
+        expect((await validateBlockMessage(junk, "peer-e4")).result).toBe("reject")
+    })
+
+    it("moves an origin back to the shared blocks budget once its key unstakes", async () => {
+        resetBlockOriginBudgets()
+        const key = "e5".repeat(32)
+        expect((await validateHeightsMessage(genuine(key, "peer-e5"), "peer-e5")).result).toBe("accept")
+        unstaked.add(key)
+        try {
+            const junk = new TextEncoder().encode("{not json")
+            for (let i = 0; i < BLOCKS_UNKNOWN_BURST; i++) {
+                expect((await validateBlockMessage(junk, `stranger-u${i}`)).result).toBe("reject")
+            }
+            expect((await validateBlockMessage(junk, "peer-e5")).result).toBe("ignore")
+        } finally {
+            unstaked.delete(key)
         }
     })
 

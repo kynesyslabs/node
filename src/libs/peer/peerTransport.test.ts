@@ -4,7 +4,7 @@ import net from "node:net"
 
 import { getSharedState } from "src/utilities/sharedState"
 import { PeerConnection } from "src/libs/omniprotocol/transport/PeerConnection"
-import { peerTransport } from "./peerTransport"
+import { PEER_MAX_SOCKETS_PER_HOST, peerTransport } from "./peerTransport"
 
 // "localhost" stands for a name that resolves to a private address at
 // connect time although it may have passed an earlier check
@@ -50,6 +50,13 @@ describe("peer calls under prod", () => {
             .then(() => null, e => e)
         expect(error).not.toBeNull()
         expect(httpHits).toBe(0)
+    })
+
+    it("open at most a bounded number of sockets to one host", () => {
+        getSharedState.prod = true
+        const { httpAgent, httpsAgent } = peerTransport()
+        expect(httpAgent?.maxSockets).toBe(PEER_MAX_SOCKETS_PER_HOST)
+        expect(httpsAgent?.maxSockets).toBe(PEER_MAX_SOCKETS_PER_HOST)
     })
 
     it("follow no redirect", () => {

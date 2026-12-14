@@ -22,6 +22,7 @@ import { handleError } from "src/errors/handleError"
 import { committedHeightRefusal } from "../consensus/v2/routines/committedBlock"
 import { peerIdentityKey } from "./peerHttpAuth"
 import TxValidatorPool from "../blockchain/validation/txValidatorPool"
+import { phaseReplySignLane } from "./phaseReplySignBudget"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import {
     isPhaseReplyNonce,
@@ -145,7 +146,9 @@ export default async function manageConsensusRoutines(
 /**
  * Our answer to a phase report, signed over its sender and nonce: every status
  * of it can end the member's attempt, so an unsigned one would let anyone on
- * the path between us end it. A report without a nonce gets the answer as is.
+ * the path between us end it. A report without a nonce, or past its sender's
+ * signing budget, gets the answer as is; the member reads that as a dropped
+ * report and sends it again.
  */
 async function signPhaseReply(
     sender: string,
@@ -157,6 +160,13 @@ async function signPhaseReply(
     if (!isPhaseReplyNonce(nonce)) {
         return response
     }
+    // Any key can send a report: only members of a live round sign on the
+    // consensus lane, and every sender has a budget of signatures.
+    const senderKey = peerIdentityKey(sender)
+    const lane = phaseReplySignLane(senderKey, SecretaryManager.isRoundMember(senderKey))
+    if (!lane) {
+        return response
+    }
     try {
         const verdict = phaseReplyVerdict(
             { nonce, member: sender, phase: args[0], seed: args[1], blockRef: args[2] },
@@ -165,7 +175,7 @@ async function signPhaseReply(
         const signed = await TxValidatorPool.getInstance().sign(
             getSharedState.signingAlgorithm,
             phaseReplyMessage(verdict),
-            "consensus",
+            lane,
         )
         return withPhaseReplyProof(response, {
             signature: {

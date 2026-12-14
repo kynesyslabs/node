@@ -92,3 +92,17 @@ export const HEIGHTS_ORIGIN_RATE_PER_SEC = HEIGHTS_PUBKEY_RATE_PER_SEC
 export const HEIGHTS_ORIGIN_BURST = HEIGHTS_PUBKEY_BURST
 export const HEIGHTS_UNVERIFIED_RATE_PER_SEC = 200
 export const HEIGHTS_UNVERIFIED_BURST = 400
+
+/**
+ * Blocks topic limits, charged to a message's origin before its payload is
+ * parsed. A validator publishes the blocks it commits, about one per block
+ * time, so an origin gets one a second after a burst of eight; one whose
+ * block passes its hash but fails verification is charged
+ * BLOCKS_FAILED_EXTRA more. Origins not known as a staked key's own peer
+ * share BLOCKS_UNKNOWN_* as well.
+ */
+export const BLOCKS_ORIGIN_RATE_PER_SEC = 1
+export const BLOCKS_ORIGIN_BURST = 8
+export const BLOCKS_FAILED_EXTRA = 4
+export const BLOCKS_UNKNOWN_RATE_PER_SEC = 2
+export const BLOCKS_UNKNOWN_BURST = 16

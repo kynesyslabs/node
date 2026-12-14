@@ -72,7 +72,7 @@ mock.module("./routines/transactions/handleNativeBridgeTx", () => ({ __esModule:
 mock.module("./routines/transactions/handleL2PS", () => ({ __esModule: true, default: jest.fn() }))
 
 const { handleExecuteTransaction, OUTBOUND_ALREADY_RUN } = await import("./endpointExecution")
-const { resetXmRunBudget, XM_RUN_BURST } = await import("src/features/multichain/xmRunBudget")
+const { resetXmRunBudget, XM_OP_BURST } = await import("src/features/multichain/xmRunBudget")
 
 function tx(type: string, payload: unknown, hash = "0x" + "11".repeat(32)): any {
     return {
@@ -115,18 +115,18 @@ describe("an account's XM runs", () => {
         // Every run fails, so none charges a fee
         digestReply = { success: false, message: "all_ops_failed", results: { read: { result: "error" } } }
         const replies = []
-        for (let i = 0; i <= XM_RUN_BURST; i++) {
+        for (let i = 0; i <= XM_OP_BURST; i++) {
             const hash = "0x" + i.toString(16).padStart(64, "0")
             replies.push(await handleExecuteTransaction(tx("crosschainOperation", { operations: {} }, hash), "s"))
         }
 
-        expect(digest).toHaveBeenCalledTimes(XM_RUN_BURST)
-        expect(replies[XM_RUN_BURST].success).toBe(false)
-        expect(replies[XM_RUN_BURST].extra).toMatchObject({ error: "XM_RATE_LIMITED" })
+        expect(digest).toHaveBeenCalledTimes(XM_OP_BURST)
+        expect(replies[XM_OP_BURST].success).toBe(false)
+        expect(replies[XM_OP_BURST].extra).toMatchObject({ error: "XM_RATE_LIMITED" })
     })
 
     it("are counted per account", async () => {
-        for (let i = 0; i < XM_RUN_BURST; i++) {
+        for (let i = 0; i < XM_OP_BURST; i++) {
             const hash = "0x" + i.toString(16).padStart(64, "0")
             await handleExecuteTransaction(tx("crosschainOperation", { operations: {} }, hash), "s")
         }
@@ -136,7 +136,75 @@ describe("an account's XM runs", () => {
         const reply = await handleExecuteTransaction(other, "s")
 
         expect(reply.extra?.error).not.toBe("XM_RATE_LIMITED")
-        expect(digest).toHaveBeenCalledTimes(XM_RUN_BURST + 1)
+        expect(digest).toHaveBeenCalledTimes(XM_OP_BURST + 1)
+    })
+
+    it("count each operation a run carries", async () => {
+        const ops = (n: number) => ({
+            operations: Object.fromEntries(Array.from({ length: n }, (_, i) => [`read${i}`, {}])),
+        })
+        const first = await handleExecuteTransaction(tx("crosschainOperation", ops(XM_OP_BURST - 1), "0x" + "01".repeat(32)), "s")
+        const second = await handleExecuteTransaction(tx("crosschainOperation", ops(2), "0x" + "02".repeat(32)), "s")
+
+        expect(first.extra?.error).not.toBe("XM_RATE_LIMITED")
+        expect(second.extra).toMatchObject({ error: "XM_RATE_LIMITED" })
+        expect(digest).toHaveBeenCalledTimes(1)
+    })
+
+    it("are spent by the xm steps of a DemosWork script too, before it runs", async () => {
+        const xmStep = (id: string, n: number) => ({
+            id,
+            context: "xm",
+            description: id,
+            content: { operations: Object.fromEntries(Array.from({ length: n }, (_, i) => [`read${i}`, {}])) },
+            output: {},
+        })
+        const script = (n: number) => ({
+            operationOrder: ["op"],
+            operations: { op: { operationType: "base", id: ["a"] } },
+            steps: { a: xmStep("a", n) },
+        })
+        // DemosWork steps whose run fails after the reads charge no fee either
+        handleDemosWorkRequest.mockImplementation(async () => ({ result: 400, response: {} }))
+
+        const spent = await handleExecuteTransaction(tx("demoswork", script(XM_OP_BURST), "0x" + "03".repeat(32)), "s")
+        const demoswork = await handleExecuteTransaction(tx("demoswork", script(1), "0x" + "04".repeat(32)), "s")
+        const crosschain = await handleExecuteTransaction(tx("crosschainOperation", { operations: { read: {} } }, "0x" + "05".repeat(32)), "s")
+
+        expect(spent.extra?.error).not.toBe("XM_RATE_LIMITED")
+        expect(demoswork.extra).toMatchObject({ error: "XM_RATE_LIMITED" })
+        expect(crosschain.extra).toMatchObject({ error: "XM_RATE_LIMITED" })
+        expect(handleDemosWorkRequest).toHaveBeenCalledTimes(1)
+        expect(digest).not.toHaveBeenCalled()
+    })
+
+    it("refuse a tx carrying more operations than the burst outright", async () => {
+        const many = {
+            operationOrder: ["op"],
+            operations: { op: { operationType: "base", id: ["a", "b"] } },
+            steps: Object.fromEntries(
+                ["a", "b"].map(id => [id, {
+                    id,
+                    context: "xm",
+                    content: { operations: Object.fromEntries(Array.from({ length: XM_OP_BURST / 2 + 1 }, (_, i) => [`r${i}`, {}])) },
+                    output: {},
+                }]),
+            ),
+        }
+
+        const reply = await handleExecuteTransaction(tx("demoswork", many), "s")
+
+        expect(reply.extra).toMatchObject({ error: "XM_RATE_LIMITED" })
+        expect(reply.extra?.retryAfterMs).toBeUndefined()
+        expect(handleDemosWorkRequest).not.toHaveBeenCalled()
+    })
+
+    it("leave a DemosWork script without xm steps alone", async () => {
+        for (let i = 0; i <= XM_OP_BURST; i++) {
+            const hash = "0x" + (i + 0x100).toString(16).padStart(64, "0")
+            const reply = await handleExecuteTransaction(tx("demoswork", { steps: {}, operations: {}, operationOrder: [] }, hash), "s")
+            expect(reply.extra?.error).not.toBe("XM_RATE_LIMITED")
+        }
     })
 })
 

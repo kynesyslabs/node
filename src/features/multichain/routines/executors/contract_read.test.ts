@@ -330,6 +330,16 @@ describe("contract_read output size", () => {
         expect(res.result[1]).toBe(true)
     })
 
+    it("refuses an empty tuple array of any length before connecting", async () => {
+        const op = read("eth", "sepolia")
+        op.task.params = { ...op.task.params, abi: ["function f() view returns (()[100000])"], method: "f", params: "[]" }
+
+        const res = await handleContractRead(op, 11155111)
+
+        expect(res).toEqual({ result: "error", error: expect.stringContaining(`${MAX_READ_ABI_WORDS} words`) })
+        expect(connect).not.toHaveBeenCalled()
+    })
+
     it("refuses an empty reply without decoding it", async () => {
         provider.call.mockImplementation(async () => "0x")
         const decode = spyOn(Interface.prototype, "decodeFunctionResult")
@@ -339,5 +349,72 @@ describe("contract_read output size", () => {
         expect(res).toEqual({ result: "error", error: expect.stringContaining("returned no data") })
         expect(decode).not.toHaveBeenCalled()
         expect(provider.destroy).toHaveBeenCalledTimes(1)
+    })
+})
+
+describe("contract_read reply size and decode cost", () => {
+    const { MAX_READ_REPLY_BYTES } = require("./abiDecodeCost")
+    const word = (n: number) => n.toString(16).padStart(64, "0")
+    const arrayRead = () => {
+        const op = read("eth", "sepolia")
+        op.task.params = {
+            ...op.task.params,
+            abi: ["function f() view returns (uint256[])", "function g() view returns (uint256[][])"],
+            method: "f",
+            params: "[]",
+        }
+        return op
+    }
+
+    it("refuses a dynamic array reply over the byte cap without decoding it", async () => {
+        const elements = MAX_READ_REPLY_BYTES / 32
+        provider.call.mockImplementation(async () =>
+            AbiCoder.defaultAbiCoder().encode(["uint256[]"], [Array.from({ length: elements }, () => 1n)]),
+        )
+        const decode = spyOn(Interface.prototype, "decodeFunctionResult")
+
+        const res = await handleContractRead(arrayRead(), 11155111)
+
+        expect(res).toEqual({ result: "error", error: expect.stringContaining(`${MAX_READ_REPLY_BYTES} bytes`) })
+        expect(decode).not.toHaveBeenCalled()
+        expect(provider.destroy).toHaveBeenCalledTimes(1)
+    })
+
+    it("refuses a small reply whose offsets point many elements at the same data", async () => {
+        // 500 offsets to one 500-word array: 32 KiB that ethers spends about a second on
+        const n = 500
+        provider.call.mockImplementation(
+            async () => "0x" + word(32) + word(n) + word(n * 32).repeat(n) + word(n) + word(7).repeat(n),
+        )
+        const decode = spyOn(Interface.prototype, "decodeFunctionResult")
+        const op = arrayRead()
+        op.task.params.method = "g"
+        const started = Date.now()
+
+        const res = await handleContractRead(op, 11155111)
+
+        expect(res).toEqual({ result: "error", error: expect.stringContaining("too costly to decode") })
+        expect(decode).not.toHaveBeenCalled()
+        expect(Date.now() - started).toBeLessThan(200)
+    })
+
+    it("refuses a reply that does not decode as the outputs", async () => {
+        provider.call.mockImplementation(async () => "0x" + word(32) + word(1000))
+        const decode = spyOn(Interface.prototype, "decodeFunctionResult")
+
+        const res = await handleContractRead(arrayRead(), 11155111)
+
+        expect(res).toEqual({ result: "error", error: expect.stringContaining("does not match") })
+        expect(decode).not.toHaveBeenCalled()
+    })
+
+    it("decodes a dynamic array of a thousand elements", async () => {
+        const values = Array.from({ length: 1000 }, (_, i) => BigInt(i))
+        provider.call.mockImplementation(async () => AbiCoder.defaultAbiCoder().encode(["uint256[]"], [values]))
+
+        const res: any = await handleContractRead(arrayRead(), 11155111)
+
+        expect(res.status).toBe(true)
+        expect([...res.result]).toEqual(values)
     })
 })

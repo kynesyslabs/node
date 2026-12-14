@@ -5,6 +5,7 @@ import { configuredEvmUrl } from "./rpcUrl"
 import { handleAptosContractReadRest } from "./aptos_contract_read"
 import log from "@/utilities/logger"
 import { logField } from "../errorKind"
+import { readReplyRefusal } from "./abiDecodeCost"
 
 type EvmReadCall =
     | { ok: true; fragment: FunctionFragment; args: unknown[] }
@@ -30,8 +31,10 @@ function readArgs(raw: unknown): unknown[] | null {
  * layout, and how deep their arrays and tuples may nest. The caller writes the
  * ABI, and a fixed-size array type alone (uint256[10000000]) makes ethers
  * build one decoder per element, on this thread, before any byte is read.
+ * 1,024 words is the largest static reply that decodes within
+ * MAX_READ_DECODE_COST.
  */
-export const MAX_READ_ABI_WORDS = 4096
+export const MAX_READ_ABI_WORDS = 1024
 export const MAX_READ_ABI_DEPTH = 8
 
 /**
@@ -46,12 +49,13 @@ function abiWords(type: ParamType, depth = 0): number {
         return type.arrayLength < 0 ? 1 + child : type.arrayLength * child
     }
     if (type.isTuple()) {
+        // An empty tuple counts as a word: ethers still builds a decoder for it
         let words = 0
         for (const component of type.components) {
             words += abiWords(component, depth + 1)
             if (words > MAX_READ_ABI_WORDS) return words
         }
-        return words
+        return Math.max(1, words)
     }
     return 1
 }
@@ -158,6 +162,10 @@ async function handleEvmContractRead(operation: IOperation, chainID: number) {
                 error: "The call returned no data (is there a contract at this address?)",
             }
         }
+        // The reply comes from a contract the caller chose, and is decoded on
+        // this thread: its size and its decode cost are bounded first.
+        const refusal = readReplyRefusal(call.fragment.outputs, raw)
+        if (refusal) return { result: "error", error: refusal }
         const decoded = contractInstance.interface.decodeFunctionResult(
             call.fragment,
             raw,

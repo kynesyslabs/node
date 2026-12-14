@@ -3,7 +3,9 @@
  * per entry of a base operation's id list. The node refuses, before any step
  * runs, a script whose lists are not arrays of distinct names, that lists a
  * step id in more than one base operation, that names an operation or step it
- * does not define, or whose base operations add up to more than 64 step runs. Scripts within those bounds run as before.
+ * does not define, that runs a step without an id or an output object, or
+ * whose base operations add up to more than 64 step runs. Scripts within those
+ * bounds run as before.
  */
 
 import { afterEach, describe, expect, it, jest, mock } from "bun:test"
@@ -121,6 +123,21 @@ describe("DemosWork scripts refused before any step runs", () => {
         expectRefused(
             await handleDemosWorkRequest(oneOperation(["s1", "s2", "s1"])),
             STEP_LIST_REFUSED,
+        )
+    })
+
+    it.each([
+        ["no output", (s: any) => delete s.output],
+        ["a null output", (s: any) => (s.output = null)],
+        ["an output that is not an object", (s: any) => (s.output = "x")],
+        ["an output that is a list", (s: any) => (s.output = [])],
+        ["no id", (s: any) => delete s.id],
+    ])("a step with %s, even the last one, before any step runs", async (_label, change) => {
+        const script = oneOperation(["s1", "s2"], "xm")
+        change(script.steps.s2)
+        expectRefused(
+            await handleDemosWorkRequest(script),
+            "DemosWork script refused: a step lacks its id or its output object",
         )
     })
 

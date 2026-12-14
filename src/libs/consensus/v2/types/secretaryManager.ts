@@ -2166,6 +2166,14 @@ export default class SecretaryManager {
         this.ourValidatorPhase.waitStatus = true
     }
 
+    /** Whether `identity`, keyed as the peer table keys it, is a member of a round this node holds. */
+    public static isRoundMember(identity: string): boolean {
+        for (const manager of SecretaryManager.instances.values()) {
+            if (manager.shard?.members?.some(m => m.identity === identity)) return true
+        }
+        return false
+    }
+
     /** Shard of the running round for the next block, or null if no round is running. */
     public static runningShard(): Peer[] | null {
         const manager = SecretaryManager.instances.get(
