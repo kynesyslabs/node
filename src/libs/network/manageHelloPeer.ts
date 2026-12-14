@@ -285,22 +285,29 @@ export async function manageHelloPeer(
                 // The new URL is held by another identity: only dialing it
                 // can show the caller now serves it, so check before moving
                 // anything.
-                if (
+                const slot =
                     message.startsWith(URL_BOUND_TO_OTHER) &&
                     !PeerManager.verifying.has(peerObject.identity)
-                ) {
+                        ? helloBackRefusal(peerManager, peerObject)
+                        : null
+                if (typeof slot === "function") {
+                    // The slot is held until the peers the reply names
+                    // have been greeted too.
                     void PeerManager.sayHelloToPeer(
                         new Peer(
                             peerObject.connection.string,
                             peerObject.identity,
                         ),
-                    ).catch(error =>
-                        log.warning(
-                            `[Hello Peer Listener] Verifying ${peerObject.identity} @ ${peerObject.connection.string} failed: ${
-                                error instanceof Error ? error.message : String(error)
-                            }`,
-                        ),
+                        true,
                     )
+                        .catch(error =>
+                            log.warning(
+                                `[Hello Peer Listener] Verifying ${peerObject.identity} @ ${peerObject.connection.string} failed: ${
+                                    error instanceof Error ? error.message : String(error)
+                                }`,
+                            ),
+                        )
+                        .finally(slot)
                 }
                 response.result = 400
                 response.response = false
@@ -334,7 +341,9 @@ export async function manageHelloPeer(
             log.info(
                 `[Hello Peer Listener] New peer ${peerObject.identity} @ ${peerObject.connection.string}: verifying with a hello back`,
             )
-            void PeerManager.sayHelloToPeer(peerObject)
+            // The slot is held until the peers the reply names have been
+            // greeted too.
+            void PeerManager.sayHelloToPeer(peerObject, true)
                 .catch(error =>
                     log.warning(
                         `[Hello Peer Listener] Hello back to ${peerObject.identity} failed: ${

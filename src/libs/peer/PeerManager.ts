@@ -29,6 +29,7 @@ import {
     URL_BOUND_TO_OTHER,
 } from "./helloAuth"
 import { audienceKey, peerIdentityKey } from "../network/peerHttpAuth"
+import { takeHelloBackSlot } from "./helloBackSlots"
 import { isSelfProof, noteCallerKnownAt } from "./identityLiveness"
 import { signingStopState } from "../identity/signingRecord"
 import { corroborateSyncData } from "./syncClaims"
@@ -967,13 +968,20 @@ export default class PeerManager {
         // INFO: Say hello to the peers the reply names, without following their lists
         const newPeers = await PeerManager.listedPeersToGreet(newPeersUnfiltered)
 
-        const promise = newPeers.map(peer =>
-            PeerManager.sayHelloToPeer(
-                new Peer(peer.url, peer.publicKey),
-                false,
-                false,
-            ),
-        )
+        // Each greeting holds an outbound socket the reply's sender chose, so
+        // it takes a hello-back slot like any other hello to a stranger; one
+        // without a free slot waits for the next list that names it.
+        const peerManager = PeerManager.getInstance()
+        const promise = newPeers.map(async listed => {
+            const url = parseNodeUrl(listed.url)
+            const release = url && takeHelloBackSlot(url, peerManager.isKnownValidator(peerIdentityKey(listed.publicKey)))
+            if (!release) return "skipped" as HelloVerdict
+            try {
+                return await PeerManager.sayHelloToPeer(new Peer(listed.url, listed.publicKey), false, false)
+            } finally {
+                release()
+            }
+        })
 
         if (waitForDiscovery) {
             await Promise.all(promise)
@@ -991,7 +999,7 @@ export default class PeerManager {
      * left out, as `setPeers` leaves it out. A key this node does not know
      * is reached at the listed address when that address passes
      * `canAddPeer`, and is left out otherwise. One list places at most
-     * LISTED_KEYS_PER_ADDRESS such keys at one address; held addresses do
+     * LISTED_KEYS_PER_ADDRESS such keys at one host; held addresses do
      * not count towards that. The address of a peer that is online is left
      * out: that peer answers there, and a hello for another key is not for
      * it. An address held for a peer in the offline list passes here, and
@@ -1057,13 +1065,15 @@ export default class PeerManager {
                     new Peer(entry.url, entry.publicKey),
                     true,
                 )
-                const origin = parseNodeUrl(entry.url)?.origin
-                if (!acceptable || !origin) {
+                // Counted by host: other ports of one host are the same
+                // machine to dial
+                const host = parseNodeUrl(entry.url)?.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase()
+                if (!acceptable || !host) {
                     continue
                 }
-                const listedThere = listedAt.get(origin) ?? 0
+                const listedThere = listedAt.get(host) ?? 0
                 if (listedThere < LISTED_KEYS_PER_ADDRESS) {
-                    listedAt.set(origin, listedThere + 1)
+                    listedAt.set(host, listedThere + 1)
                     greeted.push(entry)
                 }
                 continue
