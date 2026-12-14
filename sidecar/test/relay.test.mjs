@@ -20,7 +20,7 @@ const VERSION = Number(
 )
 const BLOCKS = "demos/blocks/1"
 // The bounds GossipManager hands over (src/libs/gossip/topics.ts)
-const LIMITS = { "demos/heights/1": 1024, [BLOCKS]: 1024 * 1024 + 4096, "demos/txs/1": 256 * 1024 }
+const LIMITS = { "demos/heights/1": 1024, [BLOCKS]: 1024 * 1024 + 4096, "demos/txs/1": 256 * 1024, "demos/precommits/1": 16 * 1024 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 

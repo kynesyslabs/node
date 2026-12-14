@@ -79,7 +79,7 @@ export function registerGossipMetrics() {
 }
 
 export function recordVerdict(
-    topic: "heights" | "blocks" | "txs",
+    topic: "heights" | "blocks" | "txs" | "precommits",
     verdict: "accept" | "reject" | "ignore" | "depth_refusal",
     count = 1,
 ) {

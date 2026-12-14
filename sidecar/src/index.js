@@ -31,19 +31,23 @@ import { keepScoreOnReconnect, peerScoring, VERDICT_TIMEOUT_MS, Verdicts } from 
 
 // v3: a message carries an id the parent answers with a verdict, which a v2
 // parent does not send.
-const PROTOCOL_VERSION = 3
+// v4: the precommits topic, which a v3 sidecar does not carry.
+const PROTOCOL_VERSION = 4
 const HEIGHTS_TOPIC = "demos/heights/1"
 const TXS_TOPIC = "demos/txs/1"
+const PRECOMMITS_TOPIC = "demos/precommits/1"
 // Subscribed on command from the Bun side: only staked nodes ingest txs.
-const ALWAYS_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC]
-const ALL_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC]
+const ALWAYS_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, PRECOMMITS_TOPIC]
+const ALL_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC, PRECOMMITS_TOPIC]
 // Reserved for phase 2: set_validators, request, respond
 
 // Messages per topic held for the parent's verdict, at most, and an eighth of
 // that per peer; at the parent's size bounds that is blocks 64 x (1 MiB +
 // 4 KiB) = 64.25 MiB, txs 128 x 256 KiB = 32 MiB, heights 256 x 1 KiB. One
 // height brings a block copy from each committee member that finalised it.
-const PENDING_VERDICTS = { [BLOCKS_TOPIC]: 64, [TXS_TOPIC]: 128, [HEIGHTS_TOPIC]: 256 }
+const PENDING_VERDICTS = {
+    [BLOCKS_TOPIC]: 64, [TXS_TOPIC]: 128, [HEIGHTS_TOPIC]: 256, [PRECOMMITS_TOPIC]: 256,
+}
 
 const PORT = parseInt(process.env.GOSSIP_PORT ?? "9095", 10)
 const KEY_FILE = process.env.GOSSIP_KEY_FILE ?? ".demos_gossip_key"

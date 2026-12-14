@@ -12,6 +12,8 @@ import {
     BLOCKS_TOPIC,
     HEIGHTS_MAX_BYTES,
     HEIGHTS_TOPIC,
+    PRECOMMITS_MAX_BYTES,
+    PRECOMMITS_TOPIC,
     TOPIC_MAX_BYTES,
     TX_ENVELOPE_DEPTH,
     TXS_MAX_BYTES,
@@ -24,7 +26,7 @@ const { parseTopicLimits, sizeValidator, topicValidatorsFor, withinTopicLimit } 
 const blockPolicyPath = path.resolve(import.meta.dir, "../../../sidecar/src/blockPolicy.js")
 const { txDepthValidator, BlockPolicy, BLOCKS_TOPIC: SIDECAR_BLOCKS_TOPIC } = await import(blockPolicyPath)
 
-const TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC]
+const TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC, PRECOMMITS_TOPIC]
 /** What GossipManager puts in the sidecar's environment. */
 const handedOver = JSON.stringify(TOPIC_MAX_BYTES)
 
@@ -36,6 +38,7 @@ describe("sidecar topic size bounds", () => {
                 [BLOCKS_TOPIC, BLOCKS_MAX_BYTES],
                 [HEIGHTS_TOPIC, HEIGHTS_MAX_BYTES],
                 [TXS_TOPIC, TXS_MAX_BYTES],
+                [PRECOMMITS_TOPIC, PRECOMMITS_MAX_BYTES],
             ].sort(),
         )
     })
@@ -44,6 +47,7 @@ describe("sidecar topic size bounds", () => {
         [HEIGHTS_TOPIC, HEIGHTS_MAX_BYTES],
         [BLOCKS_TOPIC, BLOCKS_MAX_BYTES],
         [TXS_TOPIC, TXS_MAX_BYTES],
+        [PRECOMMITS_TOPIC, PRECOMMITS_MAX_BYTES],
     ])("%s: a message at the bound fits, one byte more does not", (topic, max) => {
         const limits = parseTopicLimits(handedOver, TOPICS)
         expect(withinTopicLimit(limits, topic, max)).toBe(true)
