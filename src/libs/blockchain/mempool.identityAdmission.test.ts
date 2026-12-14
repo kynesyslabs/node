@@ -129,6 +129,8 @@ const identityQuorumGate = await import("@/forks/identityQuorumGate")
 const { proofJudgedAtAdmissionOnly } = await import("./validation/identityProofKind")
 const { holdSendersToCap, txWireBytes } = await import("./mempoolLimits")
 const { storedRow } = await import("./mempoolRow")
+const { __resetIdentityProofBudget } = await import("./validation/identityProofBudget")
+const { MERGE_IDENTITY_PROOFS_BURST } = await import("src/utilities/constants")
 
 function identityTx(hash: string, method: string, payload: unknown) {
     return {
@@ -579,6 +581,30 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                 identityTx("0xzkempty", "zk_commitmentadd", []),
             ])
             expect(insertedRows).toEqual([])
+        })
+
+        it("checks the proof of a tx carried many times in one merge once", async () => {
+            __resetIdentityProofBudget()
+            const copies = Array.from({ length: 50 }, () => ethosTx("0xdup", 1450))
+            await Mempool.receive(copies, false, { mergePeer: "0x" + "71".repeat(32) })
+            expect(ethosScore).toHaveBeenCalledTimes(1)
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xdup"])
+        })
+
+        it("checks a merge sender's identity proofs within its budget, leaving the rest for later", async () => {
+            __resetIdentityProofBudget()
+            const peer = "0x" + "72".repeat(32)
+            const txs = await Promise.all(
+                Array.from({ length: MERGE_IDENTITY_PROOFS_BURST + 16 }, (_, i) => xmTx(`0xbudget${i}`)),
+            )
+            await Mempool.receive(txs, false, { mergePeer: peer })
+            expect(insertedRows).toHaveLength(MERGE_IDENTITY_PROOFS_BURST)
+            // Left out, not refused
+            expect(logError.mock.calls.some(c => String(c[0]).startsWith("[Mempool.receive] Rejecting tx"))).toBe(false)
+
+            // Another sender's budget is its own
+            await Mempool.receive([await xmTx("0xother")], false, { mergePeer: "0x" + "73".repeat(32) })
+            expect(insertedRows.map(r => r.hash)).toContain("0xother")
         })
 
         it("refuses identity edits that differ from the ones the payload implies", async () => {

@@ -37,7 +37,9 @@ import {
 import {
     IDENTITY_ADMISSION_TIMEOUT_MS,
     checkIdentityAdmission,
+    runsFullIdentityProof,
 } from "./validation/identityAdmission"
+import { takeIdentityProofCheck } from "./validation/identityProofBudget"
 import { proofJudgedAtAdmissionOnly } from "./validation/identityProofKind"
 import { mergeRowValues } from "./mempoolRow"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
@@ -1999,6 +2001,17 @@ export default class Mempool {
             }
         }
 
+        // One copy of each hash: a later copy is work for nothing, and for an
+        // identity tx a full proof check
+        const seenHashes = new Set<unknown>()
+        incoming = incoming.filter(tx => {
+            const hash = tx?.hash
+            if (typeof hash !== "string") return true
+            if (seenHashes.has(hash)) return false
+            seenHashes.add(hash)
+            return true
+        })
+
         // Under identityQuorum a member's request vouches for the identity
         // txs it carries, whether this node holds, pools or refuses them.
         // Judged at the round the request names, which can be one past the
@@ -2293,18 +2306,30 @@ export default class Mempool {
         // quorum of the committee vouched for (identityQuorum) are not
         // judged again here.
         if (!options.vouched) {
+            const mode = capped ? "merge" : "ingest"
+            // A merge sender's full proof checks come out of its budget; a tx
+            // over it is left for a later round, not refused
+            const judged = validTransactions.filter(tx => {
+                if (
+                    options.mergePeer === undefined ||
+                    !runsFullIdentityProof(tx, mode) ||
+                    takeIdentityProofCheck(options.mergePeer)
+                ) {
+                    return true
+                }
+                log.warning(
+                    `[Mempool.receive] Leaving out tx ${tx.hash} for now: over the identity proof budget of ${options.mergePeer}`,
+                )
+                return false
+            })
             const verdicts = await Promise.all(
-                validTransactions.map(tx =>
-                    checkIdentityAdmission(
-                        tx,
-                        IDENTITY_ADMISSION_TIMEOUT_MS,
-                        capped ? "merge" : "ingest",
-                    ),
+                judged.map(tx =>
+                    checkIdentityAdmission(tx, IDENTITY_ADMISSION_TIMEOUT_MS, mode),
                 ),
             )
             const proofChecked: Transaction[] = []
             verdicts.forEach((verdict, i) => {
-                const tx = validTransactions[i]
+                const tx = judged[i]
                 if (verdict.ok === false) {
                     log.error(
                         `[Mempool.receive] Rejecting tx ${tx.hash}: ${verdict.reason}`,

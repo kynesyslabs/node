@@ -93,6 +93,16 @@ export const MERGE_BYTES_PER_SEC = MEMPOOL_MAX_BYTES / 5
  * from it); four times that is a pool no honest round builds.
  */
 export const MERGE_POOL_CEILING_BYTES = 4 * MEMPOOL_MAX_BYTES
+/**
+ * Full identity proof checks (signature recovery, provider reads) one
+ * validator's merges may cost us, and all validators' together. An honest
+ * pool carries few identity txs, and most reach us first by gossip or submit;
+ * one left over the budget merges in a later round.
+ */
+export const MERGE_IDENTITY_PROOFS_BURST = 64
+export const MERGE_IDENTITY_PROOFS_PER_SEC = 16
+export const MERGE_IDENTITY_PROOFS_GLOBAL_BURST = 512
+export const MERGE_IDENTITY_PROOFS_GLOBAL_PER_SEC = 128
 /** Merge requests from all validators together. */
 export const MERGE_REQUESTS_GLOBAL_BURST = 2_000
 export const MERGE_REQUESTS_GLOBAL_PER_SEC = 200
