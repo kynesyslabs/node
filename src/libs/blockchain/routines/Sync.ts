@@ -770,7 +770,9 @@ async function verifyBlockAttrs(
         tx => tx.status === TRANSACTION_STATUS.CONFIRMED,
     )
 
-    if (block.attrs == null) {
+    // A copy without the summary is checked against the local outcome
+    // instead, and stored with the summary derived from it
+    if (block.attrs?.["gcrAppliedTxCount"] == null) {
         return applied
     }
 
@@ -1573,8 +1575,25 @@ async function applyVerifiedBlock(
         if (!getSharedState.runMainLoop) {
             throw new Error("[applySyncedBlock] refusing block insert during shutdown")
         }
+        // attrs are not hashed: a copy served or pushed without the summary
+        // is stored with the one derived here, so it is never served empty
+        if (certified.attrs?.["gcrAppliedTxCount"] == null) {
+            certified.attrs = { ...(certified.attrs ?? {}), ...appliedSummary(txs) }
+        }
         await insertBlockOrHalt(certified, txs, outcome.pending)
     })
+}
+
+/** The applied-transaction summary a forger writes into a block's attrs. */
+function appliedSummary(txs: Transaction[]): Record<string, unknown> {
+    const hashes = orderDeterministically(txs)
+        .filter(tx => tx.status === TRANSACTION_STATUS.CONFIRMED)
+        .map(tx => tx.hash)
+    return {
+        gcrAppliedTxCount: hashes.length,
+        gcrAppliedTxsHash: Hashing.sha256(JSON.stringify(hashes)),
+        gcrAppliedTxs: hashes,
+    }
 }
 
 /**

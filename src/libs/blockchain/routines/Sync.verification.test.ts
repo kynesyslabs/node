@@ -1442,6 +1442,21 @@ describe("a peer that serves data the block does not add up to", () => {
         expect(coolingDown("peer-1")).toBe(true)
     })
 
+    it("stores the summary this node derives when a copy comes without one, so it never serves an empty one", async () => {
+        for (const attrs of [undefined, null, {}]) {
+            const tx = makeTx(alice)
+            applyResult({ successfulTxs: [tx.hash] })
+            insertBlock.mockClear()
+
+            expect(await syncBlock({ ...makeBlock([tx]), attrs }, servingPeer([tx]))).toBe(true)
+
+            const stored = insertBlock.mock.calls[0][0] as any
+            expect(stored.attrs.gcrAppliedTxCount).toBe(1)
+            expect(stored.attrs.gcrAppliedTxs).toEqual([tx.hash])
+            expect(stored.attrs.gcrAppliedTxsHash).toBe(createHash("sha256").update(JSON.stringify([tx.hash])).digest("hex"))
+        }
+    })
+
     it("is not retried in a loop: the block is synced from the next peer", async () => {
         const tx = makeTx(alice)
         const block = makeBlock([tx])

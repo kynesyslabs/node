@@ -229,7 +229,9 @@ describe("sync stores only the signatures its quorum counted", () => {
         expect(insertBlock).toHaveBeenCalledTimes(1)
         const stored = insertBlock.mock.calls[0][0] as any
         expect(Object.getPrototypeOf(stored)).toBe(Object.prototype)
-        expect(stored.attrs).toBeUndefined()
+        // The forged summary is not stored: the node writes the one it derived
+        expect(stored.attrs.gcrAppliedTxCount).toBe(0)
+        expect(stored.attrs.gcrAppliedTxsHash).not.toBe("forged")
         expect(storedSigners()).toEqual(members.slice(0, 3).map(m => m.identity).sort())
     })
 })
