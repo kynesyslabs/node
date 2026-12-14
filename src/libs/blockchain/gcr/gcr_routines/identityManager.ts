@@ -21,7 +21,6 @@ import {
 import { PqcIdentityAssignPayload } from "node_modules/@kynesyslabs/demosdk/build/types/abstraction"
 import { hexToUint8Array, ucrypto } from "@kynesyslabs/demosdk/encryption"
 import { CrossChainTools } from "@/libs/identity/tools/crosschain"
-import { chainIds } from "sdk/localsdk/multichain/configs/chainIds"
 import { NomisWalletIdentity, SavedHumanPassportIdentity, EthosWalletIdentity } from "@/model/entities/types/IdentityTypes"
 import { HumanPassportProvider, type HumanPassportVerification } from "@/libs/identity/tools/humanpassport"
 import {
@@ -63,6 +62,7 @@ import {
     isNearNamedAccount,
     nearKeyBytes,
     xmFieldLengthRefusal,
+    xmNetworkRefusal,
 } from "@/libs/identity/xmProof"
 import { verifyNearNamedAccountKey } from "@/libs/identity/nearAccessKey"
 import { xmEd25519Refusal } from "@/libs/identity/xmEd25519"
@@ -173,81 +173,13 @@ export default class IdentityManager {
             twitterAccountConnected,
         }
 
-        // INFO: Check if target address is active
-        const { chain, subchain, chainId, targetAddress, isEVM } =
-            payload.target_identity
-
-        // SECTION: EVM Checks
-        // INFO: Check if the chainId is provided
-        if (isEVM && !chainId) {
+        const networkRefusal = xmNetworkRefusal(payload?.target_identity)
+        if (networkRefusal) {
             return {
                 ...response,
-                message: "Failed: EVM chainId not provided",
+                message: networkRefusal,
             }
         }
-
-        // INFO: Check if the chainId matches the subchain
-        if (isEVM && chainId === chainIds.eth.sepolia) {
-            return {
-                ...response,
-                message: "Failed: Testnet addresses are not supported",
-            }
-        }
-
-        // INFO: Check if the given chainId and subchain are supported
-        if (isEVM && !chainIds.eth[subchain]) {
-            return {
-                ...response,
-                message: "Failed: Unsupported chain",
-            }
-        }
-
-        // INFO: Check if the chainId matches the subchain
-        if (isEVM && chainIds.eth[subchain] !== chainId) {
-            return {
-                ...response,
-                message: "Failed: ChainId does not match the given subchain",
-            }
-        }
-
-        // INFO: Check if the target address is active
-        // if (isEVM && typeof chainId === "number") {
-        //     const txcount = await CrossChainTools.countEthTransactionsByAddress(
-        //         targetAddress,
-        //         chainId,
-        //     )
-
-        //     if (txcount === 0) {
-        //         return {
-        //             success: false,
-        //             message: "Failed: Target address is not active",
-        //         }
-        //     }
-        // }
-
-        // SECTION: SOLANA Checks
-        // INFO: Check if the subchain is mainnet
-        if (chain === "solana" && subchain !== "mainnet") {
-            return {
-                ...response,
-                message: "Failed: Testnet addresses are not supported",
-            }
-        }
-
-        // INFO: Check if the target address is active
-        //     if (chain === "solana") {
-        //         const txcount =
-        //             await CrossChainTools.countSolanaTransactionsByAddress(
-        //                 targetAddress,
-        //             )
-
-        //         if (txcount === 0) {
-        //             return {
-        //                 success: false,
-        //                 message: "Failed: Target address is not active",
-        //             }
-        //         }
-        //     }
 
         return {
             ...response,
