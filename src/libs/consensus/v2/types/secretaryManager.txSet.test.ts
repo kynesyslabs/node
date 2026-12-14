@@ -142,6 +142,8 @@ describe("the secretary's phase 4 release", () => {
             [MEMBER_A]: phase(TX_SET_PHASE, true),
             [MEMBER_B]: phase(3, false),
         })
+        const candidate = { height: 101, attempt: NOW, secretary: OUR_KEY, parent: "hash-100", lock: null }
+        manager.keepCandidate(candidate)
         await manager.receiveValidatorPhase(OUR_KEY, TX_SET_PHASE)
         await sleep(10)
 
@@ -149,7 +151,8 @@ describe("the secretary's phase 4 release", () => {
         await sleep(10)
 
         expect(answer.greenlight).toBe(true)
-        expect(greenlightParams(members[MEMBER_B])).toEqual([101, NOW, TX_SET_PHASE, undefined, LIST])
+        expect(greenlightParams(members[MEMBER_B])).toEqual([101, NOW, TX_SET_PHASE, undefined, LIST, candidate])
+        expect(greenlightParams(members[MEMBER_A])).toEqual(greenlightParams(members[MEMBER_B]))
         // What the answer to its report carries
         expect(manager.txSetForPhase(TX_SET_PHASE)).toEqual(LIST)
         // The first release is not repeated to the members it reached
@@ -458,4 +461,40 @@ describe("the answer to a member's phase report", () => {
         await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)
         expect(await sent).toBe(NOW)
     })
+})
+
+test("keeps one phase 4 candidate from the drawn secretary in this round", async () => {
+    const active = { activationHeight: 0 }
+    sharedState.forkConfig = {
+        commitLock: active, committeeBinding: active, releasedTxSet: active,
+        blockCaps: active, nonceIntegrity: active,
+    }
+    try {
+        const manager = memberRound()
+        const proposal = { height: 101, attempt: NOW, secretary: SECRETARY, parent: "hash-100", lock: null }
+        const deliver = (candidate: unknown, timestamp = NOW) =>
+            manager.receiveGreenLight(timestamp, TX_SET_PHASE, undefined, LIST, candidate)
+        Object.assign(manager, { drawnSecretary: MEMBER_A })
+        expect(await deliver(proposal)).toBe(false)
+        Object.assign(manager, { drawnSecretary: SECRETARY })
+        expect(await deliver(proposal, NOW - 1)).toBe(false)
+        expect(manager.candidateForPhase(TX_SET_PHASE)).toBeUndefined()
+        expect(await deliver(proposal)).toBe(true)
+        expect(manager.candidateForPhase(TX_SET_PHASE)).toEqual(proposal)
+        expect(await deliver({ ...proposal, lock: { hash: "different" } })).toBe(false)
+        expect(manager.candidateForPhase(TX_SET_PHASE)).toBeUndefined()
+        expect(manager.keepCandidate(proposal)).toBe(false)
+    } finally {
+        sharedState.forkConfig = {}
+    }
+})
+
+test("keeps the elected secretary once it releases a candidate", async () => {
+    const manager = memberRound()
+    manager.keepCandidate({ secretary: SECRETARY, lock: null })
+    Object.assign(manager.secretary, { connect: async () => false })
+    await expect(manager.handleSecretaryGoneOffline()).rejects.toThrow("Cannot replace")
+    expect(manager.candidateSecretary()?.identity).toBe(SECRETARY)
+    manager.shard.secretaryKey = OUR_KEY
+    expect(manager.candidateSecretary()).toBeNull()
 })

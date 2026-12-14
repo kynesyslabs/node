@@ -25,6 +25,11 @@ const reachedVote = new Error("the round reached the vote")
 
 const realSync = await import("@/libs/blockchain/routines/Sync")
 const realCommitted = await import("./routines/committedBlock")
+// A scheduled activation would otherwise start a peer schedule check against the database.
+mock.module("@/libs/peer/routines/forkScheduleWatch", () => ({
+    ensureWindowChecked: async () => {},
+    onShardMemberUnresponsive: async () => {},
+}))
 mock.module("@/libs/blockchain/routines/Sync", () => ({
     ...realSync,
     fastSync: async () => ({ latestChainBlock: HEAD, ourLatestBlock: HEAD }),
@@ -35,6 +40,7 @@ mock.module("@/libs/blockchain/routines/Sync", () => ({
 mock.module("./routines/committedBlock", () => ({
     ...realCommitted,
     adoptBeforeRetry: async () => false,
+    peekFailedRound: () => !!reportedLock,
     recordFailedRound: () => undefined,
     probeCommitteeForHeight: () => undefined,
 }))
@@ -56,26 +62,18 @@ mock.module("./routines/releasedTxSet", () => ({
     },
 }))
 /** The block our commit lock binds at this height, as a retry finds it; null for no lock. */
+let omitCandidate = false
 let lockedBlock: { hash: string; round: number; txs: any[] } | null = null
+let reportedLock: import("./commitLock/getLock").ReportedLock | undefined
+const realGetLock = await import("./commitLock/getLock")
+mock.module("./commitLock/getLock", () => ({
+    ...realGetLock,
+    fetchLocks: async () => ({ locks: reportedLock ? [reportedLock] : [], committed: [] }),
+    readLockReply: async (reply: any) => reply.extra.lock,
+}))
 const realCandidate = await import("./commitLock/candidate")
 mock.module("./commitLock/candidate", () => ({
     ...realCandidate,
-    gatherRetryCandidates: async () => ({
-        locked: lockedBlock,
-        bound: null,
-        committed: [],
-        options: lockedBlock
-            ? [
-                  {
-                      origin: "lock",
-                      hash: lockedBlock.hash,
-                      round: lockedBlock.round,
-                      sources: [],
-                      variants: [{ timestamp: lockedBlock.round, peerlist: PEERLIST }],
-                  },
-              ]
-            : [],
-    }),
     rebuildTransactions: async () => ({
         txs: (lockedBlock?.txs ?? []).map(t => structuredClone(t)),
         failedTxs: [],
@@ -151,6 +149,8 @@ let reported: number[]
 /** What the secretary's phase 4 release carries; undefined for no list. */
 let released: string[] | undefined
 /** What this node held for the round when it reported phase 4: hashes kept pooled, rows in memory. */
+let replacementStarted: boolean
+let onRelease: (() => Promise<void>) | undefined
 let heldAtPhase4: { kept: string[]; rows: string[] } | null
 let manager: InstanceType<typeof SecretaryManager>
 let dir: string
@@ -199,7 +199,7 @@ function forks(scheduled: string[]) {
  * A round of `secretaryKey` at `timestamp`. As a member, the secretary
  * answers every phase we report; as the secretary, we release our own list.
  */
-function openRound(secretaryKey = SECRETARY, timestamp = NOW) {
+function openRound(secretaryKey = SECRETARY, timestamp = NOW, replacement?: string, electionPhase = 1) {
     (SecretaryManager as any).instances.clear()
     manager = SecretaryManager.getInstance(HEIGHT, true)
     const members = PEERLIST.map(identity => ({
@@ -225,12 +225,27 @@ function openRound(secretaryKey = SECRETARY, timestamp = NOW) {
     manager.sendOurValidatorPhaseToSecretary = async () => {
         const phase = manager.ourValidatorPhase.currentPhase
         reported.push(phase)
+        if (phase === electionPhase && replacement) {
+            manager.ourKey = getSharedState.publicKeyHex
+            Object.assign(manager, {
+                secretaryRoutine: async () => { replacementStarted = true },
+                canLead: (peer: { identity: string }) => peer.identity === replacement,
+            })
+            Object.assign(manager.secretary, { connect: async () => false })
+            await manager.handleSecretaryGoneOffline(false)
+        }
         if (phase === 4) {
+            await onRelease?.()
             const kept = [...roundTxHashes(HEIGHT)]
             heldAtPhase4 = { kept, rows: heldRoundTxs(kept).map(t => t.hash) }
         }
         if (phase === 4 && !manager.checkIfWeAreSecretary()) {
-            await manager.receiveGreenLight(timestamp, phase, undefined, released)
+            const lock = lockedBlock && {
+                height: HEIGHT, hash: lockedBlock.hash, round: lockedBlock.round, pol: {},
+                inputs: { previousHash: "hash-7", timestamp: lockedBlock.round, peerlist: PEERLIST },
+            }
+            const proposal = { height: HEIGHT, parent: "hash-7", attempt: timestamp, secretary: SECRETARY, lock }
+            await manager.receiveGreenLight(timestamp, phase, undefined, released, omitCandidate ? undefined : proposal)
         }
         return timestamp as any
     }
@@ -242,6 +257,9 @@ beforeEach(() => {
     reported = []
     released = undefined
     heldAtPhase4 = null
+    reportedLock = undefined
+    onRelease = undefined
+    replacementStarted = false
     onPoolRead = () => {}
     lockedBlock = null
     failedOfRounds.length = 0
@@ -377,6 +395,142 @@ describe("the block a member forges in a round", () => {
 
 describe("a member bound by a commit lock", () => {
     const LOCKED = [...RULE, "committeeBinding", "commitLock"]
+    it("allows the replacement elected after phase 1 to release and prevote", async () => {
+        getSharedState.forkConfig = forks(LOCKED)
+        openRound(SECRETARY, NOW, getSharedState.publicKeyHex)
+        await consensusRoutine()
+        expect(manager.shard.secretaryKey).toBe(getSharedState.publicKeyHex)
+        expect(manager.candidateForPhase(4)).toMatchObject({ secretary: getSharedState.publicKeyHex })
+        expect(candidate.content.ordered_transactions).toEqual(manager.ownTxSet)
+    }, 30000)
+
+    it("starts a replacement in phase 3 and prevotes its release", async () => {
+        getSharedState.forkConfig = forks(LOCKED)
+        openRound(SECRETARY, NOW, getSharedState.publicKeyHex, 3)
+        await consensusRoutine()
+        expect(replacementStarted).toBe(true)
+        expect(manager.candidateForPhase(4)).toMatchObject({ secretary: getSharedState.publicKeyHex })
+        expect(candidate.content.ordered_transactions).toEqual(manager.ownTxSet)
+    }, 30000)
+
+    it("ends a phase 4 promotion before a replacement can send a list alone", async () => {
+        getSharedState.forkConfig = forks(LOCKED)
+        openRound(SECRETARY, NOW, getSharedState.publicKeyHex, 4)
+        await consensusRoutine()
+        expect(reported).toContain(4)
+        expect(replacementStarted).toBe(false)
+        expect(manager.candidateForPhase(4)).toBeUndefined()
+        expect(candidate).toBeNull()
+        expect([...roundTxHashes(HEIGHT)]).toEqual([])
+    }, 30000)
+
+    it("prevotes the replacement secretary's released list as a member", async () => {
+        getSharedState.forkConfig = forks(LOCKED)
+        released = [a1.hash]
+        openRound(PEERLIST[2], NOW, SECRETARY)
+        await consensusRoutine()
+        expect(manager.shard.secretaryKey).toBe(SECRETARY)
+        expect(manager.candidateForPhase(4)).toMatchObject({ secretary: SECRETARY })
+        expect(candidate.content.ordered_transactions).toEqual(released)
+    }, 30000)
+
+    for (const gate of RULE) {
+        it(`keeps local retry selection before ${gate} activates`, async () => {
+            const config = forks(LOCKED)
+            config[gate].activationHeight = HEIGHT + 1
+            getSharedState.forkConfig = config
+            const block = await prevoted([], NOW)
+            expect(reported).toEqual([1, 3])
+            expect(manager.candidateForPhase(4)).toBeUndefined()
+            expect(block.content.ordered_transactions).toEqual([a1.hash, a2.hash, b1.hash])
+        }, 30000)
+    }
+
+    it("requires the phase 4 candidate under commitLock", async () => {
+        getSharedState.forkConfig = forks(LOCKED)
+        getSharedState.forkConfig.releasedTxSet.activationHeight = HEIGHT
+        omitCandidate = true
+        try { expect(await prevoted([a1.hash], NOW)).toBeNull() } finally { omitCandidate = false }
+    }, 30000)
+
+    it("releases the secretary's fresh candidate for its own round", async () => {
+        getSharedState.forkConfig = forks(LOCKED)
+        openRound(getSharedState.publicKeyHex, NOW)
+        await consensusRoutine()
+        expect(manager.candidateForPhase(4)).toEqual({
+            height: HEIGHT, parent: "hash-7", attempt: NOW, secretary: getSharedState.publicKeyHex, lock: null,
+        })
+        expect(candidate.content.ordered_transactions).toEqual(manager.ownTxSet)
+    }, 30000)
+
+    it("publishes the proof and inputs of the block the secretary rebuilds", async () => {
+        getSharedState.forkConfig = forks(LOCKED)
+        const first = await prevoted([a1.hash, b1.hash], NOW)
+        lockedBlock = { hash: first.hash, round: NOW, txs: [a1, b1] }
+        const lock = {
+            height: HEIGHT, hash: first.hash, round: NOW, pol: { voter: "signature" },
+            inputs: { previousHash: "hash-7", timestamp: NOW, peerlist: PEERLIST, orderedTransactions: [a1.hash, b1.hash] },
+        }
+        const { writeCommitLock } = await import("./commitLock/lockStore")
+        writeCommitLock(getSharedState.identityFile, { ...lock, genesisHash: "genesis-a", lockedAt: Date.now() })
+        candidate = null
+        openRound(getSharedState.publicKeyHex, NOW + 1)
+        await consensusRoutine()
+        expect(manager.candidateForPhase(4)).toEqual({
+            height: HEIGHT, parent: "hash-7", attempt: NOW + 1, secretary: getSharedState.publicKeyHex, lock,
+        })
+        expect(candidate.hash).toBe(first.hash)
+    }, 30000)
+
+    it("keeps serving a reported proof transaction under full-pool fee pressure until round end", async () => {
+        const { chooseVictims, getMempoolLimits } = await import("src/libs/blockchain/mempoolLimits")
+        const { default: getTxsByHashes } = await import("src/libs/network/routines/nodecalls/getTxsByHashes")
+        getSharedState.forkConfig = forks(LOCKED)
+        const first = await prevoted([a1.hash, b1.hash], NOW)
+        lockedBlock = { hash: first.hash, round: NOW, txs: [a1, b1] }
+        reportedLock = {
+            hash: first.hash, round: NOW, pol: { voter: "signature" },
+            inputs: { previousHash: "hash-7", timestamp: NOW, peerlist: PEERLIST, orderedTransactions: [a1.hash, b1.hash] },
+            source: manager.secretary,
+        }
+        pool.clear()
+        openRound(getSharedState.publicKeyHex, NOW + 1)
+        const repo = Mempool.repo
+        const sizes = spyOn(Chain, "getTransactionSizes").mockResolvedValue(new Map())
+        Mempool.repo = {
+            query: async () => [...pool.keys()].map(hash => ({ hash, ts: "1", fee: null, bytes: "100" })),
+        } as any
+        const victims = async () => chooseVictims(
+            await Mempool.listEvictionCandidates(),
+            { fee: 100n, bytes: 100 },
+            { count: pool.size, bytes: pool.size * 100 },
+            { ...getMempoolLimits(), maxTxs: pool.size },
+        )?.map(row => row.hash) ?? []
+        const serve = async () => (await getTxsByHashes({ hashes: [b1.hash] })).result
+        const responses: number[] = []
+        let evicted: string[] = []
+        onRelease = async () => {
+            // The rebuild fetched this row after the secretary judged its fresh list.
+            pool.set(b1.hash, b1)
+            responses.push(await serve())
+            evicted = await victims()
+            for (const hash of evicted) pool.delete(hash)
+            responses.push(await serve())
+        }
+        try {
+            await consensusRoutine()
+            expect(manager.ownTxSet).not.toContain(b1.hash)
+            expect(manager.candidateForPhase(4)).toMatchObject({ lock: { hash: first.hash } })
+            expect(responses).toEqual([200, 200])
+            expect(evicted).toEqual([])
+            expect(heldAtPhase4.rows).toContain(b1.hash)
+            expect(heldRoundTxs([b1.hash])).toEqual([])
+            expect(await victims()).toEqual([b1.hash])
+        } finally {
+            Mempool.repo = repo
+            sizes.mockRestore()
+        }
+    }, 30000)
 
     /** The candidate this member prevotes for `list` in the round at `timestamp`. */
     async function prevoted(list: string[], timestamp: number) {

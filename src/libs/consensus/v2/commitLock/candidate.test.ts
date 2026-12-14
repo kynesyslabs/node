@@ -4,7 +4,7 @@
  * transactions this node lacks.
  */
 
-import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -77,7 +77,9 @@ jest.mock("@/libs/blockchain/gcr/gcr", () => ({
 jest.mock("@/libs/l2ps/editConservation", () => ({ normalizeAccount: (a: string) => a }))
 
 const fetched = { locks: [] as any[], committed: [] as any[], asked: 0 }
+mock.module("src/libs/utils/calibrateTime", () => ({ getNetworkTimestamp: () => 6000 }))
 jest.mock("./getLock", () => ({
+    readLockReply: async (reply: any) => reply.extra.lock,
     fetchLocks: async () => {
         fetched.asked++
         return { locks: fetched.locks, committed: fetched.committed }
@@ -97,7 +99,7 @@ jest.mock("../routines/createBlock", () => ({
     },
 }))
 
-const { chooseCandidates, gatherRetryCandidates, lockRebuildTiming, rebuildTransactions } = await import("./candidate")
+const { chooseCandidates, releasedCandidate, gatherRetryCandidates, lockRebuildTiming, rebuildTransactions } = await import("./candidate")
 const lockStore = await import("./lockStore")
 const roundState = await import("./roundState")
 const signingRecord = await import("src/libs/identity/signingRecord")
@@ -245,6 +247,22 @@ describe("a precommit in the signing record without its lock file", () => {
         expect(result.locked).toBeNull()
         expect(result.bound).toContain("height 10")
         expect(result.options).toEqual([])
+    })
+
+    it("ranks the strongest reported proof for the recorded hash above other proofs", async () => {
+        recordPrecommit(10, 5000, "x")
+        fetched.locks = [
+            reported("x", 5000, "b"),
+            reported("y", 5010, "b"),
+            reported("x", 5020, "c"),
+            reported("x", 5020, "d"),
+        ]
+        const result = await gatherRetryCandidates(10, true, ["self", "b", "c", "d"])
+        expect(result.options.map(o => [o.hash, o.round])).toEqual([["x", 5020], ["y", 5010]])
+        const local = await gatherRetryCandidates(10, true, ["self", "b", "c", "d"], false)
+        expect(local.options.map(o => o.hash)).toEqual(["y", "x"])
+        expect(chooseCandidates(ownLock("x", 5000), fetched.locks, false).map(o => o.hash))
+            .toEqual(["y", "x"])
     })
 
     it("takes the recorded block as a member reports it", async () => {
@@ -624,4 +642,54 @@ describe("a variant of a locked block's inputs", () => {
         expect(asked).toEqual([["t1", "t2"]])
         expect(received.flat().map(t => t.hash)).toEqual(["t1", "t2"])
     })
+})
+
+it("checks a phase 4 candidate against a signing record with no lock file", async () => {
+    recordPrecommit(10, 5000, "x")
+    const check = (lock: unknown) => releasedCandidate(
+        { height: 10, parent: "hash-9", attempt: 5010, secretary: "a", lock },
+        10, 5010, ["a", "self"], { identity: "a" } as any,
+    )
+    await expect(check(null)).rejects.toThrow()
+    for (const round of [4900, 5000]) {
+        await expect(check(ownLock("y", round))).rejects.toThrow()
+    }
+    expect((await check(ownLock("y", 5001))).options[0].hash).toBe("y")
+    expect((await check(ownLock("x", 4900))).options[0].hash).toBe("x")
+    expect(fetched.asked).toBe(0)
+})
+
+it("uses one twenty-second fetch budget for the secretary and all remaining sources", async () => {
+    const { LOCK_REBUILD_FETCH_MS, rebuildSources } = await import("./candidate")
+    expect(LOCK_REBUILD_FETCH_MS).toBe(20_000)
+    const realNow = Date.now
+    const asked: string[] = []
+    let elapsed = 0
+    const peers = Array.from({ length: 10 }, (_, index) => ({
+        identity: String(index),
+        call: async (_req: unknown, _retry: boolean, options: { timeoutMs: number }) => {
+            asked.push(String(index))
+            elapsed += options.timeoutMs
+            return { result: 500 }
+        },
+    }))
+    const lock = ownLock("y", 5000)
+    lock.inputs = inputs(["unavailable"])
+    lock.hash = blockOf(lock.inputs)
+    const result = await releasedCandidate(
+        { height: 10, parent: "hash-9", attempt: 5010, secretary: "0", lock },
+        10, 5010, peers.map(p => p.identity), peers[0] as any,
+    )
+    const option = result.options[0]
+    const sources = rebuildSources(option.sources, peers.slice().reverse() as any)
+    try {
+        Date.now = () => 100_000 + elapsed
+        expect(await rebuildTransactions(10, option.variants[0], sources, option.hash)).toBeNull()
+        expect(asked[0]).toBe("0")
+        expect(asked.length).toBeLessThan(peers.length)
+        expect(elapsed).toBe(20_000)
+        expect(result.bound).toBeTruthy()
+    } finally {
+        Date.now = realNow
+    }
 })
