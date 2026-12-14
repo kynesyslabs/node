@@ -341,6 +341,7 @@ SUITE_FILES=(
     src/libs/omniprotocol/transport/MessageFramer.smallRequests.test.ts
     src/features/storageprogram/restReadGate.test.ts
     src/features/zk/proof/groth16Outcome.test.ts
+    src/libs/blockchain/gcr/gcr_routines/udProviderLoops.test.ts
 )
 
 list_suite_files() {
