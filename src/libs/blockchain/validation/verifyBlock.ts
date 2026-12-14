@@ -143,7 +143,7 @@ async function checkOwnSignatureIn(
  */
 export function exceedsSignatureLimit(
     block: SignedBlock,
-    shardSize: number = getSharedState.shardSize,
+    shardSize?: number,
 ): boolean {
     if (
         !isForkActive("blockCaps", block.number) ||
@@ -153,7 +153,9 @@ export function exceedsSignatureLimit(
     }
     const signatures = block.validation_data?.signatures
     if (!signatures || typeof signatures !== "object") return false
-    const limit = 2 * shardSize
+    // Read only once the rule applies: the genesis shard size is not known
+    // before genesis is loaded, and an inactive rule must not need it
+    const limit = 2 * (shardSize ?? getSharedState.shardSize)
     let count = 0
     for (const key in signatures) {
         if (Object.hasOwn(signatures, key) && ++count > limit) return true
