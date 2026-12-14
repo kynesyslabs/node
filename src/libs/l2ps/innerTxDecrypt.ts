@@ -79,7 +79,57 @@ export async function decryptInnerTx(
     // Loaded on first use: the gate reads shared state, which pulls in the
     // whole node, and the L2PS RPC handler must stay importable without it.
     const { pendingTxSignatureContext } = await import("@/forks/signatureDomainGate")
-    const { active, chainId } = pendingTxSignatureContext()
+    const context = pendingTxSignatureContext()
+    if (use !== "admit") return await openInnerTx(l2ps, encryptedTx, use, context)
+    // What the node is asked to take is bounded and judged once: the
+    // decryption runs on the main thread, and an envelope that failed fails
+    // the same way again under the same signature rule.
+    const sealed = JSON.stringify(envelopePayload(encryptedTx) ?? null) ?? ""
+    if (sealed.length > L2PS_ENVELOPE_MAX_CHARS) {
+        throw new Error(`${L2PS_ENVELOPE_TOO_LARGE} (${sealed.length} characters, at most ${L2PS_ENVELOPE_MAX_CHARS})`)
+    }
+    const key = Hashing.sha256(`${context.active}:${context.chainId}:${sealed}`)
+    const refused = refusedEnvelopes.get(key)
+    if (refused !== undefined) {
+        refusedEnvelopes.delete(key)
+        refusedEnvelopes.set(key, refused)
+        throw new Error(refused)
+    }
+    try {
+        return await openInnerTx(l2ps, encryptedTx, use, context)
+    } catch (error) {
+        refusedEnvelopes.set(key, error instanceof Error ? error.message : String(error))
+        while (refusedEnvelopes.size > L2PS_REFUSED_ENVELOPES_KEPT) {
+            refusedEnvelopes.delete(refusedEnvelopes.keys().next().value as string)
+        }
+        throw error
+    }
+}
+
+/**
+ * Most characters an envelope's payload (`data[1]`) takes as JSON when the
+ * node is asked to take it. An inner transaction is one native send; this
+ * leaves it tens of kilobytes.
+ */
+export const L2PS_ENVELOPE_MAX_CHARS = 64 * 1024
+export const L2PS_ENVELOPE_TOO_LARGE = "L2PS envelope is too large"
+/** Envelopes refused for admission remembered, least recently seen dropped first. */
+export const L2PS_REFUSED_ENVELOPES_KEPT = 4096
+
+/** Envelope key (payload and signature rule) → why it was refused. */
+const refusedEnvelopes = new Map<string, string>()
+
+/** Forgets refused envelopes; tests start each case from none. */
+export function resetRefusedEnvelopes(): void {
+    refusedEnvelopes.clear()
+}
+
+async function openInnerTx(
+    l2ps: InnerTxDecryptor,
+    encryptedTx: L2PSTransaction,
+    use: InnerTxUse,
+    { active, chainId }: { active: boolean; chainId: number },
+): Promise<Transaction> {
     if (!active) return await l2ps.decryptTx(encryptedTx)
     const uid = envelopePayload(encryptedTx)?.l2ps_uid
     let inner: Transaction
