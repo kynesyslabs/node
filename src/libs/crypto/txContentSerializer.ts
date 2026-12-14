@@ -79,6 +79,53 @@ export function amountTextRefusal(content: unknown): string | null {
     return null
 }
 
+const OS_DECIMAL = /^(0|[1-9][0-9]*)$/
+
+/**
+ * Why an amount the post-fork serializer converts is not already in the form
+ * it hashes as, or null. A DEM number hashes as its OS string but applies as
+ * written, so a body is held to the canonical OS decimal string; the number 0
+ * reads the same either way and stays allowed. Missing carriers are left to
+ * the serializer, which skips or refuses them as it always has.
+ */
+export function nonCanonicalAmountRefusal(content: unknown): string | null {
+    const c = content as {
+        amount?: unknown
+        transaction_fee?: Record<string, unknown> | null
+        gcr_edits?: unknown
+    } | null
+    if (c === null || typeof c !== "object") return null
+    if (c.amount !== undefined && c.amount !== null && !isCanonicalAmount(c.amount)) {
+        return "amount is not a canonical OS decimal string"
+    }
+    const fee = c.transaction_fee
+    if (fee && typeof fee === "object") {
+        for (const key of ["network_fee", "rpc_fee", "additional_fee"]) {
+            if (!isCanonicalAmount(fee[key])) return `transaction_fee.${key} is not a canonical OS decimal string`
+        }
+    }
+    if (Array.isArray(c.gcr_edits)) {
+        for (const [i, edit] of c.gcr_edits.entries()) {
+            if (!edit || typeof edit !== "object") continue
+            const { amount, type, data } = edit as { amount?: unknown; type?: unknown; data?: unknown }
+            if ((type === "balance" || type === "validatorStake") && !isCanonicalAmount(amount)) {
+                return `gcr_edits[${i}].amount is not a canonical OS decimal string`
+            }
+            if (type === "escrow" && data && typeof data === "object") {
+                const escrowAmount = (data as { amount?: unknown }).amount
+                if (escrowAmount !== undefined && escrowAmount !== null && !isCanonicalAmount(escrowAmount)) {
+                    return `gcr_edits[${i}].data.amount is not a canonical OS decimal string`
+                }
+            }
+        }
+    }
+    return null
+}
+
+function isCanonicalAmount(value: unknown): boolean {
+    return value === 0 || (typeof value === "string" && value.length <= AMOUNT_TEXT_MAX && OS_DECIMAL.test(value))
+}
+
 function tooLong(value: unknown): boolean {
     if (typeof value === "string") return value.length > AMOUNT_TEXT_MAX
     if (typeof value === "bigint") return value.toString().length > AMOUNT_TEXT_MAX

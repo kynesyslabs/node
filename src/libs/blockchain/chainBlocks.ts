@@ -1,4 +1,10 @@
-import { Between, LessThan, MoreThan } from "typeorm"
+import { Between, In, MoreThan } from "typeorm"
+import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
+import { leadingWithinBytes } from "./readPage"
+import {
+    boundedBlockAttrs,
+    boundedValidationData,
+} from "src/libs/blockchain/validation/unhashedFields"
 import log from "src/utilities/logger"
 import Block from "./block"
 import Mempool from "./mempool"
@@ -167,15 +173,21 @@ export async function getBlocks(
     const blocks = getBlocksRepo()
     const calculatedLimit = Math.min(limit, getSharedState.batchSyncBlockLimit)
 
-    let options: FindManyOptions<Blocks> = {
+    // Sizes first, so rows past the page's byte cap are never loaded
+    const query = blocks
+        .createQueryBuilder("b")
+        .select("b.number", "key")
+        .addSelect("octet_length(b::text)", "bytes")
+        .orderBy("b.number", "DESC")
+        .limit(calculatedLimit)
+    if (start !== "latest") query.where("b.number <= :start", { start })
+    const numbers = leadingWithinBytes(await query.getRawMany(), READ_PAGE_MAX_BYTES)
+    if (numbers.length === 0) return []
+
+    const options: FindManyOptions<Blocks> = {
         order: { number: "DESC" },
-        take: calculatedLimit,
+        where: { number: In(numbers) },
     }
-
-    if (start !== "latest") {
-        options = { ...options, where: { number: LessThan(start + 1) } }
-    }
-
     return await blocks.find(options)
 }
 
@@ -282,14 +294,18 @@ export async function insertBlock(
     newBlock.proposer = block.proposer
     newBlock.next_proposer = block.next_proposer
     newBlock.status = block.status
-    newBlock.validation_data = block.validation_data
+    // Only the signatures and the round: other keys are signed by nobody
+    newBlock.validation_data = boundedValidationData(block.validation_data)
     newBlock.content = block.content
     newBlock.status = "confirmed"
     newBlock.content.ordered_transactions = orderedTransactionsHashes
-    // attrs are not hashed and a peer serves them as it likes; jsonb refuses
+    // attrs are not hashed and a peer serves them as it likes: only the keys
+    // a forger writes, held to the block's size, are kept. jsonb refuses
     // U+0000 and unpaired surrogates, so they are cleaned as transaction
     // attrs are.
-    newBlock.attrs = withStorableText(block.attrs)
+    newBlock.attrs = withStorableText(
+        boundedBlockAttrs(block.attrs, orderedTransactionsHashes ?? []),
+    )
 
     let existingBlock = null
 
@@ -317,7 +333,7 @@ export async function insertBlock(
         existingBlock.hash = block.hash
         existingBlock.status = block.status
         existingBlock.proposer = block.proposer
-        existingBlock.validation_data = block.validation_data
+        existingBlock.validation_data = boundedValidationData(block.validation_data)
         log.info("about to save block")
         return await blocksRepo.save(existingBlock)
     }

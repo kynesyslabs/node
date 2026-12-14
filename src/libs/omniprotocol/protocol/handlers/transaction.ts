@@ -2,6 +2,7 @@
 import log from "src/utilities/logger"
 import { OmniHandler, type ReceiveContext } from "../../types/message"
 import {
+    isConfirm,
     isIdentityConfirm,
     normaliseClientIP,
 } from "../../../network/rpcRateLimit"
@@ -33,14 +34,24 @@ interface ConfirmRequest {
     transaction: Transaction
 }
 
+/** Loopback, a whitelisted address, or authenticated as this node's own or the sudo key; false when address is absent. */
+async function isLocalOmniRequest({ remoteAddress, isAuthenticated, peerIdentity }: ReceiveContext): Promise<boolean> {
+    const { RateLimiter } = await import("../../../network/middleware/rateLimiter")
+    if (remoteAddress && RateLimiter.getInstance().isWhitelistedIP(normaliseClientIP(remoteAddress))) return true
+    const { getSharedState } = await import("src/utilities/sharedState")
+    return Boolean(isAuthenticated && peerIdentity && (peerIdentity === getSharedState.publicKeyHex || peerIdentity === getSharedState.genesisSudoPubkey))
+}
+
 /**
- * The 429 answer for an identity confirmTx over this port once the client's
- * address used up its per-block count, which HTTP shares; null to go on.
- * Loopback, whitelisted addresses and authenticated validators are exempt,
+ * The 429 answer for a confirmTx over this port once the client's address
+ * used up its per-block count for the type, which HTTP shares; null to go on.
+ * Loopback, whitelisted addresses and keys, and authenticated validators are
+ * exempt,
  * as on HTTP.
  */
-async function refuseIdentityConfirm(
+async function refuseConfirm(
     context: ReceiveContext,
+    identity: boolean,
 ): Promise<Buffer | null> {
     const { RateLimiter } = await import("../../../network/middleware/rateLimiter")
     const limiter = RateLimiter.getInstance()
@@ -49,8 +60,9 @@ async function refuseIdentityConfirm(
     if (context.isAuthenticated && context.peerIdentity) {
         await limiter.refreshValidatorKeys()
         if (limiter.isTrustedPeerKey(context.peerIdentity)) return null
+        if (limiter.isWhitelistedKey(context.peerIdentity)) return null
     }
-    if (limiter.admitIdentityConfirm(ip)) return null
+    if (limiter.admitConfirm(ip, identity)) return null
     return encodeResponse(errorResponse(429, "Rate limit exceeded"))
 }
 
@@ -79,8 +91,11 @@ export const handleExecute: OmniHandler<Buffer> = async ({
             return encodeResponse(errorResponse(400, "content is required"))
         }
 
-        if (isIdentityConfirm(request.content)) {
-            const refused = await refuseIdentityConfirm(context)
+        if (isConfirm(request.content)) {
+            const refused = await refuseConfirm(
+                context,
+                isIdentityConfirm(request.content),
+            )
             if (refused) return refused
         }
 
@@ -91,6 +106,7 @@ export const handleExecute: OmniHandler<Buffer> = async ({
         const httpResponse = await manageExecution(
             request.content,
             context.peerIdentity,
+            { local: request.content.extra === "confirmTx" && (await isLocalOmniRequest(context)) },
         )
 
         if (httpResponse.result === 200) {
@@ -333,12 +349,11 @@ export const handleConfirm: OmniHandler<Buffer> = async ({
             return encodeResponse(errorResponse(400, "transaction is required"))
         }
 
-        if (
-            isIdentityConfirm({ extra: "confirmTx", data: request.transaction })
-        ) {
-            const refused = await refuseIdentityConfirm(context)
-            if (refused) return refused
-        }
+        const refused = await refuseConfirm(
+            context,
+            isIdentityConfirm({ extra: "confirmTx", data: request.transaction }),
+        )
+        if (refused) return refused
 
         const { default: serverHandlers } =
             await import("../../../network/endpointHandlers")
@@ -347,6 +362,7 @@ export const handleConfirm: OmniHandler<Buffer> = async ({
         const validityData = await serverHandlers.handleValidateTransaction(
             request.transaction,
             context.peerIdentity,
+            { local: await isLocalOmniRequest(context) },
         )
 
         // ValidityData is always returned (with valid=false if validation fails)

@@ -1,6 +1,7 @@
 /*  NOTE Importing this file automatically spawns a new server that listens for RPC requests */
 
 import log from "src/utilities/logger"
+import { withAdmissionCaller } from "./admissionCaller"
 import sharedState, { getSharedState } from "src/utilities/sharedState"
 import { PeerManager } from "../peer"
 import Chain from "../blockchain/chain"
@@ -14,9 +15,15 @@ import { isOperatorRequest } from "./operatorAuth"
 import { isMergePeerEligible } from "../consensus/mergePeerEligibility"
 import { Config } from "src/config"
 import { getAuthContext } from "./authContext"
-import { BODY_BOUND_METHODS, BODY_BOUND_NODE_CALLS, SUDO_METHODS } from "./peerHttpAuth"
+import {
+    BODY_BOUND_METHODS,
+    BODY_BOUND_NODE_CALLS,
+    LARGE_BODY_METHOD,
+    RPC_METHOD_HEADER,
+    SUDO_METHODS,
+} from "./peerHttpAuth"
+import { readRpcBody } from "./rpcBody"
 import { admitSudoCall } from "./sudoReplayFloor"
-import Hashing from "src/libs/crypto/hashing"
 import { handleError } from "src/errors"
 
 import { isRPCRequest, processPayload, emptyResponse } from "./rpcDispatch"
@@ -33,8 +40,22 @@ import {
     IDENTITIES_ACQUIRE_TIMEOUT_MS,
 } from "src/utilities/constants"
 import { nftGatingScheduled } from "@/forks/nftValidatorGatingGate"
+import { isAclStorageRead, provesReader } from "@/features/storageprogram/readerAuth"
+
+/** How long /health reuses one mempool count. */
+const HEALTH_MEMPOOL_COUNT_TTL_MS = 1_000
+
+// Bodies past this size hold their length against the in-flight bounds below
+// until answered: SDK requests are far smaller.
+const TRACKED_BODY_MIN_BYTES = 64 * 1024
+// Public-limit bodies one address, and all addresses together, may have in flight.
+const PUBLIC_BODIES_PER_CALLER = 2
+const PUBLIC_BODIES_IN_FLIGHT = 16
+// Merge-sized bodies in flight from all validators together; one per validator.
+const LARGE_BODIES_IN_FLIGHT = 4
 
 // Re-export for backward compatibility
+
 export { emptyResponse }
 
 /**
@@ -94,18 +115,41 @@ export async function serverRpcBun() {
         bodyLimit({
             maxBytes: rpcMaxBodyBytes,
             peerMaxBytes: rpcPeerMaxBodyBytes,
-            // Only a request a merge-eligible validator signed for this node
-            // may send more than the public limit: the consensus mempool
-            // merge does.
-            isPeer: async req => {
+            // Only the mempool merge may send more than the public limit, and
+            // only signed for this node by a merge-eligible validator. The
+            // method comes from a header, as the body is not read yet; the
+            // route holds the signed body to it before parsing.
+            largeBodyCaller: async req => {
+                // Only the main route holds the signed bytes to the header.
+                if (
+                    new URL(req.url).pathname !== "/" ||
+                    req.headers.get(RPC_METHOD_HEADER) !== LARGE_BODY_METHOD
+                ) {
+                    return null
+                }
                 const auth = getAuthContext(req)
-                if (!auth.verified || !auth.publicKey || !auth.audienceBound) {
-                    return false
+                if (
+                    !auth.verified ||
+                    !auth.publicKey ||
+                    !auth.audienceBound ||
+                    !auth.bodyHash
+                ) {
+                    return null
                 }
                 const key = auth.publicKey.includes(":")
                     ? auth.publicKey.split(":")[1]
                     : auth.publicKey
-                return await isMergePeerEligible(key)
+                return (await isMergePeerEligible(key)) ? key : null
+            },
+            callerKey: req => rateLimiter.getClientIP(req, server.server),
+            trackedMinBytes: TRACKED_BODY_MIN_BYTES,
+            inFlight: {
+                perCaller: rpcMaxBodyBytes * PUBLIC_BODIES_PER_CALLER,
+                total: rpcMaxBodyBytes * PUBLIC_BODIES_IN_FLIGHT,
+            },
+            largeInFlight: {
+                perCaller: rpcPeerMaxBodyBytes,
+                total: rpcPeerMaxBodyBytes * LARGE_BODIES_IN_FLIGHT,
             },
         }),
     )
@@ -133,9 +177,31 @@ export async function serverRpcBun() {
         })
     })
 
+    // The probe routes skip the rate limiter, so the one database read
+    // behind them runs at most once a second, shared by every probe.
+    let mempoolCount: { at: number; size: Promise<number | null> } | null = null
+    const recentMempoolSize = (): Promise<number | null> => {
+        const now = Date.now()
+        if (mempoolCount && now - mempoolCount.at < HEALTH_MEMPOOL_COUNT_TTL_MS) {
+            return mempoolCount.size
+        }
+        const size = Mempool.count().then(
+            count => count,
+            err => {
+                log.error("[/health] Mempool.count() failed: " + (err instanceof Error ? err.message : String(err)))
+                return null
+            },
+        )
+        mempoolCount = { at: now, size }
+        return size
+    }
+
     // Shared body for /health (readiness) and /health/live (liveness); only
-    // the HTTP status differs.
-    const healthReport = async () => {
+    // the HTTP status differs. Error text (last_uncaught, each subsystem's
+    // lastError.message, main_loop.exit_reason) is included only for
+    // operators: it can carry paths, peer addresses or the input that failed.
+    // Other callers get the same keys with null in its place.
+    const healthReport = async (operator: boolean) => {
         // PR #797 contract — preserve every field so SDK probes do not
         // break. New blocks are additive (Epic 13 T7):
         //   - `status`: ok | degraded | dormant | failing
@@ -144,22 +210,14 @@ export async function serverRpcBun() {
         //   - `subsystems`: per-subsystem registry snapshot
         //   - `ports`: requested vs actual for drift visibility
         //   - `errors`: counters from the uncaughtException hooks
-        const {
-            snapshotSubsystems,
-            KNOWN_SUBSYSTEMS,
-        } = await import("@/utilities/subsystemRegistry")
+        const { KNOWN_SUBSYSTEMS } = await import("@/utilities/subsystemRegistry")
 
         const accepting =
             getSharedState.syncStatus && !getSharedState.inSyncLoop
 
-        let mempoolSize: number | null = null
-        try {
-            mempoolSize = await Mempool.count()
-        } catch (err) {
-            log.error("[/health] Mempool.count() failed: " + (err instanceof Error ? err.message : String(err)))
-        }
+        const mempoolSize = await recentMempoolSize()
 
-        const subsystems = snapshotSubsystems(getSharedState.subsystems)
+        const subsystems = await subsystemsFor(operator)
         const bootSummary = getSharedState.bootTracker.summary()
 
         // mainLoop heartbeat staleness — if it's been over 3× the
@@ -249,13 +307,15 @@ export async function serverRpcBun() {
                         : Math.round(heartbeatAgeMs / 1000),
                 iterations_total: getSharedState.mainLoopIterations,
                 exited: getSharedState.mainLoopExited,
-                exit_reason: getSharedState.mainLoopExitReason,
+                exit_reason: operator ? getSharedState.mainLoopExitReason : null,
             },
             errors: {
                 uncaught_total: getSharedState.uncaughtExceptionTotal,
                 unhandled_rejection_total:
                     getSharedState.unhandledRejectionTotal,
-                last_uncaught: getSharedState.lastUncaughtException,
+                last_uncaught: operator
+                    ? getSharedState.lastUncaughtException
+                    : null,
             },
         }
 
@@ -266,33 +326,54 @@ export async function serverRpcBun() {
         return { body, status, ready: notReady.length === 0, extraHeaders }
     }
 
+    // The subsystem registry as /health and /health/subsystems serve it:
+    // each lastError's message only for an operator. A snapshot is a copy,
+    // so the registry keeps its text.
+    async function subsystemsFor(operator: boolean) {
+        const { snapshotSubsystems } = await import("@/utilities/subsystemRegistry")
+        const subsystems = snapshotSubsystems(getSharedState.subsystems)
+        if (!operator) {
+            for (const info of Object.values(subsystems)) {
+                if (info.lastError) {
+                    info.lastError = { ...info.lastError, message: null as never }
+                }
+            }
+        }
+        return subsystems
+    }
+
+    const isOperator = (req: Request): boolean =>
+        isOperatorRequest({
+            auth: getAuthContext(req),
+            sudoPubkey: getSharedState.genesisSudoPubkey,
+            socketAddress: server.server?.requestIP(req)?.address,
+            headers: req.headers,
+        })
+
     // Readiness: 200 only for a node that can serve the chain. A dormant,
     // booting or unsynced node answers RPC from stale state, so a load
     // balancer or orchestrator must not route traffic to it.
-    server.get("/health", async () => {
-        const { body, ready, extraHeaders } = await healthReport()
+    server.get("/health", async req => {
+        const { body, ready, extraHeaders } = await healthReport(isOperator(req))
         return jsonResponse(body, ready ? 200 : 503, extraHeaders)
     })
 
     // Liveness: 503 only when the node is failing. The container
     // healthcheck uses this one, so a node catching up for hours is not
     // reported unhealthy.
-    server.get("/health/live", async () => {
-        const { body, status, extraHeaders } = await healthReport()
+    server.get("/health/live", async req => {
+        const { body, status, extraHeaders } = await healthReport(isOperator(req))
         return jsonResponse(body, status === "failing" ? 503 : 200, extraHeaders)
     })
 
     // Slim sibling endpoint for ops dashboards that only need the
     // subsystem state. Same data as /health.subsystems, smaller body.
-    server.get("/health/subsystems", async () => {
-        const { snapshotSubsystems } = await import(
-            "@/utilities/subsystemRegistry"
-        )
-        return jsonResponse({
+    server.get("/health/subsystems", async req =>
+        jsonResponse({
             dormant: getSharedState.dormantMode,
-            subsystems: snapshotSubsystems(getSharedState.subsystems),
-        })
-    })
+            subsystems: await subsystemsFor(isOperator(req)),
+        }),
+    )
 
     server.get("/version", () =>
         jsonResponse({
@@ -311,9 +392,23 @@ export async function serverRpcBun() {
         jsonResponse(PeerManager.getInstance().getPeers()),
     )
 
-    server.get("/public_logs", () => jsonResponse(log.getPublicLogs()))
+    // Operator-only: log tails and live host load let a caller watch the
+    // effect of its own resource attack on this node.
+    const operatorOnly =
+        (serve: () => Response) =>
+        (req: Request): Response => {
+            const allowed = isOperatorRequest({
+                auth: getAuthContext(req),
+                sudoPubkey: getSharedState.genesisSudoPubkey,
+                socketAddress: server.server?.requestIP(req)?.address,
+                headers: req.headers,
+            })
+            return allowed ? serve() : jsonResponse({ error: "Unauthorized" }, 401)
+        }
 
-    server.get("/diagnostics", () => jsonResponse(log.getDiagnostics()))
+    server.get("/public_logs", operatorOnly(() => jsonResponse(log.getPublicLogs())))
+
+    server.get("/diagnostics", operatorOnly(() => jsonResponse(log.getDiagnostics())))
 
     server.get("/mcp", () => {
         return jsonResponse({
@@ -454,21 +549,11 @@ export async function serverRpcBun() {
             const clientIP = rateLimiter.getClientIP(req, server.server)
             const authCtx = getAuthContext(req)
 
-            // A body-bound signature covers these exact bytes; anything else
-            // is captured headers carrying another body.
-            let payload: any
-            if (authCtx.verified && authCtx.bodyHash) {
-                const raw = new Uint8Array(await req.arrayBuffer())
-                if (Hashing.sha256Bytes(raw) !== authCtx.bodyHash) {
-                    return jsonResponse(
-                        { error: "Request body does not match the signed body hash" },
-                        401,
-                    )
-                }
-                payload = JSON.parse(new TextDecoder().decode(raw))
-            } else {
-                payload = await req.json()
+            const body = await readRpcBody(req, authCtx, rpcMaxBodyBytes)
+            if ("error" in body) {
+                return jsonResponse({ error: body.error }, body.status)
             }
+            const payload: any = body.payload
 
             const rateLimitResponse = handleIdentityTxRateLimit(
                 req,
@@ -502,6 +587,19 @@ export async function serverRpcBun() {
 
             const nodeCallMessage =
                 payload.method === "nodeCall" ? (payload.params?.[0] as any)?.message : undefined
+            // The dispatcher would read any other value as a method name too,
+            // one this check could not see
+            if (nodeCallMessage !== undefined && typeof nodeCallMessage !== "string") {
+                return jsonResponse(
+                    {
+                        result: 400,
+                        response: "nodeCall message must be a string",
+                        require_reply: false,
+                        extra: null,
+                    },
+                    400,
+                )
+            }
             if (
                 typeof nodeCallMessage === "string" &&
                 BODY_BOUND_NODE_CALLS.has(nodeCallMessage) &&
@@ -544,7 +642,15 @@ export async function serverRpcBun() {
                     )
                 }
             }
-            const response = await processPayload(payload, sender, clientIP)
+            const boundAuth = Boolean(authCtx.verified && authCtx.bodyHash && authCtx.audienceBound)
+            const local = isOperatorRequest({ auth: { ...authCtx, verified: boundAuth }, sudoPubkey: getSharedState.genesisSudoPubkey, socketAddress: server.server?.requestIP(req)?.address, headers: req.headers }) ||
+                Boolean(boundAuth && authCtx.publicKey && authCtx.publicKey === getSharedState.publicKeyHex)
+            // A storage read under the replayable timestamp form is anonymous
+            const dispatchSender =
+                isAclStorageRead(payload) && !provesReader(authCtx) ? "" : sender
+            const response = await withAdmissionCaller({ kind: "client", id: clientIP }, () =>
+                processPayload(payload, dispatchSender, clientIP, local),
+            )
 
             // Surface current rate-limit window so SDK clients can
             // self-throttle (best-effort: skip when no IP data yet).

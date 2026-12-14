@@ -7,6 +7,7 @@
 
 import { Demos, DemosTransactions } from "@kynesyslabs/demosdk/websdk"
 import type { Transaction } from "@kynesyslabs/demosdk/types"
+import { StorageProgram } from "@kynesyslabs/demosdk/storage"
 import { cloneDefaultForkConfig } from "@/forks/forkConfig"
 import { getSharedState } from "@/utilities/sharedState"
 
@@ -74,4 +75,21 @@ export function chainIs(postFork: boolean, editBinding: number | null = 0): void
     getSharedState.forkConfig.networkGovernance.activationHeight = 0
     getSharedState.lastBlockNumber = 100
     sdkPostFork = postFork
+}
+
+/** A storage transaction signed by `signer` (SENDER by default) at `nonce`, as a peer receives it. */
+export async function buildStorageTx(nonce = 8, key = "k", signer: any = demos): Promise<Transaction> {
+    const tx = DemosTransactions.empty()
+    tx.content.type = "storage" as never
+    tx.content.to = signer.getAddress()
+    tx.content.nonce = nonce
+    tx.content.timestamp = Date.now()
+    tx.content.data = ["storage", { key, value: "v" }] as never
+    return onTheWire(await signer.sign(tx)) as Transaction
+}
+
+/** A storageProgram creation named `name`, signed by SENDER, as a peer receives it. */
+export async function buildStorageProgramTx(name: string): Promise<Transaction> {
+    const payload = StorageProgram.createStorageProgram(SENDER, name, { a: 1 }, "json", undefined, { nonce: 1 })
+    return onTheWire(await demos.storagePrograms.sign(payload)) as Transaction
 }

@@ -16,6 +16,7 @@ import {
     settlementStateRefusal,
 } from "./validation"
 import { CHAIN_ID, UID, batchTx, key, recordOf, signedTransfer, vectors } from "./__fixtures__/settlementKit"
+import { L2PS_SUBNETS_PER_ACCOUNT } from "./l2psNonce"
 import type { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
 
 const ALICE = key(1)
@@ -206,6 +207,68 @@ describe("settlementStateRefusal", () => {
             accounts({ nonce: 0, balance: 16n as never, l2psNonces: { [UID]: 4 } }),
         )
         expect(refusal).toContain("does not cover its net change -17")
+    })
+
+    describe("under l2psSubnetCap", () => {
+        const others = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`other_${i}`, 1]))
+        const full = (extra: Record<string, number> = {}) =>
+            accounts({ nonce: 0, balance: 100n as never, l2psNonces: { ...others(L2PS_SUBNETS_PER_ACCOUNT), ...extra } })
+        // A signer new to the subnet: its first L2PS nonces
+        const fresh = () =>
+            parsed(
+                recordOf([
+                    signedTransfer({ from: ALICE, to: BOB.account, amount: 10n, fee: 4n, nonce: 1n }),
+                    signedTransfer({ from: ALICE, to: BOB.account, amount: 1n, fee: 2n, nonce: 2n }),
+                ]),
+            )
+
+        it("refuses a signer that would start a nonce in one subnet past the cap", async () => {
+            const refusal = await settlementStateRefusal(fresh(), full(), true)
+            expect(refusal).toContain(`account ${ALICE.account}`)
+            expect(refusal).toContain(`(${L2PS_SUBNETS_PER_ACCOUNT})`)
+        })
+
+        it("judges the nonce first, and refuses no signer settling in a subnet it already holds", async () => {
+            // A stale nonce keeps its own reason
+            expect(await settlementStateRefusal(parsed(), full({ [UID]: 9 }), true)).toContain("next L2PS nonce 10")
+            // Its 33rd key is this subnet: the cap is past, coverage decides
+            const ok = await settlementStateRefusal(
+                parsed(),
+                accounts({ nonce: 0, balance: 16n as never, l2psNonces: { ...others(L2PS_SUBNETS_PER_ACCOUNT - 1), [UID]: 4 } }),
+                true,
+            )
+            expect(ok).toContain("does not cover its net change -17")
+        })
+
+        it("lets the signer start its last subnet below the cap", async () => {
+            const below = await settlementStateRefusal(
+                fresh(),
+                accounts({ nonce: 0, balance: 16n as never, l2psNonces: others(L2PS_SUBNETS_PER_ACCOUNT - 1) }),
+                true,
+            )
+            expect(below).toContain("does not cover its net change -17")
+        })
+
+        it("refuses nothing while the fork is dormant", async () => {
+            const dormant = await settlementStateRefusal(fresh(), full(), false)
+            expect(dormant === null || !dormant.includes(`(${L2PS_SUBNETS_PER_ACCOUNT})`)).toBe(true)
+        })
+
+        it("reads the fork at the tip by default", async () => {
+            const forks = getSharedState.forkConfig as any
+            const saved = { height: forks.l2psSubnetCap.activationHeight, tip: getSharedState.lastBlockNumber }
+            try {
+                forks.l2psSubnetCap.activationHeight = 10
+                getSharedState.lastBlockNumber = 9
+                const before = await settlementStateRefusal(fresh(), full())
+                expect(before === null || !before.includes(`(${L2PS_SUBNETS_PER_ACCOUNT})`)).toBe(true)
+                getSharedState.lastBlockNumber = 10
+                expect(await settlementStateRefusal(fresh(), full())).toContain(`(${L2PS_SUBNETS_PER_ACCOUNT})`)
+            } finally {
+                forks.l2psSubnetCap.activationHeight = saved.height
+                getSharedState.lastBlockNumber = saved.tip
+            }
+        })
     })
 
     it("does not read a subnet uid off the prototype", async () => {

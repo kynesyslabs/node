@@ -30,7 +30,7 @@ mockLogger("src/utilities/logger")
 installPoolValidationMocks()
 
 const validity = (tx: Transaction): ValidityData =>
-    ({ data: { transaction: tx, reference_block: 100 } }) as unknown as ValidityData
+    ({ data: { valid: true, transaction: tx, reference_block: 100 } }) as unknown as ValidityData
 const row = (tx: Transaction) =>
     ({ ...tx, reference_block: 100, blockNumber: 100, status: "pending" }) as unknown as Transaction
 

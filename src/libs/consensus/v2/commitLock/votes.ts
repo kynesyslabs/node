@@ -83,6 +83,43 @@ export async function proofOfLock(
     return pol
 }
 
+/** How long a candidate short of prevotes waits for members still to vote. */
+export const PREVOTE_WAIT_MS = 3_000
+const PREVOTE_POLL_MS = 200
+
+/**
+ * proofOfLock, waiting up to `windowMs` while the candidate is short of a
+ * quorum and some committee members have not prevoted yet: inbound
+ * proposals keep merging prevotes into the candidate, and a member slowed
+ * earlier in the round may still vote. Rechecked only when the signature
+ * map grows.
+ */
+export async function waitForProofOfLock(
+    height: number,
+    round: number,
+    hash: string,
+    readSignatures: () => unknown,
+    committee: string[],
+    windowMs = PREVOTE_WAIT_MS,
+): Promise<Record<string, string> | null> {
+    const deadline = Date.now() + windowMs
+    const members = new Set(committee.map(id => id.toLowerCase()))
+    let checkedAt = -1
+    for (;;) {
+        const signatures = readSignatures()
+        const keys = isSignatureMap(signatures) ? Object.keys(signatures) : []
+        if (keys.length !== checkedAt) {
+            checkedAt = keys.length
+            const pol = await proofOfLock(height, round, hash, signatures, committee)
+            if (pol) return pol
+        }
+        const voted = new Set(keys.map(id => id.toLowerCase()))
+        const pending = [...members].some(id => !voted.has(id))
+        if (!pending || Date.now() >= deadline) return null
+        await new Promise(resolve => setTimeout(resolve, PREVOTE_POLL_MS))
+    }
+}
+
 interface SeenPrecommit {
     round: number
     hash: string

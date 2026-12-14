@@ -1,4 +1,5 @@
 import { Column, Entity, Index, PrimaryColumn } from "typeorm"
+import { nullableSafeIntegerTransformer } from "./transformers"
 
 @Entity("validators")
 export class Validators {
@@ -52,4 +53,12 @@ export class Validators {
     /** Signature of the Solana proof transaction the wallet signed. */
     @Column("text", { name: "nft_proof_tx", nullable: true })
     nft_proof_tx: string | null
+
+    /**
+     * Solana slot of the proof transaction, when this node knows it: read
+     * again it would need transaction history. Node-local (not part of the
+     * validator set hash): a node that does not know it leaves it empty.
+     */
+    @Column("bigint", { name: "nft_proof_slot", nullable: true, transformer: nullableSafeIntegerTransformer })
+    nft_proof_slot: number | null
 }

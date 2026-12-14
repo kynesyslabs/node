@@ -41,7 +41,35 @@ export interface ZKProof {
  * @param proof - Groth16 proof object
  * @returns True if proof is valid
  */
+// Building a curve takes longer than a verification, so one curve per name is
+// kept for the life of the process, and verifications use it one at a time:
+// they are CPU-bound on this thread, so running them in turn costs nothing.
+const curves = new Map<string, Promise<any>>()
+let verifying: Promise<unknown> = Promise.resolve()
+
+function cachedCurve(name: string): Promise<any> {
+    let curve = curves.get(name)
+    if (!curve) {
+        curve = getCurveFromName(name, true).catch((error: unknown) => {
+            curves.delete(name)
+            throw error
+        })
+        curves.set(name, curve)
+    }
+    return curve
+}
+
 export async function groth16VerifyBun(
+    vk_verifier: any,
+    publicSignals: any[],
+    proof: ZKProof,
+): Promise<boolean> {
+    const run = verifying.then(() => verifyOnCachedCurve(vk_verifier, publicSignals, proof))
+    verifying = run.catch(() => undefined)
+    return run
+}
+
+async function verifyOnCachedCurve(
     _vk_verifier: any,
     _publicSignals: any[],
     _proof: ZKProof,
@@ -74,7 +102,7 @@ export async function groth16VerifyBun(
 
         // REVIEW: HIGH FIX - Use public API (getCurveFromName from ffjavascript)
         // CRITICAL: Pass singleThread: true to avoid worker threads
-        curve = await getCurveFromName(vk_verifier.curve, true)
+        curve = await cachedCurve(vk_verifier.curve)
 
         // REVIEW: Validate curve initialization succeeded
         if (!curve || !curve.G1 || !curve.G2) {
@@ -152,12 +180,6 @@ export async function groth16VerifyBun(
     } catch (error) {
         handleError(error, "CORE", { source: "groth16VerifyBun" })
         return false
-    } finally {
-        // REVIEW: HIGH FIX - Always terminate curve to prevent memory leaks
-        // Curve objects may hold WASM instances and memory buffers
-        if (curve && typeof curve.terminate === "function") {
-            await curve.terminate()
-        }
     }
 }
 

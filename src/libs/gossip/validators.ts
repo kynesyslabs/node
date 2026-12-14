@@ -18,7 +18,12 @@ import {
     verifyHeightsRecord,
 } from "./records"
 import {
+    BLOCKS_FAILED_EXTRA,
     BLOCKS_MAX_BYTES,
+    BLOCKS_ORIGIN_BURST,
+    BLOCKS_ORIGIN_RATE_PER_SEC,
+    BLOCKS_UNKNOWN_BURST,
+    BLOCKS_UNKNOWN_RATE_PER_SEC,
     HEIGHTS_MAX_BYTES,
     HEIGHTS_ORIGIN_BURST,
     HEIGHTS_ORIGIN_RATE_PER_SEC,
@@ -26,6 +31,7 @@ import {
     HEIGHTS_PUBKEY_RATE_PER_SEC,
     HEIGHTS_UNVERIFIED_BURST,
     HEIGHTS_UNVERIFIED_RATE_PER_SEC,
+    TXS_ACCEPTED_ENVELOPES_MAX,
     TXS_GLOBAL_BURST,
     TXS_GLOBAL_RATE_PER_SEC,
     TXS_MAX_BYTES,
@@ -37,6 +43,7 @@ import {
     TXS_PUBLISHER_BYTES_BURST,
     TXS_PUBLISHER_BYTES_PER_SEC,
     TXS_PUBLISHER_RATE_PER_SEC,
+    TXS_REFERENCE_AHEAD_SLACK,
     TXS_UNVERIFIED_BURST,
     TXS_UNVERIFIED_RATE_PER_SEC,
 } from "./topics"
@@ -44,6 +51,14 @@ import { countTxRateLimited, recordVerdict } from "./metrics"
 import { TxRateLimiter } from "./rateLimit"
 import type { ValidityData } from "@kynesyslabs/demosdk/types"
 import { verifyValidityDataSignature } from "src/libs/blockchain/validation/validityData"
+import {
+    TX_MAX_NESTING,
+    nestsDeeperThan,
+} from "src/libs/blockchain/validation/postgresStorable"
+import {
+    deepWindowCutoff,
+    signedReferenceBlock,
+} from "src/libs/blockchain/referenceBlockWindow"
 
 /**
  * The sidecar forwards a message only on "accept", and a "reject" costs the
@@ -87,9 +102,10 @@ function heightsLimiter(ratePerSec: number, burst: number, globalRate: number, g
 const heightsKeyLimiter = heightsLimiter(
     HEIGHTS_PUBKEY_RATE_PER_SEC,
     HEIGHTS_PUBKEY_BURST,
-    // Verified records are bounded per key; the global bucket only caps the sum.
-    HEIGHTS_UNVERIFIED_RATE_PER_SEC,
-    HEIGHTS_UNVERIFIED_BURST,
+    // Keys are staked and each is bounded on its own: a shared cap would
+    // only turn away honest validators once there are enough of them.
+    Number.MAX_SAFE_INTEGER,
+    Number.MAX_SAFE_INTEGER,
 )
 const heightsOriginLimiter = heightsLimiter(
     HEIGHTS_ORIGIN_RATE_PER_SEC,
@@ -97,6 +113,41 @@ const heightsOriginLimiter = heightsLimiter(
     HEIGHTS_UNVERIFIED_RATE_PER_SEC,
     HEIGHTS_UNVERIFIED_BURST,
 )
+// Only a staked key's own libp2p identity can send from its known origin
+// (gossipsub signs `from`), and the key budget bounds that; no shared cap.
+const heightsKnownOriginLimiter = heightsLimiter(
+    HEIGHTS_ORIGIN_RATE_PER_SEC,
+    HEIGHTS_ORIGIN_BURST,
+    Number.MAX_SAFE_INTEGER,
+    Number.MAX_SAFE_INTEGER,
+)
+
+// The origin each staked key's last verified record came from, when that
+// origin was the record's own signed peerId: the key's publisher itself.
+const knownOrigin = new Map<string, string>()
+
+// The keys each known origin is the origin of, for a lookup by origin.
+const knownOriginKeys = new Map<string, Set<string>>()
+
+function forgetOrigin(pubkey: string): void {
+    const origin = knownOrigin.get(pubkey)
+    if (origin === undefined) return
+    knownOrigin.delete(pubkey)
+    const keys = knownOriginKeys.get(origin)
+    keys?.delete(pubkey)
+    if (!keys?.size) knownOriginKeys.delete(origin)
+}
+
+function rememberOrigin(pubkey: string, origin: string): void {
+    forgetOrigin(pubkey)
+    knownOrigin.set(pubkey, origin)
+    const keys = knownOriginKeys.get(origin) ?? new Set<string>()
+    keys.add(pubkey)
+    knownOriginKeys.set(origin, keys)
+    if (knownOrigin.size > SEQ_LRU_MAX) {
+        forgetOrigin(knownOrigin.keys().next().value)
+    }
+}
 
 // Records whose signature already failed: a replay of one is dropped
 // without another check, whatever its sequence number.
@@ -176,7 +227,11 @@ export async function validateHeightsMessage(
         recordVerdict("heights", "ignore")
         return { result: "ignore" }
     }
-    const originBudget = heightsOriginLimiter.admit(origin || "unknown", data.length)
+    const known = origin !== "" && knownOrigin.get(record.pubkey) === origin
+    const originBudget = (known ? heightsKnownOriginLimiter : heightsOriginLimiter).admit(
+        origin || "unknown",
+        data.length,
+    )
     if (originBudget !== "ok") {
         log.debug(
             `[GOSSIP] heights ignore: origin_${originBudget} for origin ${origin || "unknown"} claiming ${record.pubkey}`,
@@ -211,6 +266,8 @@ export async function validateHeightsMessage(
         return { result: "ignore" }
     }
     rememberSeq(record.pubkey, record.seq)
+    // A relay keeps `from`, so a record sent from its own peerId came from its publisher
+    if (origin !== "" && origin === record.peerId) rememberOrigin(record.pubkey, origin)
 
     log.debug(
         `[GOSSIP] heights accept: ${record.pubkey} at height ${record.height} (seq ${record.seq})`,
@@ -240,13 +297,71 @@ export function confirmBlock(hash: string): void {
     }
 }
 
+/** Message budgets only: the byte buckets never bind at BLOCKS_MAX_BYTES. */
+function blocksLimiter(globalRate: number, globalBurst: number) {
+    return new TxRateLimiter({
+        publisherMessages: { ratePerSec: BLOCKS_ORIGIN_RATE_PER_SEC, burst: BLOCKS_ORIGIN_BURST },
+        publisherBytes: {
+            ratePerSec: BLOCKS_ORIGIN_RATE_PER_SEC * BLOCKS_MAX_BYTES,
+            burst: (BLOCKS_ORIGIN_BURST + BLOCKS_FAILED_EXTRA) * BLOCKS_MAX_BYTES,
+        },
+        globalMessages: { ratePerSec: globalRate, burst: globalBurst },
+    })
+}
+
+// An origin's own libp2p key signs `from`, so a staked key's known origin is
+// that validator itself: bounded on its own, with no shared cap.
+let blocksKnownOriginLimiter = blocksLimiter(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
+let blocksOriginLimiter = blocksLimiter(BLOCKS_UNKNOWN_RATE_PER_SEC, BLOCKS_UNKNOWN_BURST)
+
+/** Starts the block budgets afresh; tests start each case from full ones. */
+export function resetBlockOriginBudgets(): void {
+    blocksKnownOriginLimiter = blocksLimiter(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
+    blocksOriginLimiter = blocksLimiter(BLOCKS_UNKNOWN_RATE_PER_SEC, BLOCKS_UNKNOWN_BURST)
+}
+
+// An origin keeps its own lane only while one of its keys is still staked:
+// a key that unstaked must not leave its peer an unmetered block lane.
+async function blockOriginLimiter(origin: string): Promise<TxRateLimiter> {
+    const keys = knownOriginKeys.get(origin)
+    if (!keys) return blocksOriginLimiter
+    const staked = await getStakedSet()
+    for (const key of [...keys]) {
+        if (!staked.has(key.toLowerCase())) forgetOrigin(key)
+    }
+    return knownOriginKeys.has(origin) ? blocksKnownOriginLimiter : blocksOriginLimiter
+}
+
+/**
+ * Charges a block message to its origin before its payload is parsed: false
+ * when the origin is over its budget. A message without an origin (a direct
+ * call) is not charged.
+ */
+async function admitBlockOrigin(origin: string): Promise<boolean> {
+    if (!origin) return true
+    return (await blockOriginLimiter(origin)).admit(origin, 0) === "ok"
+}
+
+/** A block that passed its hash and failed verification costs its origin more. */
+async function chargeFailedBlock(origin: string): Promise<void> {
+    if (!origin) return
+    const limiter = await blockOriginLimiter(origin)
+    for (let i = 0; i < BLOCKS_FAILED_EXTRA; i++) limiter.admit(origin, 0)
+}
+
 export async function validateBlockMessage(
     data: Uint8Array,
+    from = "",
 ): Promise<BlockValidation> {
     if (data.length > BLOCKS_MAX_BYTES) {
         log.debug(`[GOSSIP] block reject: oversized (${data.length} bytes)`)
         recordVerdict("blocks", "reject")
         return { result: "reject" }
+    }
+    if (!(await admitBlockOrigin(from))) {
+        log.debug(`[GOSSIP] block ignore: origin ${from} over its block budget`)
+        recordVerdict("blocks", "ignore")
+        return { result: "ignore" }
     }
 
     let block: Block
@@ -348,6 +463,7 @@ export async function validateBlockMessage(
 
         // Past the hash, a verifyBlock refusal can depend on this node's own
         // state, such as the pool or committee it counts signers in: "ignore".
+        // That sender's next blocks are not parsed as soon, though.
         const verdict = await verifyBlock(block)
         if (!verdict.valid) {
             if (verdict.reason?.includes("not found")) {
@@ -355,6 +471,7 @@ export async function validateBlockMessage(
                     `[GOSSIP] block ignore: ${verdict.reason} (local lag)`,
                 )
             } else {
+                await chargeFailedBlock(from)
                 log.warning(
                     `[GOSSIP] ignoring block ${block.number}: ${verdict.reason}`,
                 )
@@ -438,17 +555,75 @@ export function isValidityDataShape(x: unknown): x is ValidityData {
     )
 }
 
-// Signatures of envelopes this node accepted recently. The signature covers
-// only the envelope's data, so copies that differ in whitespace or carry an
-// extra field are new messages to the sidecar but the same envelope here.
-const ACCEPTED_TX_ENVELOPES_MAX = 8192
-const acceptedTxEnvelopes = new Set<string>()
+// Envelopes this node accepted, by publisher and tx hash, with the tx's
+// signed reference block. The key does not depend on how the message spells
+// its signature, padding or extra fields, so a respelled copy is the same
+// envelope here. An entry is kept while its reference block is inside the
+// deep window; older envelopes are refused before this lookup. Past
+// TXS_ACCEPTED_ENVELOPES_MAX the reference block with the fewest blocks left
+// in the window is forgotten whole and every envelope at or below it is
+// ignored from then on, as the Omni replay cache does with its floors: a
+// forgotten envelope is never accepted (and charged to its publisher) again.
+const acceptedTxEnvelopes = new Map<string, number>()
+const envelopesByReference = new Map<number, Set<string>>()
+let forgottenReferenceFloor = Number.NEGATIVE_INFINITY
+let envelopeMemoryCap = TXS_ACCEPTED_ENVELOPES_MAX
+// Envelopes under validation now, by key and signature: a copy that arrives
+// meanwhile is ignored, so one envelope is accepted at most once. The
+// signature is part of this key so a forged copy in flight cannot shut out
+// the publisher's real one.
+const pendingTxEnvelopes = new Set<string>()
 
-function rememberTxEnvelope(signature: string): void {
-    acceptedTxEnvelopes.add(signature)
-    if (acceptedTxEnvelopes.size > ACCEPTED_TX_ENVELOPES_MAX) {
-        acceptedTxEnvelopes.delete(acceptedTxEnvelopes.values().next().value)
+// Every node signs with uint8ArrayToHex: 0x and lowercase hex.
+const CANONICAL_HEX = /^0x[0-9a-f]+$/
+
+function txEnvelopeKey(validityData: ValidityData): string {
+    const publisher = validityData.rpc_public_key.data.toLowerCase().replace(/^0x/, "")
+    return `${publisher}:${validityData.data.transaction.hash.toLowerCase()}`
+}
+
+function forgetReference(reference: number): void {
+    for (const key of envelopesByReference.get(reference) ?? []) {
+        acceptedTxEnvelopes.delete(key)
     }
+    envelopesByReference.delete(reference)
+}
+
+function rememberTxEnvelope(key: string, referenceBlock: number, head: number): void {
+    acceptedTxEnvelopes.set(key, referenceBlock)
+    let bucket = envelopesByReference.get(referenceBlock)
+    if (!bucket) envelopesByReference.set(referenceBlock, (bucket = new Set()))
+    bucket.add(key)
+
+    // The window refuses these before the lookup; at most a few dozen
+    // reference blocks are live, so walking them is cheap.
+    const cutoff = deepWindowCutoff(head)
+    for (const reference of [...envelopesByReference.keys()]) {
+        if (reference < cutoff) forgetReference(reference)
+    }
+    while (acceptedTxEnvelopes.size > envelopeMemoryCap) {
+        const earliest = Math.min(...envelopesByReference.keys())
+        forgetReference(earliest)
+        forgottenReferenceFloor = Math.max(forgottenReferenceFloor, earliest)
+    }
+}
+
+/** Whether an envelope at this reference block may have been forgotten while live. */
+function underForgottenFloor(referenceBlock: number): boolean {
+    return referenceBlock <= forgottenReferenceFloor
+}
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export function __setTxEnvelopeMemoryCap(cap: number = TXS_ACCEPTED_ENVELOPES_MAX): void {
+    envelopeMemoryCap = cap
+}
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export function __resetTxEnvelopes(): void {
+    acceptedTxEnvelopes.clear()
+    envelopesByReference.clear()
+    forgottenReferenceFloor = Number.NEGATIVE_INFINITY
+    pendingTxEnvelopes.clear()
 }
 
 export interface TxValidation {
@@ -457,11 +632,12 @@ export interface TxValidation {
 }
 
 /**
- * Gate for gossiped transactions: size, shape, signing algorithm, a staked
- * publisher, the origin's verification budget, the publisher's signature
- * over the envelope, then the publisher's rate budget. Everything about
- * the transaction itself is checked by the mempool ingest step that
- * follows an accept.
+ * Gate for gossiped transactions: size, shape, an approving verdict in
+ * canonical signature text, a reference block inside the deep window, not
+ * seen before, signing algorithm, a staked publisher, the origin's
+ * verification budget, the publisher's signature over the envelope, then
+ * the publisher's rate budget. Everything else about the transaction is
+ * checked by the mempool ingest step that follows an accept.
  *
  * `origin` is the libp2p peer that signed the gossipsub message, which
  * libp2p has already authenticated; it pays for the signature check so a
@@ -495,13 +671,76 @@ export async function validateTxMessage(
     const validityData = parsed
     const publisher = validityData.rpc_public_key.data
 
-    // Ignore, not reject: an honest relay forwards whichever copy reached it
-    // first, so a second copy is no proof against the peer that sent it.
-    if (acceptedTxEnvelopes.has(validityData.signature.data)) {
-        log.debug(`[GOSSIP] tx ignore: envelope from ${publisher} already accepted`)
+    // The signature digest serializes the envelope recursively, and one
+    // nested past the stack costs most of a second to throw on: refuse it
+    // first, walked without recursion. The envelope wraps its tx two levels
+    // down, so a tx the mempool admits always fits.
+    if (nestsDeeperThan(validityData, TX_MAX_NESTING + 2)) {
+        log.debug(`[GOSSIP] tx reject: envelope from ${publisher} nests past ${TX_MAX_NESTING} levels`)
+        recordVerdict("txs", "reject")
+        return { result: "reject" }
+    }
+
+    // A publisher signs its refusals too; only an approval goes on the topic.
+    if (validityData.data.valid !== true) {
+        log.debug(`[GOSSIP] tx reject: envelope from ${publisher} does not approve its tx`)
+        recordVerdict("txs", "reject")
+        return { result: "reject" }
+    }
+    if (!CANONICAL_HEX.test(validityData.signature.data)) {
+        log.debug(`[GOSSIP] tx reject: non-canonical signature text from ${publisher}`)
+        recordVerdict("txs", "reject")
+        return { result: "reject" }
+    }
+
+    // Ignore: the window moves with our head, which may lag the sender's.
+    const head = getSharedState.lastBlockNumber ?? 0
+    const referenceBlock = signedReferenceBlock(validityData.data.transaction)
+    if (
+        referenceBlock === null ||
+        referenceBlock < deepWindowCutoff(head) ||
+        referenceBlock > head + TXS_REFERENCE_AHEAD_SLACK
+    ) {
+        log.debug(
+            `[GOSSIP] tx ignore: reference block ${String(referenceBlock)} outside the window at ${head}`,
+        )
         recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
+
+    // Ignore, not reject: an honest relay forwards whichever copy reached it
+    // first, so a second copy is no proof against the peer that sent it.
+    const key = txEnvelopeKey(validityData)
+    const pendingKey = `${key}:${validityData.signature.data}`
+    if (
+        acceptedTxEnvelopes.has(key) ||
+        pendingTxEnvelopes.has(pendingKey) ||
+        underForgottenFloor(referenceBlock)
+    ) {
+        log.debug(`[GOSSIP] tx ignore: envelope from ${publisher} already seen`)
+        recordVerdict("txs", "ignore")
+        return { result: "ignore" }
+    }
+    pendingTxEnvelopes.add(pendingKey)
+    try {
+        const verdict = await checkTxEnvelope(validityData, data.length, origin)
+        if (verdict.result === "accept") {
+            rememberTxEnvelope(key, referenceBlock, head)
+        }
+        recordVerdict("txs", verdict.result)
+        return verdict
+    } finally {
+        pendingTxEnvelopes.delete(pendingKey)
+    }
+}
+
+/** The publisher, budget and signature checks of `validateTxMessage`. */
+async function checkTxEnvelope(
+    validityData: ValidityData,
+    size: number,
+    origin: string,
+): Promise<TxValidation> {
+    const publisher = validityData.rpc_public_key.data
 
     // Both on our algorithm, so the verifier is never handed one it lacks
     if (
@@ -511,32 +750,28 @@ export async function validateTxMessage(
         log.debug(
             `[GOSSIP] tx reject: publisher ${publisher} uses a ${validityData.rpc_public_key.type} key and a ${validityData.signature.type} signature, we use ${getSharedState.signingAlgorithm}`,
         )
-        recordVerdict("txs", "reject")
         return { result: "reject" }
     }
     if (!(await isStaked(publisher))) {
         log.debug(
             `[GOSSIP] tx ignore: publisher ${publisher} not in staked set at height ${getStakedSetHeight()}`,
         )
-        recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
     // Check the publisher's budget before paying for the signature check,
     // but charge it only once the signature proves the message is theirs.
-    const budget = txRateLimiter.peek(publisher, data.length)
+    const budget = txRateLimiter.peek(publisher, size)
     if (budget !== "ok") {
         log.debug(`[GOSSIP] tx ignore: ${budget} for publisher ${publisher}`)
         countTxRateLimited(budget)
-        recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
-    const originBudget = originRateLimiter.admit(origin || "unknown", data.length)
+    const originBudget = originRateLimiter.admit(origin || "unknown", size)
     if (originBudget !== "ok") {
         log.debug(
             `[GOSSIP] tx ignore: origin_${originBudget} for origin ${origin || "unknown"} claiming ${publisher}`,
         )
         countTxRateLimited(`origin_${originBudget}`)
-        recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
     let unavailable = false
@@ -545,22 +780,17 @@ export async function validateTxMessage(
     })
     if (unavailable) {
         log.debug(`[GOSSIP] tx ignore: signature check unavailable for ${publisher}`)
-        recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
     if (!signed) {
         log.debug(`[GOSSIP] tx reject: bad envelope signature from ${publisher}`)
-        recordVerdict("txs", "reject")
         return { result: "reject" }
     }
-    const charged = txRateLimiter.admit(publisher, data.length)
+    const charged = txRateLimiter.admit(publisher, size)
     if (charged !== "ok") {
         log.debug(`[GOSSIP] tx ignore: ${charged} for publisher ${publisher}`)
         countTxRateLimited(charged)
-        recordVerdict("txs", "ignore")
         return { result: "ignore" }
     }
-    rememberTxEnvelope(validityData.signature.data)
-    recordVerdict("txs", "accept")
     return { result: "accept", validityData }
 }

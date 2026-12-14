@@ -11,11 +11,13 @@ import type { AuthBlock } from "../auth/types"
 import { SignatureAlgorithm, SignatureMode } from "../auth/types"
 import { timestampedSignedData } from "../auth/signedData"
 import { getSharedState } from "src/utilities/sharedState"
+import { peerSocketLookup } from "src/libs/peer/peerTransport"
 import {
     ConnectionState,
     ConnectionStateValue,
     ConnectionStateUtils,
     SequenceIdRange,
+    CONNECTION_REPLY_SEQUENCE,
     type ConnectionOrigin,
     type ConnectionOptions,
     type PendingRequest,
@@ -33,14 +35,42 @@ import {
     OmniProtocolError,
 } from "../types/errors"
 import {
+    ERROR_CODE_POOL_CAPACITY,
     ERROR_CODE_UNAUTHORIZED,
+    OMNI_MAX_FAILED_AUTH,
+    OMNI_MAX_SERVING_PER_CONNECTION,
+    OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION,
+    OMNI_MAX_READ_HOLD_MS,
+    OMNI_MAX_UNSENT_REPLY_BYTES,
+    OMNI_UNSENT_VALIDATOR_CONNECTION_BYTES,
     PEER_CLOSE_GRACE_MS,
     PREAUTH_MAX_PAYLOAD_SIZE,
 } from "../constants"
+import { omniBufferBudget, omniUnsentBudget, partialFrameDeadlineMs } from "./bufferBudget"
+import { omniAuthFailures } from "./authFailures"
 import { dispatchOmniMessage } from "../protocol/dispatcher"
 import { OmniOpcode } from "../protocol/opcodes"
 import { RateLimiter } from "../ratelimit"
 import { ConnectionPool } from "./ConnectionPool"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
+
+/**
+ * Whether the chain lists `identity` as a validator: the staked set and the
+ * eligible pool, the rule committee membership uses. A failed lookup is no.
+ */
+async function lookupValidator(identity: string): Promise<boolean> {
+    try {
+        const { isMergePeerEligible } = await import(
+            "src/libs/consensus/mergePeerEligibility"
+        )
+        return await isMergePeerEligible(identity)
+    } catch (error) {
+        log.warning(
+            `[PeerConnection] Validator lookup failed for ${identity}: ${error}`,
+        )
+        return false
+    }
+}
 
 /**
  * Global sequence ID manager for the node.
@@ -117,6 +147,8 @@ export class PeerConnection extends EventEmitter {
      * 'inbound': Peer connected to us
      */
     public readonly origin: ConnectionOrigin
+    /** Whether the peer refused this connection at its cap before reading it. */
+    private refusedAtCapacity = false
 
     // Request tracking for outbound requests we send
     // Public for cross-connection response routing (fallback lookup)
@@ -125,6 +157,35 @@ export class PeerConnection extends EventEmitter {
     // Peer requests this node is still answering. Closing the socket loses
     // the answer: the peer's pending request waits on this socket only.
     private servingRequests = 0
+    /** Closes the connection when held reads outlast OMNI_MAX_READ_HOLD_MS. */
+    private readHoldTimer: NodeJS.Timeout | null = null
+    private readHeldAt = 0
+    /** Unsent reply bytes this connection has reported to omniUnsentBudget. */
+    private unsentCounted = 0
+    /** A drain listener is waiting to report the write buffer again. */
+    private drainWatched = false
+
+    // Auth blocks from this peer that failed verification (OMNI_MAX_FAILED_AUTH).
+    private failedAuth = 0
+    // Partial-frame bytes this connection has reported to omniBufferBudget.
+    private bufferedCounted = 0
+    // Closes the connection when a started frame does not finish in time.
+    private partialFrameTimer: NodeJS.Timeout | null = null
+    private partialFrameStartedAt = 0
+    /** The frame size the running deadline was set for. */
+    private partialFrameBytes = 0
+    // Whether the chain lists the identity an inbound auth block proved as a
+    // validator; set while that first request is still being answered.
+    private validatorVerdict: Promise<boolean> | null = null
+
+    /** Looks up whether a proven identity is a validator; replaceable in tests. */
+    static validatorLookup: (identity: string) => Promise<boolean> =
+        lookupValidator
+    /** Time a started frame of a given size has to finish; replaceable in tests. */
+    static partialFrameDeadline: (frameBytes: number) => number =
+        partialFrameDeadlineMs
+    /** How long reads may stay held for unsent replies; replaceable in tests. */
+    static readHoldLimitMs = OMNI_MAX_READ_HOLD_MS
 
     // Timing and lifecycle
     private idleTimer: NodeJS.Timeout | null = null
@@ -153,7 +214,7 @@ export class PeerConnection extends EventEmitter {
      * @param peerIdentity Peer public key or identifier (can be temporary for inbound until auth)
      * @param connectionString Connection string (e.g., "tcp://ip:port") - empty for inbound
      * @param socket Optional existing socket for inbound connections
-     * @param rateLimiter Optional rate limiter for inbound request throttling
+     * @param rateLimiter Rate limiter for the requests the peer sends on this connection
      */
     constructor(
         peerIdentity: string,
@@ -165,6 +226,8 @@ export class PeerConnection extends EventEmitter {
         this._peerIdentity = peerIdentity
         this.connectionString = connectionString
         this.rateLimiter = rateLimiter
+        // Either side of a connection may send requests; answers travel as 0xff.
+        this.framer.capSmallRequests()
 
         if (socket) {
             // INBOUND connection - socket already connected
@@ -172,9 +235,15 @@ export class PeerConnection extends EventEmitter {
             this.socket = socket
             this._state = ConnectionState.PENDING_AUTH
             this.connectedAt = Date.now()
-            // An unproven socket must not make us buffer a 16 MiB frame;
-            // the full limit comes back in adoptVerifiedIdentity().
+            // Only a proven validator may make us buffer a 16 MiB frame
+            // (markProvenValidator); a free key alone does not lift the cap.
+            // An answer to a request we sent on any connection to this peer
+            // may still be full size.
             this.framer.setMaxPayloadSize(PREAUTH_MAX_PAYLOAD_SIZE)
+            this.framer.setLargeFrameAllowance(
+                (opcode, sequence) =>
+                    opcode === 0xff && this.awaitsResponse(sequence),
+            )
             this.setupSocketHandlers()
             this.startAuthTimeout()
         } else {
@@ -241,6 +310,31 @@ export class PeerConnection extends EventEmitter {
     /** The identity this connection proved is a validator (see ConnectionPool). */
     markProvenValidator(): void {
         this.provenValidator = true
+        this.framer.setMaxPayloadSize(MessageFramer.MAX_PAYLOAD_SIZE)
+    }
+
+    isProvenValidator(): boolean {
+        return this.provenValidator
+    }
+
+    /**
+     * Whether the identity an inbound auth block proved is a validator,
+     * once the chain has answered; false before any identity is proven.
+     */
+    provenValidatorVerdict(): Promise<boolean> {
+        return this.validatorVerdict ?? Promise.resolve(this.provenValidator)
+    }
+
+    /** Whether `sequence` is a request of ours, on any connection to this peer, still waiting for its answer. */
+    private awaitsResponse(sequence: number): boolean {
+        return (
+            this.inFlightRequests.has(sequence) ||
+            findInFlightRequestAcrossConnections(
+                this._peerIdentity,
+                sequence,
+                this,
+            ) !== undefined
+        )
     }
 
     /**
@@ -322,10 +416,12 @@ export class PeerConnection extends EventEmitter {
             })
 
             // Initiate connection
-            this.socket.connect(
-                this.parsedConnection.port,
-                this.parsedConnection.host,
-            )
+            const lookup = peerSocketLookup()
+            this.socket.connect({
+                port: this.parsedConnection.port,
+                host: this.parsedConnection.host,
+                ...(lookup ? { lookup } : {}),
+            })
         })
     }
 
@@ -626,12 +722,10 @@ export class PeerConnection extends EventEmitter {
      * @param payload Response payload
      */
     async sendResponse(sequence: number, payload: Buffer): Promise<void> {
-        let socketId: string | null = null
-        let socket: Socket | null = null
+        let owner: PeerConnection | null = null
 
         if (this.socket?.writable) {
-            socket = this.socket
-            socketId = this.socketId
+            owner = this
         } else {
             // TRY: Find other usable connection to peer
             const pool = ConnectionPool.getInstance()
@@ -642,14 +736,13 @@ export class PeerConnection extends EventEmitter {
                     connection.socketId !== this.socketId &&
                     connection.socket?.writable
                 ) {
-                    socket = connection.socket
-                    socketId = connection.socketId
+                    owner = connection
                     break
                 }
             }
         }
 
-        if (!socket) {
+        if (!owner) {
             // INFO: We can't find a connection to peer,
             // RETURN!
             return
@@ -663,21 +756,103 @@ export class PeerConnection extends EventEmitter {
         }
 
         const messageBuffer = MessageFramer.encodeMessage(header, payload)
+        return owner.writeReply(messageBuffer, owner === this ? "primary" : "secondary")
+    }
+
+    /**
+     * Write a reply on this connection's socket, and apply its backpressure
+     * here, on the connection that owns the socket.
+     */
+    private writeReply(messageBuffer: Buffer, label: "primary" | "secondary"): Promise<void> {
+        const socket = this.socket
         return new Promise<void>(resolve => {
-            socket.write(messageBuffer, error => {
+            const accepted = socket.write(messageBuffer, error => {
                 if (error) {
                     log.warning(
                         `[PeerConnection] Peer: ${this._peerIdentity}, ` +
-                            `response write failed on [${
-                                socketId === this.socketId
-                                    ? "primary"
-                                    : "secondary"
-                            }] socket ${socketId}: ${error.message}`,
+                            `response write failed on [${label}] socket ${this.socketId}: ${error.message}`,
                     )
                 }
                 resolve()
             })
+            this.afterReplyWrite(socket, accepted)
         })
+    }
+
+    /**
+     * Account for what a reply write left unsent. Past the unsent budget a
+     * connection that is not a proven validator is closed. Past
+     * OMNI_MAX_UNSENT_REPLY_BYTES the node stops reading the peer's requests
+     * until the replies drain, so a peer that never reads its answers stops
+     * at the TCP window instead of growing our write buffer. Reads are held
+     * only after a refused write, which guarantees a later `drain`.
+     */
+    private afterReplyWrite(socket: Socket, accepted: boolean): void {
+        if (this.reportUnsent(socket)) return
+        if (accepted) return
+        this.watchDrain(socket)
+        const unsent = socket.writableLength
+        if (typeof unsent === "number" && unsent > OMNI_MAX_UNSENT_REPLY_BYTES) {
+            this.holdReads(socket)
+        }
+    }
+
+    /** Report the write buffer to the budget; true when that closed us. */
+    private reportUnsent(socket: Socket): boolean {
+        const unsent = typeof socket.writableLength === "number" ? socket.writableLength : 0
+        const over = omniUnsentBudget.update(this.remoteIp(), this.unsentCounted, unsent)
+        this.unsentCounted = unsent
+        if (
+            this.provenValidator
+                ? unsent <= OMNI_UNSENT_VALIDATOR_CONNECTION_BYTES
+                : !over
+        ) {
+            return false
+        }
+        log.warning(
+            `[PeerConnection] ${this._peerIdentity} closed: unsent replies past the budget`,
+        )
+        this.close().catch(() => {})
+        return true
+    }
+
+    private watchDrain(socket: Socket): void {
+        if (this.drainWatched) return
+        this.drainWatched = true
+        socket.once("drain", () => {
+            this.drainWatched = false
+            if (socket.destroyed) return
+            this.reportUnsent(socket)
+            this.releaseHeldReads(socket)
+        })
+    }
+
+    private holdReads(socket: Socket): void {
+        if (this.readHoldTimer) return
+        socket.pause()
+        // The peer cannot finish a frame we are not reading, so the frame's
+        // deadline stops for the pause and resumes with the time it had left.
+        this.readHeldAt = Date.now()
+        this.clearPartialFrameTimer(false)
+        this.readHoldTimer = setTimeout(() => {
+            this.readHoldTimer = null
+            log.warning(
+                `[PeerConnection] ${this._peerIdentity} closed: replies unread for ${PeerConnection.readHoldLimitMs} ms`,
+            )
+            this.close().catch(() => {})
+        }, PeerConnection.readHoldLimitMs)
+        this.readHoldTimer.unref?.()
+    }
+
+    private releaseHeldReads(socket: Socket): void {
+        if (!this.readHoldTimer) return
+        clearTimeout(this.readHoldTimer)
+        this.readHoldTimer = null
+        if (this.partialFrameBytes > 0) {
+            this.partialFrameStartedAt += Date.now() - this.readHeldAt
+            this.armPartialFrameTimer()
+        }
+        socket.resume()
     }
 
     /**
@@ -720,6 +895,7 @@ export class PeerConnection extends EventEmitter {
         }
 
         this.setState(ConnectionState.CLOSING)
+        this.releaseBuffered()
 
         // Clear timers
         if (this.idleTimer) {
@@ -825,10 +1001,12 @@ export class PeerConnection extends EventEmitter {
         // Add data to framer
         this.framer.addData(chunk)
 
+        let completed = false
         try {
             // Extract all complete messages
             let message = this.framer.extractMessage()
             while (message) {
+                completed = true
                 this.handleMessage(message).catch(error => {
                     handleError(error, "NETWORK", {
                         source: "OmniProtocol PeerConnection.handleMessage",
@@ -855,7 +1033,89 @@ export class PeerConnection extends EventEmitter {
             if (error instanceof InvalidAuthBlockFormatError) {
                 return
             }
+        } finally {
+            this.guardPartialFrame(completed)
         }
+    }
+
+    /**
+     * Report what this connection now holds in partial frames, close it if
+     * it takes the node or its IP past the buffer budget (proven validators
+     * excepted), and give a started frame a deadline to finish.
+     */
+    private guardPartialFrame(completed: boolean): void {
+        if (ConnectionStateUtils.isTerminal(this._state)) return
+        const held = this.framer.getBufferSize()
+        const over = omniBufferBudget.update(
+            this.remoteIp(),
+            this.bufferedCounted,
+            held,
+        )
+        this.bufferedCounted = held
+        if (over && !this.provenValidator) {
+            log.warning(
+                `[PeerConnection] ${this._peerIdentity} closed: partial frames past the buffer budget`,
+            )
+            this.close().catch(() => {})
+            return
+        }
+
+        if (completed || held === 0) this.clearPartialFrameTimer()
+        if (held === 0) return
+        // The deadline is the frame's, counted from its first byte: a header
+        // split across chunks announces its size only once it is whole.
+        const frameBytes = this.framer.announcedFrameBytes()
+        if (this.partialFrameTimer && frameBytes <= this.partialFrameBytes) return
+        if (!this.partialFrameTimer) this.partialFrameStartedAt = Date.now()
+        this.clearPartialFrameTimer(false)
+        this.partialFrameBytes = frameBytes
+        this.armPartialFrameTimer()
+    }
+
+    /** Closes the connection if the started frame is not whole by its deadline. */
+    private armPartialFrameTimer(): void {
+        // Reads held for our own unsent replies: armed again on drain.
+        if (this.readHoldTimer) return
+        const deadline = PeerConnection.partialFrameDeadline(this.partialFrameBytes)
+        const left = Math.max(0, this.partialFrameStartedAt + deadline - Date.now())
+        this.partialFrameTimer = setTimeout(() => {
+            this.partialFrameTimer = null
+            if (this.framer.getBufferSize() === 0) return
+            log.warning(
+                `[PeerConnection] ${this._peerIdentity} closed: a frame did not finish within ${deadline} ms`,
+            )
+            this.close().catch(() => {})
+        }, left)
+        this.partialFrameTimer.unref?.()
+    }
+
+    private clearPartialFrameTimer(frameDone = true): void {
+        if (this.partialFrameTimer) {
+            clearTimeout(this.partialFrameTimer)
+            this.partialFrameTimer = null
+        }
+        if (frameDone) this.partialFrameBytes = 0
+    }
+
+    /** Stop counting this connection's partial frames against the budget. */
+    private releaseBuffered(): void {
+        this.clearPartialFrameTimer()
+        if (this.bufferedCounted > 0) {
+            omniBufferBudget.update(this.remoteIp(), this.bufferedCounted, 0)
+            this.bufferedCounted = 0
+        }
+        if (this.readHoldTimer) {
+            clearTimeout(this.readHoldTimer)
+            this.readHoldTimer = null
+        }
+        if (this.unsentCounted > 0) {
+            omniUnsentBudget.update(this.remoteIp(), this.unsentCounted, 0)
+            this.unsentCounted = 0
+        }
+    }
+
+    private remoteIp(): string {
+        return this.socket?.remoteAddress || "unknown"
     }
 
     /**
@@ -867,6 +1127,11 @@ export class PeerConnection extends EventEmitter {
      */
     private async handleMessage(message: ParsedOmniMessage): Promise<void> {
         const { header, payload, auth } = message
+
+        if (header.opcode === 0xff && header.sequence === CONNECTION_REPLY_SEQUENCE) {
+            this.noteConnectionReply(payload as Buffer)
+            return
+        }
 
         if (header.opcode === 0xff) {
             // Check if this is a RESPONSE to our outbound request
@@ -905,6 +1170,16 @@ export class PeerConnection extends EventEmitter {
         await this.handleIncomingRequest(header, payload as Buffer, auth)
     }
 
+    /** A reply about the connection itself: so far only a refusal at the peer's cap. */
+    private noteConnectionReply(payload: Buffer): void {
+        try {
+            const reply = parseBoundedJson(payload.toString("utf8"))
+            if (reply?.code === ERROR_CODE_POOL_CAPACITY) this.refusedAtCapacity = true
+        } catch {
+            // Not a reply this node sends; the close that follows stays inconclusive
+        }
+    }
+
     /**
      * Handle an incoming request from peer
      * Performs authentication, rate limiting, and dispatches to appropriate handler
@@ -914,15 +1189,38 @@ export class PeerConnection extends EventEmitter {
         payload: Buffer,
         auth: AuthBlock | null,
     ): Promise<void> {
+        // Requests past the cap are answered without running a handler, on
+        // inbound and outbound connections alike.
+        const maxServing = this.provenValidator
+            ? OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION
+            : OMNI_MAX_SERVING_PER_CONNECTION
+        if (this.servingRequests >= maxServing) {
+            await this.sendErrorResponse(
+                header.sequence,
+                0xf429,
+                "Too many requests in flight on this connection",
+            )
+            return
+        }
 
-        // Check rate limits (for inbound connections)
+        // Check rate limits (on inbound and outbound connections alike)
         if (this.rateLimiter) {
             const ipAddress = this.socket?.remoteAddress || "unknown"
 
             // Check IP-based rate limit
-            const ipResult: { allowed: boolean; reason?: string } = this.provenValidator
+            let ipResult: { allowed: boolean; reason?: string; daily?: boolean } = this.provenValidator
                 ? { allowed: true }
                 : this.rateLimiter.checkIPRequest(ipAddress)
+            // A validator sharing an address with a client that spent the
+            // day's budget must still be able to prove itself: a request whose
+            // auth block names a validator skips the daily budget, and the
+            // dispatcher refuses it below unless the signature holds.
+            if (
+                !ipResult.allowed && ipResult.daily && auth &&
+                await PeerConnection.validatorLookup("0x" + auth.identity.toString("hex")).catch(() => false)
+            ) {
+                ipResult = { allowed: true }
+            }
             if (!ipResult.allowed) {
                 log.warning(
                     `[PeerConnection] ${this._peerIdentity} IP rate limit exceeded: ${ipResult.reason}`,
@@ -990,21 +1288,34 @@ export class PeerConnection extends EventEmitter {
 
             handleError(error, "NETWORK", { source: "PeerConnection.handler" })
             // Send error response
+            // The code tells the caller whether a handler ran: a refusal at
+            // authentication did not act on the request, so it may resend it.
             const errorPayload = Buffer.from(
-                JSON.stringify({ error: error instanceof Error ? error.message : String(error) }),
+                JSON.stringify({
+                    error: error instanceof Error ? error.message : String(error),
+                    ...(error instanceof OmniProtocolError ? { code: error.code } : {}),
+                }),
             )
             await this.sendResponse(header.sequence, errorPayload)
 
             // A block that fails verification on a connection that has not
-            // proven who it is ends the connection. A missing block only
+            // proven who it is ends the connection, and so do repeated
+            // failures on any connection, or any failure once its address
+            // is past its budget across connections. A missing block only
             // gets the error, so a peer with a skewed clock can retry.
             if (
                 auth &&
                 error instanceof OmniProtocolError &&
-                error.code === ERROR_CODE_UNAUTHORIZED &&
-                this._state === ConnectionState.PENDING_AUTH
+                error.code === ERROR_CODE_UNAUTHORIZED
             ) {
-                await this.close()
+                const addressOver = omniAuthFailures.note(this.remoteIp())
+                if (
+                    this._state === ConnectionState.PENDING_AUTH ||
+                    ++this.failedAuth >= OMNI_MAX_FAILED_AUTH ||
+                    addressOver
+                ) {
+                    await this.close()
+                }
             }
         } finally {
             this.servingRequests--
@@ -1021,24 +1332,28 @@ export class PeerConnection extends EventEmitter {
      * proved. Called by the dispatcher after the signature checks out, never
      * from the unverified claim in the block.
      */
-    private adoptVerifiedIdentity(identity: string): void {
+    private async adoptVerifiedIdentity(identity: string): Promise<void> {
         if (this._state !== ConnectionState.PENDING_AUTH) {
             return
         }
 
         this.setPeerIdentity(identity)
         this.setState(ConnectionState.READY)
-        this.framer.setMaxPayloadSize(MessageFramer.MAX_PAYLOAD_SIZE)
 
         if (this.authTimer) {
             clearTimeout(this.authTimer)
             this.authTimer = null
         }
 
+        // Asked before the request that proved the identity is answered, so
+        // a validator that proves itself with a small signed request
+        // (sendAuthenticated) finds the full frame cap when it sends more.
+        this.validatorVerdict = PeerConnection.validatorLookup(identity)
         this.emit("authenticated", identity)
         log.info(
             `[PeerConnection] ${this._peerIdentity} authenticated via auth block`,
         )
+        if (await this.validatorVerdict) this.markProvenValidator()
     }
 
     /**
@@ -1057,10 +1372,11 @@ export class PeerConnection extends EventEmitter {
         // Reject all pending requests
         for (const [, pending] of this.inFlightRequests) {
             clearTimeout(pending.timer)
-            pending.reject(new ConnectionLostError("Connection closed"))
+            pending.reject(new ConnectionLostError("Connection closed", this.refusedAtCapacity))
         }
         this.inFlightRequests.clear()
         this.framer.clear()
+        this.releaseBuffered()
 
         if (
             this._state !== ConnectionState.CLOSING &&

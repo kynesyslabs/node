@@ -7,6 +7,7 @@ import Hashing from "@/libs/crypto/hashing"
 import log from "@/utilities/logger"
 import { IncentiveManager } from "../IncentiveManager"
 import { safeGCRSave, isFirstConnection } from "./utils"
+import { StateReadError } from "@/libs/blockchain/gcr/stateReadError"
 import {
     type EditPlace,
     type RemovedEntry,
@@ -91,8 +92,10 @@ export async function applyWeb2IdentityAdd(
                 `Telegram identity verified: ${data.username} (${data.userId})`,
             )
         } catch (error) {
-            log.error(`Telegram proof verification failed: ${error}`)
-            proofOk = false
+            // verifyWeb2Proof turns every check into a verdict; what reaches
+            // here is this node failing to run it, which says nothing about
+            // the proof, so the block must not apply on this node.
+            throw new StateReadError("telegram proof verification", error)
         }
     } else {
         // Standard SHA256 proof validation for other platforms

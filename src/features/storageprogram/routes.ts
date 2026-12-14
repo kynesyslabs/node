@@ -15,10 +15,12 @@
 import type { BunServer } from "@/libs/network/bunServer"
 import { jsonResponse } from "@/libs/network/bunServer"
 import { getAuthContext } from "@/libs/network/authContext"
+import { provesGetReader } from "./readerAuth"
 import log from "@/utilities/logger"
 import Datasource from "@/model/datasource"
 import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
 import { GCRStorageProgramRoutines } from "@/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
+import { toStorageProgramListItem } from "@/libs/network/routines/nodecalls/storageProgramShared"
 
 // ============================================================================
 // Response Types
@@ -62,8 +64,6 @@ interface StorageProgramsListResponse {
         programName: string
         encoding: "json" | "binary"
         sizeBytes: number
-        data?: Record<string, unknown> | string | null
-        acl?: { mode: string; allowed?: string[]; blacklisted?: string[]; groups?: Record<string, unknown> }
         storageLocation: string
         createdAt: string
         updatedAt: string
@@ -101,14 +101,15 @@ interface StorageProgramGranularResponse {
 }
 
 /**
- * The requester is the address a verified signature proves. The auth
- * middleware verifies only when identity and signature headers are both
- * present, so an `identity` header on its own is just a claim and the
+ * The requester is the address a verified signature over this request
+ * proves. The auth middleware verifies only when identity and signature
+ * headers are both present, so an `identity` header on its own is just a
+ * claim; headers in the timestamp form prove no request. Either way the
  * request is anonymous (public programs only).
  */
 function getRequesterAddress(req: Request): string | undefined {
     const auth = getAuthContext(req)
-    if (!auth.verified || !auth.publicKey) {
+    if (!provesGetReader(auth) || !auth.publicKey) {
         return undefined
     }
     return auth.publicKey
@@ -671,17 +672,7 @@ async function listByOwnerHandler(req: Request): Promise<Response> {
         // Map to response format
         const response: StorageProgramsListResponse = {
             success: true,
-            programs: accessiblePrograms.map(p => ({
-                storageAddress: p.storageAddress,
-                programName: p.programName,
-                encoding: p.encoding,
-                sizeBytes: p.sizeBytes,
-                data: p.data,
-                acl: p.acl,
-                storageLocation: p.storageLocation,
-                createdAt: p.createdAt.toISOString(),
-                updatedAt: p.updatedAt.toISOString(),
-            })),
+            programs: accessiblePrograms.map(toStorageProgramListItem),
             count: accessiblePrograms.length,
         }
 
@@ -748,17 +739,7 @@ async function searchByNameHandler(req: Request): Promise<Response> {
         // Map to response format
         const response: StorageProgramsListResponse = {
             success: true,
-            programs: accessiblePrograms.map(p => ({
-                storageAddress: p.storageAddress,
-                programName: p.programName,
-                encoding: p.encoding,
-                sizeBytes: p.sizeBytes,
-                data: p.data,
-                acl: p.acl,
-                storageLocation: p.storageLocation,
-                createdAt: p.createdAt.toISOString(),
-                updatedAt: p.updatedAt.toISOString(),
-            })),
+            programs: accessiblePrograms.map(toStorageProgramListItem),
             count: accessiblePrograms.length,
         }
 

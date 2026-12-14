@@ -39,7 +39,7 @@ const mockVerify = jest.fn(async (obj: { message: Uint8Array }) => {
 })
 jest.mock("../../src/libs/blockchain/validation/txValidatorPool", () => ({
     __esModule: true,
-    default: { getInstance: () => ({ verify: mockVerify }) },
+    default: { getInstance: () => ({ verify: mockVerify, verifyUnlessBusy: mockVerify }) },
 }))
 
 jest.mock("@kynesyslabs/demosdk/encryption", () => ({
@@ -100,5 +100,40 @@ describe("verifySignature timestamp binding (audit C3b)", () => {
         const r = await verifySignature(IDENTITY, SIG, Date.now().toString(), false)
         expect(r.valid).toBe(true)
         expect(lastVerifiedMessage).toBe(PK)
+    })
+})
+
+describe("verifySignature on timestamp-form headers sent again", () => {
+    beforeEach(() => jest.clearAllMocks())
+    // R differs per case, so no case meets a header an earlier one verified.
+    const sigWith = (r: string) => r.repeat(32) + "01" + "00".repeat(31)
+
+    it("verifies a header once and answers its copies from memory", async () => {
+        const ts = (Date.now() - 1).toString()
+        const sig = sigWith("d1")
+        expect((await verifySignature(IDENTITY, sig, ts, true)).valid).toBe(true)
+        expect((await verifySignature(IDENTITY, sig, ts, true)).valid).toBe(true)
+        expect(mockVerify).toHaveBeenCalledTimes(1)
+        const other = "cc".repeat(32) + "01" + "00".repeat(31)
+        await verifySignature(IDENTITY, other, ts, true)
+        expect(mockVerify).toHaveBeenCalledTimes(2)
+    })
+
+    it("does not remember a header that failed", async () => {
+        const ts = (Date.now() - 2).toString()
+        const sig = sigWith("d2")
+        mockVerify.mockImplementationOnce(async () => false)
+        expect((await verifySignature(IDENTITY, sig, ts, true)).valid).toBe(false)
+        expect((await verifySignature(IDENTITY, sig, ts, true)).valid).toBe(true)
+        expect(mockVerify).toHaveBeenCalledTimes(2)
+    })
+
+    it("reports a full worker pool as busy, not as a bad signature", async () => {
+        const { PoolBusyError } = await import("@/libs/blockchain/validation/txValidatorPool.errors")
+        mockVerify.mockImplementationOnce(async () => {
+            throw new PoolBusyError()
+        })
+        const r = await verifySignature(IDENTITY, sigWith("d3"), (Date.now() - 3).toString(), true)
+        expect(r).toMatchObject({ valid: false, busy: true })
     })
 })

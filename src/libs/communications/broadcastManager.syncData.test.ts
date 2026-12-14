@@ -14,7 +14,7 @@ const state: any = {
     syncStatus: true,
 }
 
-type Reply = "accepted" | "behind" | "unreachable"
+type Reply = "accepted" | "behind" | "unreachable" | "null"
 const replies: Record<string, Reply> = {}
 const sent: Array<[string, string]> = []
 
@@ -29,6 +29,8 @@ const makePeer = (identity: string) => ({
         if (reply === "unreachable") {
             return { result: 400, response: "Max retries reached" }
         }
+        // Any peer can answer a 200 envelope with nothing in it.
+        if (reply === "null") return { result: 200, response: null }
         return {
             result: 200,
             response: {
@@ -88,15 +90,22 @@ mock.module("src/libs/consensus/v2/types/secretaryManager", () => ({
     __esModule: true,
     default: { getInstance: () => null },
 }))
+let yielding = false
 mock.module("src/libs/gossip/GossipManager", () => ({
     __esModule: true,
     default: {
         isEnabled: () => gossipReady,
-        getInstance: () => ({ isReady: () => gossipReady, publishOwnHeights: publish }),
+        getInstance: () => ({
+            isReady: () => gossipReady,
+            publishOwnHeights: publish,
+            yieldingToTwin: () => yielding,
+        }),
     },
 }))
 mock.module("src/libs/gossip/metrics", () => ({ observeBlockFirstSeen: () => undefined }))
 mock.module("src/libs/consensus/v2/routines/committedBlock", () => ({
+    ADOPT_LOCK_BUDGET_MS: 9_000,
+    blockTxSource: async (_b: unknown, sender: unknown) => sender,
     adoptCommittedBlock: jest.fn(),
     checkConflictingBlock: jest.fn(),
     scheduleHeightProbe: probe,
@@ -116,6 +125,7 @@ beforeEach(() => {
     for (const id of Object.keys(replies)) delete replies[id]
     sent.length = 0
     gossipReady = false
+    yielding = false
     publish.mockReset()
     publish.mockImplementation(async () => true)
     probe.mockClear()
@@ -188,6 +198,14 @@ describe("sync data over gossip", () => {
         expect(publish).toHaveBeenCalledTimes(2)
         expect(sent).toEqual([])
     })
+
+    it("goes over HTTP while gossip stays quiet for a copy of our key", async () => {
+        gossipReady = true
+        yielding = true
+        publish.mockImplementation(async () => false)
+        await BroadcastManager.broadcastOurSyncData()
+        expect(sentTo()).toEqual(["a", "b"])
+    })
 })
 
 describe("a peer's sync data report", () => {
@@ -210,5 +228,19 @@ describe("a peer's sync data report", () => {
         const reply = await BroadcastManager.handleUpdatePeerSyncData("a", "1:100011:h100011")
         expect(reply.result).toBe(400)
         expect(probe).toHaveBeenCalledWith(online[0], 100011, "h100011")
+    })
+})
+
+describe("a peer answering a push with a null reply", () => {
+    it("does not end our sync data broadcast, and the other peers still get it", async () => {
+        replies.a = "null"
+        await expect(BroadcastManager.broadcastOurSyncData()).resolves.toBe(true)
+        expect(sentTo()).toEqual(["a", "b"])
+        expect([...(BroadcastManager as any).deliveredSyncData.keys()]).toEqual(["b"])
+    })
+
+    it("does not end a block push over HTTP", async () => {
+        replies.a = "null"
+        await expect(BroadcastManager.broadcastNewBlock({ number: 6 } as never)).resolves.toBe(true)
     })
 })

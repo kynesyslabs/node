@@ -1,9 +1,10 @@
-import { describe, it, expect } from "bun:test"
+import { describe, it, expect, spyOn } from "bun:test"
 import bs58 from "bs58"
 import { WalletContractV4, WalletContractV5R1 } from "@ton/ton"
 import {
     XM_PROOF_MAX_AGE_MS,
     canonicalWalletAddress,
+    nearKeyBytes,
     checkAddressDerivedFromKey,
     checkXmDisplayAddress,
     checkXmSignedData,
@@ -312,6 +313,23 @@ describe("canonicalWalletAddress", () => {
         expect(canonicalWalletAddress("xrpl", " rAbC ")).toBe("rAbC")
         expect(canonicalWalletAddress("solana", "AbC")).toBe("AbC")
         expect(canonicalWalletAddress("near", "alice.near")).toBe("alice.near")
+    })
+})
+
+describe("a NEAR key longer than any ed25519 key", () => {
+    it("is refused before the quadratic base58 decode, with the result a decode gave", () => {
+        const decode = spyOn(bs58, "decode")
+        try {
+            const long = "ed25519:" + "2".repeat(80_000)
+            expect(canonicalWalletAddress("near", long)).toBeNull()
+            expect(nearKeyBytes(long)).toBeNull()
+            expect(decode).not.toHaveBeenCalled()
+            // 32 zero bytes spell 32 "1"s; any 32-byte key fits in 44.
+            expect(nearKeyBytes("ed25519:" + bs58.encode(new Uint8Array(32)))?.length).toBe(32)
+            expect(nearKeyBytes("ed25519:" + bs58.encode(new Uint8Array(32).fill(255)))?.length).toBe(32)
+        } finally {
+            decode.mockRestore()
+        }
     })
 })
 

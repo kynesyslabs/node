@@ -67,8 +67,8 @@ describe("ensureNftGatingReady", () => {
         jest.spyOn(Connection.prototype, "getFirstAvailableBlock").mockImplementation(function (this: Connection) {
             return (firstBlock[this.rpcEndpoint] ?? (() => Promise.resolve(0)))()
         })
-        // The built-in public pair.
-        endpoints("https://api.mainnet-beta.solana.com", "https://solana-rpc.publicnode.com")
+        // The built-in public endpoints.
+        endpoints("https://api.mainnet-beta.solana.com", "https://solana-rpc.publicnode.com", "https://solana.api.pocket.network")
     })
 
     it("checks nothing on a network that does not schedule NFT gating", async () => {
@@ -117,6 +117,14 @@ describe("ensureNftGatingReady", () => {
     it("starts without the challenge warning with two host names on ports of their own", async () => {
         endpoints("https://rpc-one.example:8443", "https://rpc-two.example:8899")
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
+        expect(warned()).not.toContain("admits no stake that takes a seat")
+        // Two hosts cannot outvote one that answers wrongly about who holds an NFT
+        expect(warned()).toContain("fewer than three different host names")
+    })
+
+    it("does not warn about outvoting with three host names", async () => {
+        endpoints("https://rpc-one.example", "https://rpc-two.example", "https://rpc-three.example")
+        await expect(ensureNftGatingReady()).resolves.toBeUndefined()
         expect(warning).not.toHaveBeenCalled()
     })
 
@@ -131,32 +139,32 @@ describe("ensureNftGatingReady", () => {
     const NAMED = "not known to keep full history (first available block above 0, or no answer): "
 
     it("warns, naming the host, when an endpoint is not known to keep full transaction history", async () => {
-        endpoints("https://rpc-one.example", "https://rpc-two.example/?api-key=secret")
+        endpoints("https://rpc-one.example", "https://rpc-two.example/?api-key=secret", "https://rpc-three.example")
         firstBlock["https://rpc-two.example/?api-key=secret"] = () => Promise.resolve(380_000_000)
+        firstBlock["https://rpc-three.example"] = () => Promise.resolve(380_000_000)
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
         expect(warned()).toContain("[BOOT] stakes that rebind an older seat's NFT and challenges against older seats may not be admitted")
         expect(warned()).toContain("Set VALIDATOR_SOLANA_RPCS to such endpoints only")
         expect(warned()).toContain(NAMED + "rpc-two.example")
         expect(warned()).not.toContain("rpc-one.example")
         expect(warned()).not.toContain("secret")
-        // Both hosts answer and differ, so only the history warning is given.
+        // Three hosts answer and differ, so only the history warning is given.
         expect(warning).toHaveBeenCalledTimes(1)
     })
 
-    it("warns, naming the pruned host, when one pruned endpoint sits beside two full-history hosts", async () => {
+    it("does not warn about history when one pruned endpoint sits beside two full-history hosts (it abstains)", async () => {
         endpoints("https://rpc-one.example", "https://rpc-two.example", "https://rpc-three.example")
         firstBlock["https://rpc-three.example"] = () => Promise.resolve(380_000_000)
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(warned()).toContain("[BOOT] stakes that rebind an older seat's NFT and challenges against older seats may not be admitted")
-        expect(warned()).toContain(NAMED + "rpc-three.example")
-        expect(warning).toHaveBeenCalledTimes(1)
+        expect(Connection.prototype.getFirstAvailableBlock).toHaveBeenCalledTimes(3)
+        expect(warning).not.toHaveBeenCalled()
     })
 
     it("does not warn about history when every endpoint keeps it, on two hosts", async () => {
         endpoints("https://rpc-one.example", "https://rpc-two.example")
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
         expect(Connection.prototype.getFirstAvailableBlock).toHaveBeenCalledTimes(2)
-        expect(warning).not.toHaveBeenCalled()
+        expect(warned()).not.toContain("full transaction history")
     })
 
     it("counts two full-history endpoints on one host name once", async () => {
@@ -166,14 +174,13 @@ describe("ensureNftGatingReady", () => {
         expect(warned()).toContain("the endpoints that keep it are on fewer than two hosts")
     })
 
-    it("starts within one read timeout and only warns when any one history probe fails or hangs", async () => {
+    it("starts within one read timeout and warns, naming each history probe that fails or hangs, beside one full-history host", async () => {
         jest.useFakeTimers()
         try {
             endpoints(
                 "https://rpc-one.example",
                 "https://rpc-two.example",
                 "https://rpc-three.example",
-                "https://rpc-four.example",
             )
             firstBlock["https://rpc-two.example"] = () => Promise.reject(new Error("403"))
             firstBlock["https://rpc-three.example"] = () => new Promise<number>(() => {})

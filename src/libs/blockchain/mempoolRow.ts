@@ -12,6 +12,8 @@ export function mergeRowValues<T>(tx: T) {
     return {
         ...tx,
         status: TRANSACTION_STATUS.PENDING,
+        // Unsigned: nothing reads it, and stored as sent it was free padding
+        extra: null,
         timestamp: content?.timestamp,
         nonce: content?.nonce,
     }

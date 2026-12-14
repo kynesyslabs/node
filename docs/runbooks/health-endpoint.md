@@ -90,6 +90,16 @@ read the body of a 503.
 }
 ```
 
+Error text is served only to an operator request (loopback without proxy
+headers, or a request signed with the sudo key): `errors.last_uncaught`
+(`{ at, source, message }`), each `subsystems.<name>.lastError.message` (on
+`/health`, `/health/live` and `/health/subsystems`) and `main_loop.exit_reason`.
+Unsigned probes stay exempt from the rate limiter; a signed probe is verified
+and rate limited like any signed request.
+Anonymous callers, including remote probes through Caddy, get the same keys
+with `null` in their place (`lastError` keeps its `at` and `source`); the
+statuses, error counters and every other field stay in the body.
+
 ## Subsystem status values
 
 | Status | Meaning |

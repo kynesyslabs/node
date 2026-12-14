@@ -855,6 +855,33 @@ describe("fork activation blocks", () => {
         expect(rejection.message).toContain("signature verification failed")
     })
 
+    it("refuses a served body whose amount is the DEM number its OS string hashes like, from canonicalTxAmounts' height", async () => {
+        activate("osDenomination")
+        getSharedState.forkConfig.canonicalTxAmounts.activationHeight = ACTIVATION
+        try {
+            const honest = makeSignedTx(alice, bob, {
+                height: ACTIVATION,
+                reshape: content => (content.amount = "1000000000000"),
+            })
+            const reencoded = structuredClone(honest)
+            reencoded.content.amount = 1000
+
+            await verifyBlockTransactions(makeBlock([honest], undefined, ACTIVATION), [honest])
+            const rejection = await verifyBlockTransactions(
+                makeBlock([reencoded], undefined, ACTIVATION),
+                [reencoded],
+            ).catch(e => e)
+            expect(rejection).toBeInstanceOf(SyncBlockRejectedError)
+            expect(rejection.message).toContain("amount is not a canonical OS decimal string")
+
+            // Below the fork's height the served body is judged as before
+            getSharedState.forkConfig.canonicalTxAmounts.activationHeight = ACTIVATION + 1
+            await verifyBlockTransactions(makeBlock([reencoded], undefined, ACTIVATION), [reencoded])
+        } finally {
+            getSharedState.forkConfig.canonicalTxAmounts.activationHeight = null
+        }
+    })
+
     it("judges each fork against the height before its own activation", async () => {
         const config = getSharedState.forkConfig
         config.osDenomination.activationHeight = ACTIVATION

@@ -125,13 +125,17 @@ function makeRequest(
         headers: new Headers(headers),
     })
     if (verifiedAs) {
-        // What the auth middleware records after a valid signature.
+        // What the auth middleware records after a valid signature over the
+        // empty body, naming this node.
         const { setAuthContext } = require("src/libs/network/authContext")
+        const Hashing = require("src/libs/crypto/hashing").default
         setAuthContext(req, {
             verified: true,
             identity: verifiedAs,
             publicKey: verifiedAs,
             algorithm: "ed25519",
+            bodyHash: Hashing.sha256Bytes(new Uint8Array()),
+            audienceBound: true,
         })
     }
     return req

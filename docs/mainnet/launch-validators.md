@@ -116,8 +116,11 @@ docker compose run --rm --no-deps --name "demos-migrate$SUFFIX" node bun run mig
 docker compose up -d --no-build
 ```
 
-A bare-metal host makes its first start `./run -c true`, which creates the
-schema on the launcher's empty Postgres. A node started without the schema
+A bare-metal host makes its first start `./run -c true --no-tlsnotary`,
+which creates the schema on the launcher's empty Postgres. A validator runs
+no notary: without `--no-tlsnotary` (or `TLSNOTARY_ENABLED=false` in `.env`)
+the launcher starts a development notary on loopback, and
+`scripts/node-doctor --production` fails a notary published beyond it. A node started without the schema
 stops at boot, before block 0, and names the command
 (`INSTALL.md`, step 8 of "Run a released image";
 `docs/runbooks/database-migrations.md`).

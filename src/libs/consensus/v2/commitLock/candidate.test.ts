@@ -97,7 +97,7 @@ jest.mock("../routines/createBlock", () => ({
     },
 }))
 
-const { chooseCandidates, gatherRetryCandidates, rebuildTransactions } = await import("./candidate")
+const { chooseCandidates, gatherRetryCandidates, lockRebuildTiming, rebuildTransactions } = await import("./candidate")
 const lockStore = await import("./lockStore")
 const roundState = await import("./roundState")
 const signingRecord = await import("src/libs/identity/signingRecord")
@@ -387,6 +387,63 @@ describe("rebuilding a block's transactions", () => {
         }
     })
 
+    describe("a source that serves one transaction a reply", () => {
+        const block = Array.from({ length: 40 }, (_, i) => `s${i}`)
+        const trickling = (calls: string[][], options: unknown[] = []) => ({
+            identity: "slow",
+            call: async (req: any, _retry: unknown, opts: unknown) => {
+                const hashes: string[] = req.params[0].data.hashes
+                calls.push(hashes)
+                options.push(opts)
+                await new Promise(r => setTimeout(r, 20))
+                return { result: 200, response: [tx(hashes[0], 1, hashes[0])] }
+            },
+        })
+        const honest = (calls: string[][]) => ({
+            identity: "honest",
+            call: async (req: any) => {
+                const hashes: string[] = req.params[0].data.hashes
+                calls.push(hashes)
+                return { result: 200, response: hashes.map(h => tx(h, 1, h)) }
+            },
+        })
+        afterEach(() => {
+            lockRebuildTiming.sourceMs = 8_000
+        })
+
+        it("holds the rebuild no longer than its fetch deadline", async () => {
+            const calls: string[][] = []
+            const options: any[] = []
+            const started = Date.now()
+            const rebuilt = await rebuildTransactions(
+                10, inputs(block), [trickling(calls, options) as any], blockOf(inputs(block)),
+                Date.now() + 900,
+            )
+            expect(rebuilt).toBeNull()
+            expect(Date.now() - started).toBeLessThan(1_500)
+            expect(calls.length).toBeGreaterThan(0)
+            expect(calls.length).toBeLessThan(block.length)
+            // Each call bounded by what is left, and no verdict on the member
+            for (const o of options) {
+                expect(o.timeoutMs).toBeLessThanOrEqual(3_000)
+                expect(o.offlineOnTimeout).toBe(false)
+            }
+        })
+
+        it("is left after its share of the time, and the next member serves the rest", async () => {
+            lockRebuildTiming.sourceMs = 700
+            const slow: string[][] = []
+            const fast: string[][] = []
+            const rebuilt = await rebuildTransactions(
+                10, inputs(block), [trickling(slow) as any, honest(fast) as any], blockOf(inputs(block)),
+            )
+            expect(rebuilt?.txs.map(t => t.hash)).toEqual(block)
+            expect(slow.length).toBeGreaterThan(0)
+            expect(slow.length).toBeLessThan(block.length)
+            expect(fast.length).toBeGreaterThan(0)
+        })
+    })
+
     it("gives up when a transaction cannot be found", async () => {
         mempool.set("t1", tx("t1", 1))
         const source = { identity: "a", call: async () => ({ result: 404, response: [] }) }
@@ -405,7 +462,7 @@ describe("rebuilding a block's transactions", () => {
         const rebuilt = await rebuildTransactions(10, inputs(["t0", "t1"]), [], blockOf(inputs(["t0", "t1"])))
         expect(rebuilt?.txs.map(t => [t.hash, t.status])).toEqual([
             ["t0", "failed"],
-            ["t1", undefined],
+            ["t1", "pending"],
         ])
     })
 

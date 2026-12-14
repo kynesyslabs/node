@@ -579,7 +579,7 @@ async function cmdChallenge(): Promise<void> {
     const validator = flags.validator
     const transfer = flags.transfer
     if (!validator || !transfer) {
-        exitWith("usage: validator challenge --validator <0x...> --transfer <solana signature>")
+        exitWith("usage: validator challenge --validator <0x...> --transfer <transfer signature | current token account | mint (burn)>")
     }
     const demos = await connect()
     const info = (await demos.getValidatorInfo(validator.toLowerCase())) as { nftProofTx?: string | null } | null
@@ -599,7 +599,7 @@ const USAGE =
     "  stake --nft-proof <signature>\n" +
     "  stake --nft-mint <MINT> --solana-keypair <key file> [--account <n>]\n" +
     `  key file: ${ACCEPTED_SECRET_FORMATS}; --account picks the mnemonic account index\n` +
-    "  challenge --validator <0x...> --transfer <signature>"
+    "  challenge --validator <0x...> --transfer <transfer signature | current token account | mint (burn)>"
 
 async function main(): Promise<void> {
     const { positionals, flags } = parseArgs(process.argv.slice(2))

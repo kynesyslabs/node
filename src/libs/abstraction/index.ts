@@ -1,5 +1,6 @@
 import { web2ProofBindingActiveForPendingBlock } from "@/forks/web2ProofBindingGate"
 import { telegramSenderBindingActive } from "@/forks/telegramSenderBindingGate"
+import { isTelegramBotKey, telegramBotKeysActive } from "@/forks/telegramBotKeysGate"
 import { web2BoundProofMessage } from "./web2/boundMessage"
 import { GithubProofParser } from "./web2/github"
 import { TwitterProofParser } from "./web2/twitter"
@@ -11,6 +12,7 @@ import { hexToUint8Array, ucrypto } from "@kynesyslabs/demosdk/encryption"
 import { Twitter } from "../identity/tools/twitter"
 import type { GenesisBlock } from "node_modules/@kynesyslabs/demosdk/build/types/blockchain/blocks" // TODO Properly import from types
 import log from "src/utilities/logger"
+import { sanitizeForLog } from "src/utilities/logSafe"
 import {
     TelegramAttestationPayload,
     TelegramSignedAttestation,
@@ -29,21 +31,13 @@ import TxValidatorPool from "../blockchain/validation/txValidatorPool"
  * @returns Verification result
  */
 /**
- * Check if a bot address is authorized by verifying it exists in genesis block balances
- * @param botAddress - The bot's address to check
- * @returns Promise<boolean> - true if bot is authorized (has balance in genesis), false otherwise
+ * Whether `botAddress` may attest Telegram accounts. Under `telegramBotKeys`
+ * only the bot keys the genesis lists do; before it, any genesis account
+ * holding 1000 DEM or more.
  */
-/**
- * Check if a bot address is authorized by verifying it exists in genesis block balances
- * @param botAddress - The bot's address to check
- * @returns Promise<boolean> - true if bot is authorized (has balance in genesis), false otherwise
- */
-async function checkBotAuthorization(botAddress: string): Promise<boolean> {
-    if (getSharedState.genesisIdentities.has(botAddress)) {
-        return true
-    }
-
-    return false
+function checkBotAuthorization(botAddress: string): boolean {
+    if (telegramBotKeysActive()) return isTelegramBotKey(botAddress)
+    return getSharedState.genesisIdentities.has(botAddress)
 }
 
 function sameAccountKey(a: unknown, b: unknown): boolean {
@@ -60,9 +54,9 @@ async function verifyTelegramProof(
     try {
         // Parse the telegram attestation from proof field
         const telegramAttestation = payload.proof as TelegramSignedAttestation
-        log.info(
-            "telegramAttestation" +
-                JSON.stringify(telegramAttestation, null, 2),
+        log.debug(
+            "telegramAttestation from " +
+                sanitizeForLog(telegramAttestation?.payload?.telegram_user_id ?? "?"),
         )
 
         // Validate attestation structure
@@ -134,27 +128,37 @@ async function verifyTelegramProof(
             }
         }
 
-        // INFO: Verify user signature
-        const userSignatureValid = await TxValidatorPool.getInstance().verify({
-            algorithm: "ed25519",
-            message: new TextEncoder().encode(attestationPayload.challenge),
-            publicKey: hexToUint8Array(attestationPayload.public_key),
-            signature: hexToUint8Array(attestationPayload.signature),
-        })
-
-        if (!userSignatureValid) {
+        // An account cannot be the bot for its own link: it would vouch for
+        // a Telegram account it does not hold.
+        if (
+            telegramBotKeysActive() &&
+            (sameAccountKey(botAddress, attestationPayload.public_key) ||
+                sameAccountKey(botAddress, sender))
+        ) {
             return {
                 success: false,
-                message: "User challenge signature verification failed",
+                message: "Telegram attestation is signed by the account it links",
+            }
+        }
+
+        // The bot set is in memory: checked before either signature, so a
+        // link from an unknown bot costs no verify at apply.
+        if (!checkBotAuthorization(botAddress)) {
+            return {
+                success: false,
+                message: telegramBotKeysActive()
+                    ? "Unauthorized bot - not a Telegram bot key of this network"
+                    : "Unauthorized bot - not found in genesis addresses",
             }
         }
 
         // Prepare the message that was signed (stringify the payload for consistent hashing)
         const messageToVerify = JSON.stringify(attestationPayload)
 
-        // Verify BOT signature against the attestation payload
-        // The bot has already verified the user signature locally
-        const botSignatureValid = await TxValidatorPool.getInstance().verify({
+        // Both signatures are checked in this thread, not on the worker pool:
+        // apply re-checks a Telegram link, and a pool that is busy or down
+        // would fail it on one node while the others link it.
+        const botSignatureValid = await ucrypto.verify({
             algorithm: signature.type,
             message: new TextEncoder().encode(messageToVerify),
             publicKey: hexToUint8Array(botAddress), // Bot's public key
@@ -168,12 +172,19 @@ async function verifyTelegramProof(
             }
         }
 
-        // Check bot authorization - bot must have balance in genesis block
-        const botAuthorized = await checkBotAuthorization(botAddress)
-        if (!botAuthorized) {
+        // The user's signature is checked after the bot's, which a sender
+        // cannot forge for a genesis bot.
+        const userSignatureValid = await ucrypto.verify({
+            algorithm: "ed25519",
+            message: new TextEncoder().encode(attestationPayload.challenge),
+            publicKey: hexToUint8Array(attestationPayload.public_key),
+            signature: hexToUint8Array(attestationPayload.signature),
+        })
+
+        if (!userSignatureValid) {
             return {
                 success: false,
-                message: "Unauthorized bot - not found in genesis addresses",
+                message: "User challenge signature verification failed",
             }
         }
 
@@ -317,7 +328,7 @@ export async function verifyWeb2Proof(
     try {
         const { message, type, signature } = await instance.readData(
             payload.proof as string,
-            { username: payload.username, userId: payload.userId },
+            { username: payload.username, userId: payload.userId, sender },
         )
         // Domain proofs (#897 / DEM-767): the signed message is domain-separated
         // and bound to the verified host AND the sender, so a signature can't be

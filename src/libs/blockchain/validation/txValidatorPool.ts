@@ -22,6 +22,7 @@ import type {
     WorkerResponse,
 } from "./types"
 import type { signedObject } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto"
+import { PoolBusyError } from "./txValidatorPool.errors"
 
 // Validate batches of every size go through the pool. The point of the pool
 // is to keep crypto work off the main event loop, not to amortize IPC; a
@@ -54,6 +55,22 @@ interface PendingRequest {
  * requests never queues in front of consensus work on slot 0.
  */
 export type PoolLane = "consensus" | "general"
+
+/**
+ * Requests the general lane may hold waiting before verifyUnlessBusy
+ * refuses with PoolBusyError instead of queueing: outside requests feed it,
+ * and an unbounded queue would delay the node's own checks behind them.
+ */
+export const GENERAL_LANE_MAX_PENDING = 4096
+
+/**
+ * Extra general-lane room past GENERAL_LANE_MAX_PENDING for requests that
+ * claim a key exempt from the client limits (a validator, this node, an
+ * operator-whitelisted key), so a client flood that fills the lane does not
+ * also refuse them. A false claim fails verification and is counted in that
+ * key's own failure bucket.
+ */
+export const GENERAL_LANE_RESERVED = 1024
 
 interface WorkerHandle {
     worker: Worker
@@ -336,6 +353,7 @@ export default class TxValidatorPool {
         txs: Transaction[],
         isPostFork: boolean,
         signatureDomain: TxSignatureDomain = LEGACY_SIGNATURE_DOMAIN,
+        lane: PoolLane = "general",
     ): Promise<TxValidationResult[]> {
         log.only("[TxValidatorPool] validate() called")
         log.only(`[TxValidatorPool] txs length: ${txs.length}`)
@@ -362,7 +380,7 @@ export default class TxValidatorPool {
         const dispatched = chunks.map(c =>
             c.length === 0
                 ? Promise.resolve([] as TxValidationResult[])
-                : this.dispatchChunk(c, hints, isPostFork, signatureDomain),
+                : this.dispatchChunk(c, hints, isPostFork, signatureDomain, lane),
         )
         const settled = await Promise.allSettled(dispatched)
 
@@ -441,6 +459,23 @@ export default class TxValidatorPool {
     }
 
     /**
+     * verify() on the general lane for work an outside request asks for:
+     * refused with PoolBusyError, not queued, once that lane holds
+     * GENERAL_LANE_MAX_PENDING requests, or GENERAL_LANE_RESERVED more for
+     * a request that claims an exempt key.
+     */
+    async verifyUnlessBusy(
+        signed: signedObject,
+        options: { reserved?: boolean } = {},
+    ): Promise<boolean> {
+        const cap = options.reserved
+            ? GENERAL_LANE_MAX_PENDING + GENERAL_LANE_RESERVED
+            : GENERAL_LANE_MAX_PENDING
+        if (this.generalLanePending() >= cap) throw new PoolBusyError()
+        return this.verify(signed)
+    }
+
+    /**
      * Generic single-request dispatcher used by sign() and verify(). Wraps
      * the postMessage in the same pending/timeout machinery as dispatchChunk
      * but for one request whose result type is known by the caller.
@@ -516,11 +551,13 @@ export default class TxValidatorPool {
         hints: IdentityHintMap,
         isPostFork: boolean,
         signatureDomain: TxSignatureDomain,
+        lane: PoolLane,
     ): Promise<TxValidationResult[]> {
-        // Round-robin worker selection. We allow each worker to hold multiple
-        // in-flight requests because validation throughput per worker is
-        // bounded by ucrypto.verify, not by request count.
-        const handle = this.pickWorker()
+        // Round-robin worker selection on the general lane, least loaded on
+        // the consensus lane. We allow each worker to hold multiple in-flight
+        // requests because validation throughput per worker is bounded by
+        // ucrypto.verify, not by request count.
+        const handle = this.pickWorker(lane)
         if (!handle) {
             return Promise.reject(new Error("no workers available"))
         }
@@ -578,6 +615,16 @@ export default class TxValidatorPool {
             if (handle) return handle
         }
         return this.workers[0] ?? null
+    }
+
+    /** Requests waiting on the workers the general lane uses. */
+    private generalLanePending(): number {
+        const first = this.workers.length > 1 ? 1 : 0
+        let pending = 0
+        for (let slot = first; slot < this.workers.length; slot++) {
+            pending += this.workers[slot]?.pending.size ?? 0
+        }
+        return pending
     }
 
     /** Fewest pending requests wins; ties go to the lower slot, so slot 0. */

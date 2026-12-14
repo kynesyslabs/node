@@ -11,7 +11,7 @@ import {
     InvalidAuthBlockFormatError,
     OmniProtocolError,
 } from "../types/errors"
-import { ERROR_CODE_UNAUTHORIZED } from "../constants"
+import { ERROR_CODE_UNAUTHORIZED, PREAUTH_MAX_PAYLOAD_SIZE } from "../constants"
 
 export type ConnectionState =
     | "PENDING_AUTH" // Waiting for hello_peer
@@ -66,6 +66,10 @@ export class InboundConnection extends EventEmitter {
         this.config = config
         this.rateLimiter = config.rateLimiter
         this.framer = new MessageFramer()
+        // Same rule as PeerConnection: 4 MiB frames until the chain lists
+        // the proven identity as a validator.
+        this.framer.setMaxPayloadSize(PREAUTH_MAX_PAYLOAD_SIZE)
+        this.framer.capSmallRequests()
     }
 
     /**
@@ -158,9 +162,16 @@ export class InboundConnection extends EventEmitter {
             const ipAddress = this.socket.remoteAddress || "unknown"
 
             // Check IP-based rate limit
-            const ipResult: { allowed: boolean; reason?: string } = this.provenValidator
+            let ipResult: { allowed: boolean; reason?: string; daily?: boolean } = this.provenValidator
                 ? { allowed: true }
                 : this.rateLimiter.checkIPRequest(ipAddress)
+            // A validator sharing an address with a client that spent the
+            // day's budget must still be able to prove itself: a request whose
+            // auth block names a validator skips the daily budget, and the
+            // dispatcher refuses it below unless the signature holds.
+            if (!ipResult.allowed && ipResult.daily && message.auth && await this.namesValidator(message.auth.identity)) {
+                ipResult = { allowed: true }
+            }
             if (!ipResult.allowed) {
                 log.warning(
                     `[InboundConnection] ${this.connectionId} IP rate limit exceeded: ${ipResult.reason}`,
@@ -235,6 +246,7 @@ export class InboundConnection extends EventEmitter {
             const errorPayload = Buffer.from(
                 JSON.stringify({
                     error: String(error),
+                    ...(error instanceof OmniProtocolError ? { code: error.code } : {}),
                 }),
             )
             await this.sendResponse(message.header.sequence, errorPayload)
@@ -258,14 +270,14 @@ export class InboundConnection extends EventEmitter {
      * Called by the dispatcher after the signature checks out, never from the
      * unverified claim in the block.
      */
-    private adoptVerifiedIdentity(identity: string): void {
+    private async adoptVerifiedIdentity(identity: string): Promise<void> {
         if (this.peerIdentity) {
             return
         }
 
         this.peerIdentity = identity
         this.state = "AUTHENTICATED"
-        void this.markIfValidator(identity)
+        const validator = this.markIfValidator(identity)
 
         if (this.authTimer) {
             clearTimeout(this.authTimer)
@@ -276,6 +288,7 @@ export class InboundConnection extends EventEmitter {
         log.info(
             `[InboundConnection] ${this.connectionId} authenticated via auth block as ${identity}`,
         )
+        await validator
     }
 
     /**
@@ -283,12 +296,26 @@ export class InboundConnection extends EventEmitter {
      * one the chain lists as a validator is moved off it. Same rule as the
      * connection pool's slot release.
      */
+    private async namesValidator(publicKey: Buffer): Promise<boolean> {
+        try {
+            const { isMergePeerEligible } = await import(
+                "src/libs/consensus/mergePeerEligibility"
+            )
+            return await isMergePeerEligible("0x" + publicKey.toString("hex"))
+        } catch {
+            return false
+        }
+    }
+
     private async markIfValidator(identity: string): Promise<void> {
         try {
             const { isMergePeerEligible } = await import(
                 "src/libs/consensus/mergePeerEligibility"
             )
             this.provenValidator = await isMergePeerEligible(identity)
+            if (this.provenValidator) {
+                this.framer.setMaxPayloadSize(MessageFramer.MAX_PAYLOAD_SIZE)
+            }
         } catch (error) {
             log.warning(
                 `[InboundConnection] ${this.connectionId} validator lookup failed for ${identity}, keeping the per-IP limit: ${error instanceof Error ? error.message : String(error)}`,

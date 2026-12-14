@@ -114,6 +114,7 @@ export const handleGetIdentities: OmniHandler<Buffer> = async ({
         const httpResponse = await manageGCRRoutines(
             context.peerIdentity,
             httpPayload,
+            context.remoteAddress,
         )
 
         if (httpResponse.result === 200) {
@@ -176,6 +177,7 @@ export const handleGetWeb2Identities: OmniHandler<Buffer> = async ({
         const httpResponse = await manageGCRRoutines(
             context.peerIdentity,
             httpPayload,
+            context.remoteAddress,
         )
 
         if (httpResponse.result === 200) {
@@ -238,6 +240,7 @@ export const handleGetXmIdentities: OmniHandler<Buffer> = async ({
         const httpResponse = await manageGCRRoutines(
             context.peerIdentity,
             httpPayload,
+            context.remoteAddress,
         )
 
         if (httpResponse.result === 200) {
@@ -300,6 +303,7 @@ export const handleGetPoints: OmniHandler<Buffer> = async ({
         const httpResponse = await manageGCRRoutines(
             context.peerIdentity,
             httpPayload,
+            context.remoteAddress,
         )
 
         if (httpResponse.result === 200) {
@@ -347,6 +351,7 @@ export const handleGetTopAccounts: OmniHandler<Buffer> = async ({
         const httpResponse = await manageGCRRoutines(
             context.peerIdentity,
             httpPayload,
+            context.remoteAddress,
         )
 
         if (httpResponse.result === 200) {
@@ -409,6 +414,7 @@ export const handleGetReferralInfo: OmniHandler<Buffer> = async ({
         const httpResponse = await manageGCRRoutines(
             context.peerIdentity,
             httpPayload,
+            context.remoteAddress,
         )
 
         if (httpResponse.result === 200) {
@@ -473,6 +479,7 @@ export const handleValidateReferral: OmniHandler<Buffer> = async ({
         const httpResponse = await manageGCRRoutines(
             context.peerIdentity,
             httpPayload,
+            context.remoteAddress,
         )
 
         if (httpResponse.result === 200) {
@@ -537,6 +544,7 @@ export const handleGetAccountByIdentity: OmniHandler<Buffer> = async ({
         const httpResponse = await manageGCRRoutines(
             context.peerIdentity,
             httpPayload,
+            context.remoteAddress,
         )
 
         if (httpResponse.result === 200) {

@@ -180,14 +180,14 @@ describe("#941: SDK-signed governance transactions hash and verify on the node",
     // propose whose fee edit was written in DEM failed with "Transaction hash
     // mismatch".
     //
-    // This form passes only the hash and signature checks. Edit binding
-    // refuses it: it compares a shipped amount in the shape apply uses (see
-    // the module comment of src/libs/blockchain/validation/editBinding.ts),
-    // and apply would read the number as OS (BigInt(amount) in
-    // GCRBalanceRoutines), as editBinding.test.ts already pins ("refuses a
-    // gas edit shipped as a DEM number after osDenomination"). Here it is
-    // refused at peer admission with editBinding dormant.
-    it("osDenomination on: a propose whose fee edit is written in DEM still hashes and verifies as the SDK signed it", async () => {
+    // The signature still verifies over this form, but it is not the body the
+    // SDK signed: apply reads the number as OS (BigInt(amount) in
+    // GCRBalanceRoutines). The RPC coherence check refuses a non-canonical
+    // amount outright, and edit binding refuses it too: it compares a shipped
+    // amount in the shape apply uses (see the module comment of
+    // src/libs/blockchain/validation/editBinding.ts), as editBinding.test.ts
+    // pins ("refuses a gas edit shipped as a DEM number after osDenomination").
+    it("osDenomination on: a propose whose fee edit is rewritten as a DEM number still verifies its signature but is refused", async () => {
         const demos = await sdkSigner(true)
         const tx = (await DemosTransactions.proposeNetworkUpgrade(
             ISSUE_PROPOSAL,
@@ -209,7 +209,11 @@ describe("#941: SDK-signed governance transactions hash and verify on the node",
         fee.amount = 1
 
         const { rpc, mempool } = hashChecks(tx, true)
-        expect(rpc).toEqual({ coherent: true })
+        expect(rpc).toEqual({
+            coherent: false,
+            reason: "gcr_edits[1].amount is not a canonical OS decimal string",
+        })
+        // Hash and signature alone (no canonicalAmounts rule) still match
         expect(await mempool).toEqual({ hash: tx.hash, valid: true })
 
         const edits = await verifyAdmissionEdits(tx)

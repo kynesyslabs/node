@@ -160,6 +160,8 @@ beforeEach(() => {
             inserted.splice(0, inserted.length, ...kept)
             return { affected: before - inserted.length }
         },
+        // The pool's usage, which a peer's merge is held under (Mempool.getUsage)
+        query: async () => [{ count: inserted.length, bytes: 0 }],
     }
 })
 

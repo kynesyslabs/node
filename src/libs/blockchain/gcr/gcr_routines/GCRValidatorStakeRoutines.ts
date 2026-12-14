@@ -25,6 +25,7 @@ import { quorumThreshold } from "src/libs/consensus/v2/quorum"
 import { getSharedState } from "src/utilities/sharedState"
 import { chainMinValidatorStakeAtApply } from "src/features/staking/chainMinStake"
 import { isAllowlistedMint } from "src/features/staking/nftAllowlist"
+import { provenProofSlot, seatProofSlotUnknown } from "src/features/staking/provenProofSlots"
 import { nftGatingActive } from "@/forks/nftValidatorGatingGate"
 
 /** What a block's apply knows beyond the validator row. */
@@ -638,8 +639,10 @@ function closeSeat(row: Validators): void {
  * The NFT rules every node applies when a stake takes a seat: a proof is
  * recorded and its mint is allowlisted. Another seat backed by the same
  * mint is evicted, since the proof was signed by the wallet that holds the
- * NFT now, which admission checked against Solana along with the proof
- * being later than that seat's. Admission judged each entrance against the
+ * NFT now, which admission checked against Solana along with either current
+ * holding of the proof's token account (cross-owner rebind under
+ * `seatHolderChallenge`) or the proof being later than that seat's (same-owner,
+ * dormant, or fallback). Admission judged each entrance against the
  * chain before the block, so two entrances with one mint in the same block
  * were never ordered against each other: the first applied keeps the seat
  * and the later one is refused, and may come back in a later block, where
@@ -756,7 +759,10 @@ async function applyNftStake(
     row.nft_mint = nft!.mint
     row.nft_owner = nft!.owner
     row.nft_proof_tx = nft!.proofTx
+    // Node-local: kept when this node read the proof, filled in later otherwise
+    row.nft_proof_slot = provenProofSlot(nft!.proofTx)
     await repo.save(row)
+    if (row.nft_proof_slot === null) seatProofSlotUnknown()
     log.info("VALIDATORS", `[stake] ${account} took a seat with NFT ${nft!.mint}`)
     return {
         success: true,

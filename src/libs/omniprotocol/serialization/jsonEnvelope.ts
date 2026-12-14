@@ -1,6 +1,7 @@
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
 
 import { PrimitiveDecoder, PrimitiveEncoder } from "./primitives"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 interface EnvelopeBody {
     response: unknown
@@ -31,7 +32,7 @@ export function decodeRpcResponse(buffer: Buffer): RPCResponse {
     offset += length.bytesRead
 
     const body = buffer.subarray(offset, offset + length.value)
-    const envelope = JSON.parse(body.toString("utf8")) as EnvelopeBody
+    const envelope = parseBoundedJson(body.toString("utf8")) as EnvelopeBody
 
     return {
         result: status.value,
@@ -53,5 +54,5 @@ export function decodeJsonRequest<T = unknown>(buffer: Buffer): T {
         length.bytesRead,
         length.bytesRead + length.value,
     )
-    return JSON.parse(json.toString("utf8")) as T
+    return parseBoundedJson(json.toString("utf8")) as T
 }

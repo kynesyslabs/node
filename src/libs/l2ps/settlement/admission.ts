@@ -5,6 +5,8 @@ import { canonicallyOrderable } from "@/libs/consensus/v2/routines/deterministic
 import { chooseSenderOverflow } from "@/libs/blockchain/mempoolLimits"
 import log from "@/utilities/logger"
 import { MAX_SETTLEMENT_BATCHES_PER_BLOCK } from "./blockCap"
+import { settledTransferRefusal } from "./batchSeats"
+import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
 import {
     nativeTransferFeeOs,
     parseSettlement,
@@ -71,6 +73,11 @@ export async function settlementAdmissionRefusal(
         settlementFeeRefusal(parsed.value, await nativeTransferFeeOs()) ??
         settlementFeeCreditRefusal(parsed.value) ??
         settlementSignatureRefusal(parsed.value, settlementChainId(), true) ??
+        // A batch the tip settled can never apply. A locked candidate or a
+        // released list is forged as bound, so only fresh intake is judged.
+        (l2psBatchSeatsActive(context.tip + 1) && !context.lockedCandidate && !context.listChecks
+            ? await settledTransferRefusal(parsed.value)
+            : null) ??
         (context.lockedCandidate ? null : await proofAdmission(sender, String(tx.hash), parsed.value, context))
     )
 }

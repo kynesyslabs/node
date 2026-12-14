@@ -11,6 +11,11 @@ jest.mock("@/utilities/logger", () => ({
     },
 }))
 
+// The routines read one fork gate from the shared state, which would load
+// the whole node; txShapeBinding's bounds have their own suite.
+jest.mock("@/forks/forkGates", () => ({ isForkActive: () => false }))
+jest.mock("@/utilities/sharedState", () => ({ getSharedState: { lastBlockNumber: 0 } }))
+
 // Mock SDK
 jest.mock("@kynesyslabs/demosdk", () => ({
     __esModule: true,

@@ -603,6 +603,31 @@ export class UDIdentityManager {
     }
 
     /**
+     * Whether `signer`, the address that signed a stored UD link (admission
+     * checked it against the domain's records), is one of the account's
+     * mainnet wallets. Reads chain state only: points awarded after a block
+     * commits must come out the same on every node, now or when syncing.
+     */
+    static signerIsLinkedWallet(
+        signer: string,
+        identities: Record<string, Record<string, Record<string, any>[]>> | undefined,
+    ): boolean {
+        // EVM addresses compare without case; other chains' spellings are exact
+        const spell = (a: string) => (/^0x[0-9a-fA-F]+$/.test(a) ? a.toLowerCase() : a)
+        const wanted = spell(signer)
+        for (const chainType in identities ?? {}) {
+            const mainnet = identities![chainType]?.mainnet
+            if (!Array.isArray(mainnet)) continue
+            for (const identity of mainnet) {
+                if (typeof identity?.address === "string" && spell(identity.address) === wanted) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
      * Check if the owner is linked to the signer
      *
      * @param address - The Demos address

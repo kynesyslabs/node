@@ -195,8 +195,9 @@ describe("nesting in the row's own values", () => {
         const deepTo = honest(set("content.to", { data: nested(10_000) }))
         expect(() => insertRow(deepTo)).toThrow(RangeError)
         expect(transactionRowRefusal(deepTo)).toContain("to nests")
-        // The signature is not hashed and goes through JSON.stringify.
-        const deepSignature = honest(set("signature", { type: "ed25519", data: "ef".repeat(64), x: nested(50_000) }))
+        // The signature is not hashed and its type and data go through
+        // JSON.stringify (other keys are not stored).
+        const deepSignature = honest(set("signature", { type: "ed25519", data: nested(50_000) }))
         expect(() => insertRow(deepSignature)).toThrow(RangeError)
         expect(transactionRowRefusal(deepSignature)).toContain("signature nests")
     })

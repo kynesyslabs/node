@@ -91,3 +91,54 @@ describe("GCR read routines on an address with no account", () => {
         expect(saves).toBe(0)
     })
 })
+
+describe("provider identity lists read the named address", () => {
+    const CALLER = "0x" + "11".repeat(32)
+    const OTHER = "0x" + "22".repeat(32)
+    const passport = [{ address: "0xabc", score: 30 }]
+
+    beforeEach(() => {
+        rows.clear()
+        rows.set(OTHER, { pubkey: OTHER, identities: { xm: {}, web2: {}, pqc: {}, ud: [], humanpassport: passport } })
+        rows.set(CALLER, { pubkey: CALLER, identities: { xm: {}, web2: {}, pqc: {}, ud: [] } })
+    })
+
+    it("answers for the address in params, not for the signer", async () => {
+        const res = await manageGCRRoutines(CALLER, {
+            method: "getHumanPassportIdentities",
+            params: [OTHER],
+        })
+        expect(res.result).toBe(200)
+        expect(res.response).toEqual(passport)
+        for (const method of ["getNomisIdentities", "getEthosIdentities"]) {
+            const r = await manageGCRRoutines(CALLER, { method, params: [OTHER] })
+            expect(r.result).toBe(200)
+            expect(Array.isArray(r.response)).toBe(true)
+        }
+    })
+
+    it("falls back to the signer when no address is named", async () => {
+        const res = await manageGCRRoutines(OTHER, {
+            method: "getHumanPassportIdentities",
+            params: [],
+        })
+        expect(res.response).toEqual(passport)
+    })
+
+    it("refuses an unsigned request that names no address", async () => {
+        const res = await manageGCRRoutines("", {
+            method: "getNomisIdentities",
+            params: [],
+        })
+        expect(res.result).toBe(400)
+    })
+
+    it("no longer serves identity_assign_from_write", async () => {
+        const res = await manageGCRRoutines(CALLER, {
+            method: "identity_assign_from_write",
+            params: [{}],
+        })
+        expect(res.result).toBe(400)
+        expect(res.extra).toBe("Unknown message: identity_assign_from_write")
+    })
+})

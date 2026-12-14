@@ -18,7 +18,7 @@ export interface DispatchOptions<TPayload = unknown> {
      * Runs once this message's auth block has verified, before the handler.
      * The connection uses it to adopt an identity only after proof.
      */
-    onAuthVerified?: (identity: string) => void
+    onAuthVerified?: (identity: string) => void | Promise<void>
 }
 
 type PeerManagerClass = typeof import("src/libs/peer/PeerManager").default
@@ -87,7 +87,7 @@ export async function dispatchOmniMessage<TPayload = unknown>(
         // Update context with verified identity
         options.context.peerIdentity = verificationResult.peerIdentity!
         options.context.isAuthenticated = true
-        options.onAuthVerified?.(verificationResult.peerIdentity!)
+        await options.onAuthVerified?.(verificationResult.peerIdentity!)
         await notePeerAlive(verificationResult.peerIdentity!)
     }
 

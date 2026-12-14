@@ -18,6 +18,11 @@ NOTE: The fee is locked by the node and released when the block itself is confir
 
 */
 import {
+    boundedEd25519Signature,
+    boundedTxAttrs,
+    boundedTxSignature,
+} from "src/libs/blockchain/validation/unhashedFields"
+import {
     RawTransaction,
     Transaction as ITransaction,
 } from "@kynesyslabs/demosdk/types"
@@ -32,9 +37,11 @@ import prefetchIdentities from "./validation/prefetchIdentities"
 import { validateTxSignature, type TxSignatureDomain } from "./validation/txValidator"
 import TxValidatorPool from "./validation/txValidatorPool"
 import {
+    isForkActive,
     serializeTransactionContent,
     pendingTxSignatureContext,
 } from "@/forks"
+import { nonCanonicalAmountRefusal } from "../crypto/txContentSerializer"
 import { Transactions } from "@/model/entities/Transactions"
 import {
     admissionRefusal,
@@ -278,9 +285,15 @@ export default class Transaction implements ITransaction {
                 reason: `Transaction content cannot be serialized: ${detail}`,
             }
         }
-        return derivedHash === tx.hash
-            ? { coherent: true }
-            : { coherent: false, reason: "Transaction hash mismatch" }
+        if (derivedHash !== tx.hash) {
+            return { coherent: false, reason: "Transaction hash mismatch" }
+        }
+        // Admission holds every body to the amounts its hash covers
+        if (isForkActive("osDenomination", height)) {
+            const refusal = nonCanonicalAmountRefusal(tx.content)
+            if (refusal !== null) return { coherent: false, reason: refusal }
+        }
+        return { coherent: true }
     }
 
     /**
@@ -408,8 +421,10 @@ export default class Transaction implements ITransaction {
         // the raw tx still works because no `bigint` is introduced).
         const rawTx = {
             blockNumber: tx.blockNumber,
-            signature: JSON.stringify(tx.signature), // REVIEW This is a horrible thing, if it even works
-            ed25519_signature: tx.ed25519_signature,
+            // The unsigned parts a peer may serve padded are cut to what
+            // is signed or verified
+            signature: JSON.stringify(boundedTxSignature(tx.signature)),
+            ed25519_signature: boundedEd25519Signature(tx.signature, tx.ed25519_signature),
             status: tx.status,
             hash: tx.hash,
             content: JSON.stringify(tx.content),
@@ -429,7 +444,8 @@ export default class Transaction implements ITransaction {
             // runs (P6). The DB column is nullable.
             rpcAddress: tx.content.transaction_fee.rpc_address ?? null,
             id: 0, // ? What is this?
-            attrs: withStorableText(tx.attrs),
+            // Oversized attrs keep only the keys honest nodes write.
+            attrs: withStorableText(boundedTxAttrs(tx.attrs)) as RawTransaction["attrs"],
         }
 
         return rawTx

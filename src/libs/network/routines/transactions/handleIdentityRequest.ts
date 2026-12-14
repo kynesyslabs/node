@@ -7,6 +7,7 @@ import {
     UDIdentityAssignPayload,
 } from "@kynesyslabs/demosdk/abstraction"
 import { verifyWeb2Proof } from "@/libs/abstraction"
+import { xmFieldLengthRefusal } from "@/libs/identity/xmProof"
 import { Transaction } from "@kynesyslabs/demosdk/types"
 import { PqcIdentityAssignPayload } from "@kynesyslabs/demosdk/abstraction"
 import IdentityManager from "@/libs/blockchain/gcr/gcr_routines/identityManager"
@@ -20,6 +21,7 @@ import { isForkActive } from "@/forks/forkGates"
 import { getSharedState } from "@/utilities/sharedState"
 import Datasource from "@/model/datasource"
 import { ProofVerifier } from "@/features/zk/proof/ProofVerifier"
+import { attestationKey, refusedPairing, startPairing, type PairingSlot } from "@/features/zk/proof/attestationAdmission"
 import {
     attestationContextError,
     nonCanonicalSignalError,
@@ -31,6 +33,7 @@ import { zkEnrollmentFor } from "@/libs/blockchain/gcr/gcr_routines/routines/zkR
 import { IdentityCommitment } from "@/model/entities/GCRv2/IdentityCommitment"
 
 import { identityContextRefusal } from "@/libs/blockchain/validation/txShapeRules"
+import { groth16ProofProblem } from "@/features/zk/proof/groth16Shape"
 
 import type { IdentityResponse } from "./identityReply"
 
@@ -211,15 +214,36 @@ export default async function handleIdentityRequest(
             // client from being told an attestation passed that never lands.
             const contextError = attestationContextError(attestation.public_signals)
             if (contextError) return { success: false, message: contextError }
+            // Before any parse of the proof; node-local, so on every schedule
+            const proofProblem = groth16ProofProblem(attestation.proof)
+            if (proofProblem) return { success: false, message: `Invalid ZK attestation: ${proofProblem}` }
+
+            const key = attestationKey(attestation.proof, attestation.public_signals)
+            const known = refusedPairing(key)
+            if (known) return { success: false, message: known }
 
             // Checked only: the nullifier is marked when the block that
             // carries the transaction commits
             const db = await Datasource.getInstance()
             const verifier = new ProofVerifier(db.getDataSource())
-            const result = await verifier.checkIdentityAttestation({
-                proof: attestation.proof,
-                publicSignals: attestation.public_signals,
-            })
+            let slot: PairingSlot | null = null
+            let failed = false
+            let result: Awaited<ReturnType<ProofVerifier["checkIdentityAttestation"]>>
+            try {
+                result = await verifier.checkIdentityAttestation(
+                    { proof: attestation.proof, publicSignals: attestation.public_signals },
+                    () => {
+                        const started = startPairing(key)
+                        slot = started
+                        return "reason" in started ? started.reason : null
+                    },
+                )
+                // Past the slot only the pairing refuses; a throw keeps nothing
+                failed = !result.valid
+            } finally {
+                const taken = slot as PairingSlot | null
+                if (taken?.ok) taken.end(failed)
+            }
 
             return {
                 success: result.valid,
@@ -245,7 +269,13 @@ export default async function handleIdentityRequest(
                 message: "Identity removed",
             }
         }
-        case "xm_identity_remove":
+        case "xm_identity_remove": {
+            // No link holds a longer field, and canonicalizing the target
+            // to find the entry can decode it.
+            const lengthRefusal = xmFieldLengthRefusal(payload.payload)
+            if (lengthRefusal) return { success: false, message: lengthRefusal }
+            return { success: true, message: "Identity removed" }
+        }
         case "pqc_identity_remove":
         case "nomis_identity_remove":
         case "ethos_identity_remove":

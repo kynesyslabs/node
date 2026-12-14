@@ -615,9 +615,12 @@ if [ "${CARRYOVER}" = 1 ]; then
 fi
 # Every fork the image knows must be declared in a launch-shape genesis: one it
 # does not declare would run at its code default, which is not what the
-# launch genesis does. Read from the image's own DEFAULT_FORK_CONFIG.
+# launch genesis does. Read from the code the nodes run: the image's own
+# DEFAULT_FORK_CONFIG, or the --src tree's when it is mounted over the image.
 if [ "${FORK_SET}" = launch ]; then
-    known=$(docker run --rm --network none --memory 512m --entrypoint bun "${IMAGE}" -e \
+    src_mount=()
+    [ -z "${SRC_TREE}" ] || src_mount=(-v "${SRC_TREE}/src:/app/src:ro")
+    known=$(docker run --rm --network none --memory 512m "${src_mount[@]}" --entrypoint bun "${IMAGE}" -e \
         'const m = await import("/app/src/forks/forkConfig.ts"); console.log(JSON.stringify(Object.keys(m.DEFAULT_FORK_CONFIG)))' 2>/dev/null | tail -1)
     jq -e 'type == "array" and length > 0' <<< "${known}" > /dev/null 2>&1 ||
         abort_pre "could not read the forks ${IMAGE} knows (DEFAULT_FORK_CONFIG in /app/src/forks/forkConfig.ts)"

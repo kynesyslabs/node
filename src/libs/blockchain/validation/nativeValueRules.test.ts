@@ -328,3 +328,32 @@ describe("pool admission (gossip ingest and consensus merge)", () => {
         expect((await verifyRpcEdits(await honest())).ok).toBe(true)
     })
 })
+
+describe("a native send whose args amount is longer than its body's", () => {
+    it("is refused without parsing the digits, and an honest send still passes", async () => {
+        const realBigInt = globalThis.BigInt
+        let longParsed = 0
+        globalThis.BigInt = ((v: unknown) => {
+            if (typeof v === "string" && v.length > 1000) longParsed++
+            return realBigInt(v as never)
+        }) as BigIntConstructor
+        try {
+            const tx = {
+                content: {
+                    type: "native",
+                    to: PEER,
+                    amount: "5",
+                    data: ["native", { nativeOperation: "send", args: [PEER, "9".repeat(3_000_000)] }],
+                },
+            } as unknown as Transaction
+            expect(nativeSendRefusal(tx, false)).toContain("amount")
+            expect(longParsed).toBe(0)
+            const honest = { content: { ...tx.content, data: ["native", { nativeOperation: "send", args: [PEER, "5"] }] } }
+            expect(nativeSendRefusal(honest as unknown as Transaction, false)).toBeNull()
+            const longer = { content: { ...tx.content, data: ["native", { nativeOperation: "send", args: [PEER, "50"] }] } }
+            expect(nativeSendRefusal(longer as unknown as Transaction, false)).toContain("amount")
+        } finally {
+            globalThis.BigInt = realBigInt
+        }
+    })
+})

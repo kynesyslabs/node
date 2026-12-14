@@ -107,9 +107,13 @@ beforeEach(() => {
 
 describe("block attrs a peer served", () => {
     it("are stored with U+0000 and unpaired surrogates replaced, and the block commits", async () => {
-        await insertBlock(block({ attrs: { gcrAppliedTxs: ["a\u0000"], ["\ud800"]: 1 } }), [hashUpdate({})])
+        await insertBlock(
+            block({ attrs: { gcrAppliedTxs: ["a\u0000"], gcrAppliedTxsHash: "\ud800", ["\ud800"]: 1 } }),
+            [hashUpdate({})],
+        )
         const [stored] = durable.get("Blocks") as Array<{ attrs: unknown }>
-        expect(stored.attrs).toEqual({ gcrAppliedTxs: ["a�"], ["�"]: 1 })
+        // A key no forger writes is not stored at all
+        expect(stored.attrs).toEqual({ gcrAppliedTxs: ["a�"], gcrAppliedTxsHash: "�" })
     })
 })
 

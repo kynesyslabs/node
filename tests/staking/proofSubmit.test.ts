@@ -9,7 +9,7 @@ jest.mock("src/utilities/sharedState", () => ({
     getSharedState: { peerListFile: "demos_peerlist.json", exposedUrl: "http://me:53550", identityFile: ".demos_identity" },
 }))
 
-const withSolana = jest.fn<(what: string, read: unknown) => Promise<unknown>>()
+const withSolana = jest.fn<(what: string, read: unknown, lane?: string) => Promise<unknown>>()
 jest.mock("@/features/staking/solanaRpc", () => ({ __esModule: true, withSolana }))
 
 // The anchor's replies, scripted per test.
@@ -64,6 +64,14 @@ describe("sendProofToSolana", () => {
             accepted: false,
             message: "sendRawTransaction(proof): helius: blockhash not found",
         })
+    })
+
+    it("sends on the pool lane, so seat intake filling the intake lane does not refuse it", async () => {
+        const { sendProofToSolana } = await import("@/features/staking/proofSubmit")
+        withSolana.mockClear()
+        withSolana.mockResolvedValueOnce("5sig")
+        await sendProofToSolana(new Uint8Array([1]))
+        expect(withSolana).toHaveBeenCalledWith("sendRawTransaction(proof)", expect.any(Function), "pool")
     })
 })
 

@@ -1496,6 +1496,69 @@ this restart is a fallback there.
     chain it is switched on by a schedule change above the tip + 50. It
     changes which transactions a block applies and what a d402 payment
     pays, so every validator must run this release before that height.
+- From the release that adds the fork `mempoolBalanceCheck` (at height 0 in
+  the mainnet set):
+  - Merge and gossip intake (`Mempool.receive` and `Mempool.ingestGossiped`)
+    verify that each transaction's fee payer (`feePayer`) holds at least its
+    own signed debits — the sum, in ledger units (OS once `osDenomination` is
+    active, DEM before), of the balance-remove edits on the fee payer's
+    account — plus the fee apply derives for it at the live tip (the uniform
+    fee under `uniformTxFee` included, whatever the type); debits on other
+    accounts are not part of this check. What the payer's pooled
+    transactions still inside the reference window debit, and those admitted
+    earlier in the same batch, is added first, and the check runs under the
+    pool lock with the insert. A transaction fetched for a released
+    list (or a locked candidate rebuild) is not balance-checked. Requires
+    `releasedTxSet`, `blockCaps` and `nonceIntegrity` at its height or earlier
+    (a node refuses to boot otherwise), and is meant to run with `editBinding`
+    (all are scheduled at height 0 in mainnet and devnet genesis).
+  - Dormant by default (`activationHeight: null`). Activation at height H
+    binds from tip H (the block applied on tip H). A genesis on a mainnet
+    chain id must declare `"mempoolBalanceCheck": { "activationHeight": 0 }`
+    for a fresh chain, or `null` to keep it dormant. Every validator must run
+    this release before the activation height so committee members apply the
+    same merge admission rule. Clients need no change.
+- From the release that adds the fork `seatHolderChallenge` (at height 0 in
+  the mainnet set):
+  - New fork `seatHolderChallenge`, dormant by default (`activationHeight:
+    null`) and scheduled at height `0` in the mainnet genesis template
+    (`docs/mainnet/genesis.template.json`) alongside `nftValidatorGating`
+    (which it requires). `launch-go-no-go` requires it at height `0` on
+    mainnet.
+  - Under `seatHolderChallenge`, `validatorChallenge` accepts two 32-byte
+    base58 `evidenceTx` forms verified from finalized `getParsedAccountInfo`
+    state agreed across endpoints on at least two distinct host names: a
+    token account currently holding the seat's NFT for another wallet
+    (`mint` matches, `amount = 1`, `owner != recorded.owner`, `supply = 1`,
+    `decimals = 0`), where only answers from the slot of the seat's proof on
+    count (that slot is read from history, as for a rebind, so endpoints
+    must keep full history), or the recorded mint address when its current
+    `supply` is `0` (no history read). 64-byte transfer
+    signatures keep the existing transfer verification rule. The steps are
+    in [validator-staking.md](validator-staking.md).
+  - Under `seatHolderChallenge`, a cross-owner NFT seat rebind reads the
+    evicted seat's recorded proof slot as every rebind does. A proof later
+    than it rebinds as before; a proof that is not later rebinds only when
+    the proof's post-balance token account currently holds the NFT for the
+    new owner (`supply = 1`, `decimals = 0`), counting only answers from the
+    recorded proof's slot on, so an endpoint behind the seat's own transfer
+    cannot evict it. Same-owner rebinds are unchanged. Under
+    `seatHolderChallenge`, a cross-owner rebind is judged in up to two
+    Solana read rounds, each waiting for every configured endpoint, within
+    the 6 s seat-judging budget (`SEAT_JUDGE_TIMEOUT_MS` in
+    `src/features/staking/seatAdmission.ts`), so every endpoint must answer
+    within about 3 s. A member that cannot judge
+    the rebind in time leaves it out of its merge (it is not refused, and is
+    judged once the endpoints answer within the budget), and a height whose
+    released list carries it may take another attempt. An operator can avoid
+    this by challenging first and then staking plainly (one round).
+  - A mainnet genesis sets `"seatHolderChallenge": { "activationHeight": 0 }`
+    for a chain starting on this release: `launch-go-no-go` requires height
+    `0` on mainnet. An undeclared fork stays off (`null`). A node whose
+    build does not know the fork refuses to boot on a genesis that schedules
+    it. On a running chain it is switched on by a schedule change above the
+    tip + 50, and every validator must run this release before the
+    activation height. No migrations or new environment variables are added.
 
 ## Known limits
 

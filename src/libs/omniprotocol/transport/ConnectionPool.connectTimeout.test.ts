@@ -28,6 +28,8 @@ jest.mock("./PeerConnection", () => {
         constructor(
             public peerIdentity: string,
             public connectionString: string,
+            public socket?: unknown,
+            public rateLimiter?: unknown,
         ) {
             super()
         }
@@ -76,6 +78,16 @@ describe("ConnectionPool connect timeout", () => {
         }
         expect(connectOptions).toHaveLength(1)
         expect((connectOptions[0] as any).timeout).toBe(1234)
+        await pool.shutdown?.()
+    })
+})
+
+describe("ConnectionPool outbound connections", () => {
+    it("count the requests the peer sends on them against the pool's limiter", async () => {
+        const limiter = { checkIPRequest: () => ({ allowed: true }) }
+        const pool = new ConnectionPool({}, limiter as any)
+        const conn: any = await pool.acquire("0xpeer", "tcp://10.0.0.7:53551")
+        expect(conn.rateLimiter).toBe(limiter)
         await pool.shutdown?.()
     })
 })

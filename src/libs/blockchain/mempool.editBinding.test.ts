@@ -52,6 +52,8 @@ import type { Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import Mempool from "./mempool"
 import { verifyRpcEdits } from "./validation/editBinding"
 import { OS, PEER, SENDER, VICTIM, chainIs, demos, onTheWire, viaConfirm } from "./validation/editBinding.fixtures"
+// An empty pool by usage: merges here are not held to the ceiling
+Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 
 const identities = new Identities()
 const storageAddress = StorageProgram.createStorageProgram(SENDER, "probe", { a: 1 }, "json", undefined, { nonce: 1 }).storageAddress
@@ -102,7 +104,7 @@ async function forged(base: keyof typeof builders, tamper: Forgery[2]): Promise<
 }
 
 const validity = (tx: Transaction): ValidityData =>
-    ({ data: { transaction: tx, reference_block: 100 } }) as unknown as ValidityData
+    ({ data: { valid: true, transaction: tx, reference_block: 100 } }) as unknown as ValidityData
 
 beforeEach(() => {
     chainIs(true)

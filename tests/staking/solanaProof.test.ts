@@ -18,6 +18,8 @@ const withSolana = jest.fn(async (_what: string, read: (c: unknown) => Promise<u
     return read(connection)
 })
 class SolanaUnreachableError extends Error {}
+class SolanaReadBusyError extends SolanaUnreachableError {}
+class SolanaLaggingError extends SolanaUnreachableError {}
 class SolanaAbsentError extends Error {}
 // verifyCurrentOwner and challenge evidence ask every endpoint; by default the one `connection`.
 let ownerEndpoints: () => unknown[] = () => [connection]
@@ -33,8 +35,9 @@ const askEverySolana = jest.fn(async (what: string, read: (c: unknown) => Promis
     const settled = await Promise.allSettled(asked.map(c => read(c)))
     return {
         answers: settled.flatMap(r => (r.status === "fulfilled" ? [r.value] : [])),
-        hostKeys: settled.flatMap((r, i) => (r.status === "fulfilled" ? [`endpoint-${i}.example`] : [])),
-        hostKeys: settled.flatMap((r, i) => (r.status === "fulfilled" ? [`host${i}.example`] : [])),
+        hostKeys: settled.flatMap((r, i) =>
+            r.status === "fulfilled" ? [(asked[i] as { host?: string }).host ?? `host${i}.example`] : [],
+        ),
         failures: settled.flatMap(r => (r.status === "rejected" ? [String(r.reason)] : [])),
         endpoints: settled.length,
     }
@@ -46,7 +49,9 @@ jest.mock("@/features/staking/solanaRpc", () => ({
     askEverySolana,
     sharedSolanaRead: (_key: string, read: () => Promise<unknown>) => read(),
     SolanaAbsentError,
+    SolanaReadBusyError,
     SolanaUnreachableError,
+    SolanaLaggingError,
 }))
 
 import {
@@ -434,6 +439,7 @@ describe("the outage marks past the cache cap", () => {
 })
 
 describe("verifyCurrentOwner across endpoints", () => {
+    const fresh = { fresh: true }
     const holds = { context: { slot: 7 }, value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }] }
     const empty = { context: { slot: 6 }, value: [] }
     const endpoint = (answer: unknown) => ({
@@ -450,6 +456,13 @@ describe("verifyCurrentOwner across endpoints", () => {
     it("is valid when every endpoint that answered sees the NFT held", async () => {
         use(holds, { ...holds, context: { slot: 9 } }, new Error("429"))
         expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 9 })
+    })
+
+    it("is unreachable when only one of several endpoints answered that the NFT is held", async () => {
+        use(holds, new Error("429"))
+        const r = await verifyCurrentOwner(MINT, OWNER)
+        expect(r.status).toBe("unreachable")
+        expect((r as { reason: string }).reason).toContain("only 1 of 2")
     })
 
     it("refuses only when at least two endpoints answered and all say it is gone", async () => {
@@ -469,6 +482,81 @@ describe("verifyCurrentOwner across endpoints", () => {
         const r = await verifyCurrentOwner(MINT, OWNER)
         expect(r.status).toBe("unreachable")
         expect((r as { reason: string }).reason).toContain("only 1 of 3")
+    })
+
+    it("outvotes one host that says gone when two other hosts say held at a later slot", async () => {
+        use(holds, holds, empty)
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
+    })
+
+    it("holds back two held answers behind one host that read gone at a later slot", async () => {
+        // Two hosts still at slot 40 have not seen the transfer the third read at 900
+        const stale = { ...holds, context: { slot: 40 } }
+        use(stale, stale, { context: { slot: 900 }, value: [] })
+        const r = await verifyCurrentOwner(MINT, OWNER, fresh)
+        expect(r.status).toBe("unreachable")
+        expect((r as { reason: string }).reason).toContain("later slot")
+        // Caught up, they see the transfer too
+        use({ ...empty, context: { slot: 950 } }, { ...empty, context: { slot: 950 } }, { context: { slot: 950 }, value: [] })
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
+    })
+
+    it("outvotes a host that keeps naming a slot ahead once the others are past its first one", async () => {
+        use({ ...holds, context: { slot: 1000 } }, { ...holds, context: { slot: 1000 } }, { context: { slot: 1100 }, value: [] })
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
+        use({ ...holds, context: { slot: 1200 } }, { ...holds, context: { slot: 1200 } }, { context: { slot: 1300 }, value: [] })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1200 })
+        // Asked again on the same answers, it still outvotes the host
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1200 })
+        use({ ...holds, context: { slot: 1400 } }, { ...holds, context: { slot: 1400 } }, { context: { slot: 1500 }, value: [] })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1400 })
+    })
+
+    it("does not believe a slot far past every other host", async () => {
+        use(holds, holds, { context: { slot: Number.MAX_SAFE_INTEGER }, value: [] })
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
+    })
+
+    it("refuses on two hosts that say gone against one that says held", async () => {
+        use(empty, empty, holds)
+        // The held answer is at a later slot than both: held back once
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
+        use(empty, empty, { ...holds, context: { slot: 5 } })
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
+    })
+
+    it("counts a verdict by hosts, not answers: two endpoints on one host are one", async () => {
+        const list = [holds, holds].map(endpoint)
+        ;(list[0] as { host?: string }).host = "same.example"
+        ;(list[1] as { host?: string }).host = "same.example"
+        const other = endpoint(new Error("timeout"))
+        ownerEndpoints = () => [...list, other]
+        const r = await verifyCurrentOwner(MINT, OWNER)
+        expect(r.status).toBe("unreachable")
+        expect((r as { reason: string }).reason).toContain("only 1 of 3")
+    })
+
+    it("does not outvote two hosts that say gone", async () => {
+        use(holds, holds, empty, empty)
+        const r = await verifyCurrentOwner(MINT, OWNER)
+        expect(r.status).toBe("unreachable")
+        expect((r as { reason: string }).reason).toContain("disagree")
+    })
+
+    it("counts held answers by host name, not by endpoint", async () => {
+        const list = [holds, holds, empty].map(endpoint)
+        ;(list[0] as { host?: string }).host = "same.example"
+        ;(list[1] as { host?: string }).host = "same.example"
+        ownerEndpoints = () => list
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
+    })
+
+    it("does not let a host that also said gone vouch for the holding", async () => {
+        const list = [holds, empty, holds].map(endpoint)
+        ;(list[0] as { host?: string }).host = "split.example"
+        ;(list[1] as { host?: string }).host = "split.example"
+        ownerEndpoints = () => list
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
     })
 
     it("takes the one answer as the verdict when one endpoint is configured", async () => {
@@ -502,5 +590,40 @@ describe("evidence and superseding proofs from a partial answer", () => {
     it("reads a recorded proof answered without a slot as unreachable, not refused", async () => {
         connection.getParsedTransaction.mockResolvedValue({ ...parsedTx({ slot: 100 }), slot: undefined })
         expect((await verifyProofSupersedes(101, SIG)).status).toBe("unreachable")
+    })
+
+    it("does not cache SolanaReadBusyError as an outage on any check or through keepOutage", async () => {
+        const busy = new SolanaReadBusyError("Solana read limit reached (2 running, 4 queued)")
+        const proof = { mint: MINT, owner: OWNER, proofTx: SIG }
+
+        connection.getParsedTransaction.mockImplementation(async (sig: string) =>
+            sig === SIG
+                ? parsedTx({ slot: 100 })
+                : parsedTx({ slot: 200, pre: [[MINT, OWNER, "1"]], post: [[MINT, OWNER, "0"]] }),
+        )
+        connection.getParsedTokenAccountsByOwner.mockResolvedValue({
+            context: { slot: 9 },
+            value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }],
+        })
+
+        askEverySolana.mockRejectedValueOnce(busy)
+        expect(await verifyNftProof(proof, VALIDATOR, STAKE_TS)).toMatchObject({ status: "unreachable", busy: true })
+        expect(await verifyNftProof(proof, VALIDATOR, STAKE_TS)).toEqual({ status: "valid", slot: 100 })
+
+        askEverySolana.mockRejectedValueOnce(busy)
+        const ownerRes = await verifyCurrentOwner(MINT, OWNER, { unmarked: true })
+        expect(ownerRes).toMatchObject({ status: "unreachable", busy: true })
+        keepOutage(ownerRes)
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 9 })
+
+        askEverySolana.mockRejectedValueOnce(busy)
+        const recRes = await readRecordedProofSlot(SIG, { unmarked: true })
+        expect(recRes).toMatchObject({ status: "unreachable", busy: true })
+        keepOutage(recRes)
+        expect(await readRecordedProofSlot(SIG)).toEqual({ status: "valid", slot: 100 })
+
+        askEverySolana.mockRejectedValueOnce(busy)
+        expect(await verifyChallengeEvidence(SIG2, proof)).toMatchObject({ status: "unreachable", busy: true })
+        expect(await verifyChallengeEvidence(SIG2, proof)).toEqual({ status: "valid", slot: 200 })
     })
 })

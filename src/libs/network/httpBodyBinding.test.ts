@@ -56,6 +56,8 @@ jest.mock("src/model/datasource", () => ({
         },
     },
 }))
+// Whether each outside verify asked for the room kept for exempt keys.
+const reservedClaims: boolean[] = []
 jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
     __esModule: true,
     default: {
@@ -74,6 +76,10 @@ jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
                     signature: Buffer.from(signed.signature) as any,
                     publicKey: Buffer.from(signed.publicKey) as any,
                 }),
+            verifyUnlessBusy(signed: any, options: { reserved?: boolean } = {}) {
+                reservedClaims.push(options.reserved === true)
+                return (this as any).verify(signed)
+            },
         }),
     },
 }))
@@ -141,9 +147,9 @@ let arrivesFrom = SENDER_ADDRESS
 const fakeServer = { requestIP: () => ({ address: arrivesFrom }) }
 server.server = fakeServer
 
-async function deliver(body: string, headers: Record<string, string>, from = SENDER_ADDRESS) {
+async function deliver(body: string, headers: Record<string, string>, from = SENDER_ADDRESS, path = "/") {
     arrivesFrom = from
-    const req = new Request("http://node/", {
+    const req = new Request(`http://node${path}`, {
         method: "POST",
         body,
         headers: {
@@ -333,13 +339,14 @@ describe("the larger body limit for validators", () => {
     // Just over the public limit, and well within the validators' one.
     const padding = "0".repeat(PUBLIC_BODY_LIMIT)
     const merge = JSON.stringify({ method: "mempool", params: [{ data: padding }] })
-    const headersFor = (body: string, audience?: string) =>
+    const headersFor = (body: string, audience?: string, method: string | null = "mempool") =>
         bodyBoundAuthHeaders({
             genesisHash: OUR_GENESIS,
             identity: IDENTITY,
             body,
             sign: signAsSender,
             audience,
+            method: method ?? undefined,
         })
 
     beforeEach(() => {
@@ -355,6 +362,35 @@ describe("the larger body limit for validators", () => {
         expect(dispatched.map(d => [d.method, d.sender])).toEqual([["mempool", SENDER]])
     })
 
+    it("verifies a validator's request in the room a client flood cannot take", async () => {
+        reservedClaims.length = 0
+        await deliver(merge, await headersFor(merge, OUR_NODE))
+        staked.delete(SENDER)
+        await deliver(merge, await headersFor(merge, OUR_NODE))
+        expect(reservedClaims).toEqual([true, false])
+    })
+
+    it("does not give that room to a request that names a validator's key after the key it is signed with", async () => {
+        const validator = "0x" + "ab".repeat(32)
+        staked.delete(SENDER)
+        staked.add(validator)
+        reservedClaims.length = 0
+        try {
+            const headers = await bodyBoundAuthHeaders({
+                genesisHash: OUR_GENESIS,
+                identity: `${IDENTITY}:${validator}`,
+                body: merge,
+                sign: signAsSender,
+                audience: OUR_NODE,
+                method: "mempool",
+            })
+            await deliver(merge, headers)
+        } finally {
+            staked.delete(validator)
+        }
+        expect(reservedClaims).toEqual([false])
+    })
+
     it("does not cover a validator's request that names no node", async () => {
         const call = JSON.stringify({
             method: "nodeCall",
@@ -362,6 +398,28 @@ describe("the larger body limit for validators", () => {
         })
         const res = await deliver(call, await headersFor(call))
         expect(res.status).toBe(413)
+        expect(dispatched).toEqual([])
+    })
+
+    it("does not cover a validator's large body on any route but the main one", async () => {
+        const res = await deliver(merge, await headersFor(merge, OUR_NODE), SENDER_ADDRESS, "/tlsnotary/verify")
+        expect(res.status).toBe(413)
+    })
+
+    it("does not cover a validator's merge sent without its method header", async () => {
+        const res = await deliver(merge, await headersFor(merge, OUR_NODE, null))
+        expect(res.status).toBe(413)
+        expect(dispatched).toEqual([])
+    })
+
+    it("does not cover another method a validator signs under the merge's header", async () => {
+        for (const body of [
+            JSON.stringify({ method: "nodeCall", params: [{ message: "getLastBlockNumber", data: padding }] }),
+            `{"method":"mempool","params":[{"data":"${padding}"}],"method":"nodeCall"}`,
+        ]) {
+            const res = await deliver(body, await headersFor(body, OUR_NODE))
+            expect(res.status).toBe(413)
+        }
         expect(dispatched).toEqual([])
     })
 
@@ -755,11 +813,81 @@ describe("calls that hand the signer a TLSNotary proxy session", () => {
         expect(dispatched).toEqual([])
     })
 
+    it("refuses its name sent as anything but a string, signed in the old form", async () => {
+        for (const message of [["requestTLSNproxy"], { toString: "requestTLSNproxy" }, 1]) {
+            const timestamp = String(Date.now())
+            const signature = Buffer.from(
+                forge.pki.ed25519.sign({
+                    message: Buffer.from(Hashing.sha256(`${IDENTITY}:${timestamp}`)),
+                    privateKey: pair.privateKey,
+                }),
+            ).toString("hex")
+            const call = proxyCall("ab".repeat(32))
+            const body = JSON.stringify({ ...call, params: [{ ...call.params[0], message }] })
+            const res = await deliver(body, { identity: IDENTITY, signature, timestamp })
+            expect(res.status).toBe(400)
+        }
+        expect(dispatched).toEqual([])
+    })
+
     it("refuses an exact replay", async () => {
         const body = JSON.stringify(proxyCall("12".repeat(32)))
         const headers = await clientHeaders(body)
         expect((await deliver(body, headers)).status).toBe(200)
         expect((await deliver(body, headers)).status).toBe(401)
         expect(dispatched).toHaveLength(1)
+    })
+})
+
+describe("storage reads checked against their sender", () => {
+    const OUR_KEY = "07".repeat(32)
+    const sign = async (message: Uint8Array) =>
+        new Uint8Array(forge.pki.ed25519.sign({ message: Buffer.from(message), privateKey: pair.privateKey }))
+    const timestampHeaders = () => {
+        const timestamp = String(Date.now())
+        const signature = Buffer.from(
+            forge.pki.ed25519.sign({
+                message: Buffer.from(Hashing.sha256(`${IDENTITY}:${timestamp}`)),
+                privateKey: pair.privateKey,
+            }),
+        ).toString("hex")
+        return { identity: IDENTITY, signature, timestamp }
+    }
+    const reads = [
+        { method: "nodeCall", params: [{ message: "getStorageProgram", data: { storageAddress: "stor-" + "ab".repeat(20) } }] },
+        { method: "nodeCall", params: [{ message: "getStorageProgramsByOwner", data: { owner: SENDER } }] },
+        { method: "gcr_routine", params: [{ method: "getStorageProgram", params: ["stor-" + "ab".repeat(20)] }] },
+        { method: "gcr_routine", params: [{ method: "searchStoragePrograms", params: ["secret"] }] },
+    ]
+
+    for (const read of reads) {
+        const name = `${read.method}/${(read.params[0] as any).message ?? (read.params[0] as any).method}`
+
+        it(`${name}: reads anonymously under timestamp-form headers`, async () => {
+            const res = await deliver(JSON.stringify(read), timestampHeaders())
+            expect(res.status).toBe(200)
+            expect(dispatched).toEqual([{ method: read.method, sender: "", params: read.params }])
+        })
+
+        it(`${name}: reads as the signer under a signature over its body naming this node`, async () => {
+            const body = JSON.stringify(read)
+            const headers = await bodyBoundAuthHeaders({
+                genesisHash: OUR_GENESIS,
+                identity: IDENTITY,
+                body,
+                sign,
+                audience: OUR_KEY,
+                timestamp: Date.now(),
+            })
+            const res = await deliver(body, headers)
+            expect(res.status).toBe(200)
+            expect(dispatched).toEqual([{ method: read.method, sender: SENDER, params: read.params }])
+        })
+    }
+
+    it("keeps the sender of other calls under timestamp-form headers", async () => {
+        const call = { method: "nodeCall", params: [{ message: "getLastBlockNumber" }] }
+        await deliver(JSON.stringify(call), timestampHeaders())
+        expect(dispatched).toEqual([{ method: "nodeCall", sender: SENDER, params: call.params }])
     })
 })

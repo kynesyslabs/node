@@ -82,6 +82,7 @@ routines.searchStorageProgramsByName = async (
 
 const { registerStorageProgramRoutes } = await import("./routes")
 const { setAuthContext } = await import("src/libs/network/authContext")
+const Hashing = (await import("src/libs/crypto/hashing")).default
 const { manageNodeCall } = await import("src/libs/network/manageNodeCall")
 const { default: manageGCRRoutines } = await import(
     "src/libs/network/manageGCRRoutines"
@@ -101,7 +102,12 @@ registerStorageProgramRoutes({
     },
 } as any)
 
-async function httpGet(path: string, route: string, verifiedAs?: string) {
+const EMPTY_BODY_HASH = Hashing.sha256Bytes(new Uint8Array())
+
+/** How a request proves its signer: over its empty body for this node, or by the timestamp form. */
+type Proof = "bodyBound" | "timestampForm" | { bodyHash: string }
+
+async function httpGet(path: string, route: string, verifiedAs?: string, proof: Proof = "bodyBound") {
     const req = new Request("http://node" + path, {
         headers: { identity: "ed25519:" + OWNER },
     })
@@ -111,6 +117,9 @@ async function httpGet(path: string, route: string, verifiedAs?: string) {
             identity: "ed25519:" + verifiedAs,
             publicKey: verifiedAs,
             algorithm: "ed25519",
+            ...(proof === "timestampForm"
+                ? { bodyHash: null, audienceBound: false }
+                : { bodyHash: proof === "bodyBound" ? EMPTY_BODY_HASH : proof.bodyHash, audienceBound: true }),
         })
     }
     return (await routes.get(route)!(req)).status
@@ -142,6 +151,22 @@ describe("HTTP storage routes", () => {
         expect(
             await httpGet(`/storage-program/${ADDR}`, "/storage-program/*", OWNER),
         ).toBe(200)
+    })
+
+    it("treat the owner's timestamp-form headers as anonymous: anyone who saw them could resend them", async () => {
+        expect(
+            await httpGet(`/storage-program/${ADDR}`, "/storage-program/*", OWNER, "timestampForm"),
+        ).toBe(403)
+        await httpGet(`/storage-program/owner/${OWNER}`, "/storage-program/owner/*", OWNER, "timestampForm")
+        expect(listedFor).toEqual([undefined])
+    })
+
+    it("treat headers signed over another body as anonymous", async () => {
+        expect(
+            await httpGet(`/storage-program/${ADDR}`, "/storage-program/*", OWNER, {
+                bodyHash: Hashing.sha256Bytes(new TextEncoder().encode("{}")),
+            }),
+        ).toBe(403)
     })
 
     it("list by owner as anonymous for an unsigned identity header", async () => {

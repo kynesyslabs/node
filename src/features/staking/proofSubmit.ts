@@ -120,12 +120,13 @@ export async function mintHolder(mint: string): Promise<string | null> {
 /**
  * Sends the signed proof to Solana through this node's own endpoints. The
  * proof is already signed by the wallet, so nothing of the node's is spent.
+ * The pool lane (the page's hourly budget bounds it): a full intake lane does not refuse it.
  */
 export async function sendProofToSolana(bytes: Uint8Array): Promise<RecordedProof> {
     try {
         const signature = await withSolana("sendRawTransaction(proof)", connection =>
             connection.sendRawTransaction(bytes),
-        )
+        "pool")
         log.info(`[STAKING PAGE] proof sent to Solana as ${signature}`)
         return { accepted: true, message: "proof sent to Solana" }
     } catch (e) {

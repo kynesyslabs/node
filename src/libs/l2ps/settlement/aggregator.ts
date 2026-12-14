@@ -54,6 +54,8 @@ import { getErrorMessage } from "@/utilities/errorMessage"
 import { SETTLEMENT_TRANSFERS, SETTLEMENT_VERSION, fieldToHex } from "./encoding"
 import { envelopeSizeRefusal, type TransferVerdict } from "./transfer"
 import type { TipAccount } from "./tipState"
+import { subnetCapRefusal } from "./l2psNonce"
+import { l2psSubnetCapActive } from "@/forks/l2psSubnetCapGate"
 import type {
     DecryptedTransfer,
     SettlementChange,
@@ -617,7 +619,8 @@ export class SettlementAggregator {
                     for (const row of explained.drop) {
                         await this.drop(
                             row,
-                            "sender's L1 balance no longer covers the transfers it signed in this batch; sign the transfer again",
+                            explained.reason ??
+                                "sender's L1 balance no longer covers the transfers it signed in this batch; sign the transfer again",
                         )
                     }
                 }
@@ -640,7 +643,7 @@ export class SettlementAggregator {
      * moves that still cover explain nothing: the proof binds no balance.
      * Unknown (after a restart, or an unreadable tip) explains the failure.
      */
-    private async explainFailure(batch: InFlightBatch): Promise<{ drop: L2PSMempoolTx[] } | null> {
+    private async explainFailure(batch: InFlightBatch): Promise<{ drop: L2PSMempoolTx[]; reason?: string } | null> {
         if (!batch.bound || !batch.transfers || !batch.changes) return { drop: [] }
         let now: Map<string, TipAccount>
         try {
@@ -654,6 +657,20 @@ export class SettlementAggregator {
         for (const t of batch.transfers) {
             if ((now.get(t.from)?.nonce ?? 0n) !== (batch.bound.get(t.from)?.nonce ?? 0n)) {
                 return { drop: [] }
+            }
+        }
+        // A signer whose other subnets reached the cap since the plan: its transfers here cannot land
+        if (l2psSubnetCapActive()) {
+            let reason: string | undefined
+            const capped = new Set<string>()
+            for (const t of batch.transfers) {
+                const refusal = subnetCapRefusal(now.get(t.from), batch.l2psUid)
+                if (refusal === null) continue
+                reason ??= refusal
+                capped.add(t.txHash)
+            }
+            if (reason !== undefined) {
+                return { drop: batch.rowHashes.filter(hash => capped.has(hash)).map(hash => ({ hash }) as L2PSMempoolTx), reason }
             }
         }
         const uncovered = new Set(
@@ -814,6 +831,12 @@ export class SettlementAggregator {
                     rowOf.get(transfer.txHash)!,
                     `fee ${transfer.fee} is below the native transfer fee ${minimumFee}; sign the transfer again`,
                 )
+                continue
+            }
+            // A batch applies all or nothing, so one capped signer would fail the others' transfers
+            const capped = l2psSubnetCapActive() ? subnetCapRefusal(tip.get(transfer.from), l2psUid) : null
+            if (capped) {
+                await this.drop(rowOf.get(transfer.txHash)!, capped)
                 continue
             }
             live.push(transfer)

@@ -9,6 +9,8 @@ export const DOMAIN_PROOF_PATH = "/.well-known/demos-cci.txt"
 export type Web2Claim = {
     username?: string
     userId?: string | number
+    /** The transaction signer: the caller an outbound proof fetch is charged to. */
+    sender?: string
 }
 
 /**

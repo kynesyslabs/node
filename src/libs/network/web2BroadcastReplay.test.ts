@@ -66,13 +66,24 @@ mock.module("./routines/transactions/handleL2PS", () => ({ __esModule: true, def
 
 // Headers of each request that reached the origin.
 const originRequests: Record<string, string>[] = []
+// What the origin answers this node
+const FETCHED = {
+    status: 200,
+    statusText: "OK",
+    headers: {},
+    data: "ok",
+    responseHash: "aa".repeat(32),
+    responseHeadersHash: "bb".repeat(32),
+}
+let fetched: Record<string, unknown> = { ...FETCHED }
+let createdSessions = 0
 function fakeDahr(sessionId: string) {
     return {
         sessionId,
         web2Request: { raw: { action: "startProxy", method: "GET", url: "https://example.com/", headers: {} } },
         startProxy: async (params: { headers: Record<string, string> }) => {
             originRequests.push({ ...params.headers })
-            return { status: 200, statusText: "OK", headers: {}, data: "ok" }
+            return { ...fetched }
         },
         // No response attested earlier in the session, so each broadcast fetches
         takeAttestedResponse: () => null,
@@ -82,20 +93,30 @@ mock.module("src/features/web2/dahr/DAHRFactory", () => ({
     DAHRFactory: {
         instance: {
             getDAHR: (sessionId: string) => fakeDahr(sessionId),
-            createDAHR: async () => fakeDahr("created"),
+            createDAHR: async () => {
+                createdSessions++
+                return fakeDahr("created")
+            },
         },
     },
 }))
 
 const { handleExecuteTransaction } = await import("./endpointExecution")
 
-function web2Tx(from: string, headers: Record<string, string>): any {
+function web2Tx(
+    from: string,
+    headers: Record<string, string>,
+    { action = "startProxy", result }: { action?: string; result?: Record<string, unknown> } = {},
+): any {
     const payload = {
         message: {
             sessionId: "s",
             payload: "",
             authorization: "",
-            web2Request: { raw: { action: "startProxy", method: "GET", url: "https://example.com/", headers } },
+            web2Request: {
+                raw: { action, method: "GET", url: "https://example.com/", headers },
+                ...(result === undefined ? {} : { result }),
+            },
         },
     }
     return {
@@ -112,6 +133,8 @@ function web2Tx(from: string, headers: Record<string, string>): any {
 
 beforeEach(() => {
     originRequests.length = 0
+    fetched = { ...FETCHED }
+    createdSessions = 0
 })
 
 describe("web2Request broadcast", () => {
@@ -168,5 +191,40 @@ describe("web2Request broadcast", () => {
 
         expect(reply.success).toBe(true)
         expect(originRequests).toEqual([forwarded])
+    })
+})
+
+describe("a web2Request broadcast with no attested response behind it", () => {
+    const sender = "0x" + "e2".repeat(32)
+    const invented = { status: 200, data: "1000000", responseHash: "cc".repeat(32), responseHeadersHash: "dd".repeat(32) }
+
+    it("is refused for a create, which fetches nothing, with or without a result", async () => {
+        for (const result of [invented, undefined]) {
+            const reply = await handleExecuteTransaction(web2Tx(sender, {}, { action: "create", result }), "rpc")
+            expect(reply.success).toBe(false)
+            // Refused as a create, before any session is opened for it
+            expect(String(reply.response?.extra)).toContain("not for a create")
+            expect(createdSessions).toBe(0)
+            expect(originRequests).toHaveLength(0)
+        }
+    })
+
+    it("is refused when the result it carries is not the response fetched now", async () => {
+        const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result: invented }), "rpc")
+        expect(reply.success).toBe(false)
+        expect(reply.response?.result).toBe(409)
+        expect(originRequests).toHaveLength(1)
+    })
+
+    it("is admitted when the result it carries is the response fetched now", async () => {
+        const { data: _data, headers: _headers, ...claimed } = FETCHED
+        const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result: claimed }), "rpc")
+        expect(reply.success).toBe(true)
+    })
+
+    it("is refused when the origin's answer cannot be attested", async () => {
+        fetched = { status: 200, statusText: "OK", headers: {}, data: "ok" }
+        const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result: invented }), "rpc")
+        expect(reply.success).toBe(false)
     })
 })

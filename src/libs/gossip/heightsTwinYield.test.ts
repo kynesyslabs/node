@@ -73,3 +73,41 @@ describe("heights publishing with a second copy of the key", () => {
         expect(await publish()).toBe(true)
     })
 })
+
+describe("which heights records announce a moved URL", () => {
+    it("treats a trailing slash, case or an explicit default port as the same origin", async () => {
+        const { announcesNewUrl } = await import("./GossipManager")
+        const stored = "https://node.example.org"
+        expect(announcesNewUrl("https://node.example.org/", stored)).toBe(false)
+        expect(announcesNewUrl("https://NODE.example.org", stored)).toBe(false)
+        expect(announcesNewUrl("https://node.example.org:443/", stored)).toBe(false)
+        expect(announcesNewUrl(undefined, stored)).toBe(false)
+    })
+
+    it("reports another host or port", async () => {
+        const { announcesNewUrl } = await import("./GossipManager")
+        const stored = "https://node.example.org"
+        expect(announcesNewUrl("https://other.example.org", stored)).toBe(true)
+        expect(announcesNewUrl("https://node.example.org:8443", stored)).toBe(true)
+    })
+})
+
+describe("which own-key heights records show a second copy", () => {
+    const STARTED = 1_000_000
+
+    it("ignores a record signed before this process started", async () => {
+        const { isTwinHeightsRecord: twin } = await import("./GossipManager")
+        expect(twin({ seq: STARTED - 1, peerId: "other", url: "http://other" }, "peer", "http://us", STARTED)).toBe(false)
+    })
+
+    it("ignores our own record coming back", async () => {
+        const { isTwinHeightsRecord: twin } = await import("./GossipManager")
+        expect(twin({ seq: STARTED + 5, peerId: "peer", url: "http://us" }, "peer", "http://us", STARTED)).toBe(false)
+    })
+
+    it("reports a fresh record from another peer or URL", async () => {
+        const { isTwinHeightsRecord: twin } = await import("./GossipManager")
+        expect(twin({ seq: STARTED + 5, peerId: "other", url: "http://us" }, "peer", "http://us", STARTED)).toBe(true)
+        expect(twin({ seq: STARTED + 5, peerId: "peer", url: "http://other" }, "peer", "http://us", STARTED)).toBe(true)
+    })
+})

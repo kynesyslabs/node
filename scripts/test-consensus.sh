@@ -38,11 +38,14 @@ SUITE_FILES=(
     src/features/tlsnotary/notaryUnreachable.test.ts
     src/features/tlsnotary/tokenCreate.test.ts
     src/features/web2/proxy/Proxy.contentType.test.ts
+    src/features/web2/proxy/Proxy.concurrency.test.ts
     src/features/metrics/dbProbe.test.ts
     src/features/metrics/MetricsCollector.dbProbe.test.ts
+    src/features/InstantMessagingProtocol/signalingServer/chainWriteBudget.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.limits.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.register.test.ts
+    src/features/InstantMessagingProtocol/signalingServer/startSignaling.test.ts
     src/libs/blockchain/blockApplyAtomicity.test.ts
     src/libs/blockchain/blockCommitOutcome.test.ts
     src/libs/blockchain/blockRowStorable.test.ts
@@ -50,6 +53,7 @@ SUITE_FILES=(
     src/libs/blockchain/chainTransactions.insert.test.ts
     src/libs/blockchain/chainTransactions.status.test.ts
     src/libs/blockchain/droppedTransactions.test.ts
+    src/libs/blockchain/readPage.test.ts
     src/libs/blockchain/finality/commitments.test.ts
     src/libs/blockchain/finality/requesterFixtures.test.ts
     src/libs/blockchain/finality/storageHistory.test.ts
@@ -77,6 +81,8 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/stagedWrites.test.ts
     src/libs/blockchain/gcr/storageLeafWrite.test.ts
     src/libs/blockchain/gcr/storableRows.test.ts
+    src/libs/blockchain/gcr/gcr.balanceOrThrow.test.ts
+    src/libs/blockchain/mempool.balanceCheck.test.ts
     src/libs/blockchain/mempool.caps.test.ts
     src/libs/blockchain/mempool.nonceIntegrity.test.ts
     src/libs/blockchain/mempool.editBinding.test.ts
@@ -87,6 +93,7 @@ SUITE_FILES=(
     src/libs/blockchain/mempool.txTypes.test.ts
     src/libs/blockchain/nodeTxNonce.test.ts
     src/libs/blockchain/referenceBlockWindow.test.ts
+    src/libs/blockchain/routines/Sync.bootSync.test.ts
     src/libs/blockchain/routines/Sync.mergePeerlist.test.ts
     src/libs/blockchain/routines/Sync.orphanRollback.test.ts
     src/libs/blockchain/routines/Sync.verification.test.ts
@@ -97,6 +104,8 @@ SUITE_FILES=(
     src/libs/blockchain/routines/syncVerification.test.ts
     src/libs/blockchain/routines/validateTransaction.feeBalance.test.ts
     src/libs/blockchain/routines/validateTransaction.fees.test.ts
+    src/libs/blockchain/routines/validateTransaction.gasless.test.ts
+    src/libs/blockchain/routines/validateTransaction.nonNativeBalance.test.ts
     src/libs/blockchain/routines/validateTransaction.nonceWindow.test.ts
     src/libs/blockchain/routines/validateTransaction.valueRules.test.ts
     src/libs/blockchain/routines/validatorsManagement.proofAgreement.test.ts
@@ -107,6 +116,7 @@ SUITE_FILES=(
     src/libs/communications/broadcastManager.syncData.test.ts
     src/libs/consensus/v2/types/secretaryManager.timeout.test.ts
     src/libs/consensus/v2/types/secretaryManager.silentSecretary.test.ts
+    src/libs/consensus/v2/types/secretaryManager.phaseReply.test.ts
     src/libs/crypto/canonicalJson.test.ts
     src/libs/debug/nonceTrace.test.ts
     src/libs/gossip/GossipManager.lifecycle.test.ts
@@ -134,12 +144,16 @@ SUITE_FILES=(
     src/libs/network/handlers/getMempool.test.ts
     src/libs/network/handlers/getTxByHash.test.ts
     src/libs/network/handlers/tlsnotaryGetInfo.test.ts
+    src/libs/network/handlers/getDomainProof.test.ts
+    src/libs/abstraction/web2/domainFetchDeadline.test.ts
     src/libs/network/handlers/requestTlsnProxy.test.ts
     src/libs/network/helloGenesisGate.test.ts
     src/libs/network/manageConsensusRoutines.commitLock.test.ts
     src/libs/network/manageConsensusRoutines.committed.test.ts
     src/libs/network/manageConsensusRoutines.txSet.test.ts
+    src/libs/network/manageConsensusRoutines.phaseReply.test.ts
     src/libs/network/mempoolRpcAdmission.test.ts
+    src/libs/network/zkMerkle.refresh.test.ts
     src/libs/network/outboundEntryGate.test.ts
     src/features/multichain/XMDispatcher.test.ts
     src/features/multichain/XMDispatcher.logs.test.ts
@@ -147,9 +161,11 @@ SUITE_FILES=(
     src/libs/network/proposeBlockHashSender.test.ts
     src/libs/network/rateLimiter.loopback.test.ts
     src/libs/network/rpcGossipSize.test.ts
+    src/libs/network/serverRpcSeatIntakeLocal.test.ts
     src/libs/network/routines/nodecalls/finalityProofCalls.test.ts
     src/libs/network/routines/nodecalls/getFinalizedHead.test.ts
     src/libs/network/routines/nodecalls/getTxsByHashes.test.ts
+    src/libs/network/routines/nodecalls/pageReads.test.ts
     src/libs/network/routines/nodecalls/readApi.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.head.test.ts
     src/libs/network/routines/nodecalls/requesterFixtures.status.test.ts
@@ -160,6 +176,11 @@ SUITE_FILES=(
     src/libs/omniprotocol/integration/omniEndpoint.test.ts
     src/libs/omniprotocol/peerAuthBinding.test.ts
     src/libs/omniprotocol/peerLiveness.test.ts
+    src/libs/omniprotocol/protocol/handlers/identityConfirmLimit.test.ts
+    src/libs/omniprotocol/protocol/handlers/sync.mempoolSync.test.ts
+    src/libs/omniprotocol/protocol/handlers/control.nodeCall.test.ts
+    src/libs/omniprotocol/protocol/handlers/l2psGeneric.test.ts
+    src/libs/omniprotocol/ratelimit/dailyBudget.test.ts
     src/libs/peer/peerReplyLimit.test.ts
     src/libs/peer/routines/anchorPairing.test.ts
     src/libs/omniprotocol/server/preauthLimits.test.ts
@@ -184,6 +205,9 @@ SUITE_FILES=(
     src/utilities/nodeVersion.test.ts
     src/utilities/shutdownExitStatus.test.ts
     src/utilities/tui/CategorizedLogger.level.test.ts
+    src/utilities/tui/LegacyLoggerAdapter.tags.test.ts
+    src/utilities/tui/LegacyLoggerAdapter.tail.test.ts
+    src/utilities/tui/TUIManager.tags.test.ts
     testing/monitoring/metricsExposure.test.ts
     testing/consensus/forkScheduleAbstainRoutine.test.ts
     testing/forks/disableForkMachineryFlag.test.ts
@@ -205,9 +229,19 @@ SUITE_FILES=(
     testing/genesis/restoreSnapshot.hashAtRestore.test.ts
     testing/genesis/restoreSnapshot.manifestPin.test.ts
     testing/state-snapshot/verify-snapshot.test.ts
+    src/features/staking/seatProofSlot.apply.test.ts
+    src/features/staking/seatProofSlots.test.ts
+    tests/staking/proofSubmit.test.ts
+    tests/staking/seatAdmission.test.ts
+    tests/staking/seatHolderChallenge.test.ts
+    tests/staking/seedNft.test.ts
+    tests/staking/solanaProof.test.ts
+    tests/staking/solanaRpc.test.ts
+    tests/staking/solanaTxReplyCap.test.ts
     tests/staking/stakeProofAgreement.test.ts
     tests/web2/proxy.test.ts
     tests/web2/dahrSessionCap.test.ts
+    src/libs/abstraction/web2/domainLookup.test.ts
     src/libs/abstraction/web2/githubToken.test.ts
     scripts/test-consensus.registration.test.ts
     # Apply determinism, identity admission and sudo auth (launch rows 3, 7, 8)
@@ -217,12 +251,19 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/gcr_routines/noAccountRowsOutsideApply.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/scoreIdentityRoutines.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/zkAttestationContext.test.ts
+    src/features/zk/merkle/currentStateSelect.test.ts
+    src/features/zk/merkle/committedTreeReuse.test.ts
+    src/features/zk/merkle/carriedCommitments.test.ts
     src/features/zk/proof/publicSignals.test.ts
+    src/features/zk/proof/attestationAdmission.test.ts
     src/libs/blockchain/genesis/genesisSeedingTime.test.ts
     src/libs/identity/humanPassportClaimGate.test.ts
+    src/libs/network/manageGCRRoutines.scoreGate.test.ts
     src/libs/identity/providers/scoreRefresh.test.ts
     src/libs/network/authReplayCache.test.ts
     src/libs/network/httpBodyBinding.test.ts
+    src/libs/network/manageNodeCall.message.test.ts
+    src/features/storageprogram/readAuth.test.ts
     src/libs/network/manageGCRRoutines.humanPassportClaim.test.ts
     src/libs/network/manageGCRRoutines.readOnly.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts
@@ -234,6 +275,7 @@ SUITE_FILES=(
     src/libs/l2ps/l2psSettlementOldPath.test.ts
     src/libs/l2ps/settlement/admission.test.ts
     src/libs/l2ps/settlement/aggregator.test.ts
+    src/libs/l2ps/settlement/batchSeats.test.ts
     src/libs/l2ps/settlement/bootCheck.test.ts
     src/libs/l2ps/settlement/ed25519.test.ts
     src/libs/l2ps/settlement/encoding.test.ts

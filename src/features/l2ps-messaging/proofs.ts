@@ -10,6 +10,27 @@
 
 export const PROOF_DOMAIN = "l2ps-im:v2"
 
+/** Query parameter carrying the client's nonce for the node's signed `hello`. */
+export const HELLO_NONCE_PARAM = "hello"
+const HELLO_NONCE = /^[0-9a-f]{32}$/
+
+export function isHelloNonce(value: unknown): value is string {
+    return typeof value === "string" && HELLO_NONCE.test(value)
+}
+
+/**
+ * The string the node signs in `hello`, with the key it names: it proves the
+ * key is the node's, over the client's fresh nonce, so a server that only
+ * claims another node's key is caught before the client signs anything for it.
+ */
+export function helloProofMessage(
+    nodeKey: string,
+    session: string,
+    nonce: string,
+): string {
+    return `${PROOF_DOMAIN}:hello:${nodeKey}:${session}:${nonce}`
+}
+
 export function registerProofMessage(
     nodeKey: string,
     session: string,

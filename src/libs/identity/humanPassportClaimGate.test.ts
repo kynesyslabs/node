@@ -30,8 +30,20 @@ function gate(opts: ConstructorParameters<typeof HumanPassportClaimGate>[1] = {}
 const A = "0x" + "aa".repeat(20)
 const B = "0x" + "bb".repeat(20)
 const C = "0x" + "cc".repeat(20)
+const D = "0x" + "dd".repeat(20)
+const E = "0x" + "ee".repeat(20)
 
 describe("Human Passport claim cache", () => {
+    it("fetches an address again once it is forgotten, whatever its case", async () => {
+        const t = gate()
+        await t.g.get("x", A)
+        await t.g.get("x", B)
+        t.g.forget(A.toUpperCase().replace("0X", "0x"))
+        await t.g.get("x", A)
+        await t.g.get("x", B)
+        expect(t.fetched).toEqual([A, B, A])
+    })
+
     it("serves an address from the cache for 60 s, whatever its case, then fetches again", async () => {
         const t = gate()
         expect(await t.g.get("x", A)).toEqual({ claim: claimFor(A) })
@@ -91,6 +103,18 @@ describe("Human Passport claim per-caller limit", () => {
             expect(await t.g.get("x", A)).toHaveProperty("claim")
         }
         expect(await t.g.get("x", B)).toHaveProperty("retryAfterMs")
+    })
+
+    it("charges every bucket a call names, and none when one of them is empty", async () => {
+        const t = gate({ burst: 2, ratePerSec: 0.5 })
+        expect(await t.g.get(["key1", "ip:a"], A)).toHaveProperty("claim")
+        expect(await t.g.get(["key2", "ip:a"], B)).toHaveProperty("claim")
+        // A fresh key from the same client: the client's bucket is empty.
+        expect(await t.g.get(["key3", "ip:a"], C)).toEqual({ retryAfterMs: 2_000 })
+        // The refused call took nothing from key3: it still has its burst.
+        expect(await t.g.get(["key3", "ip:b"], C)).toHaveProperty("claim")
+        expect(await t.g.get(["key3", "ip:c"], D)).toHaveProperty("claim")
+        expect(await t.g.get(["key3", "ip:d"], E)).toHaveProperty("retryAfterMs")
     })
 
     it("limits each caller on its own", async () => {

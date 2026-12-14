@@ -8,7 +8,7 @@
  * after it, so nothing already in the database is touched.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 import { mockMempoolDeps } from "@/libs/blockchain/testSupport/mockMempoolDeps"
 import { DataSource } from "typeorm"
 import { MempoolTx } from "@/model/entities/Mempool"
@@ -226,6 +226,26 @@ describe.skipIf(!PG_URL)("mempool admission queries on Postgres", () => {
         expect(await Mempool.pruneExpiredByAge(NOW)).toBe(1)
         const left = (await ds.getRepository(MempoolTx).find()).map(r => r.hash).sort()
         expect(left).toEqual(["0xown-relay", "0xplain"])
+    })
+
+    it("keeps the txs of the locked block and of the running round's lists past their lifetime", async () => {
+        const tenMinutes = 10 * 60 * 1000
+        await ds.getRepository(MempoolTx).insert([
+            row("0xlocked", { ts: NOW - tenMinutes - 60_000 }),
+            row("0xround", { ts: NOW - tenMinutes - 60_000 }),
+            row("0xold", { ts: NOW - tenMinutes - 60_000 }),
+        ])
+        const locked = spyOn(Mempool, "lockedHashes").mockReturnValue(new Set(["0xlocked"]))
+        const roundTxs = await import("@/libs/consensus/v2/routines/roundTxs")
+        const round = spyOn(roundTxs, "roundTxHashes").mockReturnValue(new Set(["0xround"]))
+        try {
+            expect(await Mempool.pruneExpiredByAge(NOW, true)).toBe(1)
+        } finally {
+            locked.mockRestore()
+            round.mockRestore()
+        }
+        const left = (await ds.getRepository(MempoolTx).find()).map(r => r.hash).sort()
+        expect(left).toEqual(["0xlocked", "0xround"])
     })
 
     it("throttles repeated sweeps unless forced", async () => {

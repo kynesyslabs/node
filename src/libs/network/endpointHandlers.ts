@@ -20,6 +20,7 @@ import {
 } from "@kynesyslabs/demosdk/types"
 import _ from "lodash"
 import log from "src/utilities/logger"
+import { chargeMerge } from "./mergeBudget"
 import { getSharedState } from "src/utilities/sharedState"
 import PeerManager from "src/libs/peer/PeerManager"
 import Mempool from "src/libs/blockchain/mempool"
@@ -32,7 +33,7 @@ import { emptyResponse } from "./rpcDispatch"
 
 import {
     contributePeerlist,
-    getLocalSyncObservations,
+    localPeerlistContribution,
 } from "src/libs/consensus/v2/routines/peerlistMerge"
 import { handleValidateTransaction } from "./endpointValidation"
 import { handleExecuteTransaction } from "./endpointExecution"
@@ -59,8 +60,9 @@ export default class ServerHandlers {
     static async handleValidateTransaction(
         tx: Transaction,
         sender: string,
+        options?: { local?: boolean },
     ): Promise<ValidityData> {
-        return handleValidateTransaction(tx, sender)
+        return handleValidateTransaction(tx, sender, options)
     }
 
     static async handleExecuteTransaction(
@@ -123,7 +125,7 @@ export default class ServerHandlers {
     static async handleMempool(content: any, sender = ""): Promise<any> {
         // This is the consensus mempool merge between committee members. It
         // admits txs on signature and coherence alone, with no nonce, balance
-        // or fee check, because the sending validator already admitted them;
+        // or fee check (a balance check under `mempoolBalanceCheck`), because the sending validator already admitted them;
         // open to anyone it is a free way to fill the pool. Every transport
         // that reaches it passes the sender it authenticated, so the gate
         // lives here: only a node shard selection would admit may merge.
@@ -152,6 +154,19 @@ export default class ServerHandlers {
             return {
                 result: 400,
                 response: "Invalid mempool payload",
+                extra: "Mempool not merged",
+                requireReply: false,
+            }
+        }
+
+        const overBudget = chargeMerge(sender, txs)
+        if (overBudget) {
+            log.debug(
+                `[handleMempool] merge from ${sender} over budget (${overBudget}); not merged`,
+            )
+            return {
+                result: 429,
+                response: "Mempool exchange over budget",
                 extra: "Mempool not merged",
                 requireReply: false,
             }
@@ -194,7 +209,7 @@ export default class ServerHandlers {
             const replyTxs = capMergeReply(pending)
             responsePayload = {
                 txs: replyTxs,
-                peerlist: await getLocalSyncObservations(envelope.blockRef),
+                peerlist: await localPeerlistContribution(envelope.blockRef),
                 ...(replyTxs.length < pending.length ? { more: true } : {}),
             }
         } else {

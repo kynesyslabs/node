@@ -1,10 +1,12 @@
 // Request handlers for the staking page: the page itself, the Solana read
 // relay and the proof submission. Everything the handlers need from the node
 // comes in through `deps`, so the decisions are testable without a server.
+import { readCapped } from "src/libs/abstraction/web2/readCapped"
 import { decodeProofTransaction } from "./proofBytes"
 import {
     HourlyBudget,
     MAX_RELAY_BODY_BYTES,
+    MAX_RELAY_REPLY_BYTES,
     MAX_SUBMIT_BODY_BYTES,
     checkRelayRequest,
     injectPageConfig,
@@ -153,7 +155,15 @@ export function createValidationHandlers(deps: ValidationDeps): ValidationHandle
                         body: body.text,
                         signal: controller.signal,
                     })
-                    const text = await res.text()
+                    // The timer still aborts the body; the cap stops one
+                    // endless reply from filling memory before it fires.
+                    const text = new TextDecoder().decode(
+                        await readCapped(
+                            res.body as unknown as AsyncIterable<Uint8Array> | null,
+                            MAX_RELAY_REPLY_BYTES,
+                            "Solana relay",
+                        ),
+                    )
                     return new Response(text, {
                         status: res.status,
                         headers: { "Content-Type": "application/json" },

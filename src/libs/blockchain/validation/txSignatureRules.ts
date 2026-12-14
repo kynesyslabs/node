@@ -18,6 +18,7 @@ export function signatureRulesAt(height: number): SignatureRules {
         signatureDomain: {
             ...txSignatureContext(height),
             ed25519SmallOrderRefusal: isForkActive("ed25519SmallOrderRefusal", height),
+            canonicalAmounts: isForkActive("canonicalTxAmounts", height),
         },
         isPostFork: isForkActive("osDenomination", height),
     }
@@ -27,10 +28,12 @@ export function verdictsUnder(
     rules: SignatureRules,
     txs: Transaction[],
 ): Promise<TxValidationResult[]> {
+    // Block and sync verification: kept off the lane outside requests fill.
     return TxValidatorPool.getInstance().validate(
         txs,
         rules.isPostFork,
         rules.signatureDomain,
+        "consensus",
     )
 }
 

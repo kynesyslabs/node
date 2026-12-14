@@ -102,12 +102,15 @@ async function carriesOurSignature(
     const message = certificateMessageOf(block)
     if (message === null) return false
     try {
-        return await TxValidatorPool.getInstance().verify({
-            algorithm: getSharedState.signingAlgorithm,
-            message: new TextEncoder().encode(message),
-            signature: hexToUint8Array(ours),
-            publicKey: hexToUint8Array(getSharedState.publicKeyHex),
-        })
+        return await TxValidatorPool.getInstance().verify(
+            {
+                algorithm: getSharedState.signingAlgorithm,
+                message: new TextEncoder().encode(message),
+                signature: hexToUint8Array(ours),
+                publicKey: hexToUint8Array(getSharedState.publicKeyHex),
+            },
+            "consensus",
+        )
     } catch {
         return false
     }
@@ -223,12 +226,17 @@ export async function countedSignatures(
                 return null
             }
             try {
-                const ok = await TxValidatorPool.getInstance().verify({
-                    algorithm: getSharedState.signingAlgorithm,
-                    message,
-                    signature: signatureBytes,
-                    publicKey: hexToUint8Array(identity),
-                })
+                // Block certificates keep the chain moving: they never wait
+                // behind the general lane, which serves outside requests.
+                const ok = await TxValidatorPool.getInstance().verify(
+                    {
+                        algorithm: getSharedState.signingAlgorithm,
+                        message,
+                        signature: signatureBytes,
+                        publicKey: hexToUint8Array(identity),
+                    },
+                    "consensus",
+                )
                 return ok ? identity : null
             } catch (e) {
                 log.error(
@@ -376,6 +384,21 @@ async function tallySigners(block: SignedBlock): Promise<SignerTally> {
         bound,
         threshold: rule.threshold,
     }
+}
+
+/**
+ * The signers whose signature on `block` counts toward its certificate: of a
+ * signer its height admits, verified over its hash or precommit message. The
+ * signature map is not covered by the hash, so a served copy can list any key
+ * with any signature; only these signed the block. None when the signer set
+ * cannot be read.
+ */
+export async function countedSignersOf(
+    block: SignedBlock,
+): Promise<{ signers: string[]; reason?: string }> {
+    const tally = await tallySigners(block)
+    if (tally.valid === false) return { signers: [], reason: tally.reason }
+    return { signers: [...tally.counted.keys()] }
 }
 
 /** Whether `block` carries a verified signer quorum from the signers its height admits. */

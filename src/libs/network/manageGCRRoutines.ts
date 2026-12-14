@@ -10,11 +10,17 @@ import { Referrals } from "@/features/incentive/referrals"
 import GCR from "../blockchain/gcr/gcr"
 import { NomisIdentityProvider } from "@/libs/identity/providers/nomisIdentityProvider"
 import { humanPassportClaimGate } from "@/libs/identity/humanPassportClaimGate"
+import type { ProviderFetchGate } from "@/libs/identity/providerFetchGate"
+import { ProviderRateLimitedError } from "@/libs/identity/providerFetchGate.errors"
+import { ethosScoreGate, nomisScoreGate, nomisScoreKey } from "@/libs/identity/scoreFetchGates"
+import { NomisApiClient } from "@/libs/identity/tools/nomis"
+import { EthosApiClient } from "@/libs/identity/tools/ethos"
 import { EthosIdentityProvider } from "@/libs/identity/providers/ethosIdentityProvider"
 import { BroadcastManager } from "../communications/broadcastManager"
 import { GCRStorageProgramRoutines } from "../blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
 import Datasource from "@/model/datasource"
 import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
+import { toStorageProgramListItem } from "./routines/nodecalls/storageProgramShared"
 import { getSharedState } from "@/utilities/sharedState"
 import { syncLock } from "../blockchain/routines/Sync"
 import { rateLimitSubject } from "./middleware/rateLimitSubject"
@@ -28,18 +34,60 @@ async function readIdentities(
     return key ? identities[key] : identities
 }
 
+/**
+ * The account an identity list is read for: the address the caller names, as
+ * every other identity getter reads it, or the signer when none is named.
+ * Identities are public chain state, so naming another account is allowed.
+ */
+function identityTarget(params: unknown[], sender: string): string {
+    const named = params?.[0]
+    if (typeof named === "string" && named.length > 0) return named
+    if (sender) return sender
+    throw new Error("No address given and the request is not signed")
+}
+
 interface GCRRoutinePayload {
     method: string
     params: any[] // ? Define the params type or nah
 }
 
-// Unsigned calls are limited per client, counted like the HTTP limiter does
-// (an IPv6 /64 is one client): one shared bucket would let a single client
-// starve every wallet on this node, and one bucket per IPv6 address would
-// hand a /64 holder a fresh quota per address.
-function claimCaller(sender: string, clientIP?: string): string {
-    if (sender) return foldAddress(sender)
-    return clientIP ? `ip:${rateLimitSubject(clientIP)}` : ""
+// Calls are limited per client, counted like the HTTP limiter does (an IPv6
+// /64 is one client): one shared bucket would let a single client starve
+// every wallet on this node, and one bucket per IPv6 address would hand a
+// /64 holder a fresh quota per address. A signed call is charged to its key
+// and to its client too, so signing each call with a fresh key gains nothing.
+function claimCaller(sender: string, clientIP?: string): string[] {
+    const callers: string[] = []
+    if (sender) callers.push(foldAddress(sender))
+    if (clientIP) callers.push(`ip:${rateLimitSubject(clientIP)}`)
+    return callers.length > 0 ? callers : [""]
+}
+
+/**
+ * A provider fetch through `gate`: the cached answer for `key`, or a fetch
+ * charged to `caller`. Throws ProviderRateLimitedError past its fetches.
+ */
+async function gatedFetch<T>(
+    gate: ProviderFetchGate<T>,
+    caller: string[],
+    key: string,
+    fetch: () => Promise<T>,
+): Promise<T> {
+    const result = await gate.get(caller, key, fetch)
+    if ("retryAfterMs" in result) throw new ProviderRateLimitedError(result.retryAfterMs)
+    return result.value
+}
+
+/** Turns a refused provider fetch into a 429 with a retry time; false for any other error. */
+function answeredRateLimited(response: RPCResponse, error: unknown): boolean {
+    if (!(error instanceof ProviderRateLimitedError)) return false
+    response.result = 429
+    response.response = null
+    response.extra = {
+        error: "Rate limit exceeded",
+        retryAfter: Math.ceil(error.retryAfterMs / 1000),
+    }
+    return true
 }
 
 /**
@@ -49,7 +97,7 @@ function claimCaller(sender: string, clientIP?: string): string {
 async function answerHumanPassport(
     response: RPCResponse,
     options: unknown,
-    caller: string,
+    caller: string[],
     pick: (claim: HumanPassportClaim) => unknown,
 ): Promise<void> {
     // Positional (string) and object ({ address }) params are both accepted.
@@ -98,12 +146,6 @@ export default async function manageGCRRoutines(
 
     switch (method) {
         // SECTION XM Identity Management
-
-        case "identity_assign_from_write":
-            response.response = await IdentityManager.inferIdentityFromWrite(
-                params[0],
-            )
-            break
 
         case "getIdentities":
             response.response = await readIdentities(params[0])
@@ -174,6 +216,7 @@ export default async function manageGCRRoutines(
             }
 
             try {
+                const caller = claimCaller(sender, clientIP)
                 response.response = await NomisIdentityProvider.getWalletScore(
                     sender,
                     options.walletAddress,
@@ -184,8 +227,17 @@ export default async function manageGCRRoutines(
                         nonce: options.nonce,
                         deadline: options.deadline,
                     },
+                    // Everything the request to Nomis carries names the cached answer
+                    (wallet, opts) =>
+                        gatedFetch(
+                            nomisScoreGate(),
+                            caller,
+                            nomisScoreKey(opts.chain, wallet, opts),
+                            () => NomisApiClient.getInstance().getWalletScore(wallet, opts),
+                        ),
                 )
             } catch (error) {
+                if (answeredRateLimited(response, error)) break
                 response.result = 400
                 response.response = null
                 response.extra = {
@@ -199,7 +251,7 @@ export default async function manageGCRRoutines(
         case "getNomisIdentities": {
             try {
                 response.response =
-                    await NomisIdentityProvider.listIdentities(sender)
+                    await NomisIdentityProvider.listIdentities(identityTarget(params, sender))
             } catch (error) {
                 response.result = 400
                 response.response = null
@@ -223,7 +275,7 @@ export default async function manageGCRRoutines(
         case "getHumanPassportIdentities": {
             try {
                 response.response =
-                    await IdentityManager.getHumanPassportIdentities(sender)
+                    await IdentityManager.getHumanPassportIdentities(identityTarget(params, sender))
             } catch (error) {
                 response.result = 400
                 response.response = null
@@ -246,6 +298,7 @@ export default async function manageGCRRoutines(
             }
 
             try {
+                const caller = claimCaller(sender, clientIP)
                 response.response = await EthosIdentityProvider.getWalletScore(
                     sender,
                     options.walletAddress,
@@ -253,8 +306,13 @@ export default async function manageGCRRoutines(
                         chain: options.chain,
                         subchain: options.subchain,
                     },
+                    wallet =>
+                        gatedFetch(ethosScoreGate(), caller, wallet, () =>
+                            EthosApiClient.getInstance().getScore(wallet),
+                        ),
                 )
             } catch (error) {
+                if (answeredRateLimited(response, error)) break
                 response.result = 400
                 response.response = null
                 const errorMsg = error instanceof Error ? error.message : ""
@@ -281,7 +339,7 @@ export default async function manageGCRRoutines(
         case "getEthosIdentities": {
             try {
                 response.response =
-                    await EthosIdentityProvider.listIdentities(sender)
+                    await EthosIdentityProvider.listIdentities(identityTarget(params, sender))
             } catch (error) {
                 response.result = 400
                 response.response = null
@@ -449,17 +507,9 @@ export default async function manageGCRRoutines(
                         },
                     )
 
-                response.response = accessiblePrograms.map(p => ({
-                    storageAddress: p.storageAddress,
-                    programName: p.programName,
-                    encoding: p.encoding,
-                    sizeBytes: p.sizeBytes,
-                    data: p.data,
-                    acl: p.acl,
-                    storageLocation: p.storageLocation,
-                    createdAt: p.createdAt.toISOString(),
-                    updatedAt: p.updatedAt.toISOString(),
-                }))
+                response.response = accessiblePrograms.map(
+                    toStorageProgramListItem,
+                )
             } catch (error) {
                 response.result = 500
                 response.response = null
@@ -500,9 +550,9 @@ export default async function manageGCRRoutines(
                             : String(query),
                         repository,
                         {
-                            limit: options.limit || 50,
-                            offset: options.offset || 0,
-                            exactMatch: options.exactMatch || false,
+                            limit: options.limit,
+                            offset: options.offset,
+                            exactMatch: options.exactMatch === true,
                             requesterAddress:
                                 typeof requesterAddress === "string" &&
                                 requesterAddress.length > 0
@@ -511,17 +561,9 @@ export default async function manageGCRRoutines(
                         },
                     )
 
-                response.response = accessiblePrograms.map(p => ({
-                    storageAddress: p.storageAddress,
-                    programName: p.programName,
-                    encoding: p.encoding,
-                    sizeBytes: p.sizeBytes,
-                    data: p.data,
-                    acl: p.acl,
-                    storageLocation: p.storageLocation,
-                    createdAt: p.createdAt.toISOString(),
-                    updatedAt: p.updatedAt.toISOString(),
-                }))
+                response.response = accessiblePrograms.map(
+                    toStorageProgramListItem,
+                )
             } catch (error) {
                 response.result = 500
                 response.response = null
@@ -534,8 +576,10 @@ export default async function manageGCRRoutines(
         }
 
         default:
+            response.result = 400
             response.response = false
-            break
+            response.extra = `Unknown message: ${String(method).slice(0, 64)}`
+            return response
     }
 
     // Check if the response is valid

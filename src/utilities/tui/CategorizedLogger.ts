@@ -10,6 +10,7 @@ import fs from "fs"
 import os from "os"
 import path from "path"
 import { Config } from "src/config"
+import { capLogMessage } from "src/utilities/logSafe"
 
 // Capture original console.error at module initialization to avoid TUI interception/recursion
 const originalConsoleError = console.error.bind(console)
@@ -106,6 +107,12 @@ const DEFAULT_MAX_FILE_SIZE = 8 * 1024 * 1024
 
 /** Default maximum total size for all logs: 128 MB */
 const DEFAULT_MAX_TOTAL_SIZE = 128 * 1024 * 1024
+
+/**
+ * Bytes a log output (a file stream or stdout) may hold unwritten before
+ * new lines are dropped and counted.
+ */
+export const LOG_PENDING_MAX_BYTES = 8 * 1024 * 1024
 
 /** How much to keep when truncating a file (keep newest 50%) */
 const TRUNCATE_KEEP_RATIO = 0.5
@@ -258,6 +265,15 @@ export class CategorizedLogger extends EventEmitter {
 
     // Async terminal output buffer (performance optimization)
     private terminalBuffer: string[] = []
+    private droppedTerminalLines = 0
+    /**
+     * Terminal bytes written but not yet flushed. Counted through write
+     * callbacks: Bun reports process.stdout.writableLength as 0 even when
+     * a stalled pipe holds megabytes.
+     */
+    private terminalUnflushedBytes = 0
+    /** Lines dropped per log file while its write stream was behind. */
+    private droppedLines: Map<string, number> = new Map()
     private terminalFlushScheduled = false
 
     // PERF: Cache for getAllEntries to avoid sorting on every call
@@ -390,7 +406,7 @@ export class CategorizedLogger extends EventEmitter {
             id: ++this.entryCounter,
             level,
             category,
-            message,
+            message: capLogMessage(message),
             timestamp: new Date(),
         }
 
@@ -526,6 +542,18 @@ export class CategorizedLogger extends EventEmitter {
 
     private appendToFile(filename: string, content: string): void {
         const stream = this.getOrCreateStream(filename)
+
+        // Past LOG_PENDING_MAX_BYTES unwritten, lines are dropped and counted
+        // instead of queued in memory; a note says how many once it drains.
+        if (stream.writableLength > LOG_PENDING_MAX_BYTES) {
+            this.droppedLines.set(filename, (this.droppedLines.get(filename) ?? 0) + 1)
+            return
+        }
+        const dropped = this.droppedLines.get(filename)
+        if (dropped) {
+            this.droppedLines.delete(filename)
+            content = `[logger] dropped ${dropped} line(s) while writing fell behind\n` + content
+        }
 
         stream.write(content, err => {
             if (err) {
@@ -862,8 +890,24 @@ export class CategorizedLogger extends EventEmitter {
         const lines = this.terminalBuffer
         this.terminalBuffer = []
 
+        // Same bound as the files: a stdout nobody drains does not grow
+        // without limit.
+        if (this.terminalUnflushedBytes > LOG_PENDING_MAX_BYTES) {
+            this.droppedTerminalLines += lines.length
+            return
+        }
+        if (this.droppedTerminalLines > 0) {
+            lines.unshift(`[logger] dropped ${this.droppedTerminalLines} line(s) while the terminal fell behind`)
+            this.droppedTerminalLines = 0
+        }
+
         // Write all lines at once - more efficient than multiple console.log calls
-        process.stdout.write(lines.join("\n") + "\n")
+        const out = lines.join("\n") + "\n"
+        const bytes = Buffer.byteLength(out)
+        this.terminalUnflushedBytes += bytes
+        process.stdout.write(out, () => {
+            this.terminalUnflushedBytes -= bytes
+        })
     }
 
     // SECTION Buffer Access Methods

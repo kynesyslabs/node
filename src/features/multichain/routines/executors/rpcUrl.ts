@@ -1,5 +1,6 @@
 import type { IOperation } from "@kynesyslabs/demosdk/types"
 import { EVM } from "@kynesyslabs/demosdk/xm-localsdk"
+import { chainIds } from "sdk/localsdk/multichain/configs/chainIds"
 import { evmProviders } from "sdk/localsdk/multichain/configs/evmProviders"
 import { Config } from "src/config"
 import log from "@/utilities/logger"
@@ -77,9 +78,23 @@ export function configuredEvmUrl(
     }
     if (!Object.hasOwn(evmProviders, chain)) return undefined
     const urls: Record<string, unknown> = evmProviders[chain]
-    if (!Object.hasOwn(urls, subchain)) return undefined
-    const url = urls[subchain]
+    const key = Object.hasOwn(urls, subchain) ? subchain : subchainNamed(chain, subchain)
+    if (key === undefined || !Object.hasOwn(urls, key)) return undefined
+    const url = urls[key]
     return typeof url === "string" && url !== "" ? url : undefined
+}
+
+/**
+ * The subchain name a numeric chain id stands for on `chain` ("11155111" is
+ * eth's "sepolia"), as XMParser accepts either form. Undefined for anything
+ * that is not a canonical decimal id known for that chain.
+ */
+function subchainNamed(chain: string, subchain: string): string | undefined {
+    if (!/^[1-9][0-9]{0,15}$/.test(subchain)) return undefined
+    if (!Object.hasOwn(chainIds, chain)) return undefined
+    const ids: Record<string, unknown> = chainIds[chain as keyof typeof chainIds]
+    const id = Number(subchain)
+    return Object.keys(ids).find(name => ids[name] === id)
 }
 
 /**

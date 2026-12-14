@@ -26,6 +26,7 @@ import {
     tlsnIdentityEndpoints,
 } from "./identityPolicy"
 import { keylessWeb2IdentityActive } from "@/forks/keylessWeb2IdentityGate"
+import { isForkActive } from "@/forks/forkGates"
 import { TlsnVerifierUnavailableError } from "./wasmVerifier"
 import { findTlsnLinkHits, findTlsnRequest, tipBlockTimestampSec } from "./tlsnChainReads"
 import { tlsnRequestOf, tlsnRequestRefusal, type TlsnRequestRefusal } from "./onchainRequests"
@@ -129,7 +130,9 @@ async function judge(input: VerifiedIdentityInput, applying: boolean): Promise<V
         }
     }
 
-    const identity = judgeIdentityTranscript(verdict.presentation, context, sender, endpoints)
+    const identity = judgeIdentityTranscript(verdict.presentation, context, sender, endpoints, {
+        singleExchange: isForkActive("txShapeBinding", height),
+    })
     if (identity.ok === false) {
         return { ...refuse(`Proof verification failed: ${identity.reason}`), presentationRefused: true }
     }

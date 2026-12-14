@@ -9,6 +9,8 @@ export interface StakingTxResult {
     message: string
     /** No Solana endpoint answered; the tx is undecided rather than bad. */
     unreachable?: boolean
+    /** Refused locally (intake bucket or read-lane busy), not a Solana outage. */
+    busy?: boolean
 }
 
 /**
@@ -45,11 +47,11 @@ export async function handleStakingTx(
             log.debug(
                 `[handleStakingTx] validatorStake ${tx.hash ?? ""} → ${r.valid}: ${r.message}`,
             )
-            return { success: r.valid, message: r.message, unreachable: r.unreachable }
+            return { success: r.valid, message: r.message, unreachable: r.unreachable, busy: r.busy }
         }
         case "validatorChallenge": {
             const r = await ValidatorsManagement.manageValidatorChallengeTx(nodeTx, options)
-            return { success: r.valid, message: r.message, unreachable: r.unreachable }
+            return { success: r.valid, message: r.message, unreachable: r.unreachable, busy: r.busy }
         }
         case "validatorUnstake": {
             const r = await ValidatorsManagement.manageValidatorUnstakeTx(

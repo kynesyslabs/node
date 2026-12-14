@@ -26,6 +26,8 @@ import type { Transaction } from "@kynesyslabs/demosdk/types"
 import { OS, PEER, chainIs, demos, onTheWire } from "./editBinding.fixtures"
 
 const mempool = (await import("../mempool")).default
+// An empty pool by usage: merges here are not held to the ceiling
+mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 
 const transfer = async (dem: bigint): Promise<Transaction> =>
     onTheWire(await DemosTransactions.pay(PEER, dem * OS, demos))

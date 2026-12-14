@@ -15,6 +15,12 @@ export const STAKING_PAGE_RPC_PER_HOUR = 200
 /** Largest relay request body accepted, in bytes. */
 export const MAX_RELAY_BODY_BYTES = 4096
 
+/**
+ * Largest upstream reply the relay reads, in bytes: the token accounts of a
+ * wallet are the largest answer the page asks for.
+ */
+export const MAX_RELAY_REPLY_BYTES = 4 * 1024 * 1024
+
 /** Largest proof submission body accepted, in bytes. */
 export const MAX_SUBMIT_BODY_BYTES = 8192
 

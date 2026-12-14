@@ -381,6 +381,19 @@ export interface PrecommitTally {
     committed: CommittedReport[]
 }
 
+/** Shortest wait for late precommits once a quorum is in. */
+export const PRECOMMIT_GRACE_MIN_MS = 100
+/** Longest a certified block waits for members still to precommit. */
+export const PRECOMMIT_GRACE_MAX_MS = 1000
+
+/** As long again as the quorum took, within the bounds above. */
+export function precommitGraceMs(quorumAfterMs: number): number {
+    return Math.min(
+        PRECOMMIT_GRACE_MAX_MS,
+        Math.max(PRECOMMIT_GRACE_MIN_MS, quorumAfterMs),
+    )
+}
+
 /** The other committee members, including ones marked offline. */
 export function committeePeers(committee: string[]): Peer[] {
     const peerman = PeerManager.getInstance()
@@ -396,11 +409,16 @@ export function committeePeers(committee: string[]): Peer[] {
  * and gather the precommits they answer with. Members that already
  * committed the height are reported, as in the prevote exchange.
  *
- * Returns once the book holds a quorum of precommits for the block, however
- * they arrived, or once every member has answered or failed: a dead member
- * must not hold up a block the others already certified. The sends still
- * running carry on in the background, so every member still receives our
- * precommit. A member already marked offline gets a single attempt.
+ * Returns once every member has answered or failed, once the certificate
+ * holds the whole committee, or a grace period after the book first holds a
+ * quorum (however the precommits arrived). The grace lets the members that
+ * precommitted a moment after the quorum into the certificate, so the
+ * committed block carries every live member's signature instead of the
+ * first quorum's; it is as long again as the quorum took, within
+ * PRECOMMIT_GRACE_MIN_MS..PRECOMMIT_GRACE_MAX_MS, so a dead member holds up
+ * a certified block by at most that. The sends still running carry on in
+ * the background, so every member still receives our precommit. A member
+ * already marked offline gets a single attempt.
  */
 export async function broadcastPrecommit(
     request: PrecommitRequest,
@@ -415,9 +433,10 @@ export async function broadcastPrecommit(
     const offline = new Set(
         Object.keys(PeerManager.getInstance().getOfflinePeers()),
     )
-    const certified = () =>
+    const signed = () =>
         Object.keys(certificateFrom(book, height, round, hash, committee))
-            .length >= quorum
+            .length
+    const startedAt = Date.now()
 
     const ask = async (peer: Peer): Promise<void> => {
         let response: RPCResponse
@@ -493,14 +512,28 @@ export async function broadcastPrecommit(
     await new Promise<void>(resolve => {
         let done = false
         let pending = peers.length
+        let grace: ReturnType<typeof setTimeout> | null = null
+        function check() {
+            if (done) return
+            const count = signed()
+            if (pending === 0 || count >= committee.length) {
+                finish()
+                return
+            }
+            if (grace === null && count >= quorum) {
+                grace = setTimeout(
+                    finish,
+                    precommitGraceMs(Date.now() - startedAt),
+                )
+            }
+        }
         // Precommits also arrive through requests from the other members,
         // which can complete the certificate while our own sends hang
-        const stopListening = book.onRecord(() => {
-            if (certified()) finish()
-        })
+        const stopListening = book.onRecord(check)
         function finish() {
             if (done) return
             done = true
+            if (grace !== null) clearTimeout(grace)
             stopListening()
             resolve()
         }
@@ -513,10 +546,10 @@ export async function broadcastPrecommit(
                 )
                 .finally(() => {
                     pending--
-                    if (pending === 0 || certified()) finish()
+                    check()
                 })
         }
-        if (pending === 0 || certified()) finish()
+        check()
     })
 
     return {

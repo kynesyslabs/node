@@ -31,7 +31,13 @@ export function txContentBytes(
             serializeTxContent(tx.content, osDenominationActive),
         )
     } catch {
-        return Buffer.byteLength(JSON.stringify(tx.content) ?? "")
+        // Content neither serializer can write counts as too big for any
+        // block, so it is refused instead of ending the caller.
+        try {
+            return Buffer.byteLength(JSON.stringify(tx.content) ?? "")
+        } catch {
+            return Number.POSITIVE_INFINITY
+        }
     }
 }
 

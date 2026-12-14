@@ -325,11 +325,22 @@ export function isJsonbStorable(value: unknown): boolean {
 }
 
 /**
- * Admission: the whole transaction, any depth. What it carries ends up in
- * jsonb rows through the edits it implies, so nothing that jsonb refuses is
- * let in.
+ * Nesting a whole transaction may have. Hashing, sizing and storing it turn
+ * it into text with recursive serializers, which run out of stack a few
+ * thousand levels down; an honest transaction nests a few levels plus its
+ * payload (storage program data is held to 64).
+ */
+export const TX_MAX_NESTING = 256
+
+/**
+ * Admission: the whole transaction. Nothing nested past TX_MAX_NESTING, so
+ * no later step throws on it, and nothing that jsonb refuses: what it
+ * carries ends up in jsonb rows through the edits it implies.
  */
 export function admissionRefusal(tx: unknown): string | null {
+    if (nestsDeeperThan(tx, TX_MAX_NESTING)) {
+        return `Transaction nests deeper than ${TX_MAX_NESTING} levels`
+    }
     return isJsonbStorable(tx) ? null : `Transaction ${NOT_STORABLE}`
 }
 
@@ -564,7 +575,14 @@ export function withStorableText<T>(value: T): T {
  * A block in flight has no status (the Block constructor leaves it null) and
  * the insert writes "confirmed" in its place, so status may be absent; a
  * served status of any other type is still refused.
+ *
+ * Each is also bounded: an honest node writes a 64-hex validator seed, an
+ * empty string, the short genesis placeholder or "confirmed", and a padded
+ * copy would otherwise grow the block table for good. The same block is
+ * still taken unpadded from another peer.
  */
+export const BLOCK_ROW_COLUMN_MAX_CHARS = 130
+
 export function blockRowRefusal(block: {
     proposer?: unknown
     next_proposer?: unknown
@@ -574,6 +592,9 @@ export function blockRowRefusal(block: {
         const value = block?.[column]
         if (column === "status" && (value === null || value === undefined)) continue
         if (typeof value !== "string") return `Block ${column} is not a string`
+        if (value.length > BLOCK_ROW_COLUMN_MAX_CHARS) {
+            return `Block ${column} is longer than ${BLOCK_ROW_COLUMN_MAX_CHARS} characters`
+        }
         if (!isKeyStorable(value)) return `Block ${column} ${NOT_STORABLE}`
     }
     return null

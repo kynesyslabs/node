@@ -551,15 +551,18 @@ const TREASURY = "0x" + "ab".repeat(32)
 const NOTARY_KEYS = `demos-notary-1:${notaryKeyHex(0x11)},demos-notary-standby:${notaryKeyHex(0x22)}`
 
 /**
- * A mainnet fork at 0, gasFeeSeparation with the treasury and tlsnVerified
- * with the notary keys each is refused without.
+ * A mainnet fork at 0, gasFeeSeparation with the treasury, tlsnVerified
+ * with the notary keys and telegramBotKeys with the bot key each is refused
+ * without.
  */
 const atZero = (name: string, extra: Record<string, unknown> = {}) =>
     name === "gasFeeSeparation"
         ? { activationHeight: 0, treasuryAddress: TREASURY, ...extra }
         : name === "tlsnVerified"
           ? { activationHeight: 0, ...tlsnVerifiedPayload(), ...extra }
-          : { activationHeight: 0, ...extra }
+          : name === "telegramBotKeys"
+            ? { activationHeight: 0, bots: ["7a".repeat(32)], ...extra }
+            : { activationHeight: 0, ...extra }
 
 /** Every fork this build knows declared: the mainnet ones at 0, the rest off. */
 const mainnetForks = () =>
@@ -974,7 +977,16 @@ describe("checkLaunch", () => {
         expect(MAINNET_FORKS).not.toContain("tlsnDisabled")
         expect(LAUNCH_DORMANT_FORKS).toContain("tlsnDisabled")
         expect(MAINNET_FORKS).toContain("ed25519SmallOrderRefusal")
-        expect(MAINNET_FORKS).toHaveLength(45)
+        expect(MAINNET_FORKS).toHaveLength(55)
+        expect(MAINNET_FORKS).toContain("phaseReplySigning")
+        expect(MAINNET_FORKS).toContain("l2psBatchSeats")
+        expect(MAINNET_FORKS).toContain("canonicalTxAmounts")
+        expect(MAINNET_FORKS).toContain("committeeEvidence")
+        expect(MAINNET_FORKS).toContain("storageMetadataCap")
+        expect(MAINNET_FORKS).toContain("uniformTxFee")
+        expect(MAINNET_FORKS).toContain("mempoolBalanceCheck")
+        expect(MAINNET_FORKS).toContain("seatHolderChallenge")
+        expect(MAINNET_FORKS).toContain("l2psSubnetCap")
     })
 
     describe("validators seated by NFT at block 0", () => {
@@ -1189,6 +1201,14 @@ describe("checkLaunch", () => {
 
     it("launches binding a transaction's signed shape and charging d402 payments the network fee", () => {
         expect(MAINNET_FORKS).toContain("txShapeBinding")
+    })
+
+    it("launches checking the fee payer's balance on merge and gossip intake", () => {
+        expect(MAINNET_FORKS).toContain("mempoolBalanceCheck")
+    })
+
+    it("launches enabling current-holder and burn challenge evidence and current-holding cross-owner rebinds", () => {
+        expect(MAINNET_FORKS).toContain("seatHolderChallenge")
     })
 
     it("is NO-GO on chain ids 0, 1, 1337 and 31337", () => {

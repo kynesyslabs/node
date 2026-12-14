@@ -97,6 +97,19 @@ describe("getHumanPassportClaim", () => {
         expect(otherClient.result).toBe(200)
     })
 
+    it("charges a signed caller's client too, so a fresh key per call gains no fetches", async () => {
+        const addresses = Array.from({ length: CLAIM_FETCH_BURST + 1 }, (_, i) =>
+            "0x" + (i + 64).toString(16).padStart(2, "0").repeat(20),
+        )
+        const results = []
+        for (const [i, address] of addresses.entries()) {
+            const key = "0x" + (i + 16).toString(16).padStart(2, "0").repeat(32)
+            results.push(await manageGCRRoutines(key, { method: "getHumanPassportClaim", params: [address] }, "198.51.100.9"))
+        }
+        expect(results.slice(0, -1).map(r => r.result)).toEqual(addresses.slice(0, -1).map(() => 200))
+        expect(results.at(-1)!.result).toBe(429)
+    })
+
     it("answers 400 to malformed addresses without using the caller's provider fetches", async () => {
         for (let i = 0; i < CLAIM_FETCH_BURST + 1; i++) {
             const bad = await manageGCRRoutines(SENDER, { method: "getHumanPassportClaim", params: [`0xbad${i}`] })

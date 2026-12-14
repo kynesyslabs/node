@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test"
 import { createHash } from "node:crypto"
 import { serializeTransactionContent } from "@/forks/serializerGate"
-import { serializeTxContent } from "@/libs/crypto/txContentSerializer"
+import { nonCanonicalAmountRefusal, serializeTxContent } from "@/libs/crypto/txContentSerializer"
 import { validateTxCoherence } from "@/libs/blockchain/validation/txValidator"
 import {
     cloneDefaultForkConfig,
@@ -103,11 +103,25 @@ describe("one transaction serializer for RPC and mempool", () => {
 
                 const tx = { hash: sha256(viaGate), content: c } as unknown as Transaction
                 expect(validateTxCoherence(tx, postFork).valid).toBe(true)
-                // The RPC ingress check, at the same height.
-                expect(TransactionClass.isCoherent(tx, height)).toBe(true)
+                // The RPC ingress check, at the same height. Post-fork it also
+                // refuses an amount that is not already the canonical OS string.
+                const refusal = postFork ? nonCanonicalAmountRefusal(c) : null
+                expect(TransactionClass.checkCoherence(tx, height)).toEqual(
+                    refusal === null ? { coherent: true } : { coherent: false, reason: refusal },
+                )
             }
         })
     }
+
+    it("passes the RPC check post-fork once every amount is the canonical OS string", () => {
+        const wire = JSON.parse(
+            serializeTransactionContent(content({ transaction_fee: FEE_WITH_EXTRA_KEY, gcr_edits: EDITS_WITH_AMOUNTS }), 10),
+        ) as TransactionContent
+        expect(nonCanonicalAmountRefusal(wire)).toBeNull()
+        const tx = { hash: sha256(serializeTransactionContent(wire, 10)), content: wire } as unknown as Transaction
+        expect(TransactionClass.checkCoherence(tx, 10)).toEqual({ coherent: true })
+        expect(nonCanonicalAmountRefusal(content())).toBe("amount is not a canonical OS decimal string")
+    })
 
     it("keeps a non-standard fee as the signer wrote it, post-fork", () => {
         const wire = JSON.parse(

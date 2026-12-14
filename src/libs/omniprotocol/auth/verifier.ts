@@ -1,4 +1,3 @@
-import forge from "node-forge"
 import { keccak_256 } from "@noble/hashes/sha3.js"
 import {
     AuthBlock,
@@ -9,7 +8,7 @@ import {
 import type { OmniMessageHeader } from "../types/message"
 import { ReplayCache } from "./replayCache"
 import { timestampedSignedData } from "./signedData"
-import { isRefusedEd25519 } from "src/libs/crypto/ed25519Refusal"
+import { verifyEd25519Native } from "src/libs/crypto/ed25519Native"
 import log from "src/utilities/logger"
 import { getSharedState } from "src/utilities/sharedState"
 
@@ -136,7 +135,16 @@ export class SignatureVerifier {
         // re-dated, so the cache would not stop it.
         if (auth.signatureMode === SignatureMode.SIGN_TIMESTAMPED_PAYLOAD_HASH) {
             const digest = Buffer.from(keccak_256(dataToVerify)).toString("hex")
-            const admitted = this.replayCache.admit(peerIdentity, digest, auth.timestamp)
+            let admitted = this.replayCache.admit(peerIdentity, digest, auth.timestamp)
+            if (admitted === "full" && (await this.isStakedValidator(peerIdentity))) {
+                admitted = this.replayCache.admit(
+                    peerIdentity,
+                    digest,
+                    auth.timestamp,
+                    Date.now(),
+                    true,
+                )
+            }
             if (admitted === "replayed") {
                 return {
                     valid: false,
@@ -289,15 +297,7 @@ export class SignatureVerifier {
                 return false
             }
 
-            if (isRefusedEd25519(publicKey, signature)) return false
-
-            // Verify using node-forge ed25519 (same as SDK)
-            const valid = forge.pki.ed25519.verify({
-                message: data,
-                signature: signature as forge.pki.ed25519.NativeBuffer,
-                publicKey: publicKey as forge.pki.ed25519.NativeBuffer,
-            })
-            return valid
+            return verifyEd25519Native(data, signature, publicKey)
         } catch (error) {
             log.error(
                 "[SignatureVerifier] Ed25519 verification error: " + error,
@@ -310,6 +310,20 @@ export class SignatureVerifier {
      * Derive peer identity from public key
      * Uses same format as existing HTTP authentication
      */
+    /**
+     * Whether the sender is a staked validator, which the replay cache never
+     * refuses for room. Loaded lazily so the protocol layer does not pull the
+     * peer stack in at import time; asked only once the cache is full.
+     */
+    private static async isStakedValidator(identity: string): Promise<boolean> {
+        try {
+            const { default: PeerManager } = await import("src/libs/peer/PeerManager")
+            return PeerManager.getInstance().isKnownValidator(identity)
+        } catch {
+            return false
+        }
+    }
+
     private static derivePeerIdentity(publicKey: Buffer): string {
         // REVIEW: For ed25519: identity is 0x-prefixed hex-encoded public key
         // This matches existing Peer.identity format and PeerManager lookup

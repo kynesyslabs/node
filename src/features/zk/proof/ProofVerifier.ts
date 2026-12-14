@@ -173,6 +173,8 @@ export class ProofVerifier {
         const currentState = await repo.findOne({
             where: { treeId: "global" },
             order: { blockNumber: "DESC" },
+            // Only the root: the row also holds every leaf in tree_snapshot
+            select: { treeId: true, rootHash: true },
         })
 
         if (!currentState) {

@@ -5,6 +5,8 @@
  * used across the OmniProtocol module.
  */
 
+import { OmniOpcode } from "./protocol/opcodes"
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Server Defaults (OmniProtocolServer + startup)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -83,6 +85,124 @@ export const PEER_CLOSE_GRACE_MS = 1_000
  */
 export const PREAUTH_MAX_PAYLOAD_SIZE = 4 * 1024 * 1024
 
+/**
+ * Largest payload a request may carry on the opcodes below, from any peer:
+ * they take a query of a few hundred bytes (a height, a hash, an address),
+ * so a frame past this is never an honest request, and holding them here
+ * keeps an unauthenticated socket from making the node buffer and parse
+ * megabytes on an opcode that needs no auth.
+ */
+export const SMALL_REQUEST_MAX_PAYLOAD_SIZE = 64 * 1024
+
+/** Request opcodes held to SMALL_REQUEST_MAX_PAYLOAD_SIZE. */
+export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
+    OmniOpcode.PING,
+    OmniOpcode.HELLO_PEER,
+    OmniOpcode.AUTH,
+    OmniOpcode.GET_PEERLIST,
+    OmniOpcode.GET_PEER_INFO,
+    OmniOpcode.GET_NODE_VERSION,
+    OmniOpcode.GET_NODE_STATUS,
+    OmniOpcode.BRIDGE_GET_TRADE,
+    OmniOpcode.GET_BLOCKS,
+    OmniOpcode.GET_BLOCK_BY_NUMBER,
+    OmniOpcode.GET_BLOCK_BY_HASH,
+    OmniOpcode.GET_TX_BY_HASH,
+    OmniOpcode.GET_MEMPOOL,
+    OmniOpcode.GET_COMMON_VALIDATOR_SEED,
+    OmniOpcode.GET_VALIDATOR_TIMESTAMP,
+    OmniOpcode.GET_VALIDATOR_PHASE,
+    OmniOpcode.GET_BLOCK_TIMESTAMP,
+    OmniOpcode.GCR_GET_IDENTITIES,
+    OmniOpcode.GCR_GET_WEB2_IDENTITIES,
+    OmniOpcode.GCR_GET_XM_IDENTITIES,
+    OmniOpcode.GCR_GET_POINTS,
+    OmniOpcode.GCR_GET_TOP_ACCOUNTS,
+    OmniOpcode.GCR_GET_REFERRAL_INFO,
+    OmniOpcode.GCR_VALIDATE_REFERRAL,
+    OmniOpcode.GCR_GET_ACCOUNT_BY_IDENTITY,
+    OmniOpcode.GCR_GET_ADDRESS_INFO,
+    OmniOpcode.GCR_GET_ADDRESS_NONCE,
+    OmniOpcode.GET_TWEET,
+    OmniOpcode.GET_DISCORD_MESSAGE,
+    OmniOpcode.GET_DOMAIN_PROOF,
+    OmniOpcode.L2PS_GET_PROOF,
+    OmniOpcode.L2PS_GET_BATCH_STATUS,
+    OmniOpcode.L2PS_GET_PARTICIPATION,
+    OmniOpcode.PROTO_VERSION_NEGOTIATE,
+    OmniOpcode.PROTO_CAPABILITY_EXCHANGE,
+    OmniOpcode.PROTO_PING,
+    OmniOpcode.PROTO_DISCONNECT,
+])
+
+/**
+ * Auth blocks on one connection that may fail verification before it is
+ * closed, whatever its state: a verify is cheap, but not free.
+ */
+export const OMNI_MAX_FAILED_AUTH = 8
+
+/**
+ * Failed auth blocks one source IP may send across all its connections in
+ * OMNI_FAILED_AUTH_WINDOW_MS. Past it each further failure closes the
+ * connection it came on, so a reconnect buys one verify, not eight.
+ */
+export const OMNI_FAILED_AUTH_PER_IP = 32
+export const OMNI_FAILED_AUTH_WINDOW_MS = 10_000
+/** Source IPs the failed-auth counts track at once; the oldest are dropped. */
+export const OMNI_FAILED_AUTH_TRACKED_IPS = 10_000
+
+/**
+ * Requests one connection may have in its handlers at once. Past it a
+ * request is answered "too many requests" without being dispatched. A
+ * proven validator gets more room for consensus bursts.
+ */
+export const OMNI_MAX_SERVING_PER_CONNECTION = 32
+export const OMNI_MAX_SERVING_PER_VALIDATOR_CONNECTION = 256
+
+/**
+ * Reply bytes a connection may have waiting in its write buffer before the
+ * node stops reading that peer's requests until they drain.
+ */
+export const OMNI_MAX_UNSENT_REPLY_BYTES = 8 * 1024 * 1024
+
+/**
+ * How long reads may stay held for unsent replies. A peer that has not read
+ * its replies by then is closed: holding also stops its partial-frame
+ * deadline, so without this a peer could keep both buffers pinned.
+ */
+export const OMNI_MAX_READ_HOLD_MS = 30_000
+
+/**
+ * Unsent reply bytes across all connections, and across the connections of
+ * one IP. A connection that is not a proven validator and takes either past
+ * its budget is closed.
+ */
+export const OMNI_UNSENT_BUDGET_BYTES = 256 * 1024 * 1024
+export const OMNI_UNSENT_BUDGET_PER_IP_BYTES = 32 * 1024 * 1024
+
+/**
+ * Unsent reply bytes one proven validator's connection may hold. It is
+ * outside the shared budgets above so other peers cannot get it closed, but
+ * a validator that stops reading its replies is closed past this.
+ */
+export const OMNI_UNSENT_VALIDATOR_CONNECTION_BYTES = 64 * 1024 * 1024
+
+/**
+ * A frame that has started arriving must finish within this time, or at
+ * this rate for a large frame (whichever is longer), or the connection is
+ * closed: a partial frame is held in memory until it completes.
+ */
+export const OMNI_PARTIAL_FRAME_MIN_MS = 10_000
+export const OMNI_PARTIAL_FRAME_MIN_BYTES_PER_SECOND = 256 * 1024
+
+/**
+ * Bytes of partial frames held across all Omni connections, and across the
+ * connections of one IP. A connection that is not a proven validator and
+ * takes either past its budget is closed.
+ */
+export const OMNI_BUFFER_BUDGET_BYTES = 256 * 1024 * 1024
+export const OMNI_BUFFER_BUDGET_PER_IP_BYTES = 32 * 1024 * 1024
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Rate Limiter Defaults (RateLimiter)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -107,6 +227,15 @@ export const DEFAULT_RATE_LIMIT_CLEANUP_INTERVAL_MS = 10_000
 
 /** Duration an IP/identity is blocked after exceeding rate limits in milliseconds (1 minute) */
 export const RATE_LIMIT_BLOCK_DURATION_MS = 60_000
+
+/**
+ * Requests one client (an IPv4 address or an IPv6 /64) may make in a day,
+ * the HTTP RPC's daily POST quota. Proven validators are not counted.
+ */
+export const OMNI_DAILY_REQUESTS_PER_CLIENT = 200_000
+export const OMNI_DAILY_WINDOW_MS = 86_400_000
+/** Clients whose daily count is kept; past it the oldest window is dropped. */
+export const OMNI_DAILY_MAX_TRACKED_CLIENTS = 100_000
 
 /** Default duration for manual blocks via blockKey() in milliseconds (1 hour) */
 export const DEFAULT_MANUAL_BLOCK_DURATION_MS = 3_600_000

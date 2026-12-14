@@ -37,8 +37,9 @@ mock.module("@/utilities/logger", () => ({ default: { debug() {}, info() {}, err
 mock.module("@/errors", () => ({ handleError() {} }))
 mock.module("@/forks", () => ({ serializeTransactionContent() {}, txSignaturePreimageForPendingBlock() {} }))
 let verifyProof = (proof: signedObject) => ucrypto.verify(proof)
-mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({ default: { getInstance: () => ({ verify: (proof: signedObject) => verifyProof(proof) }) } }))
+mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({ default: { getInstance: () => ({ verify: (proof: signedObject) => verifyProof(proof), verifyUnlessBusy: (proof: signedObject) => verifyProof(proof) }) } }))
 const { SignalingServer } = await import("./signalingServer")
+const { ChainWriteBudget } = await import("./chainWriteBudget")
 const signerA = ucrypto.getInstance("im-register-test-a")
 const signerB = ucrypto.getInstance("im-register-test-b")
 const signerEd = ucrypto.getInstance("im-register-test-ed")
@@ -75,6 +76,7 @@ function harness(mode: "transitional" | "strict" = "transitional") {
     server.offlineMessageCounts = new Map()
     server.countMutex = { runExclusive: async (fn: () => Promise<void>) => fn() }
     server.MAX_OFFLINE_MESSAGES_PER_SENDER = 100
+    server.chainWrites = new ChainWriteBudget()
     return server
 }
 function socket(server: any, challenge = "challenge") {
@@ -199,10 +201,31 @@ describe("signaling registration", () => {
         const online = await attempt(server, "online-client", keyB, await proof(keyB, signerB))
         expect(online.messages[0]?.payload.success).toBe(true)
         await server.handlePeerMessage(sender.ws, { targetId: "online-client", message })
-        expect(online.messages.at(-1)).toEqual({ type: "message", payload: { message, fromId: "sender-app" } })
+        expect(online.messages.at(-1)).toEqual({ type: "message", payload: { message, fromId: "sender-app", fromKeyBound: false } })
         expect(offlineSaveCalls).toBe(0)
         expect(chainWrites).toBe(1)
         expect(server.offlineMessageCounts.size).toBe(0)
+    })
+    it("marks an ID its signing key does not prove, wherever peers read it", async () => {
+        const server = harness()
+        const freeForm = await attempt(server, "0x" + "ab".repeat(32), keyA, await proof(keyA))
+        const bound = await attempt(server, idA, keyB, await proof(keyB, signerA, idA))
+        const legacyBound = await attempt(server, edId, keyA, await proof(keyA, signerEd, undefined, "challenge", "ed25519"))
+        expect([freeForm, bound, legacyBound].map(r => r.messages[0]?.payload.success)).toEqual([true, true, true])
+        expect(server.peers.get("0x" + "ab".repeat(32))?.keyBound).toBe(false)
+        expect(server.peers.get(idA)?.keyBound).toBe(true)
+        expect(server.peers.get(edId)?.keyBound).toBe(true)
+
+        server.handlePublicKeyRequest(bound.ws, "0x" + "ab".repeat(32))
+        server.handlePublicKeyRequest(freeForm.ws, idA)
+        expect(bound.messages.at(-1)).toMatchObject({ type: "public_key_response", payload: { keyBound: false } })
+        expect(freeForm.messages.at(-1)).toMatchObject({ type: "public_key_response", payload: { keyBound: true } })
+
+        server.storeMessageOnBlockchain = mock(async () => {})
+        await server.handlePeerMessage(freeForm.ws, { targetId: idA, message: "c1" as any })
+        await server.handlePeerMessage(bound.ws, { targetId: edId, message: "c2" as any })
+        expect(bound.messages.at(-1)).toMatchObject({ type: "message", payload: { fromKeyBound: false } })
+        expect(legacyBound.messages.at(-1)).toMatchObject({ type: "message", payload: { fromKeyBound: true } })
     })
     it("keeps queued rows pending for a legacy free-form ID", async () => {
         const server = harness()
@@ -296,6 +319,14 @@ describe("signaling registration", () => {
         const result = await attempt(harness("strict"), idA, keyA, await proof(keyA, signerA, idA))
         expect(result.messages[0]?.payload.errorType).toBe(ImErrorType.INVALID_PROOF)
         expect(calls).toBe(0)
+    })
+    it("answers busy, without registering, when the worker pool is full", async () => {
+        const { PoolBusyError } = await import("@/libs/blockchain/validation/txValidatorPool.errors")
+        verifyProof = async () => { throw new PoolBusyError() }
+        const server = harness("strict")
+        const result = await attempt(server, edId, keyA, await proof(keyA, signerEd, edId, "challenge", "ed25519"))
+        expect(result.messages[0]?.payload.errorType).toBe(ImErrorType.INTERNAL_ERROR)
+        expect(server.peers.has(edId)).toBe(false)
     })
     it("refuses an ed25519 proof with a wrong signing key length before verification", async () => {
         let calls = 0

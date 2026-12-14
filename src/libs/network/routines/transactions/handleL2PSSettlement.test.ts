@@ -250,6 +250,29 @@ describe("handleL2PS under l2psSettlement", () => {
         expect((await handleL2PS(tx)).result).toBe(200)
     })
 
+    it("refuses a sender that would start a nonce in one subnet past the cap, and admits it in a subnet it holds", async () => {
+        const { L2PS_SUBNETS_PER_ACCOUNT } = await import("@/libs/l2ps/settlement/l2psNonce")
+        const others = Object.fromEntries(Array.from({ length: L2PS_SUBNETS_PER_ACCOUNT }, (_, i) => [`other_${i}`, 1]))
+        getSharedState.forkConfig.l2psSubnetCap.activationHeight = 0
+        tipAccounts.set(ALICE.account, { balance: 100n * OS, l2psNonces: others })
+        decrypted(transfer({ nonce: 1n }))
+        const refused = await handleL2PS(tx)
+        expect(refused.result).toBe(400)
+        expect(JSON.stringify(refused)).toContain(`(${L2PS_SUBNETS_PER_ACCOUNT})`)
+
+        tipAccounts.set(ALICE.account, { balance: 100n * OS, l2psNonces: { ...others, [UID]: 4 } })
+        decrypted(transfer({ nonce: 5n }))
+        expect((await handleL2PS(tx)).result).toBe(200)
+    })
+
+    it("admits a sender past the subnet cap while the fork is dormant", async () => {
+        const { L2PS_SUBNETS_PER_ACCOUNT } = await import("@/libs/l2ps/settlement/l2psNonce")
+        const others = Object.fromEntries(Array.from({ length: L2PS_SUBNETS_PER_ACCOUNT }, (_, i) => [`other_${i}`, 1]))
+        tipAccounts.set(ALICE.account, { balance: 100n * OS, l2psNonces: others })
+        decrypted(transfer({ nonce: 1n }))
+        expect((await handleL2PS(tx)).result).toBe(200)
+    })
+
     it("refuses a sender that cannot pay amount and fee at the tip", async () => {
         tipAccounts.set(ALICE.account, { balance: 5n * OS + FEE - 1n, l2psNonces: { [UID]: 4 } })
         decrypted(transfer())

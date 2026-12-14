@@ -71,7 +71,7 @@ them like the values above.
 
 | Variable | Mainnet | Why |
 |---|---|---|
-| `SIGNALING_ENABLED` | `false` | The WebRTC signaling server (`RPC_SIGNALING_PORT`, 3005) serves instant-messaging clients; consensus does not use it. While it runs, each online message becomes a node-signed `instantMessaging` transaction with no fee, and the online path has no per-sender cap. When it is off, the node logs `Signaling server disabled (SIGNALING_ENABLED=false)` and `/health` lists the `signaling` subsystem as skipped. Compose still publishes the port; nothing answers on it. |
+| `SIGNALING_ENABLED` | `false` | The WebRTC signaling server (`RPC_SIGNALING_PORT`, 3005) serves instant-messaging clients; consensus does not use it. While it runs, each online message becomes a node-signed `instantMessaging` transaction with no fee, and the online path has no per-sender cap. When it is off, the node logs `Signaling server disabled (SIGNALING_ENABLED=false)` and `/health` lists the `signaling` subsystem as skipped. Compose still publishes the port; nothing answers on it. A node on a mainnet chain id left at `true` with the default `SIGNALING_REGISTER_MODE=transitional` does not start it either, and logs why. |
 | `XM_ENABLED`, `DEMOSWORK_ENABLED` | `true` | Decided 2026-11-28: cross-chain (XM) execution and DemosWork run at launch, as in the code default (`src/config/defaults.ts`). The sheet states it so `node-doctor` flags a validator that turned them off. The hardening items for XM and Web2 transactions are tracked on mainnet-launch#38. |
 
 The `v1.0.0-rc.11` tag carries a sheet without these lines. A validator
@@ -126,6 +126,8 @@ rather than technical constraints:
   should later add up to 1 DEM). A native send pays `NETWORK_FEE` +
   `RPC_FEE` = 2 DEM; `BURN_FEE` is not charged on top, the burn share comes
   out of the network fee (INSTALL.md, "Fees charged per native send").
+  Under `uniformTxFee` every other transaction that pays gas pays the same
+  2 DEM instead of the SDK's flat 1 DEM gas edit.
 - The 1000 DEM validator stake floor.
 - 10 points per ZK attestation.
 - The 10 s block time and the 1 s / 60 s timestamp bounds (the time policy

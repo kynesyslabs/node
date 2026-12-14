@@ -1,8 +1,9 @@
 import log from "src/utilities/logger"
+import { nativeSocketCap, refuseAtCapacity } from "./socketCap"
 import * as tls from "tls"
 import * as fs from "fs"
 import { EventEmitter } from "events"
-import { ServerConnectionManager } from "./ServerConnectionManager"
+import { ConnectionPool } from "../transport/ConnectionPool"
 import type { TLSConfig } from "../tls/types"
 import { DEFAULT_TLS_CONFIG } from "../tls/types"
 import { loadCertificate } from "../tls/certificates"
@@ -25,7 +26,7 @@ export interface TLSServerConfig {
  */
 export class TLSServer extends EventEmitter {
     private server: tls.Server | null = null
-    private connectionManager: ServerConnectionManager
+    public readonly connectionPool: ConnectionPool
     private config: TLSServerConfig
     private isRunning = false
     private trustedFingerprints: Map<string, string> = new Map()
@@ -45,16 +46,11 @@ export class TLSServer extends EventEmitter {
             rateLimit: config.rateLimit,
         }
 
-        // Initialize rate limiter
-        // RateLimiter reads config from getSharedState.omniConfig.rateLimit
-        this.rateLimiter = new RateLimiter()
-
-        this.connectionManager = new ServerConnectionManager({
-            maxConnections: this.config.maxConnections,
-            connectionTimeout: this.config.connectionTimeout,
-            authTimeout: this.config.authTimeout,
-            rateLimiter: this.rateLimiter,
-        })
+        // The same limiter and pool as the plain server: a TLS socket becomes
+        // a PeerConnection too, with its partial-frame deadline, buffer and
+        // unsent-reply budgets, failed-auth close and pending-auth timer.
+        this.rateLimiter = RateLimiter.getInstance()
+        this.connectionPool = ConnectionPool.getInstance(this.rateLimiter)
 
         // Load trusted fingerprints
         if (this.config.tls.trustedFingerprints) {
@@ -109,7 +105,7 @@ export class TLSServer extends EventEmitter {
             )
 
             // Set max connections
-            this.server.maxConnections = this.config.maxConnections
+            this.server.maxConnections = nativeSocketCap(this.config.maxConnections)
 
             // Handle server errors
             this.server.on("error", (error: Error) => {
@@ -220,15 +216,17 @@ export class TLSServer extends EventEmitter {
             }
         }
 
-        // Check connection limit
+        // Check connection limit, counting pending sockets, as the plain
+        // server does: a newcomer may replace the stalest outsider.
         if (
-            this.connectionManager.getConnectionCount() >=
-            this.config.maxConnections
+            this.connectionPool.getConnectionCount() >=
+                this.config.maxConnections &&
+            !this.connectionPool.evictForNewcomer()
         ) {
             log.warning(
                 `[TLSServer] Connection limit reached, rejecting ${remoteAddress}`,
             )
-            socket.destroy()
+            refuseAtCapacity(socket)
             this.emit("connection_rejected", remoteAddress, "capacity")
             return
         }
@@ -246,19 +244,19 @@ export class TLSServer extends EventEmitter {
             }`,
         )
 
-        // Register connection with rate limiter
-        this.rateLimiter.addConnection(ipAddress)
-
-        // Hand off to connection manager
+        // Hand off to the pool; it takes the per-IP slot once the connection
+        // exists and gives it back exactly once.
         try {
-            this.connectionManager.handleConnection(socket)
+            const peerConnection = this.connectionPool.handleInboundSocket(socket)
+            peerConnection.once("authenticated", (peerIdentity: string) => {
+                this.emit("peer_authenticated", peerIdentity, remoteAddress)
+            })
             this.emit("connection_accepted", remoteAddress)
         } catch (error) {
             log.error(
                 `[TLSServer] Failed to handle connection from ${remoteAddress}: ` +
                     error,
             )
-            this.rateLimiter.removeConnection(ipAddress)
             socket.destroy()
             this.emit("connection_rejected", remoteAddress, "error")
         }
@@ -283,7 +281,7 @@ export class TLSServer extends EventEmitter {
         })
 
         // Close all existing connections
-        await this.connectionManager.closeAll()
+        await this.connectionPool.shutdown()
 
         // Stop rate limiter
         this.rateLimiter.stop()
@@ -325,7 +323,7 @@ export class TLSServer extends EventEmitter {
             tlsEnabled: true,
             tlsVersion: this.config.tls.minVersion,
             trustedPeers: this.trustedFingerprints.size,
-            connections: this.connectionManager.getStats(),
+            connections: this.connectionPool.getStats(),
             rateLimit: this.rateLimiter.getStats(),
         }
     }

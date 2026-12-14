@@ -39,14 +39,68 @@ export function compareCodeUnits(a: string, b: string): number {
 }
 
 export function canonicalJson(value: unknown): string {
-    const out = serialize(value, "", [])
+    const out = serialize(value)
     if (out === undefined) {
         throw new Error(`canonicalJson: top-level value has no JSON form: ${typeof value}`)
     }
     return out
 }
 
-function serialize(raw: unknown, key: string, ancestors: object[]): string | undefined {
+/** An array or object being spelled: the members left to visit. */
+type Frame =
+    | { obj: object; array: unknown[]; next: number }
+    | { obj: object; record: Record<string, unknown>; keys: string[]; next: number; written: number }
+
+/** A value's spelling, or the container to descend into. */
+type Step = { out: string | undefined } | { frame: Frame }
+
+/**
+ * Iterative, so the depth of a value never reaches the call stack, and every
+ * token goes to one output list, so the cost is linear in the output whatever
+ * the depth. Visits members in the order a recursive walk would, so `toJSON`
+ * runs in the same order and the output is the same.
+ */
+function serialize(root: unknown): string | undefined {
+    const ancestors = new Set<object>()
+    const first = step(root, "", ancestors)
+    if ("out" in first) return first.out
+    const out: string[] = []
+    const stack: Frame[] = [first.frame]
+    out.push("array" in first.frame ? "[" : "{")
+    while (stack.length > 0) {
+        const frame = stack[stack.length - 1]
+        let child: Step | undefined
+        if ("array" in frame) {
+            if (frame.next < frame.array.length) {
+                const i = frame.next++
+                if (i > 0) out.push(",")
+                child = step(frame.array[i], String(i), ancestors)
+                // Holes and members with no JSON form are spelled null
+                if ("out" in child) out.push(child.out ?? "null")
+            }
+        } else if (frame.next < frame.keys.length) {
+            const k = frame.keys[frame.next++]
+            child = step(frame.record[k], k, ancestors)
+            const spelled = "frame" in child || child.out !== undefined
+            if (spelled) {
+                if (frame.written++ > 0) out.push(",")
+                out.push(JSON.stringify(k), ":")
+                if ("out" in child) out.push(child.out as string)
+            }
+        }
+        if (child === undefined) {
+            out.push("array" in frame ? "]" : "}")
+            stack.pop()
+            ancestors.delete(frame.obj)
+        } else if ("frame" in child) {
+            out.push("array" in child.frame ? "[" : "{")
+            stack.push(child.frame)
+        }
+    }
+    return out.join("")
+}
+
+function step(raw: unknown, key: string, ancestors: Set<object>): Step {
     let value = raw
     if (
         value !== null &&
@@ -59,44 +113,35 @@ function serialize(raw: unknown, key: string, ancestors: object[]): string | und
         value = value.valueOf()
     }
 
-    if (value === null) return "null"
+    if (value === null) return { out: "null" }
     switch (typeof value) {
         case "string":
         case "boolean":
-            return JSON.stringify(value)
+            return { out: JSON.stringify(value) }
         case "number":
             if (!Number.isFinite(value)) {
                 throw new TypeError(`canonicalJson: non-finite number: ${value}`)
             }
-            return JSON.stringify(value)
+            return { out: JSON.stringify(value) }
         case "bigint":
             throw new TypeError("canonicalJson: bigint has no JSON form; store it as a decimal string")
         case "undefined":
         case "function":
         case "symbol":
-            return undefined
+            return { out: undefined }
     }
 
     const obj = value as object
     if (obj instanceof Map || obj instanceof Set || ArrayBuffer.isView(obj) || obj instanceof ArrayBuffer) {
         throw new TypeError(`canonicalJson: ${obj.constructor.name} has no faithful JSON form`)
     }
-    if (ancestors.includes(obj)) throw new Error("canonicalJson: circular reference")
-    ancestors.push(obj)
-    try {
-        if (Array.isArray(obj)) {
-            // Array.from visits holes too, which map skips: JSON spells them null
-            const items = Array.from(obj, (item, i) => serialize(item, String(i), ancestors) ?? "null")
-            return `[${items.join(",")}]`
-        }
-        const record = obj as Record<string, unknown>
-        const members: string[] = []
-        for (const k of Object.keys(record).sort(compareCodeUnits)) {
-            const v = serialize(record[k], k, ancestors)
-            if (v !== undefined) members.push(`${JSON.stringify(k)}:${v}`)
-        }
-        return `{${members.join(",")}}`
-    } finally {
-        ancestors.pop()
+    if (ancestors.has(obj)) throw new Error("canonicalJson: circular reference")
+    ancestors.add(obj)
+    if (Array.isArray(obj)) {
+        return { frame: { obj, array: obj, next: 0 } }
+    }
+    const record = obj as Record<string, unknown>
+    return {
+        frame: { obj, record, keys: Object.keys(record).sort(compareCodeUnits), next: 0, written: 0 },
     }
 }

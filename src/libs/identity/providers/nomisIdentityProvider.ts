@@ -20,10 +20,19 @@ export interface NomisImportOptions extends NomisScoreRequestOptions {
 }
 
 export class NomisIdentityProvider {
+    /**
+     * `fetchScore` makes the provider call; a public read passes one that
+     * goes through the node's provider gate.
+     */
     static async getWalletScore(
         pubkey: string,
         walletAddress: string,
         options: NomisImportOptions = {},
+        fetchScore: (
+            wallet: string,
+            options: NomisImportOptions,
+        ) => Promise<NomisWalletScorePayload> = (wallet, opts) =>
+            NomisApiClient.getInstance().getWalletScore(wallet, opts),
     ): Promise<SavedNomisIdentity> {
         const chain = options.chain || "evm"
         const subchain = options.subchain || "mainnet"
@@ -36,11 +45,7 @@ export class NomisIdentityProvider {
         // Always the live score, even for a wallet already linked: a wallet
         // signs this into its assign, and admission compares it with what
         // Nomis reports now, so a stored score could never pass a refresh.
-        const apiClient = NomisApiClient.getInstance()
-        const payload = await apiClient.getWalletScore(
-            normalizedWallet,
-            options,
-        )
+        const payload = await fetchScore(normalizedWallet, options)
 
         const identityRecord = this.buildIdentityRecord(
             payload,

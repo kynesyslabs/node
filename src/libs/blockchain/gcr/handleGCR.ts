@@ -33,7 +33,6 @@ import {
 } from "node_modules/@kynesyslabs/demosdk/build/types/blockchain/GCREdit"
 import log from "src/utilities/logger"
 import { getErrorMessage } from "@/utilities/errorMessage"
-import { feePayer } from "@/libs/blockchain/validation/feePayer"
 import { normalizePubkey } from "./normalizePubkey"
 
 // REVIEW Trying to use the new GCRv2
@@ -95,7 +94,8 @@ import {
     validatorKeysAt,
 } from "src/libs/blockchain/validation/txTypes"
 import { debugAssertionsEnabled } from "src/libs/debug/nonceTrace"
-import { generateFeeDistributionEdits } from "src/libs/blockchain/gcr/gcr_routines/feeDistribution"
+import { deriveFeeEditsForApply } from "src/libs/blockchain/gcr/gcr_routines/applyFeeEdits"
+import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
 import GCRBalanceRoutines from "./gcr_routines/GCRBalanceRoutines"
 import GCRNonceRoutines from "./gcr_routines/GCRNonceRoutines"
 import GCRL2PSNonceRoutines from "./gcr_routines/GCRL2PSNonceRoutines"
@@ -581,46 +581,15 @@ type IndexedDeferredWrite = {
     fn: DeferredWrite
 }
 
-/**
- * Epic #21 #204: derive the gasFeeSeparation fee-distribution edits for a tx
- * at APPLY time, from the SDK-shipped `transaction_fee`. Returns [] when the
- * fork is inactive, the tx is not charged from its shipped fee
- * ({@link chargedFromShippedFee}), or no fee is owed. Pure +
- * deterministic across nodes (same shipped fee + same fee-distribution config
- * => same edits), so applied state never diverges. rpc_address is null at this
- * stage (rpc share folds to treasury); BFT-committed rpc routing is a
- * follow-up. Mirrors the pre-#204 prepend that confirmTransaction used to do,
- * moved here so the gossiped tx stays byte-identical to the signed one.
- */
-function deriveFeeEditsForApply(tx: Transaction): GCREdit[] {
-    if (!chargedFromShippedFee(tx)) return []
-    if (!isForkActive("gasFeeSeparation", getSharedState.lastBlockNumber ?? 0)) {
-        return []
-    }
-    const fee = tx.content.transaction_fee
-    if (!fee) return []
-    // Under feePayerBinding the account whose nonce the tx spends. One that
-    // cannot be resolved gets no fee edits, like a tx without a fee, and the
-    // edit check refuses the tx (verifyGcrEditsMatch).
-    const senderAddress = feePayer(tx)
-    if (senderAddress === null) return []
-    // Derive the fee edits from the SDK-shipped transaction_fee — the SAME
-    // source verifyGcrEditsMatch regenerates from at apply, so the injected
-    // edits and the binding check agree. (Number() handles the OS-string wire
-    // shape: "1000000000" -> 1000000000.) The shipped fee was already bound to
-    // the node's computed total at ingress (applyGasFeeSeparation), so a forged
-    // / underpaid fee cannot reach here. rpc_address is null at the RC stage ->
-    // the rpc share folds to treasury deterministically (BFT-committed rpc
-    // routing is the mainnet follow-up).
-    return generateFeeDistributionEdits({
-        senderAddress,
-        rpcAddress: fee.rpc_address ?? null,
-        networkFee: Number(fee.network_fee),
-        rpcFee: Number(fee.rpc_fee),
-        additionalFee: Number(fee.additional_fee),
-        txHash: tx.hash ?? "",
-        isRollback: false,
-    }) as GCREdit[]
+/** How many of `tx`'s edits, from the first, are the fee edits apply derives for it. */
+function carriedFeeEditCount(tx: Transaction): number {
+    const derived = deriveFeeEditsForApply(tx)
+    const edits = tx.content.gcr_edits ?? []
+    const carried =
+        derived.length > 0 &&
+        edits.length >= derived.length &&
+        derived.every((fee, i) => sameFeeEdit(fee, edits[i]))
+    return carried ? derived.length : 0
 }
 
 function sameFeeEdit(a: GCREdit, b: GCREdit): boolean {
@@ -644,7 +613,8 @@ function sameFeeEdit(a: GCREdit, b: GCREdit): boolean {
  * debit has its credit. Where the gas is a non-native transaction's whole
  * fee (`legacyGasCredited`), the copy keeps it and credits it right after,
  * and so it does for the burn of a TLSNotary operation (`tlsnBurnCredited`)
- * and the storage fee of a Storage Program write (`storageFeeCredited`).
+ * and the storage fee of a Storage Program write (`storageFeeCredited`),
+ * also where the fee edits replace the gas (`uniformTxFee`).
  */
 export function withDerivedFeeEdits(tx: Transaction): Transaction {
     if (legacyGasCredited(tx)) {
@@ -675,7 +645,9 @@ export function withDerivedFeeEdits(tx: Transaction): Transaction {
     const withoutGas = retireGas ? withoutLegacyGas(signed) : signed
     const kept = tlsnBurnCredited(tx)
         ? withTrailingDebitCredit(withoutGas, tx.hash ?? "")
-        : withoutGas
+        : storageFeeCredited(tx)
+          ? withStorageFeeCredit(withoutGas, tx.hash ?? "", retireGas)
+          : withoutGas
     if (kept === signed && (alreadyCarried || feeEdits.length === 0)) return tx
 
     // The edits are copied too, not just the array: apply writes into each
@@ -694,6 +666,8 @@ export function withDerivedFeeEdits(tx: Transaction): Transaction {
  * the caller persists is never marked.
  */
 const settlementOfTx = new WeakMap<Transaction, ParsedSettlement>()
+/** How many leading edits of a derived settlement copy are its own fee edits, not its settlement's. */
+const settlementFeeEditCount = new WeakMap<Transaction, number>()
 
 /**
  * The batch with its settlement edits as `gcr_edits`, on a copy. The signed
@@ -712,18 +686,27 @@ function settlementAccounts(tx: Transaction): string[] {
     return settlementOfTx.get(tx)?.changes.map(c => c.account) ?? []
 }
 
+/**
+ * The batch's edits are its settlement's, after the fee edits it ships when
+ * `chargeFee` (l2psBatchSeats): without them the batch pays nothing, while
+ * admission holds it to the network's fee.
+ */
 export function withSettlementEdits(
     tx: Transaction,
     settlement: ParsedSettlement | undefined,
+    chargeFee = false,
 ): Transaction {
     if (!settlement) return tx
+    const settled = settlementEdits(settlement, tx.hash ?? "")
+    const fee = chargeFee ? deriveFeeEditsForApply(tx) : []
     const copy = Object.assign(Object.create(Object.getPrototypeOf(tx)), tx, {
         content: {
             ...tx.content,
-            gcr_edits: settlementEdits(settlement, tx.hash ?? ""),
+            gcr_edits: [...fee, ...settled],
         },
     }) as Transaction
     settlementOfTx.set(copy, settlement)
+    settlementFeeEditCount.set(copy, fee.length)
     return copy
 }
 
@@ -999,12 +982,14 @@ export default class HandleGCR {
             if (!gcrEdits || !Array.isArray(gcrEdits)) continue
 
             const isSettlement = settlementOfTx.has(tx)
-            for (const edit of gcrEdits) {
+            const feeEdits = settlementFeeEditCount.get(tx) ?? 0
+            for (const [i, edit] of gcrEdits.entries()) {
                 const editType = edit.type
                 if (isGCRMainEdit(edit)) {
                     const pubkey = normalizePubkey(edit.account)
                     affectedPubkeys.add(pubkey)
-                    if (!isSettlement) namedElsewhere.add(pubkey)
+                    // A batch's fee edits name their accounts as any fee does.
+                    if (!isSettlement || i < feeEdits) namedElsewhere.add(pubkey)
                 } else if (editType === "storageProgram") {
                     affectedStorageAddresses.add(
                         (edit as unknown as GCREditStorageProgram).target,
@@ -1374,13 +1359,7 @@ export default class HandleGCR {
         const edits = tx.content.gcr_edits ?? []
         if (isWorkReplay(edits)) return []
 
-        const fee: GCREdit[] = []
-        const derived = deriveFeeEditsForApply(tx)
-        const carriesDerived =
-            derived.length > 0 &&
-            edits.length >= derived.length &&
-            derived.every((d, i) => sameFeeEdit(d, edits[i]))
-        if (carriesDerived) fee.push(...edits.slice(0, derived.length))
+        const fee: GCREdit[] = [...edits.slice(0, carriedFeeEditCount(tx))]
         if (legacyGasRetired(tx)) return fee.map(e => structuredClone(e))
 
         const gas = await derivedGasEdit(
@@ -1668,11 +1647,18 @@ export default class HandleGCR {
             let seal: ((caches: GCREntityCaches) => GCRResult) | undefined
             const payload = (tx.content.data as unknown as [string, AtomicWorkPayloadView] | undefined)?.[1]
             // In signed order: rollback reverses its own copy of the edits.
-            const parts = splitSettlement(
-                tx.content.gcr_edits,
+            // Fee edits derived in front (uniformTxFee) are the Work's fee,
+            // charged as its gas was.
+            const feeLead = carriedFeeEditCount(tx)
+            const split = splitSettlement(
+                tx.content.gcr_edits.slice(feeLead),
                 ATOMIC_ONLY_EDIT_TYPES,
                 payload?.transfers?.length ?? 0,
             )
+            const parts = {
+                ...split,
+                fee: [...tx.content.gcr_edits.slice(0, feeLead), ...split.fee],
+            }
             const attempt = tx.content.gcr_edits.find(
                 e => (e.type as string) === "work-attempt",
             ) as unknown as WorkAttemptEdit | undefined
@@ -2799,8 +2785,9 @@ export default class HandleGCR {
         // derives too, because the stored tx no longer carries them.
         finalTxs = finalTxs.map(withDerivedFeeEdits)
         if (settlements.size > 0) {
+            const chargeFee = l2psBatchSeatsActive(blockHeight)
             finalTxs = finalTxs.map(tx =>
-                withSettlementEdits(tx, settlements.get(tx.hash)),
+                withSettlementEdits(tx, settlements.get(tx.hash), chargeFee),
             )
         }
         if (tlsnEdits.size > 0) {

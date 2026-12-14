@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import {
     parseAuthedRequest,
     parseAuthedResponse,
@@ -279,5 +281,101 @@ describe("parseAuthedResponseHead", () => {
         )
         expect(head("HTTP/1.1 200 OK\r\ncontent-length: [2]\r\n\r\nok")).toContain("not revealed")
         expect(head("HTTP/1.1 204 No Content\r\n\r\nHTTP/1.1 200 OK\r\n\r\n")).toContain("without a body")
+    })
+})
+
+describe("singleExchange rules", () => {
+    const strict = { singleExchange: true }
+    const BIND = "x-demos-bind: v\r\n"
+    // Request 1's tail and a whole second request hidden as one line.
+    const SPLICED_SENT =
+        `${GET}${BIND}[connection: keep-alive\r\n\r\nGET /users/victim HTTP/1.1\r\nhost: api.example]\r\n\r\n`
+    // Response 1 and the head of response 2 hidden as one line.
+    const SPLICED_RECV =
+        'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n[content-length: 2\r\n\r\n{}HTTP/1.1 200 OK\r\nx: y]\r\n' +
+        'connection: close\r\n\r\n{"login":"victim"}'
+
+    it("refuses a request line hidden whole, which the old rules skipped", () => {
+        expect(parseAuthedRequest(transcript(SPLICED_SENT)).ok).toBe(true)
+        expect(reason(parseAuthedRequest(transcript(SPLICED_SENT), strict))).toContain("hidden whole")
+        expect(reason(parseAuthedRequest(transcript(SPLICED_SENT), { ...strict, allowBody: true }))).toContain(
+            "hidden whole",
+        )
+    })
+
+    it("refuses every variant that hides whole lines", () => {
+        const many = Array.from({ length: 300 }, (_, i) => `[x-${i}: v]\r\n`).join("")
+        for (const sent of [
+            `${GET}${many}${BIND}\r\n`,
+            `${GET}${BIND}[a: b\r\n\r\n${GET}\r\n${GET}x]\r\n\r\n`,
+        ]) {
+            expect(reason(parseAuthedRequest(transcript(sent), strict))).not.toBe("accepted")
+        }
+    })
+
+    it("accepts what the SDK reveals: every name, hidden credential values", () => {
+        const sent = `${GET}authorization: [Bearer x]\r\nx-api-key: [k]\r\n${BIND}connection: close\r\n\r\n`
+        const r = parseAuthedRequest(transcript(sent), strict)
+        expect(r.ok).toBe(true)
+        if (r.ok) expect(r.value.headers.map(h => h.name)).toEqual(["host", "authorization", "x-api-key", "x-demos-bind", "connection"])
+    })
+
+    it("refuses a response line hidden whole, which the old rules skipped", () => {
+        expect(body(parseAuthedResponse(transcript(SPLICED_RECV)))).toBe('{"login":"victim"}')
+        expect(body(parseAuthedResponse(transcript(SPLICED_RECV), strict))).toContain("hidden whole")
+        expect(reason(parseAuthedResponseHead(transcript(SPLICED_RECV), "GET", strict))).toContain("hidden whole")
+    })
+
+    it("lets a response hide only Set-Cookie values", () => {
+        const head = (h: string) => `HTTP/1.1 200 OK\r\n${h}\r\ncontent-length: 2\r\n\r\n{}`
+        expect(body(parseAuthedResponse(transcript(head("set-cookie: [s=1]")), strict))).toBe("{}")
+        expect(body(parseAuthedResponse(transcript(head("x-request-id: [abc]")), strict))).toContain(
+            "x-request-id header value is hidden",
+        )
+        expect(reason(parseAuthedResponseHead(transcript(head("x-request-id: [abc]")), "GET", strict))).toContain(
+            "x-request-id header value is hidden",
+        )
+        expect(body(parseAuthedResponse(transcript(head("x-request-id: [abc]"))))).toBe("{}")
+    })
+
+    it("applies the same rules to interim responses", () => {
+        const recv = "HTTP/1.1 103 Early Hints\r\n[link: </a>]\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"
+        expect(body(parseAuthedResponse(transcript(recv)))).toBe("{}")
+        expect(body(parseAuthedResponse(transcript(recv), strict))).toContain("hidden whole")
+    })
+
+    it("reads an unframed body only when the server revealed Connection: close", () => {
+        const open = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{}"
+        const closed = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{}"
+        expect(body(parseAuthedResponse(transcript(open)))).toBe("{}")
+        expect(body(parseAuthedResponse(transcript(open), strict))).toContain("Connection: close")
+        expect(body(parseAuthedResponse(transcript(closed), strict))).toBe("{}")
+    })
+})
+
+describe("singleExchange on the recorded vectors", () => {
+    const dir = join(import.meta.dir, "../../../testing/tlsn-vectors")
+    const accepted = readdirSync(dir).filter(name => {
+        const meta = join(dir, name, "meta.json")
+        const out = join(dir, name, "output.json")
+        return existsSync(meta) && existsSync(out) && JSON.parse(readFileSync(meta, "utf8")).nodePolicy === "accept"
+    })
+
+    it("finds the vectors", () => {
+        expect(accepted).toContain("valid-github")
+        expect(accepted).toContain("valid-local")
+    })
+
+    it.each(accepted)("%s parses under the new rules as under the old", name => {
+        const out = JSON.parse(readFileSync(join(dir, name, "output.json"), "utf8"))
+        const sent = { bytes: Buffer.from(out.sent, "hex"), authed: out.sentAuthed }
+        const recv = { bytes: Buffer.from(out.recv, "hex"), authed: out.recvAuthed }
+        const strict = { singleExchange: true }
+        const req = parseAuthedRequest(sent, strict)
+        expect(reason(req)).toBe("accepted")
+        expect(req).toEqual(parseAuthedRequest(sent))
+        expect(reason(parseAuthedResponseHead(recv, "GET", strict))).toBe("accepted")
+        const res = parseAuthedResponse(recv, strict)
+        expect(body(res)).toBe(body(parseAuthedResponse(recv)))
     })
 })

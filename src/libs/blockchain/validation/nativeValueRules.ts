@@ -38,11 +38,14 @@ export interface ValueRules {
 
 /**
  * The ledger units a send's args pay, or null. Apply credits args[1] as is,
- * so a number pays that many OS once osDenomination is active.
+ * so a number pays that many OS once osDenomination is active. A digit
+ * string longer than `maxDigits` is refused before BigInt, whose parse is
+ * quadratic in the length.
  */
-function paidAmount(value: unknown): bigint | null {
+function paidAmount(value: unknown, maxDigits: number): bigint | null {
     if (typeof value === "number") return Number.isSafeInteger(value) ? BigInt(value) : null
-    if (typeof value === "string" && /^-?(0|[1-9]\d*)$/.test(value)) return BigInt(value)
+    if (typeof value !== "string" || value.length > maxDigits + 1) return null
+    if (/^-?(0|[1-9]\d*)$/.test(value)) return BigInt(value)
     return null
 }
 
@@ -79,8 +82,10 @@ export function nativeSendRefusal(tx: Transaction, postFork: boolean): string | 
     if (typeof args[0] !== "string" || args[0] !== tx.content.to) {
         return "native send pays another recipient than content.to"
     }
-    const paid = paidAmount(args[1])
     const named = namedAmount(tx.content.amount, postFork)
+    // Without leading zeros, a string that pays `named` is exactly as long as
+    // it is written in decimal; anything longer cannot match.
+    const paid = named === null ? null : paidAmount(args[1], named.toString().length)
     if (paid === null || named === null || paid !== named) {
         return "native send pays another amount than content.amount"
     }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test"
 
 const logError = jest.fn()
 
@@ -55,19 +55,30 @@ jest.mock("src/libs/blockchain/chain", () => ({
 let roomFork = false
 let identityQuorumOff = false
 let smallOrderFork = true
+let canonicalFork = true
+let balanceCheckFork = true
 jest.mock("@/forks", () => ({
     isForkActive: jest.fn((name: string) =>
-        name === "identityQuorum"
+        name === "mempoolBalanceCheck"
+            ? balanceCheckFork
+            : name === "identityQuorum"
             ? !identityQuorumOff
             : name === "ed25519SmallOrderRefusal"
               ? smallOrderFork
-              : name !== "referenceBlockRoom10" || roomFork,
+              : name === "canonicalTxAmounts"
+                ? canonicalFork
+                : name !== "referenceBlockRoom10" || roomFork,
     ),
 }))
 
 let blockCapsOn = false
 jest.mock("@/forks/blockCapsGate", () => ({
     blockCapsActiveForPendingBlock: () => blockCapsOn,
+}))
+
+let releasedListOn = true
+mock.module("@/forks/releasedTxSetGate", () => ({
+    releasedTxSetActive: () => releasedListOn,
 }))
 
 let nftGatingOn = false
@@ -77,25 +88,22 @@ jest.mock("@/forks/nftValidatorGatingGate", () => ({
 }))
 
 let badSignatures = new Set<string>()
+const poolValidate = jest.fn(async (txs: Array<{ hash: string }>, ..._rules: any[]) => {
+    // The verdict arrives after the call returns, as from a worker.
+    await new Promise(resolve => setTimeout(resolve, 1))
+    return txs.map((t: any) =>
+        // The standard rule hashes canonicalized content, which a
+        // relay tx's raw-JSON hash never matches.
+        t.content?.type === "l2psBatch"
+            ? { valid: false, hash: t.hash, reason: "Transaction is not coherent" }
+            : badSignatures.has(t.hash)
+              ? { valid: false, hash: t.hash, reason: "Invalid signature" }
+              : { valid: true, hash: t.hash },
+    )
+})
 jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
     __esModule: true,
-    default: {
-        getInstance: () => ({
-            validate: jest.fn(async (txs: Array<{ hash: string }>) => {
-                // The verdict arrives after the call returns, as from a worker.
-                await new Promise(resolve => setTimeout(resolve, 1))
-                return txs.map((t: any) =>
-                    // The standard rule hashes canonicalized content, which a
-                    // relay tx's raw-JSON hash never matches.
-                    t.content?.type === "l2psBatch"
-                        ? { valid: false, hash: t.hash, reason: "Transaction is not coherent" }
-                        : badSignatures.has(t.hash)
-                        ? { valid: false, hash: t.hash, reason: "Invalid signature" }
-                        : { valid: true, hash: t.hash },
-                )
-            }),
-        }),
-    },
+    default: { getInstance: () => ({ validate: poolValidate }) },
 }))
 
 let relayRefusals = new Map<string, string>()
@@ -107,6 +115,7 @@ const verifySystemRelayTx = jest.fn(async (t: { hash: string }) =>
 jest.mock("src/libs/blockchain/validation/systemRelayTx", () => ({
     isSystemRelayTx: (t: any) => t?.content?.type === "l2psBatch",
     verifySystemRelayTx,
+    verifyRelaySignatureHere: async () => true,
 }))
 
 const editsVerdict: { ok: boolean; reason?: string } = { ok: true }
@@ -213,15 +222,19 @@ function resetReceiveState() {
     logError.mockClear()
     getExistingTransactionHashes.mockClear()
     blockCapsOn = false
+    releasedListOn = true
     roomFork = false
     identityQuorumOff = false
+    balanceCheckFork = true
     heldBySender = []
     deletedHashes = []
     rejections = []
     __clearDroppedTxs()
     ;(Mempool as any).repo = {
         find: jest.fn(async () => mempoolRows),
-        query: jest.fn(async () => {
+        query: jest.fn(async (sql?: string) => {
+            // The pool's usage, which merges are held under (Mempool.getUsage)
+            if (typeof sql === "string" && sql.includes("AS bytes")) return [{ count: 0, bytes: 0 }]
             // A read that takes time, as a database round trip does.
             const snapshot = [...heldBySender]
             await new Promise(resolve => setTimeout(resolve, 5))
@@ -356,6 +369,18 @@ describe("Mempool.receive admission", () => {
         expect(insertedRows.map(r => r.hash)).toEqual(["0xa"])
     })
 
+    it("drops a tx nested past the serializers' stack and keeps the rest", async () => {
+        // A peer's merge reply with such a tx made every member's sizing
+        // throw and sit the round out.
+        let deep: unknown[] = []
+        for (let i = 0; i < 100_000; i++) deep = [deep]
+        const poison = tx("0xdeep", 100)
+        ;(poison.content as any).data = ["storageProgram", deep]
+        const res = await Mempool.receive([poison, tx("0xa", 100)])
+        expect(res.success).toBe(true)
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xa"])
+    })
+
     it("skips txs already in the mempool without querying the chain for them", async () => {
         mempoolRows = [{ hash: "0xheld" }]
         await Mempool.receive([tx("0xheld", 100), tx("0xnew", 100)])
@@ -379,6 +404,88 @@ describe("Mempool.receive admission", () => {
         expect(res.success).toBe(true)
         expect(res.mempool.map(t => t.hash)).toEqual(["0xa"])
         expect(insertedRows).toHaveLength(0)
+    })
+
+    it("stores no unsigned extra a peer put beside the tx", async () => {
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({ count: 0, bytes: 0 })
+        try {
+            const relayed = { ...tx("0xa", 100), extra: { padding: "x".repeat(1000) } }
+            await Mempool.receive([relayed], true, { mergePeer: "0xpeer" })
+            expect(insertedRows).toHaveLength(1)
+            expect(insertedRows[0].extra).toBeNull()
+        } finally {
+            usage.mockRestore()
+        }
+    })
+
+    it("adds a peer's merge only up to the pool's merge ceiling", async () => {
+        const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
+        const { txStoredBytes } = await import("./mempoolLimits")
+        const { mergeRowValues } = await import("./mempoolRow")
+        const rowBytes = txStoredBytes(mergeRowValues(tx("0xa", 100)) as any)
+        // Room for two more rows
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({
+            count: 1,
+            bytes: MERGE_POOL_CEILING_BYTES - 2 * rowBytes - 1,
+        })
+        try {
+            await Mempool.receive(
+                ["0xa", "0xb", "0xc", "0xd"].map(h => tx(h, 100)),
+                true,
+                { mergePeer: "0xpeer" },
+            )
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xa", "0xb"])
+
+            // Nor do the peers' replies to this node's own merge request
+            insertedRows = []
+            await Mempool.receive(["0xe", "0xf", "0x10"].map(h => tx(h, 100)))
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xe", "0xf"])
+
+            // A rebuild restores a block's txs past it
+            insertedRows = []
+            await Mempool.receive([tx("0x11", 100)], false, { rebuild: true })
+            expect(insertedRows.map(r => r.hash)).toEqual(["0x11"])
+        } finally {
+            usage.mockRestore()
+        }
+    })
+
+    it("holds no merge to the ceiling where each member forges its own pool", async () => {
+        releasedListOn = false
+        const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({ count: 1, bytes: MERGE_POOL_CEILING_BYTES })
+        try {
+            // A cut here would leave members with different pools, so different blocks
+            await Mempool.receive(["0xa", "0xb"].map(h => tx(h, 100)), true, { mergePeer: "0xpeer" })
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xa", "0xb"])
+        } finally {
+            usage.mockRestore()
+        }
+    })
+
+    it("does not let concurrent merges each spend the same room under the ceiling", async () => {
+        // No other check takes the pool lock
+        balanceCheckFork = false
+        const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
+        const { txStoredBytes } = await import("./mempoolLimits")
+        const { mergeRowValues } = await import("./mempoolRow")
+        const rowBytes = txStoredBytes(mergeRowValues(tx("0xa", 100)) as any)
+        // Room for two rows, counting what earlier merges inserted; read as a
+        // database round trip is, so both merges can read before either inserts
+        const usage = spyOn(Mempool, "getUsage").mockImplementation(async () => {
+            const inserted = insertedRows.length
+            await new Promise(resolve => setTimeout(resolve, 5))
+            return { count: inserted, bytes: MERGE_POOL_CEILING_BYTES - 2 * rowBytes - 1 + inserted * rowBytes }
+        })
+        try {
+            await Promise.all([
+                Mempool.receive(["0xa", "0xb"].map(h => tx(h, 100)), false, { mergePeer: "0xp1" }),
+                Mempool.receive(["0xc", "0xd"].map(h => tx(h, 100)), false, { mergePeer: "0xp2" }),
+            ])
+            expect(insertedRows).toHaveLength(2)
+        } finally {
+            usage.mockRestore()
+        }
     })
 
     it("answers an empty request with nothing when no diff is wanted", async () => {
@@ -438,6 +545,8 @@ function seatPool(rows: any[]) {
     const deleted: string[] = []
     ;(Mempool as any).repo = {
         find: jest.fn(async () => rows.filter(r => !deleted.includes(r.hash))),
+        // The pool's usage, which merges are held under (Mempool.getUsage)
+        query: jest.fn(async () => [{ count: rows.length, bytes: 0 }]),
         createQueryBuilder: deleteBuilder(({ hashes, cutoff }) => {
             const removed = rows
                 .filter(r => !deleted.includes(r.hash))
@@ -460,13 +569,14 @@ function resetSeatRejudge() {
 describe("a gossiped seat transaction", () => {
     beforeEach(() => {
         resetSeatRejudge()
+        resetSeatAdmissionForTesting()
         nftGatingOn = true
     })
     afterEach(() => {
         nftGatingOn = false
     })
 
-    it("enters the pool only once Solana confirms its proof, read fresh", async () => {
+    it("enters the pool only once Solana confirms its proof, using admission caches on intake", async () => {
         seatVerdicts.set("0xheld", { success: true, message: "ok" })
         seatVerdicts.set("0xinvented", { success: false, message: "NFT proof invalid" })
         seatVerdicts.set("0xdown", { success: false, message: "timed out", unreachable: true })
@@ -474,7 +584,11 @@ describe("a gossiped seat transaction", () => {
         expect(await Mempool.gossipSeatRefusal(seatTx("0xheld"))).toBeNull()
         expect(await Mempool.gossipSeatRefusal(seatTx("0xinvented"))).toBe("NFT proof invalid")
         expect(await Mempool.gossipSeatRefusal(seatTx("0xdown"))).toBe("timed out")
-        expect(handleStakingTx.mock.calls.map(c => c[1])).toEqual([{ fresh: true }, { fresh: true }, { fresh: true }])
+        expect(handleStakingTx.mock.calls.map(c => c[1])).toEqual([
+            { fresh: false, lane: "intake", parallel: true },
+            { fresh: false, lane: "intake", parallel: true },
+            { fresh: false, lane: "intake", parallel: true },
+        ])
         // Only the confirmed one may enter a candidate of this node.
         expect(seatAdmittedHere("0xheld")).toBe(true)
         expect(seatAdmittedHere("0xinvented")).toBe(false)
@@ -577,7 +691,11 @@ describe("the own-pool seat re-judge", () => {
         expect([...(await Mempool.startSeatRejudge()).keys()]).toEqual(["0xmoved"])
         expect(deleted).toEqual([])
         // Past the admission caches, so the pool matches what peers read now.
-        expect(handleStakingTx.mock.calls.map(c => c[1])).toEqual([{ fresh: true }, { fresh: true }, { fresh: true }])
+        expect(handleStakingTx.mock.calls.map(c => c[1])).toEqual([
+            { fresh: true, lane: "pool" },
+            { fresh: true, lane: "pool" },
+            { fresh: true, lane: "pool" },
+        ])
 
         expect(await Mempool.applySeatRefusals(101)).toEqual(["0xmoved"])
         expect(deleted).toEqual(["0xmoved"])
@@ -806,7 +924,7 @@ describe("Mempool.receive seat transactions", () => {
 
         expect(insertedRows.map(r => r.hash).sort()).toEqual(["0xpay", "0xseat-ok"])
         expect(handleStakingTx).toHaveBeenCalledTimes(3)
-        for (const call of handleStakingTx.mock.calls) expect(call[1]).toEqual({ fresh: true })
+        for (const call of handleStakingTx.mock.calls) expect(call[1]).toEqual({ fresh: true, lane: "pool" })
     })
 })
 
@@ -1320,7 +1438,26 @@ describe("Mempool.receive: system relay txs", () => {
         expect(verifySystemRelayTx).toHaveBeenCalledWith(
             expect.objectContaining({ hash: "0xbatch" }),
             true,
+            expect.any(Function),
         )
+    })
+
+    it("holds an admitted body to canonical amounts, and a block being rebuilt to canonicalTxAmounts at tip + 1", async () => {
+        const cases: Array<[rebuild: boolean, fork: boolean, held: boolean]> = [
+            [false, false, true],
+            [true, false, false],
+            [true, true, true],
+        ]
+        for (const [rebuild, fork, held] of cases) {
+            poolValidate.mockClear()
+            canonicalFork = fork
+            try {
+                await Mempool.receive([tx(`0xcanon${rebuild}${fork}`, 100)], false, { rebuild })
+            } finally {
+                canonicalFork = true
+            }
+            expect(poolValidate.mock.calls[0][2].canonicalAmounts).toBe(held)
+        }
     })
 
     it("judges a block being rebuilt by ed25519SmallOrderRefusal at tip + 1", async () => {
@@ -1335,6 +1472,7 @@ describe("Mempool.receive: system relay txs", () => {
             expect(verifySystemRelayTx).toHaveBeenCalledWith(
                 expect.objectContaining({ hash: `0xbatch${on}` }),
                 on,
+                expect.any(Function),
             )
         }
     })

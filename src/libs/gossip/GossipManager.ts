@@ -1,4 +1,5 @@
 import fs from "node:fs"
+import { withAdmissionCaller } from "src/libs/network/admissionCaller"
 import net from "node:net"
 import path from "node:path"
 import { spawn, ChildProcess } from "node:child_process"
@@ -10,7 +11,6 @@ import { Config, isLoopbackHost, parseNodeUrl } from "src/config"
 import { getSharedState } from "@/utilities/sharedState"
 import { Peer, PeerManager } from "src/libs/peer"
 import { reportTwin, twinSeenWithin } from "src/libs/peer/identityLiveness"
-import { URL_BOUND_TO_OTHER } from "src/libs/peer/helloAuth"
 import {
     signedAnyBlockThisProcess,
     signingStopState,
@@ -46,6 +46,7 @@ import {
     countTxIngest,
     countSidecarRestart,
     countSidecarRelaunchFailure,
+    countSidecarRecovered,
     setSidecarDegradedGauge,
     countInbound,
     countSilenceProbe,
@@ -73,6 +74,8 @@ const PROTOCOL_VERSION = 3
 const READY_TIMEOUT_MS = 10_000
 const IPC_RETRY_INTERVAL_MS = 100
 const STOP_KILL_ESCALATION_MS = 2000
+/** How long a SIGKILLed sidecar may take to report its exit before a relaunch waits on it. */
+const SIGKILL_CONFIRM_MS = 2000
 /** Restarts in a window beyond which a flapping sidecar is relaunched only after a backoff. */
 const RESTART_MAX = 3
 const RESTART_WINDOW_MS = 5 * 60_000
@@ -83,6 +86,43 @@ const SIDECAR_TAIL_LINES = 30
 // How long after the last sight of another process using our key a copy
 // that has not signed yet keeps from announcing its URL.
 const TWIN_YIELD_MS = 60_000
+
+function isYieldingToTwin(): boolean {
+    return twinSeenWithin(TWIN_YIELD_MS) && !signedAnyBlockThisProcess()
+}
+
+/** Heights records carry seq = Date.now() at signing. */
+const PROCESS_STARTED_AT = Date.now()
+
+/**
+ * Whether a record's URL names another origin than the one a peer is stored
+ * under (stored URLs are normalised to their origin, so a trailing slash or
+ * an explicit default port is not a move).
+ */
+export function announcesNewUrl(
+    recordUrl: string | undefined,
+    current: string,
+): boolean {
+    if (!recordUrl) return false
+    const announced = parseNodeUrl(recordUrl)?.origin ?? recordUrl
+    return announced !== (parseNodeUrl(current)?.origin ?? current)
+}
+
+/**
+ * Whether a heights record signed by our own key shows another live process
+ * using it: signed after this process started (a replay of an older record
+ * of ours proves nothing) and from another gossip peer or URL than ours (a
+ * copy of our own record coming back is not another process).
+ */
+export function isTwinHeightsRecord(
+    record: Pick<HeightsRecord, "seq" | "peerId" | "url">,
+    ourPeerId: string | null,
+    ourUrl: string,
+    startedAt = PROCESS_STARTED_AT,
+): boolean {
+    if (!(record.seq > startedAt)) return false
+    return record.peerId !== (ourPeerId ?? "") || record.url !== ourUrl
+}
 
 interface SidecarStats {
     connections: number
@@ -137,6 +177,8 @@ export class GossipManager {
         RESTART_WINDOW_MS,
     )
     private silenceProbeInFlight = false
+    /** A sidecar that did not report its exit after SIGKILL; no relaunch until it has. */
+    private lingering: ChildProcess | null = null
     private lastSilenceProbeAt = 0
     private aloneLogged = false
     private sidecarTail: string[] = []
@@ -440,7 +482,9 @@ export class GossipManager {
             }
             if (this.stopping) return
             try {
-                await this.teardownSidecar()
+                if (!(await this.teardownSidecar())) {
+                    throw new Error("the previous sidecar has not exited yet; not starting a second one")
+                }
                 this.readyInfo = null
                 this.lastStats = null
                 if (this.stopping) return
@@ -453,6 +497,7 @@ export class GossipManager {
                     ? Date.now() - this.degraded.since
                     : 0
                 this.markUp()
+                countSidecarRecovered()
                 log.info(
                     `[GOSSIP] sidecar restarted: peerId ${this.readyInfo?.peerId} (gossip was down ${downMs}ms, ${failedAttempts} failed attempt(s))`,
                 )
@@ -576,7 +621,14 @@ export class GossipManager {
         return this.degraded ? { ...this.degraded } : null
     }
 
-    private async teardownSidecar(): Promise<void> {
+    /**
+     * Stops the current sidecar and waits until it has exited: SIGTERM, then
+     * SIGKILL after STOP_KILL_ESCALATION_MS, then up to SIGKILL_CONFIRM_MS
+     * for the exit. Resolves false when the exit was never seen; the process
+     * is kept in `lingering` and waited for again before any relaunch, so two
+     * sidecars never share the IPC socket and gossip port.
+     */
+    private async teardownSidecar(): Promise<boolean> {
         const sock = this.sock
         const proc = this.proc
         this.sock = null
@@ -589,17 +641,39 @@ export class GossipManager {
         }
         // Wait for "close" so the old sidecar's stderr is fully logged.
         if (proc && !this.hasClosed(proc)) {
-            await new Promise<void>(resolve => {
-                const t = setTimeout(() => {
-                    proc.kill("SIGKILL")
-                    resolve()
-                }, STOP_KILL_ESCALATION_MS)
-                proc.once("close", () => {
-                    clearTimeout(t)
-                    resolve()
-                })
-            })
+            if (!(await this.waitClosed(proc, STOP_KILL_ESCALATION_MS))) {
+                proc.kill("SIGKILL")
+                if (!(await this.waitClosed(proc, SIGKILL_CONFIRM_MS))) {
+                    this.lingering = proc
+                    log.error(
+                        `[GOSSIP] sidecar pid ${proc.pid} did not exit ${STOP_KILL_ESCALATION_MS + SIGKILL_CONFIRM_MS}ms after SIGTERM and SIGKILL`,
+                    )
+                    return false
+                }
+            }
         }
+        const lingering = this.lingering
+        if (lingering && !this.hasClosed(lingering)) {
+            if (!(await this.waitClosed(lingering, SIGKILL_CONFIRM_MS))) return false
+        }
+        this.lingering = null
+        return true
+    }
+
+    /** Resolves true once `proc` has closed, false after `ms` without it. */
+    private waitClosed(proc: ChildProcess, ms: number): Promise<boolean> {
+        if (this.hasClosed(proc)) return Promise.resolve(true)
+        return new Promise<boolean>(resolve => {
+            const t = setTimeout(() => {
+                proc.off("close", onClose)
+                resolve(this.hasClosed(proc))
+            }, ms)
+            const onClose = () => {
+                clearTimeout(t)
+                resolve(true)
+            }
+            proc.once("close", onClose)
+        })
     }
 
     private hasClosed(proc: ChildProcess): boolean {
@@ -906,6 +980,7 @@ export class GossipManager {
         if (now - this.lastSilenceProbeAt < INBOUND_SILENCE_MS) return
         this.silenceProbeInFlight = true
         this.lastSilenceProbeAt = now
+        const probedProc = this.proc
         try {
             const staked = await getStakedSet()
             const self = getSharedState.publicKeyHex?.toLowerCase()
@@ -936,9 +1011,18 @@ export class GossipManager {
                 v => v !== "unreachable" && v !== "skipped",
             )
             if (alive) {
+                // The staked-set lookup and the hellos take time: mesh traffic
+                // may have resumed, or another recovery replaced the sidecar,
+                // while they ran. Only the state as it is now may restart it.
+                const checkedAt = Date.now()
+                const silentMs = checkedAt - this.lastInboundAt
+                if (silentMs < INBOUND_SILENCE_MS || this.proc !== probedProc || this.restarting || this.stopping) {
+                    countSilenceProbe("resumed")
+                    return
+                }
                 countSilenceProbe("peers_alive")
                 void this.restartSidecar(
-                    `mesh silent for ${now - this.lastInboundAt}ms while ${verdicts.filter(v => v !== "unreachable" && v !== "skipped").length}/${candidates.length} probed peer(s) answer over HTTP`,
+                    `mesh silent for ${silentMs}ms while ${verdicts.filter(v => v !== "unreachable" && v !== "skipped").length}/${candidates.length} probed peer(s) answer over HTTP`,
                     { kind: "mesh_silent" },
                 )
                 return
@@ -1089,6 +1173,15 @@ export class GossipManager {
         return true
     }
 
+    /**
+     * Two live copies of one key each announce their own URL, and peers
+     * follow whichever record came last. Until this copy has signed a block,
+     * one that already signs keeps the key's URL.
+     */
+    yieldingToTwin(): boolean {
+        return isYieldingToTwin()
+    }
+
     async publishOwnHeights(): Promise<boolean> {
         if (!(await this.mayPublish(HEIGHTS_TOPIC))) return false
         // Peers send the key's consensus calls to the URL in its latest
@@ -1099,13 +1192,7 @@ export class GossipManager {
             this.logPublishSkipped(HEIGHTS_TOPIC, "block signing is stopped")
             return false
         }
-        // Two live copies of one key each announce their own URL, and peers
-        // follow whichever record came last. Until this copy has signed a
-        // block, one that already signs keeps the key's URL.
-        if (
-            twinSeenWithin(TWIN_YIELD_MS) &&
-            !signedAnyBlockThisProcess()
-        ) {
+        if (isYieldingToTwin()) {
             countPublishSkipped("twin_yield")
             this.logPublishSkipped(
                 HEIGHTS_TOPIC,
@@ -1207,15 +1294,11 @@ export class GossipManager {
         from: string,
         id?: string,
     ): Promise<void> {
+        // The payload is parsed once, by its topic's validator, after the
+        // budgets that bound how many a sender gets parsed.
         if (topic !== HEIGHTS_TOPIC) {
-            let seq: number | undefined
-            try {
-                seq = JSON.parse(data.toString())?.seq
-            } catch {
-                /* validator rejects unparseable payloads below */
-            }
             log.debug(
-                `[GOSSIP] message received on '${topic}' (${data.length} bytes) from ${this.senderUrl(from)}${seq !== undefined ? `, seq: ${seq}` : ""}`,
+                `[GOSSIP] message received on '${topic}' (${data.length} bytes) from ${this.senderUrl(from)}`,
             )
         }
         if (topic === HEIGHTS_TOPIC) {
@@ -1229,6 +1312,7 @@ export class GossipManager {
         } else if (topic === BLOCKS_TOPIC) {
             const { result, block, knownHash } = await validateBlockMessage(
                 new Uint8Array(data),
+                from,
             )
             this.sendVerdict(id, result)
             if (knownHash) this.send({ type: "remember_block", hash: knownHash })
@@ -1255,7 +1339,7 @@ export class GossipManager {
             )
             this.sendVerdict(id, result)
             if (result !== "accept" || !validityData) return
-            await this.applyTx(validityData)
+            await withAdmissionCaller({ kind: "peer", id: String(from) }, () => this.applyTx(validityData))
         } else {
             this.sendVerdict(id, "ignore")
         }
@@ -1285,7 +1369,15 @@ export class GossipManager {
             record.pubkey.toLowerCase() ===
             getSharedState.publicKeyHex?.toLowerCase()
         ) {
-            reportTwin("heights", record.url || record.addrs.join(","))
+            if (
+                isTwinHeightsRecord(
+                    record,
+                    this.getPeerId(),
+                    getSharedState.exposedUrl ?? "",
+                )
+            ) {
+                reportTwin("heights", record.url || record.addrs.join(","))
+            }
             return
         }
         const peerman = PeerManager.getInstance()
@@ -1319,21 +1411,15 @@ export class GossipManager {
             }
             peerman.updatePeerLastSeen(record.pubkey)
 
-            if (record.url && record.url !== peer.connection.string) {
-                const updated = new Peer(record.url, record.pubkey)
-                updated.sync = peer.sync
-                updated.gossip = peer.gossip
-                updated.status = peer.status
-                updated.verification = peer.verification
-                const [ok, message] = peerman.addPeer(updated, true)
+            // A signed record is not proof that its key serves the URL it
+            // names, a hello reply from there is: the entry moves only then,
+            // or any validator could point every node's calls for its key at
+            // a host of its choosing.
+            if (announcesNewUrl(record.url, peer.connection.string)) {
                 log.info(
-                    `[GOSSIP] ${record.pubkey} announced new URL ${record.url}: ${ok ? "updated" : `rejected (${message})`}`,
+                    `[GOSSIP] ${record.pubkey} announced new URL ${record.url}: verifying with a hello`,
                 )
-                // Another identity holds that URL: a signed record is not
-                // proof of serving it, a hello reply from there is.
-                if (!ok && message.startsWith(URL_BOUND_TO_OTHER)) {
-                    this.helloUnknownPeer(record.pubkey, record.url)
-                }
+                this.helloUnknownPeer(record.pubkey, record.url)
             }
 
             if (
@@ -1391,7 +1477,11 @@ export class GossipManager {
             outcome.message === "Block already exists"
     }
 
-    /** Fetch the block's tx bodies over HTTP from a signer, else any peer past this height. */
+    /**
+     * Fetch the block's tx bodies over HTTP from a signer, else any peer past
+     * this height. handleNewBlock replaces a signer the height does not admit
+     * with an admitted one (blockTxSource).
+     */
     private resolveBlockSender(block: Block): string | null {
         const peerman = PeerManager.getInstance()
         const signers = Object.keys(block.validation_data?.signatures ?? {})

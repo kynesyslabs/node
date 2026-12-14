@@ -21,6 +21,7 @@ import log from "src/utilities/logger"
 import {
     type BlockVerification,
     SignatureCheckUnavailableError,
+    countedSignersOf,
     verifyBlock,
     verifyBlockCertificate,
     withCountedSignatures,
@@ -69,9 +70,16 @@ import { GCRAssignedTx } from "@/model/entities/GCRv2/GCRAssignedTx"
 import { getLastBlockSigners } from "../chainBlocks"
 import { stillStakedSigners } from "./waitTargets"
 import { getStakedSet } from "src/libs/consensus/stakedSet"
+import { quorumThreshold } from "src/libs/consensus/v2/quorum"
 import { TRANSACTION_STATUS } from "@/utilities/constants"
 import { orderDeterministically } from "@/libs/consensus/v2/routines/deterministicOrder"
 import Hashing from "@/libs/crypto/hashing"
+import {
+    ABORTED_TX_FETCH_GRACE_MS,
+    contiguousBatch,
+    fetchTxsInBatches,
+    txFetchBudgetMs,
+} from "./txBatchFetch"
 import {
     CommittedBlockFollowUpError,
     stopAfterCommittedBlockFailure,
@@ -188,6 +196,26 @@ function cooldownPeer(identity: string, why: string): void {
 const isCoolingDown = (p: Peer) =>
     (peerCooldowns.get(p.identity) ?? 0) > Date.now()
 
+// Boot sync has no overall deadline, so a source that spent a batch's whole
+// transaction-fetch budget goes behind every source that has not; when all
+// have, the one that ran out longest ago goes first. Kept until a sync
+// completes, so a boot sync entered again keeps the order it learned.
+const BOOT_EXHAUSTED_MAX = 1024
+const bootExhausted = new Map<string, number>()
+let bootExhaustionSeq = 0
+
+function rememberExhaustedBootSource(identity: string): void {
+    // Map order is the order sources ran out: the first is the oldest.
+    bootExhausted.delete(identity)
+    bootExhausted.set(identity, ++bootExhaustionSeq)
+    while (bootExhausted.size > BOOT_EXHAUSTED_MAX) {
+        bootExhausted.delete(bootExhausted.keys().next().value as string)
+    }
+    log.warning(
+        `[sync] moving boot sync source ${identity} to the back of the order: spent its transaction fetch budget`,
+    )
+}
+
 // Prefers peers that can serve the whole batch; random within tier,
 // cooled-down peers only as a last resort.
 function selectSyncPeer(
@@ -214,10 +242,45 @@ function selectSyncPeer(
     }
     const tier =
         fullBatch.length > 0 ? preferWarm(fullBatch) : preferWarm(candidates)
+    if (getSharedState.fastSyncCount === 0) {
+        const fresh = tier.filter(p => !bootExhausted.has(p.identity))
+        // A free key costs nothing to make, so a booting node asks staked
+        // validators first: keys made by the thousand cannot each spend a
+        // batch budget before an honest source is tried.
+        const validators = fresh.filter(p => peerManager.isKnownValidator(p.identity))
+        const pool = validators.length > 0 ? validators : fresh
+        if (pool.length > 0) {
+            return pool[Math.floor(Math.random() * pool.length)]
+        }
+        return [...tier].sort(
+            (a, b) =>
+                (bootExhausted.get(a.identity) ?? 0) -
+                (bootExhausted.get(b.identity) ?? 0),
+        )[0]
+    }
     return tier[Math.floor(Math.random() * tier.length)]
 }
 
 const FAST_SYNC_TIMEOUT_MS = 30_000
+
+/** Time to fetch a block's missing transactions from its signers, all asked together. */
+const SIGNER_TX_FETCH_BUDGET_MS = 10_000
+
+/**
+ * Fork recovery runs under syncLock: each source gets the signer fetch's
+ * budget for the block's transactions, and all sources together at most
+ * this long, so one serving a transaction per reply cannot hold the lock.
+ */
+export const FORK_RECOVERY_TX_BUDGET_MS = 3 * SIGNER_TX_FETCH_BUDGET_MS
+/** Signers asked at once for a block's missing transactions. */
+const SIGNER_TX_FETCH_CONCURRENCY = 4
+
+/**
+ * How long the round start still waits for the rest once a quorum of the
+ * awaited peers holds our tip. Peer heights are self-reported, so one peer
+ * reporting late must not hold every node for the whole timeout.
+ */
+const PEER_STATUS_GRACE_MS = 1_500
 
 /**
  * Per-peer bound for fork-recovery polling. `Peer.call` has no timeout option,
@@ -519,7 +582,108 @@ async function verifyLastBlockIntegrity(
     return "unverified"
 }
 
-async function verifyBlockAttrs(block: Block, txs: Transaction[]) {
+/**
+ * Peers to ask for a block's missing transactions: the signers whose
+ * signature counts toward the block's certificate (countedSignersOf), each
+ * once, without the peer that served the block. The signature map is not
+ * hashed, so a served copy can carry any keys with any signatures; only a
+ * key that signed the block is asked.
+ */
+export async function signerFetchList(
+    block: Block,
+    servedBy?: Peer,
+    deadline?: number,
+): Promise<Peer[]> {
+    // The callers hold syncLock: the signature checks queue behind other
+    // work in the verify pool, and are not waited for past the deadline
+    if (deadline !== undefined && Date.now() >= deadline) return []
+    let counted: { signers: string[]; reason?: string }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+        const tally = countedSignersOf(block)
+        counted =
+            deadline === undefined
+                ? await tally
+                : await Promise.race([
+                      tally,
+                      new Promise<{ signers: string[]; reason: string }>(resolve => {
+                          timer = setTimeout(
+                              () => resolve({ signers: [], reason: "signature checks outlasted the fetch deadline" }),
+                              deadline - Date.now(),
+                          )
+                      }),
+                  ])
+    } catch (e) {
+        counted = { signers: [], reason: getErrorMessage(e) }
+    } finally {
+        clearTimeout(timer)
+    }
+    if (counted.reason !== undefined) {
+        log.warning(
+            `[fastSync] signers of block ${block.number} unresolved: ${counted.reason}`,
+        )
+    }
+    const skip = servedBy?.identity?.toLowerCase()
+    const asked = new Set<string>()
+    const peers: Peer[] = []
+    for (const signer of counted.signers) {
+        const id = signer.toLowerCase()
+        if (id === skip || asked.has(id)) continue
+        asked.add(id)
+        const peer = peerManager.getPeer(signer)
+        if (peer) peers.push(peer)
+    }
+    return peers
+}
+
+/**
+ * Fetch `block`'s missing transactions from its admitted signers, a few at a
+ * time and all under one deadline, until none is missing. Adds what arrives
+ * to `txs` and returns the hashes still missing.
+ */
+export async function fetchMissingFromSigners(
+    block: Block,
+    txs: Transaction[],
+    servedBy: Peer | undefined,
+    deadline: number,
+): Promise<Set<string>> {
+    const missingTxs = new Set(block.content.ordered_transactions).difference(
+        new Set(txs.map(tx => tx.hash)),
+    )
+    const queue = await signerFetchList(block, servedBy, deadline)
+    const worker = async () => {
+        while (missingTxs.size > 0 && Date.now() < deadline) {
+            const peer = queue.shift()
+            if (!peer) return
+            let served: Transaction[]
+            try {
+                served = await askTxsForBlock(block, peer, deadline)
+            } catch (e) {
+                log.debug(
+                    `[fastSync] signer ${peer.identity} did not serve block ${block.number} txs: ${getErrorMessage(e)}`,
+                )
+                continue
+            }
+            for (const tx of served) {
+                if (missingTxs.has(tx.hash)) {
+                    txs.push(tx)
+                    missingTxs.delete(tx.hash)
+                }
+            }
+        }
+    }
+    await Promise.all(
+        Array.from({ length: SIGNER_TX_FETCH_CONCURRENCY }, worker),
+    )
+    return missingTxs
+}
+
+async function verifyBlockAttrs(
+    block: Block,
+    txs: Transaction[],
+    servedBy?: Peer,
+    fetchDeadline?: number,
+) {
     // NODE_CRITICAL_DEBUG (DO NOT REMOVE COMMENTED OUT CODE):
 
     if (txs.length < block.content.ordered_transactions.length) {
@@ -528,35 +692,19 @@ async function verifyBlockAttrs(block: Block, txs: Transaction[]) {
         )
         log.debug("Trying to get transaction from signers")
 
-        const masterSet = new Set(block.content.ordered_transactions)
-        const missingTxs = masterSet.difference(new Set(txs.map(tx => tx.hash)))
-
-        // get signers for block
-        const signers = Object.keys(block.validation_data?.signatures || {})
-        for (const signer of signers) {
-            const peer = peerManager.getPeer(signer)
-
-            if (!peer) continue
-
-            const res = await askTxsForBlock(block, peer)
-
-            for (const tx of res) {
-                if (missingTxs.has(tx.hash)) {
-                    txs.push(tx)
-                    missingTxs.delete(tx.hash)
-                }
-            }
-
-            if (missingTxs.size === 0) break
-        }
+        const missingTxs = await fetchMissingFromSigners(
+            block,
+            txs,
+            servedBy,
+            fetchDeadline ?? Date.now() + SIGNER_TX_FETCH_BUDGET_MS,
+        )
 
         if (missingTxs.size > 0) {
             log.error(
                 `[fastSync] Still missing ${missingTxs.size} transactions even after asking from signers`,
             )
             log.error(
-                "Missing transactions: " +
-                    JSON.stringify(Array.from(missingTxs), null, 2),
+                `Missing transactions: ${Array.from(missingTxs).slice(0, 20).join(", ")}`,
             )
             if (debugAssertionsEnabled()) {
                 process.exit(1)
@@ -791,7 +939,7 @@ export async function syncBlock(
     await assertNoUnreconciledGcrState()
 
     try {
-        await verifyBlockAttrs(block, txs)
+        await verifyBlockAttrs(block, txs, peer, fetchDeadline)
         await applyVerifiedBlock(block, txs)
     } catch (error) {
         return handleApplyError(error, block, peer)
@@ -894,37 +1042,67 @@ export async function askTxsForBlocksBatch(
     // Remove duplicates
     const uniqueTxHashes = [...new Set(allTxHashes)]
 
-    // Fetch transactions in batches
-    const batchSize = getSharedState.batchSyncTxSize
-    const txMap = {}
-
-    for (let i = 0; i < uniqueTxHashes.length; i += batchSize) {
-        const batch = uniqueTxHashes.slice(i, i + batchSize)
-
-        const txRequest: RPCRequest = {
-            method: "nodeCall",
-            params: [
+    // Fetch transactions in batches; a reply cut by its byte cap is asked
+    // again for the rest, so no block of the batch goes without its txs.
+    const txMap: Record<string, Transaction> = {}
+    // Bounded: a source serving one hash per reply held the sync lock for
+    // hours; a fast sync that timed out or a stopping node ends it too.
+    const started = Date.now()
+    const deadline = started + txFetchBudgetMs(uniqueTxHashes.length)
+    const complete = await fetchTxsInBatches(
+        uniqueTxHashes,
+        getSharedState.batchSyncTxSize,
+        async batch => {
+            const txResponse = await peer.call(
                 {
-                    message: "getTxsByHashes",
-                    data: { hashes: batch },
-                    muid: null,
+                    method: "nodeCall",
+                    params: [
+                        {
+                            message: "getTxsByHashes",
+                            data: { hashes: batch },
+                            muid: null,
+                        },
+                    ],
                 },
-            ],
-        }
-
-        const txResponse = await peer.call(txRequest, false)
-
-        if (txResponse.result === 200) {
-            const transactions = txResponse.response as Transaction[]
-            // Build hash -> transaction map
-            transactions.forEach(tx => {
-                txMap[tx.hash] = tx
-            })
-        } else {
-            log.error(
-                "[askTxsForBlocksBatch] Failed to fetch batch of transactions",
+                false,
             )
+            if (
+                txResponse.result !== 200 ||
+                !Array.isArray(txResponse.response)
+            ) {
+                log.error(
+                    "[askTxsForBlocksBatch] Failed to fetch batch of transactions",
+                )
+                return []
+            }
+            const wanted = new Set(batch)
+            const served: string[] = []
+            for (const tx of txResponse.response as Transaction[]) {
+                if (!tx || !wanted.has(tx.hash)) continue
+                txMap[tx.hash] = tx
+                served.push(tx.hash)
+            }
+            return served
+        },
+        {
+            deadline,
+            stop: () =>
+                batchDownloadIsStopping() ||
+                (getSharedState.fastSyncAborted &&
+                    Date.now() - started >= ABORTED_TX_FETCH_GRACE_MS),
+        },
+    )
+    if (!complete) {
+        if (
+            getSharedState.fastSyncCount === 0 &&
+            !batchDownloadIsStopping() &&
+            Date.now() >= deadline
+        ) {
+            rememberExhaustedBootSource(peer.identity)
         }
+        log.warning(
+            `[askTxsForBlocksBatch] stopped asking ${peer.identity} with ${uniqueTxHashes.length - Object.keys(txMap).length} of ${uniqueTxHashes.length} transactions missing`,
+        )
     }
 
     return txMap
@@ -1027,6 +1205,7 @@ async function resolveForkedBlock(
         (a, b) => b.peers.length - a.peers.length,
     )
 
+    const recoveryDeadline = Date.now() + FORK_RECOVERY_TX_BUDGET_MS
     for (const variant of ordered) {
         const verdict = await verifyBlock(variant.block as never)
         if (!verdict.valid) {
@@ -1037,8 +1216,18 @@ async function resolveForkedBlock(
         }
 
         for (const source of variant.peers) {
+            if (Date.now() >= recoveryDeadline) {
+                log.error(
+                    `[forkRecovery] Out of time fetching the transactions of block ${blockNumber}`,
+                )
+                return null
+            }
             try {
-                const txs = await askTxsForBlock(variant.block, source)
+                const txs = await askTxsForBlock(
+                    variant.block,
+                    source,
+                    Math.min(recoveryDeadline, Date.now() + SIGNER_TX_FETCH_BUDGET_MS),
+                )
                 log.info(
                     `[forkRecovery] Recovered block ${blockNumber} (${variant.block.hash}) from ${source.identity}`,
                 )
@@ -1612,12 +1801,45 @@ async function processBatchBlock(
  * @param endBlock - The last block number to download (inclusive)
  * @returns True if all blocks were downloaded and processed successfully
  */
+/**
+ * Batch size per peer after a reply over the peer reply cap (413): blocks a
+ * peer stores carry unsigned fields, so a full batch from it can be too large
+ * to read while a smaller one is not.
+ */
+const shrunkBatchSize = new Map<string, number>()
+const SHRUNK_BATCH_PEERS_MAX = 1024
+
+function rememberShrunkBatch(peer: Peer, size: number): void {
+    if (shrunkBatchSize.size >= SHRUNK_BATCH_PEERS_MAX) shrunkBatchSize.clear()
+    shrunkBatchSize.set(peer.identity, size)
+}
+
+/**
+ * Whether `received` is the newest end of the run asked for, cut short by
+ * the server's page byte cap: fewer blocks, all inside the run, none of them
+ * its first.
+ */
+function pageShortened(received: readonly Block[], startBlock: number, limit: number): boolean {
+    return (
+        received.length < limit &&
+        received.every(
+            block =>
+                typeof block?.number === "number" &&
+                block.number > startBlock &&
+                block.number < startBlock + limit,
+        )
+    )
+}
+
 async function batchDownloadBlocks(
     peer: Peer,
     startBlock: number,
     endBlock: number,
 ): Promise<boolean> {
-    const batchSize = getSharedState.batchSyncBlockSize
+    const batchSize = Math.min(
+        getSharedState.batchSyncBlockSize,
+        shrunkBatchSize.get(peer.identity) ?? Number.POSITIVE_INFINITY,
+    )
     const knownPeerHeight = peerHeight(peer)
     const cappedEnd =
         knownPeerHeight >= startBlock
@@ -1644,10 +1866,12 @@ async function batchDownloadBlocks(
         ],
     }
 
+    // 413 comes back at once: the batch is shrunk below, not resent as is
     const blocksResponse = await peer.longCall(blocksRequest, true, {
         protocol: "http",
         sleepTime: 1000,
         retries: 3,
+        allowedCodes: [413],
     })
 
     // Handle errors
@@ -1661,6 +1885,15 @@ async function batchDownloadBlocks(
         throw new BlockNotFoundError("Blocks not found")
     }
 
+    if (blocksResponse.result === 413 && limit > 1) {
+        const smaller = Math.floor(limit / 2)
+        log.warning(
+            `[batchDownloadBlocks] ${limit} blocks from ${peer.identity} exceed the reply cap; asking for ${smaller}`,
+        )
+        rememberShrunkBatch(peer, smaller)
+        return batchDownloadBlocks(peer, startBlock, endBlock)
+    }
+
     if (blocksResponse.result !== 200) {
         log.error(
             `[batchDownloadBlocks] Unexpected response: ${blocksResponse.result}`,
@@ -1668,16 +1901,41 @@ async function batchDownloadBlocks(
         return false
     }
 
-    const blocks = blocksResponse.response as Block[]
-    if (!blocks || blocks.length === 0) {
+    const received = blocksResponse.response as Block[]
+    if (!Array.isArray(received) || received.length === 0) {
         log.error("[batchDownloadBlocks] No blocks received")
         return false
+    }
+    // A page ends at the peer's byte cap from its newest end: the blocks it
+    // holds fit, so the same peer is asked for that many from startBlock.
+    if (limit > 1 && pageShortened(received, startBlock, limit)) {
+        const smaller = received.length
+        log.warning(
+            `[batchDownloadBlocks] ${peer.identity} served ${smaller} of ${limit} blocks, not from ${startBlock}; asking for ${smaller}`,
+        )
+        rememberShrunkBatch(peer, smaller)
+        return batchDownloadBlocks(peer, startBlock, endBlock)
+    }
+    // Only the first block is verified before the transactions are fetched,
+    // so the rest must be the run asked for: extra or unlinked blocks would
+    // make the node fetch whatever transaction lists they name.
+    const blocks = contiguousBatch(received, startBlock, limit)
+    if (blocks.length === 0) {
+        log.error(
+            `[batchDownloadBlocks] ${peer.identity} did not serve block ${startBlock} first`,
+        )
+        return false
+    }
+    if (blocks.length < received.length) {
+        log.warning(
+            `[batchDownloadBlocks] kept ${blocks.length} of ${received.length} blocks from ${peer.identity}: the rest were outside ${startBlock}..${startBlock + limit - 1} or not linked`,
+        )
     }
 
     // Process each block in order. Order matters for the height-stable
     // verify: each block's validator set (valid_at <= number-1) is already
     // persisted by the time the next block is checked.
-    const sorted = blocks.toSorted((a, b) => a.number - b.number)
+    const sorted = blocks
 
     // The first block's parent and validator set are stored already, so it
     // is verified before any of the batch's transactions are fetched
@@ -1983,6 +2241,7 @@ async function applyBlockEdits(
 async function fetchAllBlockTxs(
     block: Block,
     peer: Peer,
+    deadline?: number,
 ): Promise<Transaction[]> {
     let res = await peer.longCall(
         {
@@ -2004,20 +2263,40 @@ async function fetchAllBlockTxs(
     ) {
         return res.response as Transaction[]
     }
-    res = await peer.longCall(
-        {
-            method: "nodeCall",
-            params: [
+    const byHash = new Map<string, Transaction>()
+    await fetchTxsInBatches(
+        block.content.ordered_transactions,
+        getSharedState.batchSyncTxSize,
+        async batch => {
+            const reply = await peer.longCall(
                 {
-                    message: "getTxsByHashes",
-                    data: { hashes: block.content.ordered_transactions },
+                    method: "nodeCall",
+                    params: [
+                        {
+                            message: "getTxsByHashes",
+                            data: { hashes: batch },
+                        },
+                    ],
                 },
-            ],
+                true,
+                { protocol: "http", sleepTime: 1000, retries: 3 },
+            )
+            if (reply.result !== 200 || !Array.isArray(reply.response)) {
+                return null
+            }
+            const wanted = new Set(batch)
+            const served: string[] = []
+            for (const tx of reply.response as Transaction[]) {
+                if (!tx || !wanted.has(tx.hash)) continue
+                byHash.set(tx.hash, tx)
+                served.push(tx.hash)
+            }
+            return served
         },
-        true,
-        { protocol: "http", sleepTime: 1000, retries: 3 },
+        // Past the caller's deadline nobody waits for the rest: stop asking.
+        { deadline },
     )
-    return res.result === 200 ? (res.response as Transaction[]) : []
+    return [...byHash.values()]
 }
 
 /**
@@ -2048,7 +2327,7 @@ export async function askTxsForBlock(
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
         return await Promise.race([
-            fetchAllBlockTxs(block, peer),
+            fetchAllBlockTxs(block, peer, deadline),
             new Promise<never>((_, reject) => {
                 timer = setTimeout(
                     () =>
@@ -2305,6 +2584,7 @@ export async function fastSync(
         if (!abortedRunPending) {
             getSharedState.fastSyncAborted = false
         }
+        if (getSharedState.fastSyncCount > 0) bootExhausted.clear()
         getSharedState.inSyncLoop = false
         log.debug("[fastSync] Sync loop ended")
     }
@@ -2312,6 +2592,9 @@ export async function fastSync(
 
 /**
  * Block the consensus until peers reach the same block as us.
+ *
+ * Returns once every awaited peer holds our tip, or a quorum of them has
+ * held it for PEER_STATUS_GRACE_MS, or at the timeout.
  *
  * @param lastBlockSignersOnly - If true, only wait for peers that signed the last block.
  *                               If false, wait for online peers that are level or 1 block behind.
@@ -2353,6 +2636,7 @@ export async function waitForPeerStatus(
     }
 
     const start = Date.now()
+    let quorumAlignedAt: number | null = null
     while (Date.now() - start < TIMEOUT_MS) {
         const onlinePeers = peerManager.getPeers()
 
@@ -2391,11 +2675,28 @@ export async function waitForPeerStatus(
             return true
         }
 
-        const lagging = waitFor.filter(p => !isAligned(p)).length
+        // We are one of the quorum, so it needs one fewer of the others
+        const aligned = waitFor.filter(isAligned).length
+        const needed = Math.min(
+            waitFor.length,
+            Math.max(0, quorumThreshold(getSharedState.shardSize) - 1),
+        )
+        if (aligned >= needed) {
+            quorumAlignedAt ??= Date.now()
+            if (Date.now() - quorumAlignedAt >= PEER_STATUS_GRACE_MS) {
+                log.warning(
+                    `[waitForPeerStatus] ${aligned}/${waitFor.length} peer(s) aligned at block ${ourBlock}; not waiting longer for the rest`,
+                )
+                return true
+            }
+        } else {
+            quorumAlignedAt = null
+        }
+
+        const lagging = waitFor.length - aligned
         log.only(
             `[waitForPeerStatus] Waiting on ${lagging}/${waitFor.length} at block ${ourBlock}`,
         )
-        log.only("😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒😒")
         await sleep(POLL_MS)
     }
 

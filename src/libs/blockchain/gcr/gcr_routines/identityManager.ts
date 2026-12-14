@@ -2,7 +2,6 @@ import { DefaultChain } from "node_modules/@kynesyslabs/demosdk/build/multichain
 import readGCRForUser from "./readGCRForUser"
 import log from "src/utilities/logger"
 import {
-    InferFromWritePayload,
     InferFromSignatureTargetIdentityPayload,
     InferFromSignaturePayload,
 } from "@kynesyslabs/demosdk/abstraction"
@@ -41,6 +40,14 @@ import {
     sameProviderNumber,
 } from "@/libs/identity/scoreBinding"
 import { normalizeEthosAddress, normalizeNomisAddress } from "./routines/utils"
+import {
+    ethosScoreGate,
+    nomisScoreGate,
+    nomisScoreKey,
+    nomisWalletKeys,
+} from "@/libs/identity/scoreFetchGates"
+import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
+import { forgetHumanPassportClaim } from "@/libs/identity/humanPassportClaimGate"
 import { sameWeb2UserId } from "@/libs/identity/web2UserId"
 import { xmProofBindingActiveForPendingBlock } from "@/forks/xmProofBindingGate"
 import {
@@ -89,16 +96,20 @@ const chains: { [key: string]: typeof DefaultChain } = {
     aptos: APTOS,
 }
 
+/** The buckets a provider check at admission is charged to: the sender's (shared with its public reads) and the wallet's. */
+function admissionCallers(sender: string, wallet: string): string[] {
+    return [foldAddress(sender), wallet]
+}
+
+function rateLimited(provider: string, retryAfterMs: number): { success: false; message: string } {
+    return {
+        success: false,
+        message: `${provider} score checks for this account are rate limited; retry in ${Math.ceil(retryAfterMs / 1000)} s`,
+    }
+}
+
 export default class IdentityManager {
     constructor() {}
-
-    // Infer identity from a valid write transaction
-    static async inferIdentityFromWrite(
-        payload: InferFromWritePayload,
-    ): Promise<string | false> {
-        // TODO Implement: check if the transaction is valid and assign the identity to the target address
-        return false
-    }
 
     /**
      * Filter the connections of a user
@@ -438,7 +449,8 @@ export default class IdentityManager {
      * EVM and Solana addresses are the same on every subchain, so any subchain
      * counts unless `subchain` is given. Stored entries are compared in their
      * canonical form, so one linked before canonical spellings were enforced
-     * still matches.
+     * still matches. Fields longer than a link may hold never match, and are
+     * refused before canonicalizing, which can decode them.
      */
     static async isXmWalletLinked(
         sender: string,
@@ -446,6 +458,7 @@ export default class IdentityManager {
         address: string,
         subchain?: string,
     ): Promise<boolean> {
+        if (xmFieldLengthRefusal({ chain, subchain, targetAddress: address })) return false
         const comparable = (a: string) =>
             canonicalWalletAddress(chain, a) ?? canonicalXmAddress(chain, a)
         const xm = (await this.getIdentities(sender, "xm")) || {}
@@ -508,12 +521,21 @@ export default class IdentityManager {
             }
         }
 
+        const nomisWallet = normalizeNomisAddress(payload.chain, payload.address)
         let fetched: Awaited<ReturnType<NomisApiClient["getWalletScore"]>>
         try {
-            fetched = await NomisApiClient.getInstance().getWalletScore(
-                normalizeNomisAddress(payload.chain, payload.address),
-                { chain: payload.chain },
+            // Charged to the sender and the wallet, as a public read is: every
+            // refused copy of the tx would otherwise spend this node's quota.
+            // The current score replaces the wallet's cached reads, so the
+            // next read is what admission compared; refused, they are kept.
+            const checked = await nomisScoreGate().fresh(
+                admissionCallers(sender, `nomis:${nomisWallet}`),
+                nomisScoreKey(payload.chain, nomisWallet, {}),
+                () => NomisApiClient.getInstance().getWalletScore(nomisWallet, { chain: payload.chain }),
+                nomisWalletKeys(payload.chain, nomisWallet),
             )
+            if ("retryAfterMs" in checked) return rateLimited("Nomis", checked.retryAfterMs)
+            fetched = checked.value
         } catch {
             return {
                 success: false,
@@ -586,11 +608,17 @@ export default class IdentityManager {
             }
         }
 
+        const ethosWallet = normalizeEthosAddress(payload.chain, payload.address)
         let fetched: Awaited<ReturnType<EthosApiClient["getScore"]>>
         try {
-            fetched = await EthosApiClient.getInstance().getScore(
-                normalizeEthosAddress(payload.chain, payload.address),
+            // Charged and cached as the Nomis check is
+            const checked = await ethosScoreGate().fresh(
+                admissionCallers(sender, `ethos:${ethosWallet}`),
+                ethosWallet,
+                () => EthosApiClient.getInstance().getScore(ethosWallet),
             )
+            if ("retryAfterMs" in checked) return rateLimited("Ethos", checked.retryAfterMs)
+            fetched = checked.value
         } catch {
             return {
                 success: false,
@@ -777,6 +805,7 @@ export default class IdentityManager {
             payload.lastScoreTimestamp !== fetched.lastScoreTimestamp ||
             (payload.expirationTimestamp ?? null) !== (fetched.expirationTimestamp ?? null)
         ) {
+            forgetHumanPassportClaim(payload.address)
             return {
                 success: false,
                 message:

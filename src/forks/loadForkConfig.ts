@@ -24,11 +24,21 @@ import type {
     FeeBindingConfig,
     FeePayerBindingConfig,
     TxShapeBindingConfig,
+    CommitteeEvidenceConfig,
+    StorageMetadataCapConfig,
+    UniformTxFeeConfig,
+    MempoolBalanceCheckConfig,
     BlockCapsConfig,
     CanonicalSignersConfig,
     TokenStakingGateConfig,
     TokenStakingConfig,
     NftValidatorGatingConfig,
+    SeatHolderChallengeConfig,
+    L2psSubnetCapConfig,
+    CanonicalTxAmountsConfig,
+    PhaseReplySigningConfig,
+    L2psBatchSeatsConfig,
+    TelegramBotKeysConfig,
     TelegramSenderBindingConfig,
     XmRemoveCanonicalConfig,
     L2psSettlementConfig,
@@ -57,6 +67,7 @@ import type {
 } from "./forkConfig"
 import { ALWAYS_ON_FORKS, NON_MAINNET_CHAIN_IDS } from "./forkConfig"
 import { tlsnVerifiedParamsOf, tlsnVerifiedProblems } from "./tlsnVerifiedPayload"
+import { telegramBotKeysParamsOf, telegramBotKeysProblems } from "./telegramBotKeysPayload"
 
 // REVIEW: P2 + DEM-665 — genesis loader for fork heights + per-fork payloads.
 
@@ -325,7 +336,9 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
 
     assertCommitLockHasCommittee()
     assertAtomicWorkAfterNonceEnforcement()
-    assertSettlementHasReleasedList()
+    assertHasReleasedList("l2psSettlement")
+    assertHasReleasedList("mempoolBalanceCheck")
+    assertCommitteeEvidenceHasItsRules()
 
     primeFeeDistributionFromForkConfig()
 }
@@ -371,14 +384,32 @@ function assertCommitLockHasCommittee(): void {
     }
 }
 
-/** l2psSettlement needs releasedTxSet, blockCaps and nonceIntegrity scheduled at its height or earlier. */
-function assertSettlementHasReleasedList(): void {
-    const settlement = getSharedState.forkConfig.l2psSettlement?.activationHeight ?? null
+/** Dependent fork requires releasedTxSet, blockCaps and nonceIntegrity at its height or earlier. */
+function assertHasReleasedList(fork: "l2psSettlement" | "mempoolBalanceCheck"): void {
+    const h = getSharedState.forkConfig[fork]?.activationHeight ?? null
     for (const name of ["releasedTxSet", "blockCaps", "nonceIntegrity"] as const) {
         const height = getSharedState.forkConfig[name]?.activationHeight ?? null
-        if (settlement !== null && (height === null || height > settlement)) {
+        if (h !== null && (height === null || height > h)) {
             const late = height === null ? "not scheduled" : `scheduled only at ${height}`
-            throw new ForkConfigValidationError(`[FORKS] l2psSettlement is scheduled at ${settlement} but ${name} is ${late}`)
+            throw new ForkConfigValidationError(`[FORKS] ${fork} is scheduled at ${h} but ${name} is ${late}`)
+        }
+    }
+}
+
+/**
+ * committeeEvidence checks releases against the bound committee and the
+ * peerlistFloor bar, and its secretary is the secretaryPassOver target. With
+ * any of them scheduled later, a round would mix the new release shape with
+ * the old secretary choice or bar, so such a genesis is refused at boot.
+ */
+function assertCommitteeEvidenceHasItsRules(): void {
+    const evidence = getSharedState.forkConfig.committeeEvidence?.activationHeight ?? null
+    if (evidence === null) return
+    for (const name of ["committeeBinding", "peerlistFloor", "secretaryPassOver"] as const) {
+        const height = getSharedState.forkConfig[name]?.activationHeight ?? null
+        if (height === null || height > evidence) {
+            const late = height === null ? "not scheduled" : `scheduled only at ${height}`
+            throw new ForkConfigValidationError(`[FORKS] committeeEvidence is scheduled at ${evidence} but ${name} is ${late}`)
         }
     }
 }
@@ -572,6 +603,36 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             break
         case "txShapeBinding":
             getSharedState.forkConfig.txShapeBinding = config as TxShapeBindingConfig
+            return
+        case "committeeEvidence":
+            getSharedState.forkConfig.committeeEvidence = config as CommitteeEvidenceConfig
+            return
+        case "storageMetadataCap":
+            getSharedState.forkConfig.storageMetadataCap = config as StorageMetadataCapConfig
+            return
+        case "uniformTxFee":
+            getSharedState.forkConfig.uniformTxFee = config as UniformTxFeeConfig
+            return
+        case "mempoolBalanceCheck":
+            getSharedState.forkConfig.mempoolBalanceCheck = config as MempoolBalanceCheckConfig
+            return
+        case "seatHolderChallenge":
+            getSharedState.forkConfig.seatHolderChallenge = config as SeatHolderChallengeConfig
+            return
+        case "l2psSubnetCap":
+            getSharedState.forkConfig.l2psSubnetCap = config as L2psSubnetCapConfig
+            return
+        case "canonicalTxAmounts":
+            getSharedState.forkConfig.canonicalTxAmounts = config as CanonicalTxAmountsConfig
+            return
+        case "phaseReplySigning":
+            getSharedState.forkConfig.phaseReplySigning = config as PhaseReplySigningConfig
+            return
+        case "l2psBatchSeats":
+            getSharedState.forkConfig.l2psBatchSeats = config as L2psBatchSeatsConfig
+            return
+        case "telegramBotKeys":
+            getSharedState.forkConfig.telegramBotKeys = config as TelegramBotKeysConfig
             return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
@@ -780,6 +841,26 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as FeePayerBindingConfig
         case "txShapeBinding":
             return base as TxShapeBindingConfig
+        case "committeeEvidence":
+            return base as CommitteeEvidenceConfig
+        case "storageMetadataCap":
+            return base as StorageMetadataCapConfig
+        case "uniformTxFee":
+            return base as UniformTxFeeConfig
+        case "mempoolBalanceCheck":
+            return base as MempoolBalanceCheckConfig
+        case "seatHolderChallenge":
+            return base as SeatHolderChallengeConfig
+        case "l2psSubnetCap":
+            return base as L2psSubnetCapConfig
+        case "canonicalTxAmounts":
+            return base as CanonicalTxAmountsConfig
+        case "phaseReplySigning":
+            return base as PhaseReplySigningConfig
+        case "l2psBatchSeats":
+            return base as L2psBatchSeatsConfig
+        case "telegramBotKeys":
+            return validateTelegramBotKeysEntry(base, entry)
         default: {
             const _exhaustive: never = name
             void _exhaustive
@@ -832,6 +913,28 @@ function validateGasFeeSeparationEntry(
         activationHeight: base.activationHeight,
         description: base.description,
         treasuryAddress: ta,
+    }
+}
+
+/**
+ * Validate the telegramBotKeys payload (rules in `telegramBotKeysPayload.ts`):
+ * every node must hold the same bot keys, or one links a Telegram account
+ * that another refuses.
+ */
+function validateTelegramBotKeysEntry(
+    base: BaseForkConfig,
+    entry: Record<string, unknown>,
+): TelegramBotKeysConfig {
+    const problems = telegramBotKeysProblems(entry)
+    if (problems.length > 0) {
+        throw new ForkConfigValidationError(
+            `[FORKS] Genesis fork "telegramBotKeys" is invalid: ${problems.join("; ")}`,
+        )
+    }
+    return {
+        activationHeight: base.activationHeight,
+        description: base.description,
+        ...(Object.hasOwn(entry, "bots") ? telegramBotKeysParamsOf(entry) : {}),
     }
 }
 

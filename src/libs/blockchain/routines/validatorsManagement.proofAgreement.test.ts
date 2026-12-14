@@ -114,7 +114,7 @@ beforeEach(() => {
     stakingVerdicts = []
 })
 
-const entrance = (options: { fresh?: boolean } = {}, nft = NFT) =>
+const entrance = (options: { fresh?: boolean; lane?: "intake" | "pool" | "list" } = {}, nft = NFT) =>
     ValidatorsManagement.checkEntranceNft(nft, VALIDATOR, STAKE_TS, options)
 const held = () => refusedVerdict(stakeVerdictKey(PROOF_TX, VALIDATOR))
 
@@ -150,7 +150,7 @@ describe("a stake that takes a seat", () => {
         expect(held()).toContain("not signed")
     })
 
-    it("reads the proof and the wallet's holding at once, within one read timeout", async () => {
+    it("reads the proof and the wallet's holding at once on fresh reads, within one read timeout", async () => {
         // a.example answers the proof only once it was asked for the holding too.
         const ownerAsked = new Promise<void>(resolve => {
             onOwnerRead = () => resolve()
@@ -159,7 +159,7 @@ describe("a stake that takes a seat", () => {
             "a.example": { [PROOF_TX]: async () => (await ownerAsked, parsedTx()) },
             "b.example": { [PROOF_TX]: parsedTx() },
         })
-        expect(await entrance()).toEqual({ valid: true, message: "NFT proof valid" })
+        expect(await entrance({ fresh: true })).toEqual({ valid: true, message: "NFT proof valid" })
     })
 
     it("is not admitted on a node with one Solana endpoint", async () => {
@@ -167,6 +167,42 @@ describe("a stake that takes a seat", () => {
         const verdict = await entrance()
         expect(verdict.valid).toBe(false)
         expect(verdict.unreachable).toBe(true)
+    })
+
+    it("intake reads a stake's proof before its owner", async () => {
+        const order: string[] = []
+        let ownerReads = 0
+        onOwnerRead = () => {
+            ownerReads++
+            order.push("owner")
+        }
+        // When the proof does not pass, intake reads neither the owner nor the recorded seat proof.
+        endpoints({ "a.example": {}, "b.example": {} })
+        const missing = await entrance()
+        expect(missing.unreachable).toBe(true)
+        expect(ownerReads).toBe(0)
+
+        resetSolanaConnectionsForTesting()
+        resetSolanaProofCacheForTesting()
+        let finishProof: () => void = () => {}
+        const proofGate = new Promise<void>(resolve => (finishProof = resolve))
+        endpoints({
+            "a.example": {
+                [PROOF_TX]: async () => {
+                    order.push("proof:start")
+                    await proofGate
+                    order.push("proof:end")
+                    return parsedTx()
+                },
+            },
+            "b.example": { [PROOF_TX]: parsedTx() },
+        })
+        const pending = entrance()
+        for (let i = 0; i < 10; i++) await Promise.resolve()
+        expect(ownerReads).toBe(0)
+        finishProof()
+        expect(await pending).toEqual({ valid: true, message: "NFT proof valid" })
+        expect(order.indexOf("proof:end")).toBeLessThan(order.indexOf("owner"))
     })
 })
 
@@ -205,7 +241,10 @@ describe("a stake whose mint backs another seat", () => {
                 "c.example": { [PROOF_TX]: silent, [SEAT_PROOF_TX]: silent },
             })
             const started = Date.now()
-            expect(await entrance({ fresh: true })).toEqual({ valid: true, message: `NFT proof valid; evicts ${SEATED}` })
+            expect(await entrance({ fresh: true, lane: "pool" })).toEqual({
+                valid: true,
+                message: `NFT proof valid; evicts ${SEATED}`,
+            })
             const elapsed = Date.now() - started
             // c was waited out once, not once per read, inside the merge's seat verdict budget.
             expect(elapsed).toBeGreaterThanOrEqual(SOLANA_RPC_TIMEOUT_MS - 50)
@@ -268,9 +307,11 @@ type SeatVerdict = { success: boolean; message: string; unreachable?: boolean } 
 function judgeSeatTxs(stakes: RebindingStake[]): Promise<SeatVerdict[]> {
     for (const stake of stakes) nftOfSeatTx.set(stake.hash, stake.nft)
     const seats = stakes.map(stake => ({ hash: stake.hash, content: { type: "validatorStake" } }))
-    return (Mempool as unknown as { judgeSeatTransactions(seats: unknown[]): Promise<SeatVerdict[]> }).judgeSeatTransactions(
-        seats,
-    )
+    return (
+        Mempool as unknown as {
+            judgeSeatTransactions(seats: unknown[], record?: unknown, lane?: string): Promise<SeatVerdict[]>
+        }
+    ).judgeSeatTransactions(seats, undefined, "pool")
 }
 
 describe("one judged batch of stakes whose mints each back another seat", () => {
@@ -283,7 +324,12 @@ describe("one judged batch of stakes whose mints each back another seat", () => 
         rebindingOnline(batch)
         // Judged together and fresh, as the merge judges one batch of seat txs.
         const verdicts = await Promise.all(
-            batch.map(stake => ValidatorsManagement.checkEntranceNft(stake.nft, VALIDATOR, STAKE_TS, { fresh: true })),
+            batch.map(stake =>
+                ValidatorsManagement.checkEntranceNft(stake.nft, VALIDATOR, STAKE_TS, {
+                    fresh: true,
+                    lane: "pool",
+                }),
+            ),
         )
         for (const verdict of verdicts) expect(verdict.message).not.toContain("read limit reached")
         expect(verdicts).toEqual(batch.map(() => ({ valid: true, message: `NFT proof valid; evicts ${SEATED}` })))
@@ -365,7 +411,7 @@ describe("an outage met by a read whose answer the verdict did not need", () => 
             if (ownerDown) throw down
         }
         endpoints({ "a.example": conflicting("a.example"), "b.example": conflicting("b.example") })
-        const first = await entrance()
+        const first = await entrance({ fresh: true })
         expect(first.unreachable).toBe(true)
         expect(first.message).toContain("disagree")
         expect(ownerReads).toBe(2)
@@ -386,7 +432,7 @@ describe("an outage met by a read whose answer the verdict did not need", () => 
             "a.example": { ...conflicting("a.example"), [SEAT_PROOF_TX]: seatProof },
             "b.example": { ...conflicting("b.example"), [SEAT_PROOF_TX]: seatProof },
         })
-        expect((await entrance()).unreachable).toBe(true)
+        expect((await entrance({ fresh: true })).unreachable).toBe(true)
 
         seatDown = false
         expect(await entrance({}, PROOF2)).toEqual({ valid: true, message: `NFT proof valid; evicts ${SEATED}` })
@@ -407,5 +453,44 @@ describe("an outage met by a read whose answer the verdict did not need", () => 
         expect(ownerReads).toBe(2)
         expect(await entrance({ fresh: true })).toEqual({ valid: true, message: "NFT proof valid" })
         expect(ownerReads).toBe(4)
+    })
+})
+
+describe("gossip intake takes the sequential branch and spends no token on cached invalid proofs", () => {
+    it("5 gossip replays of a cached invalid proof spend no token or owner read, and a good stake afterwards is admitted", async () => {
+        let ownerReads = 0
+        onOwnerRead = () => {
+            ownerReads++
+        }
+        const badProof = { ...NFT, proofTx: PROOF_TX }
+        const goodProof = { ...NFT, proofTx: PROOF_TX2 }
+        const hosts = {
+            [PROOF_TX]: parsedTx({ signers: [OTHER] }),
+            [PROOF_TX2]: parsedTx({ slot: 200 }),
+        }
+        endpoints({ "a.example": hosts, "b.example": hosts })
+
+        // First gossip caches the invalid proof in proofCache without starting an owner read.
+        const first = await entrance({ fresh: true, lane: "intake" }, badProof)
+        expect(first).toEqual({
+            valid: false,
+            message: "NFT proof rejected: proof is not signed by nft.owner",
+        })
+        expect(ownerReads).toBe(0)
+
+        // 5 gossip replays hit proofCache: no owner reads and no intake tokens spent.
+        for (let i = 0; i < 5; i++) {
+            const replay = await entrance({ fresh: true, lane: "intake" }, badProof)
+            expect(replay).toEqual({
+                valid: false,
+                message: "NFT proof rejected: proof is not signed by nft.owner",
+            })
+        }
+        expect(ownerReads).toBe(0)
+
+        // Good stake afterwards is still admitted on the intake lane (bucket not drained).
+        const good = await entrance({ fresh: true, lane: "intake" }, goodProof)
+        expect(good).toEqual({ valid: true, message: "NFT proof valid" })
+        expect(ownerReads).toBe(2)
     })
 })

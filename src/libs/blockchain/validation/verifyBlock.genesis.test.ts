@@ -45,6 +45,7 @@ function filledMainnetTemplate(): any {
         sudoPubkey: `0x${hex("1a")}`,
         treasuryAddress: `0x${hex("2b")}`,
         verifierWasmSha256: hex("3c"),
+        bots: hex("7a"),
         manifestSha256: hex("4d"),
         balances: [[`0x${hex("5e")}`, "1000000000"]],
         timestamp: "1793318400",

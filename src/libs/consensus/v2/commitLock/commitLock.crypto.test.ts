@@ -314,3 +314,38 @@ describe("with commitLock dormant", () => {
         expect(domain.voteMessageOf(makeBlock("x"))).toBe(makeBlock("x").hash)
     })
 })
+
+describe("waiting for a proof of lock", () => {
+    it("takes a quorum that completes while it waits", async () => {
+        const hash = makeBlock("x").hash
+        const sigs: Record<string, string> = await prevotes(hash, R1, members.slice(0, 2))
+        const late = await prevotes(hash, R1, members.slice(2, 3))
+        setTimeout(() => Object.assign(sigs, late), 300)
+
+        const pol = await votes.waitForProofOfLock(H, R1, hash, () => sigs, committee, 2_000)
+
+        expect(Object.keys(pol ?? {}).length).toBe(3)
+    })
+
+    it("gives up at the window when members stay silent", async () => {
+        const hash = makeBlock("x").hash
+        const sigs = await prevotes(hash, R1, members.slice(0, 2))
+        const started = Date.now()
+
+        expect(await votes.waitForProofOfLock(H, R1, hash, () => sigs, committee, 400)).toBeNull()
+
+        const waited = Date.now() - started
+        expect(waited).toBeGreaterThanOrEqual(350)
+        expect(waited).toBeLessThan(1_500)
+    })
+
+    it("does not wait when every member has voted and the quorum still fails", async () => {
+        const hash = makeBlock("x").hash
+        const sigs = await prevotes(makeBlock("y").hash, R1, members)
+        const started = Date.now()
+
+        expect(await votes.waitForProofOfLock(H, R1, hash, () => sigs, committee, 5_000)).toBeNull()
+
+        expect(Date.now() - started).toBeLessThan(1_000)
+    })
+})

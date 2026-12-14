@@ -16,6 +16,9 @@ import log from "src/utilities/logger"
 import { getSharedState } from "src/utilities/sharedState"
 import { isLoopbackHost, parseNodeUrl } from "src/config"
 import { canonicalIpv6 } from "src/config/nodeUrl"
+import { isPublicAddress, resolvePublicAddress } from "src/utilities/outboundAddress"
+import { peerLookupAll } from "./peerLookup"
+import net from "node:net"
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
 import type { HelloPeerRequest } from "../network/manageHelloPeer"
 import {
@@ -37,6 +40,17 @@ import {
 import TxValidatorPool from "../blockchain/validation/txValidatorPool"
 import { Config } from "src/config"
 import { PEER_LIVENESS_WINDOW_MS } from "src/utilities/constants"
+import {
+    OFFLINE_PEERS_MAX,
+    OFFLINE_PEER_TTL_MS,
+    ONLINE_NON_VALIDATOR_MAX,
+    ONLINE_UNKNOWN_SET_MAX,
+    PEER_TABLE_FULL,
+    offlineExpired,
+    offlineOverflow,
+} from "./peerTableLimits"
+
+export const NON_PUBLIC_PEER_URL = "Connection string does not name a public address"
 
 export type HelloVerdict =
     | "verified"
@@ -107,6 +121,12 @@ export default class PeerManager {
     // Anchors that refused this node after boot. The inbound hello only checks
     // the block hash, so without this they would rejoin past the genesis checks.
     private refusedAnchors = new Set<string>()
+    /** When each offline entry went offline, for the table bounds. */
+    private offlineSince = new Map<string, number>()
+    /** Staked validator keys (audienceKey), or null until first read. */
+    private validatorKeys: Set<string> | null = null
+    /** Each entry's connection string and the origin parsed from it. */
+    private origins = new WeakMap<Peer, { connection: string; origin: string | null }>()
 
     private constructor() {
         this.peerList = {}
@@ -408,6 +428,13 @@ export default class PeerManager {
                 "Invalid connection string: " + peer.connection.string,
             ]
         }
+        if (
+            peer.identity !== getSharedState.publicKeyHex &&
+            PeerManager.urlNamesNonPublicAddress(parsedUrl)
+        ) {
+            log.warning(`[PEERMANAGER] ${NON_PUBLIC_PEER_URL}: ${peer.connection.string}`)
+            return [false, NON_PUBLIC_PEER_URL]
+        }
 
         const sameUrlOtherKey = this.findPeersByUrl(
             parsedUrl.origin,
@@ -487,6 +514,10 @@ export default class PeerManager {
                 existingPeer.connection.string = peer.connection.string
             }
         } else {
+            if (!this.hasRoomFor(identity)) {
+                log.debug(`[PEERMANAGER] ${PEER_TABLE_FULL}: not adding ${identity}`)
+                return [false, PEER_TABLE_FULL]
+            }
             log.info("[PEERMANAGER] Adding new peer: " + peer.identity, true)
             this.peerList[identity] = peer
         }
@@ -562,7 +593,81 @@ export default class PeerManager {
         // }
         peerInstance.identity = peerIdentityKey(peerInstance.identity)
         this.offlinePeers[peerInstance.identity] = peerInstance
-        log.info("[PEERMANAGER] Offline peers: " + this.offlinePeers, false)
+        if (!this.offlineSince.has(peerInstance.identity)) {
+            this.offlineSince.set(peerInstance.identity, Date.now())
+        }
+        for (const identity of offlineOverflow(this.offlineSince, OFFLINE_PEERS_MAX, id => this.isKnownValidator(id))) {
+            this.removeOfflinePeer(identity)
+        }
+    }
+
+    /**
+     * Records which keys are staked validators: they are never refused or
+     * evicted. Online keys of others past their room, which a table filled
+     * before the set was known can hold, are dropped newest first. An empty
+     * set is ignored: it says the chain is not loaded yet, not that no key is
+     * a validator, and taking it would turn every key into an outsider.
+     */
+    setValidatorKeys(keys: Iterable<string>): void {
+        const next = new Set([...keys].map(audienceKey))
+        if (next.size === 0) return
+        this.validatorKeys = next
+        const others = Object.keys(this.peerList).filter(
+            key => key !== getSharedState.publicKeyHex && !this.isKnownValidator(key),
+        )
+        for (const key of others.slice(ONLINE_NON_VALIDATOR_MAX)) this.removeOnlinePeer(key)
+    }
+
+    /**
+     * Rereads the staked validators; a failed or empty read keeps the last
+     * set, so an unreadable table, or a chain not loaded yet, never turns
+     * every key into an outsider. `height` defaults to the node's tip.
+     */
+    async refreshValidatorKeys(height?: number): Promise<void> {
+        try {
+            const { default: GCR } = await import("src/libs/blockchain/gcr/gcr")
+            const validators = await GCR.getGCRValidatorsAtBlockOrThrow(
+                height ?? getSharedState.lastBlockNumber ?? 0,
+            )
+            this.setValidatorKeys(validators.map(v => v.address).filter(Boolean))
+        } catch (e) {
+            log.warning(
+                `[PEERMANAGER] cannot read the validator set for the peer table bounds: ${
+                    e instanceof Error ? e.message : String(e)
+                }`,
+            )
+        }
+    }
+
+    isKnownValidator(identity: string): boolean {
+        return this.validatorKeys?.has(audienceKey(identity)) ?? false
+    }
+
+    /**
+     * Whether a key not yet online may join. Until the validator set has been
+     * read any key may, up to ONLINE_UNKNOWN_SET_MAX, so a booting node still
+     * finds its validators but free keys cannot grow the table without bound.
+     */
+    hasRoomFor(identity: string): boolean {
+        if (identity === getSharedState.publicKeyHex) return true
+        if (this.validatorKeys === null) {
+            let online = 0
+            for (const key of Object.keys(this.peerList)) if (key !== getSharedState.publicKeyHex) online++
+            return online < ONLINE_UNKNOWN_SET_MAX
+        }
+        if (this.isKnownValidator(identity)) return true
+        let others = 0
+        for (const key of Object.keys(this.peerList)) {
+            if (!this.isKnownValidator(key) && key !== getSharedState.publicKeyHex) others++
+        }
+        return others < ONLINE_NON_VALIDATOR_MAX
+    }
+
+    /** Drops the offline entries of other keys that stayed offline too long. */
+    expireOfflinePeers(now = Date.now()): number {
+        const expired = offlineExpired(this.offlineSince, now, OFFLINE_PEER_TTL_MS, id => this.isKnownValidator(id))
+        for (const identity of expired) this.removeOfflinePeer(identity)
+        return expired.length
     }
 
     /** Drops an anchor from the local peer list that refused this node, and keeps it out until restart. */
@@ -581,7 +686,9 @@ export default class PeerManager {
     }
 
     removeOfflinePeer(identity: string) {
-        delete this.offlinePeers[peerIdentityKey(identity)]
+        const key = peerIdentityKey(identity)
+        delete this.offlinePeers[key]
+        this.offlineSince.delete(key)
     }
 
     /**
@@ -649,6 +756,12 @@ export default class PeerManager {
         ) {
             return [false, "Connection string points at us"]
         }
+        if (
+            peer.identity !== getSharedState.publicKeyHex &&
+            PeerManager.urlNamesNonPublicAddress(parsedUrl)
+        ) {
+            return [false, NON_PUBLIC_PEER_URL]
+        }
         const bindings = urlMayBeHeldOffline
             ? [this.peerList]
             : [this.peerList, this.offlinePeers]
@@ -670,11 +783,44 @@ export default class PeerManager {
         for (const list of lists) {
             for (const candidate of Object.values(list)) {
                 if (candidate.identity === exceptIdentity) continue
-                const url = parseNodeUrl(candidate.connection.string)
-                if (url && url.origin === origin) matches.push(candidate)
+                if (this.originOf(candidate) === origin) matches.push(candidate)
             }
         }
         return matches
+    }
+
+    /** The origin of an entry's URL, parsed once per connection string. */
+    private originOf(peer: Peer): string | null {
+        const connection = peer.connection.string
+        const cached = this.origins.get(peer)
+        if (cached && cached.connection === connection) return cached.origin
+        const origin = parseNodeUrl(connection)?.origin ?? null
+        this.origins.set(peer, { connection, origin })
+        return origin
+    }
+
+    /**
+     * Under prod, a peer URL naming a private, loopback, link-local or other
+     * non-public IP: any caller could make the node send requests into its
+     * own network by announcing one. Names are resolved at the hello.
+     */
+    static urlNamesNonPublicAddress(url: URL): boolean {
+        if (!getSharedState.prod) return false
+        const host = url.hostname.replace(/^\[(.*)\]$/, "$1")
+        return net.isIP(host) !== 0 && !isPublicAddress(host)
+    }
+
+    /** Under prod, whether every address the URL's host resolves to is public. */
+    static async urlReachesPublicAddress(connection: string): Promise<boolean> {
+        if (!getSharedState.prod) return true
+        const url = parseNodeUrl(connection)
+        if (!url) return false
+        try {
+            await resolvePublicAddress(url.hostname, peerLookupAll)
+            return true
+        } catch {
+            return false
+        }
     }
 
     // REVIEW This method should be tested and finalized with the new peer structure
@@ -789,6 +935,10 @@ export default class PeerManager {
         waitForDiscovery = false,
         followReplyList = true,
     ): Promise<HelloVerdict> {
+        if (!(await PeerManager.urlReachesPublicAddress(peer.connection.string))) {
+            log.info(`[PEERMANAGER] Not saying hello to ${peer.identity}: ${NON_PUBLIC_PEER_URL}`)
+            return "unreachable"
+        }
         const { request: helloRequest, nonce } =
             await PeerManager.buildHelloRequest()
 
@@ -872,6 +1022,7 @@ export default class PeerManager {
             const validators = await GCR.getGCRValidatorsAtBlockOrThrow(
                 getSharedState.lastBlockNumber ?? 0,
             )
+            peerManager.setValidatorKeys(validators.map(v => v.address).filter(Boolean))
             for (const { address, connection_url: url } of validators) {
                 if (address) {
                     held.set(audienceKey(address), {
@@ -1033,8 +1184,10 @@ export default class PeerManager {
                 )
                 return { peers: replyPeerlist(response.extra.peerlist), verdict }
             }
-            peerman.addPeer(peer, verdict === "verified", verdict === "verified")
+            const [added] = peerman.addPeer(peer, verdict === "verified", verdict === "verified")
             peerman.removeOfflinePeer(peer.identity)
+            // A peer we did not add gets no say in whom we greet next.
+            if (!added) return { peers: [], verdict }
             if (verdict === "verified") {
                 await PeerManager.noteOmniAdvert(peer, response.extra, nonce)
             }

@@ -2,14 +2,22 @@ import { denomination } from "@kynesyslabs/demosdk"
 import { generateGcrEdits } from "@/libs/blockchain/validation/generateGcrEdits"
 import type { Transaction } from "@kynesyslabs/demosdk/types"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
-import { ValidityData, GCREdit } from "@kynesyslabs/demosdk/types"
+import { ValidityData, GCREdit, GCREditBalance } from "@kynesyslabs/demosdk/types"
 
 import log from "src/utilities/logger"
+import { jsonForLog } from "src/utilities/logSafe"
 import GCR from "../blockchain/gcr/gcr"
 import Hashing from "src/libs/crypto/hashing"
 import Chain from "src/libs/blockchain/chain"
 import { isForkActive } from "@/forks/forkGates"
+import { canonicalizeAmountToOs } from "@/forks/amountCanonical"
 import { getSharedState } from "src/utilities/sharedState"
+import { feePayer } from "@/libs/blockchain/validation/feePayer"
+import { hexAccountKey as normalizeHexAccount } from "@/libs/blockchain/gcr/normalizePubkey"
+import {
+    legacyGasRetired,
+    withoutLegacyGas,
+} from "@/libs/blockchain/validation/legacyGas"
 import TxValidatorPool from "../blockchain/validation/txValidatorPool"
 import {
     editBindingState,
@@ -94,27 +102,41 @@ function publicAdmissionReason(reason: string): string | undefined {
 }
 
 async function checkSenderFeeBalance(
+    tx: Transaction,
     gcrEdits: GCREdit[],
     sender: string,
+    postFork: boolean,
 ): Promise<void> {
-    const totalFee = gcrEdits
-        .filter(
-            (edit: GCREdit) =>
-                edit.type === "balance" &&
-                edit.operation === "remove" &&
-                (edit.account === sender ||
-                    (typeof edit.account !== "string" &&
-                        (edit.account as any)?.toString() === sender)),
-        )
+    const edits = legacyGasRetired(tx) ? withoutLegacyGas(gcrEdits) : gcrEdits
+    const payer = feePayer(tx)
+    const normalizedPayer = payer ? normalizeHexAccount(payer) : ""
+    const normalizedSender = sender ? normalizeHexAccount(sender) : ""
+    const removes = edits.filter(
+        (edit: GCREdit): edit is GCREditBalance =>
+            edit.type === "balance" && edit.operation === "remove",
+    )
+    const target =
+        normalizedPayer &&
+        removes.some(edit => normalizeHexAccount(edit.account) === normalizedPayer)
+            ? normalizedPayer
+            : normalizedSender
+    if (!target) return
+
+    const totalFee = removes
+        .filter(edit => normalizeHexAccount(edit.account) === target)
         .reduce(
             (sum: bigint, edit: GCREdit) =>
-                sum + BigInt((edit as any).amount),
+                sum +
+                canonicalizeAmountToOs(
+                    (edit as unknown as { amount?: number | string | bigint }).amount,
+                    postFork,
+                ),
             0n,
         )
 
     if (totalFee > 0n) {
         const checkFeeStart = Date.now()
-        const senderBalance = await GCR.getAccountBalance(sender)
+        const senderBalance = await GCR.getAccountBalance(target)
         const checkFeeEnd = Date.now()
         log.only(
             `[handleValidateTransaction] Check fee in ${checkFeeEnd - checkFeeStart}ms`,
@@ -127,9 +149,18 @@ async function checkSenderFeeBalance(
     }
 }
 
+const EDITS_LOG_PREFIX_CHARS = 512
+
+/** Edit count and a short single-line prefix: the edits are client data, of any size and depth. */
+function editsForLog(edits: unknown): string {
+    const count = Array.isArray(edits) ? edits.length : "?"
+    return `${count} edits: ${jsonForLog(edits, EDITS_LOG_PREFIX_CHARS)}`
+}
+
 export async function handleValidateTransaction(
     tx: Transaction,
     sender: string,
+    options?: { local?: boolean },
 ): Promise<ValidityData> {
     let validationData: ValidityData
     try {
@@ -138,7 +169,7 @@ export async function handleValidateTransaction(
         )
 
         const handleConfirmTransactionStart = Date.now()
-        validationData = await confirmTransaction(tx, sender)
+        validationData = await confirmTransaction(tx, sender, options)
         const handleConfirmTransactionEnd = Date.now()
         log.only(
             `[handleValidateTransaction] Transaction confirmed in ${handleConfirmTransactionEnd - handleConfirmTransactionStart}ms`,
@@ -219,20 +250,19 @@ export async function handleValidateTransaction(
                 )
                 log.error(
                     "[handleValidateTransaction] Incoming tx edits (normalized): " +
-                        JSON.stringify(normalisedTxEdits, null, 2),
+                        editsForLog(normalisedTxEdits),
                 )
-
                 log.error(
                     "[handleValidateTransaction] RPC-generated tx hash: " +
                         gcrEditsHash,
                 )
                 log.error(
                     "[handleValidateTransaction] RPC-generated tx edits: " +
-                        JSON.stringify(normalisedRegen, null, 2),
+                        editsForLog(normalisedRegen),
                 )
                 log.error(
                     "[handleValidateTransaction] Incoming tx edits (raw): " +
-                        JSON.stringify(tx.content.gcr_edits ?? []),
+                        editsForLog(tx.content.gcr_edits ?? []),
                 )
             } catch (dumpErr) {
                 log.error(
@@ -256,7 +286,7 @@ export async function handleValidateTransaction(
             )
         }
 
-        await checkSenderFeeBalance(gcrEdits, sender)
+        await checkSenderFeeBalance(tx, gcrEdits, sender, postFork)
     } catch (e) {
         log.error("SERVER", "[TX VALIDATION ERROR] 💀 : " + e)
         validationData = {

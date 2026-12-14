@@ -2,8 +2,10 @@
  * A DemosWork script runs one operation per operationOrder entry and one step
  * per entry of a base operation's id list. The node refuses, before any step
  * runs, a script whose lists are not arrays of distinct names, that lists a
- * step id in more than one base operation, or whose base operations add up to
- * more than 64 step runs. Scripts within those bounds run as before.
+ * step id in more than one base operation, that names an operation or step it
+ * does not define, that runs a step without an id or an output object, or
+ * whose base operations add up to more than 64 step runs. Scripts within those
+ * bounds run as before.
  */
 
 import { afterEach, describe, expect, it, jest, mock } from "bun:test"
@@ -124,6 +126,21 @@ describe("DemosWork scripts refused before any step runs", () => {
         )
     })
 
+    it.each([
+        ["no output", (s: any) => delete s.output],
+        ["a null output", (s: any) => (s.output = null)],
+        ["an output that is not an object", (s: any) => (s.output = "x")],
+        ["an output that is a list", (s: any) => (s.output = [])],
+        ["no id", (s: any) => delete s.id],
+    ])("a step with %s, even the last one, before any step runs", async (_label, change) => {
+        const script = oneOperation(["s1", "s2"], "xm")
+        change(script.steps.s2)
+        expectRefused(
+            await handleDemosWorkRequest(script),
+            "DemosWork script refused: a step lacks its id or its output object",
+        )
+    })
+
     it("a step id listed by two operations", async () => {
         const script = manyOperations(2)
         script.operations.op1.id = ["s1", "s0"]
@@ -155,6 +172,30 @@ describe("DemosWork scripts refused before any step runs", () => {
             STEP_LIST_REFUSED,
         )
     })
+
+    it.each(["op2", "__proto__", "constructor"])(
+        "an operationOrder naming an operation the script does not define (%s)",
+        async name => {
+            const script = oneOperation(["s1"])
+            script.operationOrder = ["op1", name]
+            expectRefused(
+                await handleDemosWorkRequest(script),
+                "DemosWork script refused: operationOrder names an operation the script does not define",
+            )
+        },
+    )
+
+    it.each(["s9", "__proto__", "toString"])(
+        "a base operation naming a step the script does not define (%s)",
+        async stepId => {
+            const script = oneOperation(["s1"])
+            script.operations.op1.id = ["s1", stepId]
+            expectRefused(
+                await handleDemosWorkRequest(script),
+                "DemosWork script refused: an operation names a step the script does not define",
+            )
+        },
+    )
 
     it("65 distinct steps in one operation", async () => {
         expectRefused(await handleDemosWorkRequest(oneOperation(ids(65))))
@@ -188,7 +229,7 @@ describe("DemosWork scripts refused before any step runs", () => {
                 op1: { operationType: "base", id: ids(60) },
                 op2: { operationType: "base", id: countedStepIds(5, "t", reads) },
             },
-            steps: {},
+            steps: Object.fromEntries(ids(60).map(id => [id, step(id)])),
         }
         expect(demoScriptRefusal(script)).toBe(STEP_RUNS_REFUSED)
         expect(reads.count).toBe(0)

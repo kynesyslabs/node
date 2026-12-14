@@ -3,7 +3,7 @@ import {
     EthosWalletIdentity,
     SavedEthosIdentity,
 } from "@/model/entities/types/IdentityTypes"
-import { EthosApiClient } from "../tools/ethos"
+import { EthosApiClient, type EthosScorePayload } from "../tools/ethos"
 
 export type EthosIdentitySummary = EthosWalletIdentity
 
@@ -13,10 +13,16 @@ export interface EthosImportOptions {
 }
 
 export class EthosIdentityProvider {
+    /**
+     * `fetchScore` makes the provider call; a public read passes one that
+     * goes through the node's provider gate.
+     */
     static async getWalletScore(
         pubkey: string,
         walletAddress: string,
         options: EthosImportOptions = {},
+        fetchScore: (wallet: string) => Promise<EthosScorePayload> = wallet =>
+            EthosApiClient.getInstance().getScore(wallet),
     ): Promise<SavedEthosIdentity> {
         const chain = options.chain || "evm"
         const subchain = options.subchain || "mainnet"
@@ -29,8 +35,7 @@ export class EthosIdentityProvider {
         // Always the live score, even for a wallet already linked: a wallet
         // signs this into its assign, and admission compares it with what
         // Ethos reports now, so a stored score could never pass a refresh.
-        const apiClient = EthosApiClient.getInstance()
-        const payload = await apiClient.getScore(normalizedWallet)
+        const payload = await fetchScore(normalizedWallet)
 
         return {
             address: normalizedWallet,

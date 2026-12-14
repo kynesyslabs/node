@@ -1,5 +1,7 @@
 import { Config } from "src/config"
 
+import { readCapped } from "./readCapped"
+
 /**
  * Wall-clock limit for one web2 request, body included: the same limit the
  * web2 proxy applies. A socket idle timeout alone never fires while the
@@ -10,6 +12,8 @@ export const WEB2_REQUEST_TIMEOUT_MS = 30_000
 export interface Web2Limits {
     timeoutMs: number
     maxBytes: number
+    /** What the errors call the request; "Web2" when absent. */
+    label?: string
 }
 
 /** The limits the web2 proxy applies to an origin response. */
@@ -22,30 +26,6 @@ export function web2Limits(): Web2Limits {
 
 // The Fetch spec forbids a body on these statuses.
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304])
-
-async function readCapped(
-    body: AsyncIterable<Uint8Array> | null,
-    maxBytes: number,
-): Promise<Uint8Array<ArrayBuffer>> {
-    if (!body) return new Uint8Array(0)
-    const chunks: Uint8Array[] = []
-    let received = 0
-    // Leaving the loop early cancels the stream.
-    for await (const chunk of body) {
-        received += chunk.byteLength
-        if (received > maxBytes) {
-            throw new Error(`Web2 response exceeds ${maxBytes} bytes`)
-        }
-        chunks.push(chunk)
-    }
-    const out = new Uint8Array(received)
-    let offset = 0
-    for (const chunk of chunks) {
-        out.set(chunk, offset)
-        offset += chunk.byteLength
-    }
-    return out
-}
 
 // A dependency replaces globalThis.fetch with node-fetch at import time;
 // Bun's own fetch is the one whose abort reaches a body already streaming.
@@ -82,11 +62,12 @@ export function boundedFetch(limits: Web2Limits = web2Limits()): typeof fetch {
             const declared = Number(res.headers.get("content-length"))
             if (Number.isFinite(declared) && declared > limits.maxBytes) {
                 controller.abort()
-                throw new Error(`Web2 response exceeds ${limits.maxBytes} bytes`)
+                throw new Error(`${limits.label ?? "Web2"} response exceeds ${limits.maxBytes} bytes`)
             }
             const body = await readCapped(
                 res.body as unknown as AsyncIterable<Uint8Array> | null,
                 limits.maxBytes,
+                limits.label,
             )
             // The body is already decoded, so the wire encoding and length
             // no longer describe it.
@@ -100,7 +81,7 @@ export function boundedFetch(limits: Web2Limits = web2Limits()): typeof fetch {
             })
         } catch (error) {
             if (timedOut) {
-                throw new Error(`Web2 request did not complete within ${limits.timeoutMs} ms`)
+                throw new Error(`${limits.label ?? "Web2"} request did not complete within ${limits.timeoutMs} ms`)
             }
             throw error
         } finally {

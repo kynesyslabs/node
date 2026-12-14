@@ -1,0 +1,169 @@
+/**
+ * Under `l2psBatchSeats` a block seats only settlement batches that can
+ * settle: copies of one record take one seat between them, and a batch whose
+ * transfers the tip already settled fails out of the pool instead of taking a
+ * seat. Before it, copies filled the per-block cap ahead of other batches.
+ */
+
+import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
+
+mock.module("src/utilities/logger", () => ({
+    __esModule: true,
+    default: { debug: jest.fn(), info: jest.fn(), warning: jest.fn(), error: jest.fn(), only: jest.fn(), custom: jest.fn() },
+}))
+
+let tipNonces: Record<string, number> = {}
+const realTipState = await import("./tipState")
+mock.module("./tipState", () => ({
+    ...realTipState,
+    readTipAccounts: async (accounts: Iterable<string>) =>
+        new Map([...accounts].map(k => [k, { balance: 0n, nonce: BigInt(tipNonces[k] ?? 0), l2psNonces: {} }])),
+}))
+const realGcr = await import("src/libs/blockchain/gcr/gcr")
+mock.module("src/libs/blockchain/gcr/gcr", () => ({
+    ...realGcr,
+    __esModule: true,
+    default: { ...(realGcr as any).default, getAccountNonces: jest.fn(async () => ({})) },
+}))
+
+const { getSharedState } = await import("src/utilities/sharedState")
+const { cloneDefaultForkConfig } = await import("@/forks/forkConfig")
+const { batchTx, key, recordOf, signedTransfer } = await import("./__fixtures__/settlementKit")
+const { unseatableBatches } = await import("./batchSeats")
+const { MAX_SETTLEMENT_BATCHES_PER_BLOCK } = await import("./blockCap")
+const { judgeBlockTransactions } = await import("@/libs/consensus/v2/routines/blockTransactions")
+const { orderDeterministically } = await import("@/libs/consensus/v2/routines/deterministicOrder")
+
+const OS = 1_000_000_000n
+const ALICE = key(1)
+const BOB = key(2)
+const pay = (from: typeof ALICE, nonce: bigint) =>
+    signedTransfer({ from, to: key(9).account, amount: 1n * OS, fee: 1n * OS, nonce })
+const record = (...transfers: ReturnType<typeof pay>[]) => recordOf(transfers)
+const submitters = Array.from({ length: 30 }, (_, i) => key(100 + i).account)
+
+function seatsAt(height: number | null) {
+    getSharedState.forkConfig = cloneDefaultForkConfig()
+    getSharedState.forkConfig.l2psSettlement.activationHeight = 0
+    ;(getSharedState.forkConfig as any).l2psBatchSeats = { activationHeight: height }
+    getSharedState.lastBlockNumber = 100
+}
+
+beforeEach(() => {
+    tipNonces = {}
+    seatsAt(0)
+})
+
+describe("unseatableBatches", () => {
+    const fixedTip = (nonces: Record<string, number>) => async (signers: string[]) =>
+        new Map(signers.map(s => [s, BigInt(nonces[s] ?? 0)]))
+
+    it("seats the first copy of a record and leaves out the rest", async () => {
+        const r = record(pay(ALICE, 1n))
+        const copies = orderDeterministically(submitters.slice(0, 3).map(from => batchTx(r, { from })) as any)
+
+        const { settled, repeated } = await unseatableBatches(copies as any, fixedTip({}))
+
+        expect(settled.size).toBe(0)
+        expect([...repeated]).toEqual(copies.slice(1).map((tx: any) => tx.hash))
+    })
+
+    it("leaves out a batch that shares any transfer with an earlier one", async () => {
+        const first = batchTx(record(pay(ALICE, 1n)), { from: submitters[0] })
+        const overlapping = batchTx(record(pay(ALICE, 1n), pay(BOB, 1n)), { from: submitters[1] })
+        const other = batchTx(record(pay(BOB, 1n)), { from: submitters[2] })
+        const ordered = [first, overlapping, other]
+
+        const { repeated } = await unseatableBatches(ordered as any, fixedTip({}))
+
+        expect([...repeated]).toEqual([overlapping.hash])
+    })
+
+    it("fails a batch whose transfers the tip settled, by any of its transfers", async () => {
+        const done = batchTx(record(pay(ALICE, 5n)), { from: submitters[0] })
+        const partly = batchTx(record(pay(BOB, 1n), pay(ALICE, 4n)), { from: submitters[1] })
+        const next = batchTx(record(pay(ALICE, 6n)), { from: submitters[2] })
+
+        const { settled, repeated } = await unseatableBatches(
+            [done, partly, next] as any,
+            fixedTip({ [ALICE.account]: 5 }),
+        )
+
+        expect([...settled.keys()].sort()).toEqual([done.hash, partly.hash].sort())
+        expect(repeated.size).toBe(0)
+    })
+
+    it("leaves a batch that does not parse to apply", async () => {
+        const broken = batchTx({ version: 999 }, { from: submitters[0] })
+        const { settled, repeated } = await unseatableBatches([broken] as any, fixedTip({}))
+        expect(settled.size + repeated.size).toBe(0)
+    })
+})
+
+describe("block judgement under l2psBatchSeats", () => {
+    const pool = () => {
+        const copied = record(pay(ALICE, 1n))
+        const copies = submitters.slice(0, MAX_SETTLEMENT_BATCHES_PER_BLOCK + 5).map(from => batchTx(copied, { from }))
+        const honest = batchTx(record(pay(BOB, 1n)), { from: submitters[29] })
+        return { copies, honest, merged: [...copies, honest] as any[] }
+    }
+
+    it("gives one seat to copies of a record, so another producer's batch is seated", async () => {
+        const { copies, honest, merged } = pool()
+
+        const judged = await judgeBlockTransactions(merged, 101, { capped: false, osDenominationActive: true })
+
+        const taken = judged.txs.map(tx => tx.hash)
+        expect(taken).toContain(honest.hash)
+        expect(taken.filter(h => copies.some(c => c.hash === h))).toHaveLength(1)
+        // Copies are left pooled, not failed: one of them settles first
+        expect(judged.failedTxs).toHaveLength(0)
+    })
+
+    it("fails copies of a settled record out of the pool", async () => {
+        const { copies, honest, merged } = pool()
+        tipNonces = { [ALICE.account]: 1 }
+
+        const judged = await judgeBlockTransactions(merged, 101, { capped: false, osDenominationActive: true })
+
+        expect(judged.txs.map(tx => tx.hash)).toEqual([honest.hash])
+        expect(judged.failedTxs.map(f => f.txhash).sort()).toEqual(copies.map(c => c.hash).sort())
+    })
+
+    it("leaves the batches it cannot seat out before the block's share is chosen", async () => {
+        const { copies, honest, merged } = pool()
+        const caps = { maxTxs: 2, maxContentBytes: Number.MAX_SAFE_INTEGER }
+
+        const judged = await judgeBlockTransactions(merged, 101, { capped: true, osDenominationActive: true, caps })
+
+        // Both slots go to batches that can settle: one copy and the other producer's batch
+        const taken = judged.txs.map(tx => tx.hash)
+        expect(taken).toHaveLength(2)
+        expect(taken).toContain(honest.hash)
+        expect(taken.filter(h => copies.some(c => c.hash === h))).toHaveLength(1)
+    })
+
+    it("seats a fresh copy when copies ahead of it in the order have expired", async () => {
+        const copied = record(pay(ALICE, 1n))
+        const all = submitters.slice(0, 6).map(from => batchTx(copied, { from }))
+        const fresh = orderDeterministically(all as any[]).at(-1) as any
+        // Every copy the order puts first signed a reference block long gone
+        for (const tx of all) if (tx !== fresh) (tx.content as any).reference_block = 1
+
+        const judged = await judgeBlockTransactions(all as any[], 101, { capped: false, osDenominationActive: true })
+
+        expect(judged.txs.map(tx => tx.hash)).toEqual([fresh.hash])
+    })
+
+    it("seats as before while the fork is dormant", async () => {
+        seatsAt(null)
+        const { honest, merged } = pool()
+        tipNonces = { [ALICE.account]: 1 }
+
+        const judged = await judgeBlockTransactions(merged, 101, { capped: false, osDenominationActive: true })
+
+        expect(judged.txs).toHaveLength(MAX_SETTLEMENT_BATCHES_PER_BLOCK)
+        expect(judged.failedTxs).toHaveLength(0)
+        void honest
+    })
+})

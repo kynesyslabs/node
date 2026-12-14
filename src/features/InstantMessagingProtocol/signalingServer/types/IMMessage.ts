@@ -18,6 +18,8 @@ export function registrationProofBytes(
 export interface ImBaseMessage {
     type: string
     payload: any
+    /** Echoed on the error frame that answers this frame. */
+    requestId?: string
 }
 
 export interface ImRegisterMessage extends ImBaseMessage {

@@ -1,4 +1,4 @@
-import type { RPCResponse } from "@kynesyslabs/demosdk/types"
+import type { IWeb2Result, RPCResponse } from "@kynesyslabs/demosdk/types"
 import { DAHRFactory } from "src/features/web2/dahr/DAHRFactory"
 import { validateAndNormalizeHttpUrl } from "src/features/web2/validator"
 
@@ -28,4 +28,23 @@ export function attestedWeb2Response(
     return attested
         ? { result: 200, response: attested, require_reply: false, extra: null }
         : null
+}
+
+/**
+ * Whether the result a web2Request tx carries is the response `fetched`:
+ * none carried, or the same status and hashes. A tx's result is what the
+ * chain records as attested, so one this node did not fetch never stands.
+ */
+export function claimedResultMatches(claimed: unknown, fetched: unknown): boolean {
+    if (claimed === undefined || claimed === null) return true
+    if (typeof claimed !== "object" || !fetched || typeof fetched !== "object") return false
+    const c = claimed as Partial<IWeb2Result>
+    const f = fetched as Partial<IWeb2Result>
+    return (
+        typeof f.responseHash === "string" &&
+        c.status === f.status &&
+        c.responseHash === f.responseHash &&
+        c.responseHeadersHash === f.responseHeadersHash &&
+        (f.requestHash === undefined || c.requestHash === f.requestHash)
+    )
 }

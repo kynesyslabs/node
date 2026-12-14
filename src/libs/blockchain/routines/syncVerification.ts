@@ -68,7 +68,10 @@ async function validateAtHeight(
         {
             ...txSignatureContext(height),
             ed25519SmallOrderRefusal: isForkActive("ed25519SmallOrderRefusal", blockHeight),
+            canonicalAmounts: isForkActive("canonicalTxAmounts", blockHeight),
         },
+        // Sync keeps a validator current: off the lane outside requests fill.
+        "consensus",
     )
 }
 

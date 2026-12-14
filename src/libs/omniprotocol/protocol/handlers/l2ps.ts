@@ -24,6 +24,7 @@ import type {
     L2PSGetBatchStatusRequest,
     L2PSGetParticipationRequest,
 } from "../../serialization/l2ps"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 /** Most queue entries one sync request returns, whatever limit the peer asks for. */
 export const MAX_SYNC_MEMPOOL_ENTRIES = 1000
@@ -54,11 +55,19 @@ export const handleL2PSGeneric: OmniHandler<Buffer> = async ({ message, context 
     try {
         const request = decodeJsonRequest<{ operation: string; params: unknown }>(message.payload)
 
-        if (!request.operation) {
+        if (typeof request.operation !== "string" || !request.operation) {
             return encodeResponse(errorResponse(400, "operation is required"))
         }
 
-        // Route to manageNodeCall for L2PS operations
+        // The same rules as NODE_CALL: calls bound to a signed HTTP body are
+        // refused here, and the handler sees the proven peer key, not "".
+        const { BODY_BOUND_NODE_CALLS } = await import("../../../network/peerHttpAuth")
+        if (BODY_BOUND_NODE_CALLS.has(request.operation)) {
+            return encodeResponse(
+                errorResponse(401, `${request.operation} is served over the HTTP RPC only`),
+            )
+        }
+
         const { manageNodeCall } = await import("../../../network/manageNodeCall")
 
         const nodeCallPayload = {
@@ -67,7 +76,12 @@ export const handleL2PSGeneric: OmniHandler<Buffer> = async ({ message, context 
             muid: null,
         }
 
-        const httpResponse = await manageNodeCall(nodeCallPayload)
+        // Counted by the connection's address, as the control route does
+        const httpResponse = await manageNodeCall(
+            nodeCallPayload,
+            context.isAuthenticated ? context.peerIdentity ?? "" : "",
+            context.remoteAddress,
+        )
 
         if (httpResponse.result === 200) {
             return encodeResponse(successResponse(httpResponse.response))
@@ -111,7 +125,7 @@ export const handleL2PSSubmitEncryptedTx: OmniHandler<Buffer> = async ({ message
         // Parse the encrypted transaction from JSON string
         let l2psTx
         try {
-            l2psTx = JSON.parse(request.encryptedTx)
+            l2psTx = parseBoundedJson(request.encryptedTx)
         } catch {
             return encodeResponse(errorResponse(400, "Invalid encryptedTx format"))
         }

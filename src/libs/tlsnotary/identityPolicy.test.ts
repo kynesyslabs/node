@@ -195,3 +195,26 @@ describe("twitter TLSN endpoint", () => {
         }
     })
 })
+
+describe("identity link under singleExchange", () => {
+    it("refuses a profile read through a hidden second request, which the old rules accepted", () => {
+        const p = presentation("/user")
+        // Hide the accept line whole: under the old rules it is skipped.
+        const sent = new TextDecoder().decode(p.sent)
+        const from = sent.indexOf("accept:")
+        const to = sent.indexOf("\r\n", from)
+        p.sentAuthed = [
+            [0, from],
+            [to, p.sent.length],
+        ]
+        expect(judgeIdentityTranscript(p, "github", SENDER).ok).toBe(true)
+        const v = judgeIdentityTranscript(p, "github", SENDER, undefined, { singleExchange: true })
+        expect(v.ok).toBe(false)
+        if (v.ok === false) expect(v.reason).toContain("hidden whole")
+    })
+
+    it("keeps accepting a fully revealed link", () => {
+        const v = judgeIdentityTranscript(presentation("/user"), "github", SENDER, undefined, { singleExchange: true })
+        expect(v.ok).toBe(true)
+    })
+})

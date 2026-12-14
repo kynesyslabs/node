@@ -1,4 +1,4 @@
-import { OmniHandler } from "../../types/message"
+import { OmniHandler, type ReceiveContext } from "../../types/message"
 import { decodeJsonRequest } from "../../serialization/jsonEnvelope"
 import {
     decodeBlockHashRequest,
@@ -21,6 +21,7 @@ import {
     encodeTransactionEnvelope,
 } from "../../serialization/transaction"
 import { errorResponse, encodeResponse } from "./utils"
+import { parseBoundedJson } from "@/libs/network/boundedJson"
 
 export const handleGetMempool: OmniHandler<Buffer> = async ({ context }) => {
     const { default: mempoolModule } =
@@ -55,7 +56,10 @@ export const handleGetMempool: OmniHandler<Buffer> = async ({ context }) => {
     })
 }
 
-export const handleMempoolSync: OmniHandler<Buffer> = async ({ message }) => {
+export const handleMempoolSync: OmniHandler<Buffer> = async ({
+    message,
+    context,
+}) => {
     if (message.payload && message.payload.length > 0) {
         decodeMempoolSyncRequest(message.payload)
     }
@@ -64,7 +68,27 @@ export const handleMempoolSync: OmniHandler<Buffer> = async ({ message }) => {
         await import("src/libs/blockchain/mempool")
     const { default: hashing } = await import("src/libs/crypto/hashing")
 
-    const mempool = await mempoolModule.getMempool()
+    // Same rule as GET_MEMPOOL: only a proven validator identity reads
+    // the whole pool; anyone else gets the public page.
+    let wholePool = false
+    if (context?.isAuthenticated && context.peerIdentity) {
+        const { isMergePeerEligible } = await import(
+            "src/libs/consensus/mergePeerEligibility"
+        )
+        wholePool = await isMergePeerEligible(context.peerIdentity)
+    }
+    let mempool: Awaited<ReturnType<typeof mempoolModule.getMempool>>
+    if (wholePool) {
+        mempool = await mempoolModule.getMempool()
+    } else {
+        const { MEMPOOL_PUBLIC_PAGE_MAX } = await import(
+            "src/utilities/constants"
+        )
+        mempool = (
+            await mempoolModule.getMempoolPage(0, MEMPOOL_PUBLIC_PAGE_MAX)
+        ).txs
+    }
+
     const transactionHashesHex = mempool
         .map(tx => (typeof tx.hash === "string" ? tx.hash : ""))
         .filter(Boolean)
@@ -152,7 +176,7 @@ export const handleGetBlockByNumber: OmniHandler<Buffer> = async ({
     })
 }
 
-export const handleBlockSync: OmniHandler<Buffer> = async ({ message }) => {
+export const handleBlockSync: OmniHandler<Buffer> = async ({ message, context }) => {
     if (!message.payload || message.payload.length === 0) {
         return encodeBlockSyncResponse({ status: 400, blocks: [] })
     }
@@ -172,7 +196,10 @@ export const handleBlockSync: OmniHandler<Buffer> = async ({ message }) => {
         return encodeBlockSyncResponse({ status: 400, blocks: [] })
     }
 
-    const blocks = await chain.getBlocks(start, limit)
+    const blocks = await readPage(context, () => chain.getBlocks(start, limit))
+    if (blocks === null) {
+        return encodeBlockSyncResponse({ status: 503, blocks: [] })
+    }
 
     return encodeBlockSyncResponse({
         status: blocks.length > 0 ? 200 : 404,
@@ -180,7 +207,29 @@ export const handleBlockSync: OmniHandler<Buffer> = async ({ message }) => {
     })
 }
 
-export const handleGetBlocks: OmniHandler<Buffer> = async ({ message }) => {
+/**
+ * A block page under the same per-caller limit as the HTTP readers; null
+ * when the caller already has its pages in flight.
+ */
+async function readPage<T>(
+    context: ReceiveContext,
+    read: () => Promise<T>,
+): Promise<T | null> {
+    const { callerKey, pageReads } = await import(
+        "src/libs/network/routines/nodecalls/inFlightCap"
+    )
+    let value: T | null = null
+    const answer = await pageReads.run(
+        callerKey(context.isAuthenticated ? context.peerIdentity ?? "" : "", context.remoteAddress),
+        async () => {
+            value = await read()
+            return { result: 200, response: null, require_reply: false, extra: null }
+        },
+    )
+    return answer.result === 200 ? value : null
+}
+
+export const handleGetBlocks: OmniHandler<Buffer> = async ({ message, context }) => {
     if (!message.payload || message.payload.length === 0) {
         return encodeBlocksResponse({ status: 400, blocks: [] })
     }
@@ -192,7 +241,12 @@ export const handleGetBlocks: OmniHandler<Buffer> = async ({ message }) => {
         request.startBlock === BigInt(0) ? "latest" : Number(request.startBlock)
     const limit = request.limit === 0 ? 1 : request.limit
 
-    const blocks = await chain.getBlocks(startParam as any, limit)
+    const blocks = await readPage(context, () =>
+        chain.getBlocks(startParam as any, limit),
+    )
+    if (blocks === null) {
+        return encodeBlocksResponse({ status: 503, blocks: [] })
+    }
 
     return encodeBlocksResponse({
         status: blocks.length > 0 ? 200 : 404,
@@ -287,7 +341,7 @@ export const handleMempoolMerge: OmniHandler<Buffer> = async ({
         const text = buffer.toString("utf8").trim()
         if (text.startsWith("{")) {
             try {
-                return JSON.parse(text)
+                return parseBoundedJson(text)
             } catch {
                 return null
             }
@@ -304,11 +358,20 @@ export const handleMempoolMerge: OmniHandler<Buffer> = async ({
         return encodeMempoolResponse({ status: 400, transactions: [] })
     }
 
+    // The same budget as the HTTP merge, charged on the txs as decoded
+    const { chargeMerge } = await import("src/libs/network/mergeBudget")
+    if (chargeMerge(context.peerIdentity ?? "", transactions)) {
+        return encodeMempoolResponse({ status: 429, transactions: [] })
+    }
+
     const { default: mempoolModule } =
         await import("src/libs/blockchain/mempool")
     const result = await mempoolModule.receive(transactions as any, true, { mergePeer: context.peerIdentity })
 
-    const serializedResponse = (result.mempool ?? []).map(tx =>
+    // One merge request's worth of our pool, as the HTTP merge answers; the
+    // rest reaches the peer through our own requests to it.
+    const { capMergeReply } = await import("src/libs/blockchain/mempoolLimits")
+    const serializedResponse = capMergeReply(result.mempool ?? []).map(tx =>
         encodeTransaction(tx),
     )
 

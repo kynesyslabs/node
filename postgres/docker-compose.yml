@@ -4,13 +4,15 @@ services:
         image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
         environment:
             POSTGRES_USER: demosuser
-            POSTGRES_PASSWORD: demospassword
+            # Per install, from this folder's .env (password.sh makes it)
+            POSTGRES_PASSWORD: ${PG_PASSWORD:-}
             PGDATA: /data/postgres
             POSTGRES_DB: demos
         volumes:
             - ./data_${PG_PORT}/postgres:/data/postgres
+        # Loopback only: Docker publishes past the host firewall (ufw)
         ports:
-            - "${PG_PORT}:5432"
+            - "127.0.0.1:${PG_PORT}:5432"
         networks:
             - db
         restart: unless-stopped

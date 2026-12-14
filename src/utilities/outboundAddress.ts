@@ -59,12 +59,12 @@ export class DisallowedAddressError extends Error {
     }
 }
 
-type LookupAll = (
+export type LookupAll = (
     hostname: string,
     cb: (err: Error | null, addresses: dns.LookupAddress[]) => void,
 ) => void
 
-const systemLookupAll: LookupAll = (hostname, cb) =>
+export const systemLookupAll: LookupAll = (hostname, cb) =>
     dns.lookup(hostname, { all: true }, cb)
 
 /**

@@ -21,6 +21,8 @@ import { getSharedState } from "@/utilities/sharedState"
 import { orderDeterministically } from "../consensus/v2/routines/deterministicOrder"
 import { __resetMempoolLimits, __setMempoolLimits } from "./mempoolLimits"
 import Mempool from "./mempool"
+// An empty pool by usage: merges here are not held to the ceiling
+Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 
 const inserted = installPoolStorageMocks()
 mockLogger("src/utilities/logger")
@@ -34,7 +36,7 @@ const { default: secretary } = (await import("../consensus/v2/types/secretaryMan
 const validators = stubValidatorSet(GCR)
 
 const validity = (tx: Transaction): ValidityData =>
-    ({ data: { transaction: tx, reference_block: 100 } }) as unknown as ValidityData
+    ({ data: { valid: true, transaction: tx, reference_block: 100 } }) as unknown as ValidityData
 /** A merged row: the merge reads the reference block from the signed content. */
 const row = (tx: Transaction) => {
     ;(tx.content as unknown as { reference_block: number }).reference_block = 100
@@ -437,4 +439,12 @@ describe("a genesis row stored before a later genesisTxBinding height", () => {
             })
         })
     }
+})
+
+describe("Mempool.ingestGossiped envelope verdict", () => {
+    it("refuses an envelope that does not approve its tx", async () => {
+        const tx = await pay()
+        const refusal = { data: { valid: false, transaction: tx, reference_block: 100 } } as unknown as ValidityData
+        expect(await Mempool.ingestGossiped(refusal)).toMatchObject({ accepted: false })
+    })
 })

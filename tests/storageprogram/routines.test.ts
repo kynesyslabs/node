@@ -48,6 +48,7 @@ function createMockRepository() {
         find: jest.fn(),
         save: jest.fn(),
         createQueryBuilder: jest.fn(() => ({
+            select: jest.fn().mockReturnThis(),
             where: jest.fn().mockReturnThis(),
             andWhere: jest.fn().mockReturnThis(),
             orderBy: jest.fn().mockReturnThis(),
@@ -66,6 +67,7 @@ function createMockRepository() {
  * search routine (the by-owner routine's QueryBuilder path doesn't paginate).
  */
 type MockQB = {
+    select: jest.Mock
     where: jest.Mock
     andWhere: jest.Mock
     orderBy: jest.Mock
@@ -83,6 +85,7 @@ function makeMockQueryBuilder(options?: {
     withPagination?: boolean
 }): MockQB {
     const qb: MockQB = {
+        select: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         orderBy: jest.fn().mockReturnThis(),

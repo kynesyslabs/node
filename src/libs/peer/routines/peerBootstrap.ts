@@ -10,6 +10,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 */
 
 import fs from "fs"
+import { peerTransport } from "src/libs/peer/peerTransport"
 import axios from "axios"
 
 import Peer from "../Peer"
@@ -115,6 +116,7 @@ async function downloadPeerGenesis(
             timeout: GENESIS_DOWNLOAD_TIMEOUT_MS,
             maxContentLength: MAX_GENESIS_BYTES,
             maxBodyLength: MAX_GENESIS_BYTES,
+            ...peerTransport(),
         })
     } catch (error) {
         throw new GenesisCheckUnavailable(

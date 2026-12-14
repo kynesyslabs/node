@@ -21,6 +21,16 @@ import { fastSync } from "../blockchain/routines/Sync"
 import { handleError } from "src/errors/handleError"
 import { committedHeightRefusal } from "../consensus/v2/routines/committedBlock"
 import { peerIdentityKey } from "./peerHttpAuth"
+import TxValidatorPool from "../blockchain/validation/txValidatorPool"
+import { phaseReplySignLane } from "./phaseReplySignBudget"
+import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
+import {
+    isPhaseReplyNonce,
+    PHASE_REPLY_NONCE_PARAM,
+    phaseReplyMessage,
+    phaseReplyVerdict,
+    withPhaseReplyProof,
+} from "../consensus/v2/types/phaseReplyAuth"
 
 export interface ConsensusMethod {
     method:
@@ -110,7 +120,78 @@ async function handleGreenlight(
     }
 }
 
+/**
+ * The method and size of a consensus payload, for the log. The payload comes
+ * from any caller that signs with any key, so it is never logged whole.
+ */
+function describePayload(payload: ConsensusMethod): string {
+    // Quoted, so a newline or control character in it cannot start a line.
+    const method =
+        typeof payload?.method === "string" ? JSON.stringify(payload.method.slice(0, 64)) : typeof payload?.method
+    const params = Array.isArray(payload?.params) ? payload.params.length : 0
+    return `method ${method}, ${params} param(s)`
+}
+
 export default async function manageConsensusRoutines(
+    sender: string,
+    payload: ConsensusMethod,
+): Promise<RPCResponse> {
+    const response = await routeConsensusRoutine(sender, payload)
+    if (payload?.method !== "setValidatorPhase") {
+        return response
+    }
+    return await signPhaseReply(sender, payload.params, response)
+}
+
+/**
+ * Our answer to a phase report, signed over its sender and nonce: every status
+ * of it can end the member's attempt, so an unsigned one would let anyone on
+ * the path between us end it. A report without a nonce, or past its sender's
+ * signing budget, gets the answer as is; the member reads that as a dropped
+ * report and sends it again.
+ */
+async function signPhaseReply(
+    sender: string,
+    params: unknown,
+    response: RPCResponse,
+): Promise<RPCResponse> {
+    const args = Array.isArray(params) ? params : []
+    const nonce = args[PHASE_REPLY_NONCE_PARAM]
+    if (!isPhaseReplyNonce(nonce)) {
+        return response
+    }
+    // Any key can send a report: only members of a live round sign on the
+    // consensus lane, and every sender has a budget of signatures.
+    const senderKey = peerIdentityKey(sender)
+    const lane = phaseReplySignLane(senderKey, SecretaryManager.isRoundMember(senderKey))
+    if (!lane) {
+        return response
+    }
+    try {
+        const verdict = phaseReplyVerdict(
+            { nonce, member: sender, phase: args[0], seed: args[1], blockRef: args[2] },
+            response,
+        )
+        const signed = await TxValidatorPool.getInstance().sign(
+            getSharedState.signingAlgorithm,
+            phaseReplyMessage(verdict),
+            lane,
+        )
+        return withPhaseReplyProof(response, {
+            signature: {
+                type: getSharedState.signingAlgorithm,
+                data: uint8ArrayToHex(signed.signature),
+            },
+        })
+    } catch (error) {
+        log.error(
+            `[manageConsensusRoutines] Could not sign the phase report answer: ${error}`,
+        )
+        return response
+    }
+}
+
+async function routeConsensusRoutine(
     sender: string,
     payload: ConsensusMethod,
 ): Promise<RPCResponse> {
@@ -123,7 +204,7 @@ export default async function manageConsensusRoutines(
     // catch — see H3). The lookup is only used for this debug line.
     const peer = PeerManager.getInstance().getPeer(sender)
     log.debug("Sender: " + (peer?.connection?.string ?? sender))
-    log.debug("Payload: " + JSON.stringify(payload))
+    log.debug("Payload: " + describePayload(payload))
     log.debug("-----------------------------")
     const response = _.cloneDeep(emptyResponse)
 
@@ -275,7 +356,7 @@ export default async function manageConsensusRoutines(
             "), cannot proceed with the routine"
 
         log.error("🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒🚒")
-        log.error("Payload: " + JSON.stringify(payload))
+        log.error("Payload: " + describePayload(payload))
         log.error(
             "We are not in the shard(" +
                 getSharedState.exposedUrl +
@@ -475,7 +556,7 @@ export default async function manageConsensusRoutines(
                 log.debug("Is us: " + isUs)
                 // A member's last report may name listed transactions it
                 // could not forge.
-                if (phase === LAST_PHASE && untakenTxs !== undefined) {
+                if (phase === LAST_PHASE && untakenTxs != null) {
                     manager.receiveUntakenTxs(peerKey, untakenTxs)
                 }
                 const data = await manager.receiveValidatorPhase(peerKey, phase)
@@ -486,8 +567,9 @@ export default async function manageConsensusRoutines(
                 // NOTE: We also attach the block timestamp to the response
                 data["timestamp"] = manager.blockTimestamp
                 data["blockRef"] = manager.shard.blockRef
-                if (manager.mergedPeerlist) {
-                    data["peerlist"] = manager.mergedPeerlist
+                const peerlist = manager.peerlistPayload()
+                if (peerlist) {
+                    data["peerlist"] = peerlist
                 }
                 // A member released on its phase 4 report takes the round's
                 // transaction list from this answer.

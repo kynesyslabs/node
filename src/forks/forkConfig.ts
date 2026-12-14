@@ -385,6 +385,67 @@ export type TokenStakingConfig = BaseForkConfig
 export type NftValidatorGatingConfig = BaseForkConfig
 
 /**
+ * `seatHolderChallenge` fork: verifies `validatorChallenge` current-holder
+ * and burn evidence and cross-owner NFT seat rebinds against current Solana
+ * account state agreed across at least two distinct endpoint host names.
+ *
+ * Activation at H binds from the block applied on tip H (block H + 1).
+ * Dormant by default (`activationHeight: null`); a mainnet genesis sets 0
+ * alongside `nftValidatorGating`. No payload beyond the base.
+ */
+export type SeatHolderChallengeConfig = BaseForkConfig
+
+/**
+ * `l2psSubnetCap` fork: an account holds L2PS nonces in at most
+ * L2PS_SUBNETS_PER_ACCOUNT subnets. A settlement batch whose signer would
+ * start a nonce past that fails with no edits; transfer intake and the
+ * aggregator refuse such a transfer before it is batched.
+ *
+ * Activation at H binds from the block applied on tip H (block H + 1).
+ * Dormant by default: it fails batches a running chain applies, and a
+ * missing genesis entry hydrates from here. A mainnet genesis sets 0.
+ */
+export type L2psSubnetCapConfig = BaseForkConfig
+
+/**
+ * `canonicalTxAmounts` fork: once `osDenomination` applies, every amount the
+ * hash serializer converts (`amount`, the three fees, balance and
+ * validatorStake edit amounts, an escrow edit's `data.amount`) must already
+ * be a canonical OS decimal string, or the number 0. A DEM number hashes
+ * like its OS string but applies as written, so without this one hash and
+ * signature cover two bodies that apply different amounts.
+ *
+ * Activation at H binds from block H. Dormant by default: blocks already
+ * stored may hold the number form. A mainnet genesis sets 0.
+ */
+export type CanonicalTxAmountsConfig = BaseForkConfig
+
+/**
+ * `phaseReplySigning` fork: a member trusts its secretary's answer to a phase
+ * report (a refusal, a seed or committee mismatch, a newer round's
+ * timestamp) only when the secretary signed it over the member's nonce.
+ * Unsigned, such an answer is anyone's on the path between the two, and each
+ * of them ends the member's attempt. An answer that fails the check counts
+ * as no answer.
+ *
+ * Activation at H binds from block H. Dormant by default: secretaries older
+ * than the signing would read as unreachable. A mainnet genesis sets 0.
+ */
+export type PhaseReplySigningConfig = BaseForkConfig
+
+/**
+ * `l2psBatchSeats` fork: a settlement batch pays the L1 fee it ships, and
+ * forging gives the block's settlement seats only to batches that can
+ * settle. Before it, apply replaced a batch's fee edits with its settlement
+ * edits, so a batch paid nothing, and forging seated copies of one settled
+ * record, which apply then failed, ahead of other producers' batches.
+ *
+ * Activation at H binds from block H. Dormant by default: it changes what a
+ * block applies and which batches forging seats. A mainnet genesis sets 0.
+ */
+export type L2psBatchSeatsConfig = BaseForkConfig
+
+/**
  * `nativeSendBinding` fork: a native send pays the recipient and the amount
  * its signed body names. The payment is applied from the native payload's
  * args, while explorers, receipts and the RPC balance check read
@@ -476,6 +537,23 @@ export type FeePayerBindingConfig = BaseForkConfig
  * sets 0. No payload beyond the base.
  */
 export type TxShapeBindingConfig = BaseForkConfig
+/**
+ * `mempoolBalanceCheck` fork: merge and gossip intake (`Mempool.receive`,
+ * `Mempool.ingestGossiped`) require a transaction's fee payer (`feePayer`) to
+ * hold at least its own signed balance-remove debits (in ledger units: OS once
+ * `osDenomination` is active, DEM before) plus the fee apply derives for it at
+ * the live tip (`uniformTxFee` included), on top of what the payer's in-window
+ * pooled transactions and those admitted earlier in the batch debit; debits on
+ * other accounts are not part of this check. A transaction fetched
+ * for a released list (or locked candidate rebuild, `rebuild: true`) is skipped.
+ *
+ * Requires `releasedTxSet`, `blockCaps` and `nonceIntegrity` at its height or
+ * earlier (a node refuses to boot otherwise), and is meant to run with
+ * `editBinding` (all scheduled at 0 in mainnet and devnet genesis). Activation
+ * at H binds from tip H (block H + 1). Dormant by default (`activationHeight:
+ * null`); a mainnet genesis sets 0. No payload beyond the base.
+ */
+export type MempoolBalanceCheckConfig = BaseForkConfig
 
 /**
  * `telegramSenderBinding` fork: a Telegram identity attestation must have
@@ -491,6 +569,18 @@ export type TxShapeBindingConfig = BaseForkConfig
  * 0. No payload beyond the base.
  */
 export type TelegramSenderBindingConfig = BaseForkConfig
+
+/**
+ * `telegramBotKeys` fork: a Telegram attestation counts only when it is
+ * signed by one of the bot keys this entry lists (`bots`, ed25519 public
+ * keys from the Telegram bot's operators), and never by the account the
+ * attestation links. Before it, any genesis account holding 1000 DEM or more
+ * counted as a bot, so such an account could attest a Telegram account for
+ * itself. Judged at the tip at admission and at apply, like
+ * telegramSenderBinding. Dormant by default; a mainnet genesis sets 0 with
+ * the bot keys.
+ */
+export type TelegramBotKeysConfig = BaseForkConfig & { bots?: readonly string[] }
 
 /**
  * `xmRemoveCanonical` fork: removing a cross-chain (xm) identity finds the
@@ -949,6 +1039,43 @@ export type L2psSettlementBindingConfig = BaseForkConfig
 export type SecretaryPassOverConfig = BaseForkConfig
 
 /**
+ * `committeeEvidence` fork (docs/design/committee-evidence.md): the round's
+ * merged peerlist travels with the signed member reports it was tallied
+ * from, and every member checks it against exactly those reports; the
+ * secretary is the attempt's pass-over target, with no substitute chosen
+ * from a member's own view. Applies where `committeeBinding` and
+ * `secretaryPassOver` do. Activation at H binds from block H + 1 (on tip H).
+ * Dormant by default: it changes the consensus messages and which secretary
+ * members follow. A chain launched from genesis with this build sets 0.
+ */
+export type CommitteeEvidenceConfig = BaseForkConfig
+
+/**
+ * `storageMetadataCap` fork: a Storage Program's metadata, which the fee
+ * does not price, takes at most STORAGE_PROGRAM_METADATA_MAX_BYTES, both as
+ * a create or write sends it and as the stored object after a write merges
+ * it in. Checked at confirm, pool admission and block apply. Dormant by
+ * default: it refuses what a block could apply before. A chain launched
+ * from genesis with this build sets 0.
+ */
+export type StorageMetadataCapConfig = BaseForkConfig
+
+/**
+ * `uniformTxFee` fork: every transaction that pays gas pays its bound
+ * `transaction_fee` (network fee + RPC fee), as a native send does under
+ * `gasFeeSeparation` and `feeBinding`, instead of the SDK's flat 1 DEM gas
+ * edit. The gas edit is left out where the fee edits replace it, and a
+ * Storage Program fee is still credited. Gasless transactions (identity, d402
+ * before `txShapeBinding`, validator seats under `nftValidatorGating`, a Work
+ * replay) pay nothing, as before. Applies only where `gasFeeSeparation` and
+ * `feeBinding` are both active. Activation at H binds from block H + 1 (on
+ * tip H). Dormant by default (`activationHeight: null`): it changes what a
+ * block debits, and a missing genesis entry hydrates from here. A mainnet
+ * genesis sets 0. No payload.
+ */
+export type UniformTxFeeConfig = BaseForkConfig
+
+/**
  * `ed25519SmallOrderRefusal` fork: a block's transactions are judged with
  * the ed25519 refusal of src/libs/crypto/ed25519Refusal.ts. A signature by a
  * key of small order, or with S zero or not below L, does not verify, so a
@@ -1020,6 +1147,7 @@ export type ForkConfig =
     | TokenStakingConfig
     | NftValidatorGatingConfig
     | TelegramSenderBindingConfig
+    | TelegramBotKeysConfig
     | XmRemoveCanonicalConfig
     | L2psSettlementConfig
     | L2psGateConfig
@@ -1087,6 +1215,16 @@ export type ForkName =
     | "zkCanonicalSignals"
     | "feePayerBinding"
     | "txShapeBinding"
+    | "committeeEvidence"
+    | "storageMetadataCap"
+    | "uniformTxFee"
+    | "mempoolBalanceCheck"
+    | "seatHolderChallenge"
+    | "l2psSubnetCap"
+    | "canonicalTxAmounts"
+    | "phaseReplySigning"
+    | "l2psBatchSeats"
+    | "telegramBotKeys"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1143,6 +1281,16 @@ export interface ForkConfigByName {
     zkCanonicalSignals: ZkCanonicalSignalsConfig
     feePayerBinding: FeePayerBindingConfig
     txShapeBinding: TxShapeBindingConfig
+    committeeEvidence: CommitteeEvidenceConfig
+    storageMetadataCap: StorageMetadataCapConfig
+    uniformTxFee: UniformTxFeeConfig
+    mempoolBalanceCheck: MempoolBalanceCheckConfig
+    seatHolderChallenge: SeatHolderChallengeConfig
+    l2psSubnetCap: L2psSubnetCapConfig
+    canonicalTxAmounts: CanonicalTxAmountsConfig
+    phaseReplySigning: PhaseReplySigningConfig
+    l2psBatchSeats: L2psBatchSeatsConfig
+    telegramBotKeys: TelegramBotKeysConfig
 }
 
 /**
@@ -1649,6 +1797,70 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
             "A transaction's signed body has the shape its rules read: string to/from, an amount key, " +
             "an identity context bound to its method, a bounded d402 payload; a d402 payment pays the network fee.",
     },
+    committeeEvidence: {
+        // Dormant by default: it changes the consensus messages and which
+        // secretary members follow. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "The merged peerlist is checked against the signed member reports it was tallied from, " +
+            "and the secretary is the attempt's pass-over target with no locally chosen substitute.",
+    },
+    storageMetadataCap: {
+        // Dormant by default: it changes what a block may apply. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A Storage Program's metadata, which the fee does not price, fits 64 KiB as sent and as stored.",
+    },
+    uniformTxFee: {
+        // Dormant by default: it changes what a block debits for every
+        // transaction that pays gas. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "Every transaction that pays gas pays its bound transaction_fee (network fee + RPC fee) " +
+            "instead of the flat gas edit, as a native send does.",
+    },
+    mempoolBalanceCheck: {
+        // Dormant by default: it changes which transactions merge and gossip
+        // intake admit to the pool, and a missing genesis entry hydrates from
+        // here. A mainnet genesis sets 0.
+        activationHeight: null,
+        description:
+            "Merge and gossip intake require a transaction's fee payer to hold " +
+            "at least its signed debits plus a native transaction's fee in ledger " +
+            "units at the live tip; meant to run with editBinding.",
+    },
+    seatHolderChallenge: {
+        activationHeight: null,
+        description:
+            "Accepts 32-byte current-holder and burn challenge evidence and verifies cross-owner seat rebinds against current Solana state.",
+    },
+    l2psSubnetCap: {
+        activationHeight: null,
+        description: "An account holds L2PS nonces in at most 32 subnets; a settlement batch that would start one past that fails.",
+    },
+    canonicalTxAmounts: {
+        activationHeight: null,
+        description:
+            "After osDenomination, a transaction's amounts and fees must already be canonical OS decimal strings (or 0), so one hash maps to one applied amount.",
+    },
+    phaseReplySigning: {
+        activationHeight: null,
+        description:
+            "A member acts on its secretary's refusal, mismatch or newer-round answer to a phase report only when the secretary signed it over the member's nonce.",
+    },
+    l2psBatchSeats: {
+        activationHeight: null,
+        description:
+            "A settlement batch pays the L1 fee it ships, and forging seats no batch whose transfers the chain or an earlier batch of the block already settles.",
+    },
+    telegramBotKeys: {
+        // Dormant by default: it changes which identity edits a block
+        // applies. A mainnet genesis sets 0 with the bot keys.
+        activationHeight: null,
+        description:
+            "A Telegram attestation counts only when one of the listed bot keys signed it, never the account it links.",
+    },
 }
 
 /**
@@ -1709,5 +1921,15 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         zkCanonicalSignals: { ...DEFAULT_FORK_CONFIG.zkCanonicalSignals },
         feePayerBinding: { ...DEFAULT_FORK_CONFIG.feePayerBinding },
         txShapeBinding: { ...DEFAULT_FORK_CONFIG.txShapeBinding },
+        committeeEvidence: { ...DEFAULT_FORK_CONFIG.committeeEvidence },
+        storageMetadataCap: { ...DEFAULT_FORK_CONFIG.storageMetadataCap },
+        uniformTxFee: { ...DEFAULT_FORK_CONFIG.uniformTxFee },
+        mempoolBalanceCheck: { ...DEFAULT_FORK_CONFIG.mempoolBalanceCheck },
+        seatHolderChallenge: { ...DEFAULT_FORK_CONFIG.seatHolderChallenge },
+        l2psSubnetCap: { ...DEFAULT_FORK_CONFIG.l2psSubnetCap },
+        canonicalTxAmounts: { ...DEFAULT_FORK_CONFIG.canonicalTxAmounts },
+        phaseReplySigning: { ...DEFAULT_FORK_CONFIG.phaseReplySigning },
+        l2psBatchSeats: { ...DEFAULT_FORK_CONFIG.l2psBatchSeats },
+        telegramBotKeys: { ...DEFAULT_FORK_CONFIG.telegramBotKeys },
     }
 }

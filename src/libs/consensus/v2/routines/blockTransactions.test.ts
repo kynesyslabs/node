@@ -103,3 +103,22 @@ describe("judgeBlockTransactions under blockCaps", () => {
         expect(block.txs).toHaveLength(5)
     })
 })
+
+describe("judgeBlockTransactions on statuses it did not set", () => {
+    it("judges a tx a peer served as failed like any pending one", async () => {
+        accountNonces[account(1)] = 0
+        const served = { ...tx(1, 1), status: "failed" }
+        for (const capped of [false, true]) {
+            const block = await judgeBlockTransactions([served], 101, {
+                capped,
+                osDenominationActive: true,
+                caps: CAPS,
+            })
+            expect(block.txs.map(t => t.hash)).toEqual([served.hash])
+            expect(block.txs[0].status).toBe("pending")
+            expect(block.failedTxs).toEqual([])
+        }
+        // The pooled copy is left as it was
+        expect(served.status).toBe("failed")
+    })
+})

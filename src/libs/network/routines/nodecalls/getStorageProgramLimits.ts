@@ -4,6 +4,7 @@ import {
     STORAGE_PROGRAM_FEE_PER_CHUNK,
     STORAGE_PROGRAM_MAX_JSON_DEPTH,
     STORAGE_PROGRAM_MAX_SIZE_BYTES,
+    STORAGE_PROGRAM_METADATA_MAX_BYTES,
     STORAGE_PROGRAM_PRICING_CHUNK_BYTES,
 } from "src/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
 import { answer } from "./finalityShared"
@@ -40,6 +41,8 @@ export default function getStorageProgramLimits(): RPCResponse {
         maxJsonDepth: STORAGE_PROGRAM_MAX_JSON_DEPTH,
         appliesFromBlock: LIMITS_APPLY_FROM_BLOCK,
         maxProgramSizeBytes: STORAGE_PROGRAM_MAX_SIZE_BYTES,
+        // Under storageMetadataCap; see forks.storageMetadataCap for its height.
+        maxMetadataBytes: STORAGE_PROGRAM_METADATA_MAX_BYTES,
         pricingChunkBytes: STORAGE_PROGRAM_PRICING_CHUNK_BYTES,
         feePerChunk: STORAGE_PROGRAM_FEE_PER_CHUNK.toString(),
     })

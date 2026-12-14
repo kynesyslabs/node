@@ -352,7 +352,7 @@ It must print `parameters match`. Any other output is a key the container lacks 
 | `CONSENSUS_TIME`, `BLOCK_TIMESTAMP_MIN_DELTA`, `BLOCK_TIMESTAMP_TOLERANCE`, `NETWORK_FEE`, `RPC_FEE`, `BURN_FEE`, `RPC_FEE_PERCENT`, `MIN_VALIDATOR_STAKE`, `ZK_ATTESTATION_POINTS` | _(empty: built-in values)_ | Chain-wide: every validator runs the same values. Mainnet validators copy them from [docs/mainnet/parameters.env](docs/mainnet/parameters.env); `./scripts/node-doctor --production` fails on any other value. |
 | `FORK_SCHEDULE_MISMATCH_POLICY` | `abstain` | What a validator does when its fork schedule differs from most validators' before a fork. Mainnet runs `abstain` only; `warn` is for devnets and testnets, and the node refuses it together with `DEMOS_REQUIRE_VALIDATORS=true`. See [docs/runbooks/fork-schedule-policy.md](docs/runbooks/fork-schedule-policy.md). |
 | `IMAGE_NAME` / `IMAGE_TAG` | `demos-node` / `local` | The node image. Validators set the released image and `tag@sha256:digest`; the defaults name a local build. |
-| `PG_USER` / `PG_PASSWORD` / `PG_DATABASE` | `demosuser` / `demospassword` / `demos` | Postgres credentials. Change `PG_PASSWORD` if you're paranoid; it never leaves the compose network. |
+| `PG_USER` / `PG_PASSWORD` / `PG_DATABASE` | `demosuser` / `demospassword` / `demos` | Postgres credentials of the Docker stack. Set your own `PG_PASSWORD`; the database stays on the compose network unless `./run --docker --db <port>` publishes it, and then on 127.0.0.1 only. The bare-metal launcher (`./run`) ignores these: it makes a password per install in `postgres_<port>/.env`, gives it to the node, and publishes the database on 127.0.0.1 only. |
 | `METRICS_ENABLED` / `METRICS_PORT` | `true` / `9090` | Prometheus scrape endpoint on the node. |
 | `GRAFANA_ADMIN_PASSWORD` | _(none, required)_ | Grafana admin password. The monitoring profile refuses to start while it is empty or `demos`. |
 | `L2PS_MEMPOOL_MAX_EXECUTED_PER_SUBNET` | `50000` | Most executed L2PS transactions one subnet may have waiting for a batch. At the cap new ones are refused with `L2PS_BACKLOG_FULL` (HTTP 429, or a retry-later error on the messaging socket) until the aggregator catches up. `0` turns the limit off; the hash cycle then sorts the whole queue every few seconds, with no bound and without the primary-key index, so only do that on a node with a small subnet. A positive value must be at least `L2PS_MIN_BATCH_SIZE`, and a negative one is refused, or the node does not start. |
@@ -484,8 +484,8 @@ For exchanges and wallets that reconcile balances. Amounts are in OS (1 DEM = 1 
 - The sender is debited `amount + network_fee + rpc_fee`, the values in the transaction's `content.transaction_fee`. With the launch parameters that is the amount plus 1 DEM + 1 DEM. The SDK still ships a flat 1 DEM gas edit; the node does not charge it, and a transfer is confirmed only when the balance covers the amount plus that fee.
 - `network_fee` is split 50/50 between the burn address (`0x` + 64 zeros) and the genesis treasury (`forks.gasFeeSeparation.treasuryAddress`). `rpc_fee` goes to the treasury while the transaction names no rpc operator. The burn address is an ordinary account, so total supply (the sum of all balances) does not change.
 - A native TLSNotary request or store also debits its burn: 1 DEM for a request, 1 DEM plus 1 DEM per started KB of proof for a store. Confirmation requires the balance to cover it too. The block credits the burn as it credits a `network_fee`, 50/50 to the burn address and the treasury, so total supply does not change. A request or store that fails in a block pays only its fee.
-- Every other transaction type except `identity` and `d402_payment` pays the flat 1 DEM gas edit the SDK ships, not `transaction_fee`. The sender is debited exactly that gas, and the block credits it as it credits a `network_fee`: 50/50 to the burn address and the treasury, the treasury taking any rounding remainder. Total supply does not change.
-- A transaction included in a block that then fails pays its fee (or, for a non-native type, its gas with the same credits) and spends its nonce; the amount does not move. If the balance cannot cover the fee, only the nonce is spent.
+- Every other transaction type that pays gas pays its `transaction_fee` too (`uniformTxFee`, active at block 0): `network_fee + rpc_fee`, 2 DEM at launch, credited as for a native send. The SDK's flat 1 DEM gas edit is left out, as for a native send. A Storage Program fee is charged on top and credited the same way. `identity`, `d402_payment` (which pays its fee as a native send does), validator seat transactions and a Work replay pay no gas. Confirmation requires the balance to cover the fee plus the type's own debits. Total supply does not change.
+- A transaction included in a block that then fails pays its fee and spends its nonce; the amount does not move. If the balance cannot cover the fee, only the nonce is spent.
 - The fee values, `additional_fee` (0 at launch) and the split percentages are network parameters that governance can change; read them from the transaction's `transaction_fee`, not from this page.
 
 ### Crediting deposits
@@ -504,7 +504,7 @@ When running on a VPS or any machine you want peers to connect to, you must allo
 | 53551 | `OMNI_PORT` | TCP | OmniProtocol (peer-to-peer binary RPC; peers dial the port the node advertises, so publish it on the same number) |
 | 9095 | `GOSSIP_PORT` | TCP | Gossip; peers dial `EXPOSED_URL`'s host on this port |
 | 3005 | `RPC_SIGNALING_PORT` | TCP | WebRTC signaling for instant-messaging clients; consensus does not use it. Docker Compose publishes it on `RPC_SIGNALING_BIND` (loopback by default; clients use Caddy's `/signaling/`) |
-| 7047 | `TLSNOTARY_PORT` | TCP | TLSNotary notary, published on every interface whenever the `tlsnotary` profile is on |
+| 7047 | `TLSNOTARY_PORT` | TCP | TLSNotary notary: under Compose published on `TLSNOTARY_BIND` (every interface by default) whenever the `tlsnotary` profile is on; `./run` publishes it on loopback (`--no-tlsnotary` skips it). A validator runs none |
 | 123 | | UDP, outbound | NTP: the host's time service, and the node's clock offset check (see [Clock](#clock)) |
 
 These are published on loopback (or the interface the `*_BIND` variable names), or not at all, and should NOT be exposed publicly:
@@ -530,11 +530,10 @@ sudo ufw allow OpenSSH
 sudo ufw allow 53550/tcp comment "Demos RPC"
 sudo ufw allow 53551/tcp comment "Demos OmniProtocol"
 sudo ufw allow 9095/tcp  comment "Demos gossip"
-sudo ufw allow 7047/tcp  comment "Demos TLSNotary"
 sudo ufw enable
 ```
 
-`ufw` allows outbound traffic by default, so NTP needs no rule unless your provider's firewall blocks it. Docker publishes container ports through its own iptables rules, ahead of `ufw`: a port published on every interface is reachable whatever `ufw` says, so the loopback bindings in `docker-compose.yml` and the profiles you leave off are what keep a port private. To not expose TLSNotary at all, leave the `tlsnotary` profile off and set `TLSNOTARY_ENABLED=false`: `TLSNOTARY_PROXY_PORT` stays published by the node service, but nothing answers on it.
+`ufw` allows outbound traffic by default, so NTP needs no rule unless your provider's firewall blocks it. Docker publishes container ports through its own iptables rules, ahead of `ufw`: a port published on every interface is reachable whatever `ufw` says, so the loopback bindings in `docker-compose.yml` and the profiles you leave off are what keep a port private. To not expose TLSNotary at all, leave the `tlsnotary` profile off and set `TLSNOTARY_ENABLED=false`: `TLSNOTARY_PROXY_PORT` stays published by the node service, but nothing answers on it. A host that serves a notary to clients directly adds `sudo ufw allow 7047/tcp` and, under Compose, keeps `TLSNOTARY_BIND` at `0.0.0.0`; behind the bundled proxy set `TLSNOTARY_BIND=127.0.0.1`.
 
 If you're behind NAT (home server, dev box, etc.), forward the RPC, OmniProtocol and gossip ports from your router to this host. TLSNotary forwarding is optional — only needed if you want peers to use *your* notary container.
 
@@ -1132,13 +1131,14 @@ newgrp docker
 # Restart Docker
 sudo systemctl restart docker
 
-# Clean and restart the postgres sidecar
+# Wipe and restart the postgres sidecar (the folder is postgres_<PG_PORT>)
 cd postgres_5332
 ./clean.sh
-./start.sh
 ```
 
-`clean.sh` empties the database and the node does not create the schema at boot: run `bun run migration:run` from the node checkout before starting the node (`./run -c true` does it for you; see [docs/runbooks/database-migrations.md](docs/runbooks/database-migrations.md)).
+`clean.sh` stops the database, deletes `data_<PG_PORT>/` and starts it again
+empty (`./stop.sh` and `./start.sh` stop and start it without touching the
+data). It empties the database and the node does not create the schema at boot: run `bun run migration:run` from the node checkout before starting the node (`./run -c true` does it for you; see [docs/runbooks/database-migrations.md](docs/runbooks/database-migrations.md)).
 
 **Missing dependencies**
 

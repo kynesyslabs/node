@@ -64,6 +64,18 @@
     "txShapeBinding": {
       "activationHeight": 0
     },
+    "committeeEvidence": {
+      "activationHeight": 0
+    },
+    "storageMetadataCap": {
+      "activationHeight": 0
+    },
+    "uniformTxFee": {
+      "activationHeight": 0
+    },
+    "mempoolBalanceCheck": {
+      "activationHeight": 0
+    },
     "blockCaps": {
       "activationHeight": 0
     },
@@ -94,10 +106,25 @@
     "nftValidatorGating": {
       "activationHeight": 0
     },
+    "seatHolderChallenge": {
+      "activationHeight": 0
+    },
+    "canonicalTxAmounts": {
+      "activationHeight": 0
+    },
+    "phaseReplySigning": {
+      "activationHeight": 0
+    },
+    "l2psBatchSeats": {
+      "activationHeight": 0
+    },
     "l2psSettlement": {
       "activationHeight": 0
     },
     "l2psSettlementBinding": {
+      "activationHeight": 0
+    },
+    "l2psSubnetCap": {
       "activationHeight": 0
     },
     "gasFeeSeparation": {
@@ -176,6 +203,12 @@
     },
     "networkGovernance": {
       "activationHeight": null
+    },
+    "telegramBotKeys": {
+      "activationHeight": 0,
+      "bots": [
+        "FILL: ed25519 public key of the Telegram identity bot, 32 bytes as 64 hex"
+      ]
     }
   },
   "snapshot": {

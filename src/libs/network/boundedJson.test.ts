@@ -1,0 +1,63 @@
+import { describe, expect, it } from "bun:test"
+
+import {
+    JSON_BYTES_PER_CONTAINER,
+    JsonShapeError,
+    MAX_JSON_DEPTH,
+    MIN_JSON_CONTAINERS,
+    jsonShapeProblem,
+    parseBoundedJson,
+} from "./boundedJson"
+
+const FOUR_MIB = 4 * 1024 * 1024
+
+describe("parseBoundedJson", () => {
+    it("parses ordinary protocol messages unchanged", () => {
+        const tx = {
+            method: "execute",
+            params: [{ content: { data: ["native", { args: ["0xab", "1"] }], gcr_edits: [{ amount: "1" }] }, hash: "0x1" }],
+        }
+        const text = JSON.stringify(tx)
+        expect(parseBoundedJson(text)).toEqual(tx)
+    })
+
+    it("accepts nesting up to the depth bound and refuses one level more", () => {
+        const at = "[".repeat(MAX_JSON_DEPTH) + "]".repeat(MAX_JSON_DEPTH)
+        expect(jsonShapeProblem(at)).toBeNull()
+        const over = "[" + at + "]"
+        expect(() => parseBoundedJson(over)).toThrow(JsonShapeError)
+    })
+
+    it("refuses 4 MiB of nested arrays before parsing, in a few milliseconds", () => {
+        const nested = "[".repeat(FOUR_MIB / 2) + "]".repeat(FOUR_MIB / 2)
+        const started = performance.now()
+        expect(() => parseBoundedJson(nested)).toThrow(JsonShapeError)
+        expect(performance.now() - started).toBeLessThan(20)
+    })
+
+    it("refuses a flood of shallow containers past the per-byte bound", () => {
+        const n = FOUR_MIB / 3
+        const flood = "[" + "[],".repeat(n - 1) + "[]]"
+        expect(jsonShapeProblem(flood)).toContain("arrays and objects")
+        const dense = "[" + "[1,22],".repeat(Math.floor(FOUR_MIB / 7) - 1) + "[1,22]]"
+        expect(jsonShapeProblem(dense)).toBeNull()
+    })
+
+    it("gives short documents the minimum container allowance", () => {
+        const n = MIN_JSON_CONTAINERS - 1
+        const small = "[" + "{},".repeat(n - 1) + "{}]"
+        expect(small.length / JSON_BYTES_PER_CONTAINER).toBeLessThan(n)
+        expect(jsonShapeProblem(small)).toBeNull()
+    })
+
+    it("does not count brackets inside strings, escaped quotes included", () => {
+        const text = JSON.stringify({ s: "[".repeat(10_000) + '\\"' + "{".repeat(10_000), t: '\\' })
+        expect(jsonShapeProblem(text)).toBeNull()
+        expect(parseBoundedJson<{ s: string }>(text).s.length).toBe(20_002)
+    })
+
+    it("still leaves malformed JSON to JSON.parse", () => {
+        expect(() => parseBoundedJson('{"a":"unterminated')).toThrow(SyntaxError)
+        expect(() => parseBoundedJson("{]")).toThrow(SyntaxError)
+    })
+})

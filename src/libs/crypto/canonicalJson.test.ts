@@ -123,4 +123,61 @@ describe("canonicalJson", () => {
         arr.push({ back: arr })
         expect(() => canonicalJson(arr)).toThrow(/circular/)
     })
+
+    it("spells a value of any depth without reaching the call stack", () => {
+        let deep: unknown = 1
+        for (let i = 0; i < 20_000; i++) deep = i % 2 ? { b: deep, a: i } : [deep, null]
+        const out = canonicalJson(deep)
+        expect(out.length).toBeGreaterThan(100_000)
+        expect(out.startsWith('{"a":19999,"b":[')).toBe(true)
+    })
+
+    it("spells as the recursive walk did, member for member", () => {
+        let seed = 7
+        const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+        const gen = (depth: number): unknown => {
+            const r = rand()
+            if (depth > 5 || r < 0.3) {
+                return [null, true, false, 0, -0, 1.5, 1e21, "s\u00e9", "\ud800", undefined][Math.floor(rand() * 10)]
+            }
+            if (r < 0.55) return Array.from({ length: Math.floor(rand() * 4) }, () => gen(depth + 1))
+            if (r < 0.6) return new Date(Math.floor(rand() * 1e12))
+            const obj: Record<string, unknown> = {}
+            for (let i = 0; i < Math.floor(rand() * 5); i++) obj[["z", "a", "B", "\u00e9", "10", "2"][i]] = gen(depth + 1)
+            return obj
+        }
+        for (let i = 0; i < 500; i++) {
+            const value = { v: gen(0), holes: [1, , 3] }
+            expect(canonicalJson(value)).toBe(recursiveReference(value))
+        }
+    })
+
+    it("keeps refusing cycles and allowing shared members", () => {
+        const shared = { x: 1 }
+        expect(canonicalJson({ a: shared, b: [shared] })).toBe('{"a":{"x":1},"b":[{"x":1}]}')
+        const cyclic: any = { a: [] }
+        cyclic.a.push(cyclic)
+        expect(() => canonicalJson(cyclic)).toThrow("circular reference")
+    })
 })
+
+/** The recursive walk canonicalJson replaced: its output is the reference. */
+function recursiveReference(raw: unknown, key = ""): string | undefined {
+    let value = raw
+    if (value !== null && typeof value === "object" && typeof (value as any).toJSON === "function") {
+        value = (value as any).toJSON(key)
+    }
+    if (value === null) return "null"
+    if (typeof value !== "object") {
+        return value === undefined || typeof value === "function" ? undefined : JSON.stringify(value)
+    }
+    if (Array.isArray(value)) {
+        return `[${Array.from(value, (item, i) => recursiveReference(item, String(i)) ?? "null").join(",")}]`
+    }
+    const members: string[] = []
+    for (const k of Object.keys(value).sort()) {
+        const v = recursiveReference((value as Record<string, unknown>)[k], k)
+        if (v !== undefined) members.push(`${JSON.stringify(k)}:${v}`)
+    }
+    return `{${members.join(",")}}`
+}

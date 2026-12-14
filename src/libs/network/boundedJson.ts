@@ -1,0 +1,94 @@
+/**
+ * JSON from the network is parsed only when its shape is one a protocol
+ * message can have. JSON.parse runs on the main thread, which the node's RPC,
+ * Omni server and consensus share, and its cost grows with the number of
+ * arrays and objects a document opens: a 4 MiB body of `[[[...]]]` takes
+ * hundreds of milliseconds where a 4 MiB string takes a few. Bounding nesting
+ * depth and the containers per byte keeps every body near the cost of a flat
+ * one; strings, numbers and other values are left unbounded, since honest
+ * payloads carry byte arrays as long lists of numbers.
+ */
+
+/** Deepest nesting any protocol message uses, with ample room; a tx is about 6 deep. */
+export const MAX_JSON_DEPTH = 64
+
+/**
+ * Bytes of document per array or object it may open. Transactions, blocks
+ * and proofs open one per 100 bytes or more; even a list of number pairs
+ * like `[1,2],` stays above this. At this density a 4 MiB document parses
+ * in about 10 ms on Bun, against about 130 ms for 4 MiB of `[[[...]]]`.
+ */
+export const JSON_BYTES_PER_CONTAINER = 6
+
+/** Containers any document may open, however short. */
+export const MIN_JSON_CONTAINERS = 4096
+
+/** JSON whose shape the bounds refuse; a SyntaxError, as malformed JSON is. */
+export class JsonShapeError extends SyntaxError {
+    constructor(reason: string) {
+        super(`JSON refused before parsing: ${reason}`)
+        this.name = "JsonShapeError"
+    }
+}
+
+const QUOTE = 34
+const BACKSLASH = 92
+const OPEN_ARRAY = 91
+const OPEN_OBJECT = 123
+const CLOSE_ARRAY = 93
+const CLOSE_OBJECT = 125
+
+/**
+ * Why `text` is refused before parsing, or null when its nesting and
+ * container count are within the bounds. One pass that skips each string's
+ * content with a native search and stops at the first bound crossed, so a
+ * refused document costs almost nothing and an accepted one a small part of
+ * its parse. It does not validate JSON: JSON.parse still does.
+ */
+export function jsonShapeProblem(text: string): string | null {
+    const maxContainers = Math.max(
+        MIN_JSON_CONTAINERS,
+        Math.floor(text.length / JSON_BYTES_PER_CONTAINER),
+    )
+    let depth = 0
+    let containers = 0
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i)
+        if (c === QUOTE) {
+            const end = closingQuote(text, i)
+            // JSON.parse reports the unterminated string
+            if (end < 0) return null
+            i = end
+        } else if (c === OPEN_ARRAY || c === OPEN_OBJECT) {
+            if (++depth > MAX_JSON_DEPTH) {
+                return `nested deeper than ${MAX_JSON_DEPTH}`
+            }
+            if (++containers > maxContainers) {
+                return `more than ${maxContainers} arrays and objects`
+            }
+        } else if (c === CLOSE_ARRAY || c === CLOSE_OBJECT) {
+            depth--
+        }
+    }
+    return null
+}
+
+/** The index of the quote that ends the string opened at `open`, or -1. */
+function closingQuote(text: string, open: number): number {
+    let at = open
+    for (;;) {
+        at = text.indexOf('"', at + 1)
+        if (at < 0) return -1
+        let backslashes = 0
+        while (text.charCodeAt(at - 1 - backslashes) === BACKSLASH) backslashes++
+        if (backslashes % 2 === 0) return at
+    }
+}
+
+/** JSON.parse for network input: throws JsonShapeError past the bounds. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function parseBoundedJson<T = any>(text: string): T {
+    const problem = jsonShapeProblem(text)
+    if (problem !== null) throw new JsonShapeError(problem)
+    return JSON.parse(text) as T
+}

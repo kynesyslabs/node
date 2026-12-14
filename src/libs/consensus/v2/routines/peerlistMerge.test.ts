@@ -36,6 +36,11 @@ const obs = (
 // The merge reads only a stored block's number and hash.
 const storedBlock = (number: number, hash: string) => ({ number, hash }) as Blocks
 
+// committeeEvidence's signing and signature checks: the worker pool behind
+// them cannot load under jest, and these suites run without that fork.
+jest.mock("@/libs/blockchain/validation/txValidatorPool", () => ({ __esModule: true, default: { getInstance: () => ({}) } }))
+jest.mock("@/libs/blockchain/validation/verifyBlock", () => ({ verifiedSignersOf: async () => new Set() }))
+jest.mock("src/libs/identity/signingRecord", () => ({ assertSigningAllowed: () => {} }))
 jest.mock("src/utilities/logger", () => ({
     __esModule: true,
     default: {

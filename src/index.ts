@@ -76,12 +76,16 @@ import {
 } from "./libs/peer/identityLiveness"
 import { loadNetworkParameters } from "./libs/blockchain/routines/loadNetworkParameters"
 import { SignalingServer } from "./features/InstantMessagingProtocol/signalingServer/signalingServer"
+import { RateLimiter } from "./libs/network/middleware/rateLimiter"
 import {
     diskSpacePath,
     freeDiskBytes,
     lowDiskRefusal,
 } from "./utilities/diskSpace"
-import { startSignaling } from "./features/InstantMessagingProtocol/signalingServer/startSignaling"
+import {
+    signalingModeProblem,
+    startSignaling,
+} from "./features/InstantMessagingProtocol/signalingServer/startSignaling"
 import log, { TUIManager, CategorizedLogger } from "src/utilities/logger"
 import loadGenesisIdentities from "./libs/blockchain/routines/loadGenesisIdentities"
 import { genesisFilePath } from "./libs/blockchain/genesis/genesisFile"
@@ -104,10 +108,11 @@ dotenv.config()
 // Global error handlers — prevent crashes on unhandled errors.
 // Uses the unified error module for consistent logging and classification.
 import { handleError, ErrorSource } from "src/errors"
+import { keepOnlyOwnErrorHandlers } from "src/errors/processHandlers"
 import { Config } from "src/config"
 import { registerAtomicWorkRuntime } from "@/libs/atomic-work/dacs/runtime"
 
-process.on("uncaughtException", (error: Error) => {
+function onUncaughtException(error: Error): void {
     handleError(error, "CORE", { source: ErrorSource.UNCAUGHT_EXCEPTION })
     // Record for /health + Prometheus observability (Epic 13 T8).
     // Swallow + continue behaviour preserved — observability only.
@@ -141,9 +146,9 @@ process.on("uncaughtException", (error: Error) => {
         // never let bookkeeping mask the original error.
     }
     // Don't exit — let the node try to continue serving RPC
-})
+}
 
-process.on("unhandledRejection", (reason: unknown) => {
+function onUnhandledRejection(reason: unknown): void {
     handleError(reason, "CORE", { source: ErrorSource.UNHANDLED_REJECTION })
     try {
         getSharedState.unhandledRejectionTotal++
@@ -171,7 +176,11 @@ process.on("unhandledRejection", (reason: unknown) => {
         // Same caveat as above.
     }
     // Don't exit — let the node try to continue serving RPC
-})
+}
+
+process.on("uncaughtException", onUncaughtException)
+process.on("unhandledRejection", onUnhandledRejection)
+keepOnlyOwnErrorHandlers(new Set([onUncaughtException, onUnhandledRejection]))
 
 // NOTE This is a global variable that will be used to store the warmup routine and the index needed variables
 const indexState: {
@@ -460,6 +469,14 @@ async function warmup() {
     log.setLogsDir(indexState.SERVER_PORT)
     indexState.peerManager = PeerManager.getInstance()
     log.info("[MAIN] peerManager started")
+    // Read the staked validators before the inbound servers take hellos, so
+    // the peer table bounds hold from the first one. A failed read leaves the
+    // set unknown, where a smaller bound applies until the main loop reads it.
+    try {
+        await indexState.peerManager.refreshValidatorKeys(await Chain.getLastBlockNumber())
+    } catch (e) {
+        log.warning(`[MAIN] validator set not read before the servers start: ${e instanceof Error ? e.message : String(e)}`)
+    }
 
     // Digest the arguments
     await digestArguments()
@@ -1063,7 +1080,13 @@ async function main() {
         const signaling = startSignaling(
             Config.getInstance().core.signalingEnabled,
             indexState.SIGNALING_SERVER_PORT,
-            port => new SignalingServer(port),
+            // Clients reach signaling through the node's Caddy: count each by
+            // its forwarded address, as the RPC rate limiter does
+            port => new SignalingServer(port, (req, server) => RateLimiter.getInstance().getClientIP(req, server)),
+            signalingModeProblem(
+                Config.getInstance().core.signalingRegisterMode,
+                getSharedState.chainId,
+            ),
         )
         if (signaling.status === "ready") {
             indexState.signalingServer = signaling.server
@@ -1075,7 +1098,7 @@ async function main() {
         } else if (signaling.status === "skipped") {
             bootTracker.skip("signaling", "disabled")
             markSubsystem(getSharedState.subsystems, "signaling", "skipped", {
-                reason: "SIGNALING_ENABLED=false",
+                reason: signaling.reason,
             })
         } else {
             bootTracker.fail("signaling", signaling.error)

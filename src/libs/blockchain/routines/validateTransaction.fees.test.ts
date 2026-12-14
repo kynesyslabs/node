@@ -232,7 +232,7 @@ describe("native send confirmation fee quote", () => {
         expect(doc).toContain("With it dormant, the SDK overcounts")
         expect(doc).toContain("with `gasFeeSeparation` active")
         expect(doc).toContain("node half of #1165")
-        expect(doc).toContain("Non-native transactions pay the SDK gas edit plus any debit their own type ships (for example the storage burn); `identity` pays no gas, and its shipped distribution fee is not a charge.")
+        expect(doc).toContain("Non-native transactions pay the SDK gas edit plus any debit their own type ships (for example the storage burn); under `uniformTxFee` (mainnet genesis) they pay their shipped `transaction_fee` in place of the gas edit, as a native send does; `identity` pays no gas, and its shipped distribution fee is not a charge.")
         expect(await Bun.file("docs/mainnet/parameters.md").text()).toContain("dormant `calculateCurrentGas`")
     })
 

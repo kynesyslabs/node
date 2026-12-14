@@ -12,6 +12,20 @@ export const BLOCKS_MAX_BYTES = 1024 * 1024 + 4096
  */
 export const TXS_MAX_BYTES = 256 * 1024
 
+/**
+ * Accepted tx envelopes remembered for duplicate detection. Entries leave
+ * once their reference block falls out of the deep window, which the gate
+ * refuses anyway; this is the hard bound under a flood. Past it the oldest
+ * reference block is forgotten and envelopes at or below it are ignored.
+ */
+export const TXS_ACCEPTED_ENVELOPES_MAX = 65_536
+/**
+ * Blocks a gossiped tx's signed reference block may be ahead of our head
+ * and still be passed on: a node one or two blocks behind keeps relaying
+ * fresh txs.
+ */
+export const TXS_REFERENCE_AHEAD_SLACK = 2
+
 export const TOPIC_MAX_BYTES: Readonly<Record<string, number>> = {
     [HEIGHTS_TOPIC]: HEIGHTS_MAX_BYTES,
     [BLOCKS_TOPIC]: BLOCKS_MAX_BYTES,
@@ -66,9 +80,11 @@ export const TOPIC_MAX_INFLIGHT: Readonly<Record<string, number>> = {
  * `heightsIntervalMs` (1 s by default), so a key gets five times that. The
  * transport origin pays for each signature check before the record's key
  * does, as on the tx topic; with gossipsub's strict signing the origin is
- * the publishing node itself, so it gets the same budget. The pool-wide
- * cap on unverified checks covers a network of up to 40 validators at that
- * rate.
+ * the publishing node itself, so it gets the same budget. A record from the
+ * origin a key's last verified record came from pays only those two
+ * budgets. Any other origin, free to make, also draws on the pool-wide cap
+ * on unverified checks, so a flood under fresh origins never crowds out the
+ * validators already heard from.
  */
 export const HEIGHTS_PUBKEY_RATE_PER_SEC = 5
 export const HEIGHTS_PUBKEY_BURST = 20
@@ -76,3 +92,17 @@ export const HEIGHTS_ORIGIN_RATE_PER_SEC = HEIGHTS_PUBKEY_RATE_PER_SEC
 export const HEIGHTS_ORIGIN_BURST = HEIGHTS_PUBKEY_BURST
 export const HEIGHTS_UNVERIFIED_RATE_PER_SEC = 200
 export const HEIGHTS_UNVERIFIED_BURST = 400
+
+/**
+ * Blocks topic limits, charged to a message's origin before its payload is
+ * parsed. A validator publishes the blocks it commits, about one per block
+ * time, so an origin gets one a second after a burst of eight; one whose
+ * block passes its hash but fails verification is charged
+ * BLOCKS_FAILED_EXTRA more. Origins not known as a staked key's own peer
+ * share BLOCKS_UNKNOWN_* as well.
+ */
+export const BLOCKS_ORIGIN_RATE_PER_SEC = 1
+export const BLOCKS_ORIGIN_BURST = 8
+export const BLOCKS_FAILED_EXTRA = 4
+export const BLOCKS_UNKNOWN_RATE_PER_SEC = 2
+export const BLOCKS_UNKNOWN_BURST = 16

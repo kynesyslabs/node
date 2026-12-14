@@ -298,6 +298,8 @@ describe("a member's phase 4 greenlight", () => {
     })
 })
 
+const NONCE = expect.stringMatching(/^[0-9a-f]{32}$/)
+
 describe("a member's last phase report", () => {
     const reportParams = async (manager: InstanceType<typeof SecretaryManager>, reportedPhase: number) => {
         const secretary = manager.shard.members[0] as unknown as Member
@@ -319,20 +321,21 @@ describe("a member's last phase report", () => {
         const manager = memberRound()
         manager.untakenTxs = ["hash-2"]
 
-        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101, ["hash-2"]])
+        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101, ["hash-2"], NONCE])
     })
 
     test("has the fields it always had when the member forged the list", async () => {
         const manager = memberRound()
 
-        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101])
+        // The untaken list's place stays empty, before the nonce the answer is signed over
+        expect(await reportParams(manager, LAST_PHASE)).toEqual([LAST_PHASE, "seed", 101, null, NONCE])
     })
 
     test("is the only report that names them", async () => {
         const manager = memberRound()
         manager.untakenTxs = ["hash-2"]
 
-        expect(await reportParams(manager, TX_SET_PHASE)).toEqual([TX_SET_PHASE, "seed", 101])
+        expect(await reportParams(manager, TX_SET_PHASE)).toEqual([TX_SET_PHASE, "seed", 101, null, NONCE])
     })
 })
 
@@ -417,5 +420,42 @@ describe("parseReleasedTxSet", () => {
         for (const list of [undefined, null, 5, "hash", {}, [5], [null], [""], ["x".repeat(129)], ["a", "a"]]) {
             expect(parseReleasedTxSet(list)).toBeNull()
         }
+    })
+})
+
+describe("the answer to a member's phase report", () => {
+    const answering = (manager: InstanceType<typeof SecretaryManager>, extra: Record<string, unknown>) => {
+        const secretary = manager.shard.members[0] as unknown as Member
+        secretary.longCall = jest.fn(async () => ({ result: 200, response: "ok", require_reply: false, extra }))
+        return secretary
+    }
+
+    test("releases nothing and carries no list: the round's data comes with the greenlight call", async () => {
+        const manager = memberRound()
+        answering(manager, { greenlight: true, timestamp: NOW, blockRef: 101, txSet: ["forged"], peerlist: ["x"] })
+
+        let settled = false
+        const sent = manager.sendOurValidatorPhaseToSecretary(1).then(r => ((settled = true), r))
+        await sleep(20)
+        expect(settled).toBe(false)
+        expect(manager.releasedTxSet).toBeNull()
+        expect(manager.mergedPeerlist).toBeNull()
+
+        await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)
+        expect(await sent).toBe(NOW)
+        expect(manager.releasedTxSet).toEqual(LIST)
+        expect(manager.blockTimestamp).toBe(NOW)
+    })
+
+    test("is followed by a second report when the greenlight call does not come", async () => {
+        const manager = memberRound()
+        const secretary = answering(manager, { greenlight: true, timestamp: NOW, blockRef: 101 })
+
+        const sent = manager.sendOurValidatorPhaseToSecretary(1)
+        await sleep(1_700)
+        expect(secretary.longCall).toHaveBeenCalledTimes(2)
+
+        await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)
+        expect(await sent).toBe(NOW)
     })
 })

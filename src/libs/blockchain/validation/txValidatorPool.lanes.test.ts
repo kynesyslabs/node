@@ -10,7 +10,8 @@ import { mockLogger } from "@/utilities/testSupport/coreMocks"
 mockLogger()
 mock.module("./prefetchIdentities", () => ({ __esModule: true, default: async () => ({}) }))
 
-const { default: TxValidatorPool } = await import("./txValidatorPool")
+const { default: TxValidatorPool, GENERAL_LANE_MAX_PENDING, GENERAL_LANE_RESERVED } = await import("./txValidatorPool")
+const { PoolBusyError } = await import("./txValidatorPool.errors")
 
 /** Workers that never answer: each posted request stays pending. */
 function poolWith(workerCount: number) {
@@ -53,10 +54,48 @@ describe("TxValidatorPool lanes", () => {
         expect(posted).toEqual([0, 1, 2])
     })
 
+    it("validates consensus batches on the least-loaded worker, not behind an outside burst", async () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < 30; i++) void pool.verifyUnlessBusy(signed)
+        posted.length = 0
+        const txs = Array.from({ length: 8 }, (_, i) => ({ hash: `0x${i}` }))
+        void pool.validate(txs, true, undefined, "consensus")
+        await new Promise(r => setTimeout(r, 0))
+        expect(posted.length).toBeGreaterThan(0)
+        expect(new Set(posted)).toEqual(new Set([0]))
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
+    })
+
     it("uses the only worker for both lanes in a one-worker pool", () => {
         const { pool, posted } = poolWith(1)
         void pool.verify(signed)
         void pool.verify(signed, "consensus")
         expect(posted).toEqual([0, 0])
+    })
+
+    it("refuses outside verifies past the lane's cap and still takes everything else", async () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < GENERAL_LANE_MAX_PENDING; i++) void pool.verifyUnlessBusy(signed)
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING)
+        await expect(pool.verifyUnlessBusy(signed)).rejects.toBeInstanceOf(PoolBusyError)
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING)
+        void pool.verify(signed)
+        void pool.sign("ed25519", new Uint8Array(1))
+        void pool.verify(signed, "consensus")
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING + 3)
+        expect(posted.at(-1)).toBe(0)
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
+    })
+
+    it("keeps room past a full lane for requests that claim an exempt key, then refuses those too", async () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < GENERAL_LANE_MAX_PENDING; i++) void pool.verifyUnlessBusy(signed)
+        await expect(pool.verifyUnlessBusy(signed)).rejects.toBeInstanceOf(PoolBusyError)
+
+        for (let i = 0; i < GENERAL_LANE_RESERVED; i++) void pool.verifyUnlessBusy(signed, { reserved: true })
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING + GENERAL_LANE_RESERVED)
+        await expect(pool.verifyUnlessBusy(signed, { reserved: true })).rejects.toBeInstanceOf(PoolBusyError)
+        await expect(pool.verifyUnlessBusy(signed)).rejects.toBeInstanceOf(PoolBusyError)
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
     })
 })

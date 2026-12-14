@@ -27,6 +27,8 @@ const { ATTESTATION_CONTEXT, ATTESTATION_CONTEXT_SIGNAL } = await import("@/feat
 const sdkContextSignal = (context: string) =>
     BigInt("0x" + Array.from(new TextEncoder().encode(context)).map(b => b.toString(16).padStart(2, "0")).join("")).toString()
 
+const { default: proofFixture } = await import("../../../../../tests/fixtures/valid_proof_fixture.json")
+
 const attestation = (context: string) => ({
     type: "identity",
     operation: "zk_attestationadd",
@@ -35,7 +37,8 @@ const attestation = (context: string) => ({
     data: {
         nullifier_hash: "1" + "d".repeat(63),
         merkle_root: "2" + "e".repeat(63),
-        proof: { pi_a: [], pi_b: [], pi_c: [], protocol: "groth16" },
+        // Canonical in shape (admission checks it before any parse); the verifier is stubbed
+        proof: structuredClone(proofFixture.proof),
         public_signals: ["123", sdkContextSignal(context), "456"],
     },
 })

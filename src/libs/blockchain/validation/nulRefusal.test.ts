@@ -46,6 +46,8 @@ import type { Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import { OS, PEER, chainIs, demos, onTheWire } from "./editBinding.fixtures"
 
 const { default: Mempool } = await import("../mempool")
+// An empty pool by usage: merges here are not held to the ceiling
+Mempool.getUsage = async () => ({ count: 0, bytes: 0 })
 const { default: NodeTransaction } = await import("../transaction")
 const { checkTxAdmissible } = await import("./txAdmission")
 const { verifyBlockTxSignatures } = await import("./verifyBlockTxSignatures")
@@ -101,7 +103,7 @@ async function withNulMemo(): Promise<Transaction> {
 const atRpc = (tx: Transaction) => ({ ...tx, reference_block: 100 })
 
 const validity = (tx: Transaction): ValidityData =>
-    ({ data: { transaction: tx, reference_block: 100 } }) as unknown as ValidityData
+    ({ data: { valid: true, transaction: tx, reference_block: 100 } }) as unknown as ValidityData
 
 const pending = (tx: Transaction) =>
     ({ ...tx, reference_block: 100, blockNumber: 100, status: "pending" }) as unknown as Transaction

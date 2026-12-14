@@ -6,6 +6,7 @@ import { AccountAddress } from "@aptos-labs/ts-sdk"
 import { cloneDefaultForkConfig, type ForkConfigByName } from "@/forks/forkConfig"
 import { getSharedState } from "@/utilities/sharedState"
 import { canonicalWalletAddress, xmBoundProofMessage } from "@/libs/identity/xmProof"
+import * as xmProofModule from "@/libs/identity/xmProof"
 import {
     aptosFixture,
     evmFixture,
@@ -39,6 +40,9 @@ const IdentityManager = (await import("./identityManager")).default
 const { NomisApiClient } = await import("@/libs/identity/tools/nomis")
 const { EthosApiClient } = await import("@/libs/identity/tools/ethos")
 const { HumanPassportProvider } = await import("@/libs/identity/tools/humanpassport")
+// Each case starts with full provider budgets
+const { resetScoreFetchGates } = await import("@/libs/identity/scoreFetchGates")
+beforeEach(() => resetScoreFetchGates())
 
 type Overrides = {
     signedData?: string
@@ -524,6 +528,21 @@ describe("IdentityManager score identities need a linked wallet", () => {
             ...o,
         }) as any
 
+    it("refuses an address longer than any link without canonicalizing it", async () => {
+        linked({ near: { mainnet: [{ address: "a".repeat(64) }] } })
+        const canonical = spyOn(xmProofModule, "canonicalWalletAddress")
+        try {
+            const long = { chain: "near", address: "ed25519:" + "2".repeat(40_000) }
+            const n = await IdentityManager.verifyNomisPayload(nomisPayload(long), SENDER)
+            const e = await IdentityManager.verifyEthosPayload(ethosPayload(long), SENDER)
+            expect(n.success).toBe(false)
+            expect(e.success).toBe(false)
+            expect(canonical).not.toHaveBeenCalled()
+        } finally {
+            canonical.mockRestore()
+        }
+    })
+
     it("refuses Nomis, Ethos and Human Passport for a wallet the account never linked", async () => {
         linked({})
         const n = await IdentityManager.verifyNomisPayload(nomisPayload(), SENDER)
@@ -593,6 +612,7 @@ describe("IdentityManager score identities need a linked wallet", () => {
                 { metadata: { displayName: "Bob", username: "ann" } },
                 { metadata: { displayName: "Ann" } },
             ]) {
+                resetScoreFetchGates()
                 const r = await IdentityManager.verifyEthosPayload(ethosPayload(o), SENDER)
                 expect({ o, ok: r.success }).toEqual({ o, ok: false })
             }

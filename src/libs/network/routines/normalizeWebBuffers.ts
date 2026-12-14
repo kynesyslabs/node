@@ -1,3 +1,5 @@
+import { parseBoundedJson } from "@/libs/network/boundedJson"
+
 // Largest key or signature accepted, in bytes.
 export const MAX_WEB_BUFFER_BYTES = 65536
 
@@ -5,7 +7,7 @@ export function normalizeWebBuffers(webBuffer: any): [Buffer, string] {
     try {
         // In case is a string we need to convert it to an object
         if (typeof webBuffer === "string") {
-            webBuffer = JSON.parse(webBuffer)
+            webBuffer = parseBoundedJson(webBuffer)
         }
         // Accepts {type: "Buffer", data: []} or a plain byte array.
         const bytes = webBuffer.type === "Buffer" ? webBuffer.data : webBuffer

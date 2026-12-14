@@ -64,6 +64,38 @@ export const MERGE_PAYLOAD_MAX_BYTES = 12 * 1024 * 1024
  * comes in the next round, which bounds the work a peer pushes onto this one.
  */
 export const MERGE_REPLY_MAX_PAGES = 4
+/**
+ * Time for one whole merge exchange with a peer: every batch and page. Under
+ * the secretary's phase grace, so a member that answers slowly cannot hold
+ * honest members past it; a pool cut short here merges next round.
+ */
+export const MERGE_EXCHANGE_BUDGET_MS = 4_000
+/**
+ * Merge requests one validator may send us: an honest member sends a few
+ * per round (its batches and the pages it asks for), so the burst covers
+ * several rounds at once.
+ */
+export const MERGE_REQUESTS_BURST = 32
+export const MERGE_REQUESTS_PER_SEC = 2
+/** Merged txs one validator may hand us: two full pools per block time. */
+export const MERGE_TXS_BURST = 4 * MEMPOOL_MAX_TXS
+export const MERGE_TXS_PER_SEC = MEMPOOL_MAX_TXS / 5
+/**
+ * Merged tx bytes one validator may hand us, as sent: two full pools per
+ * block time, like the tx budget.
+ */
+export const MERGE_BYTES_BURST = 4 * MEMPOOL_MAX_BYTES
+export const MERGE_BYTES_PER_SEC = MEMPOOL_MAX_BYTES / 5
+/**
+ * Pool bytes past which a peer's merge adds nothing. The merge skips the
+ * admission caps so members converge, and an honest pool stays near
+ * MEMPOOL_MAX_BYTES (the node's own relay and the txs it merged are exempt
+ * from it); four times that is a pool no honest round builds.
+ */
+export const MERGE_POOL_CEILING_BYTES = 4 * MEMPOOL_MAX_BYTES
+/** Merge requests from all validators together. */
+export const MERGE_REQUESTS_GLOBAL_BURST = 2_000
+export const MERGE_REQUESTS_GLOBAL_PER_SEC = 200
 /** Most pending txs one sender may hold. */
 export const MEMPOOL_MAX_PENDING_PER_SENDER = 64
 /**
@@ -132,6 +164,20 @@ export const BATCH_SYNC_BLOCK_SIZE = 100
 export const BATCH_SYNC_TX_SIZE = 1000
 export const BATCH_SYNC_TX_LIMIT = 1000
 export const BATCH_SYNC_BLOCK_LIMIT = 100
+/**
+ * Most bytes of transaction rows one getTxsByHashes reply carries; a reply
+ * past it is cut to a prefix and marked truncated, and callers ask again for
+ * the rest. Under the 16 MiB Omni frame with room for the envelope.
+ */
+export const TX_REPLY_MAX_BYTES = 12 * 1024 * 1024
+/** Bytes counted per row on top of its content and signatures. */
+export const TX_REPLY_ROW_OVERHEAD_BYTES = 1024
+/**
+ * Stored bytes of the rows one getBlocks or getTransactions page carries.
+ * Past it the page ends early (it always holds one row), as getTxsByHashes
+ * does at TX_REPLY_MAX_BYTES; the caller asks again from where it ended.
+ */
+export const READ_PAGE_MAX_BYTES = 12 * 1024 * 1024
 
 // --- Rate limiting defaults ---
 export const RATE_LIMIT_DEFAULT_MAX_REQUESTS = 2000
@@ -144,11 +190,28 @@ export const RATE_LIMIT_GET_WINDOW_MS = 60_000
 /** Failed request-signature checks a source may make before it is blocked. */
 export const RATE_LIMIT_AUTH_FAILURE_MAX_REQUESTS = 60
 export const RATE_LIMIT_AUTH_FAILURE_WINDOW_MS = 60_000
+/** Reads of /public_logs and /diagnostics: each serves log file tails. */
+export const RATE_LIMIT_PUBLIC_LOGS_MAX_REQUESTS = 6
+export const RATE_LIMIT_PUBLIC_LOGS_WINDOW_MS = 60_000
 export const RATE_LIMIT_TX_PER_BLOCK = 4
+/**
+ * confirmTx calls of any other type one /64 may make per block. A confirm
+ * costs the same validation whether or not the tx is ever sent, so each
+ * type is limited; identity confirms keep RATE_LIMIT_TX_PER_BLOCK.
+ */
+export const RATE_LIMIT_CONFIRMS_PER_BLOCK = 200
 /** How long an IP stays blocked after it exceeds a rate limit. */
 export const RATE_LIMIT_DEFAULT_BLOCK_DURATION_MS = 60_000
 /** Most per-source rate-limit counters held at once. */
 export const RATE_LIMIT_MAX_TRACKED_COUNTERS = 50_000
+/**
+ * Signature checks one source may have running at once. A request is
+ * charged only after its check, so without this one source sending
+ * together could fill the shared verify lane past its budget.
+ */
+export const RATE_LIMIT_VERIFIES_IN_FLIGHT = 16
+/** The same for requests that claim a validator or whitelisted key. */
+export const RATE_LIMIT_EXEMPT_VERIFIES_IN_FLIGHT = 64
 
 // /identities is an expensive full-table read; throttle it far below the
 // default GET allowance (per-IP) and cap how many can run at once (global).
@@ -169,6 +232,31 @@ export const IDENTITIES_MAX_LIMIT = 1000
 export const TLSN_BROADCAST_CHECKS_AT_ONCE = 2
 /** Most hashes kept in each record of TLSNotary broadcasts refused (for good, until the tip moves); the oldest goes first. */
 export const TLSN_REFUSED_BROADCASTS_KEPT = 4096
+
+/** Most ZK attestation pairings admission has waiting on or running in the verifier at once; more are refused and can be resent. Not a consensus value. */
+export const ZK_ADMISSION_PAIRINGS_AT_ONCE = 2
+/** ZK attestation pairings admission starts per second on average (one takes 20-30 ms of the main thread), with ZK_ADMISSION_PAIRING_BURST at once. Not a consensus value. */
+export const ZK_ADMISSION_PAIRINGS_PER_SECOND = 4
+export const ZK_ADMISSION_PAIRING_BURST = 8
+/**
+ * The share of those pairings each source may take: one RPC client address or
+ * one gossip peer starts at most ZK_ADMISSION_PAIRINGS_PER_CALLER_PER_SECOND,
+ * with a burst of ZK_ADMISSION_PAIRING_CALLER_BURST. Not a consensus value.
+ */
+export const ZK_ADMISSION_PAIRINGS_PER_CALLER_PER_SECOND = 1
+export const ZK_ADMISSION_PAIRING_CALLER_BURST = 3
+/**
+ * Pairings per second (burst ZK_ADMISSION_PEER_PAIRING_BURST) kept for
+ * attestations relayed by gossip peers, apart from those sent to this node's
+ * RPC, so clients of this node cannot take the checks of attestations sent
+ * to other nodes. Not a consensus value.
+ */
+export const ZK_ADMISSION_PEER_PAIRINGS_PER_SECOND = 2
+export const ZK_ADMISSION_PEER_PAIRING_BURST = 4
+/** Most sources whose share is tracked; the least recent goes first. */
+export const ZK_ADMISSION_CALLERS_KEPT = 4096
+/** Most attestations kept as refused by their pairing at the tip; the oldest goes first. */
+export const ZK_REFUSED_ATTESTATIONS_KEPT = 4096
 
 /** Localhost IPs that always bypass rate limiting */
 export const LOCALHOST_IPS = [

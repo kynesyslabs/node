@@ -8,18 +8,29 @@ import {
     ValidityData,
     XMScript,
     IWeb2Payload,
+    EnumWeb2Actions,
 } from "@kynesyslabs/demosdk/types"
 import log from "src/utilities/logger"
+import { sanitizeForLog } from "src/utilities/logSafe"
 import handleDemosWorkRequest from "./routines/transactions/demosWork/handleDemosWorkRequest"
 import { demoScriptRefusal } from "./routines/transactions/demosWork/scriptLimits"
 import multichainDispatcher from "src/features/multichain/XMDispatcher"
+import {
+    demoScriptXmOperations,
+    takeXmRun,
+    XM_OP_BURST,
+    xmScriptOperations,
+} from "src/features/multichain/xmRunBudget"
 import { DemoScript } from "@kynesyslabs/demosdk/types"
 import HandleGCR, { withDerivedFeeEdits } from "../blockchain/gcr/handleGCR"
 import { tlsnAdmissionCopy } from "../blockchain/gcr/tlsnTransitions"
 import { inBroadcastSlot, refusedAfterCheck } from "@/libs/tlsnotary/broadcastChecks"
 import { isForkActive } from "@/forks/forkGates"
 import { handleWeb2ProxyRequest } from "./routines/transactions/handleWeb2ProxyRequest"
-import { attestedWeb2Response } from "./routines/transactions/web2AttestedResponse"
+import {
+    attestedWeb2Response,
+    claimedResultMatches,
+} from "./routines/transactions/web2AttestedResponse"
 import { parseWeb2ProxyRequest } from "../utils/web2RequestUtils"
 import { web2CallerForAddress } from "@/features/web2/web2FetchLimiter"
 import {
@@ -90,6 +101,31 @@ function refusedAsDisabled(
     result.success = false
     result.response = { error: FEATURE_DISABLED, message }
     result.extra = { error: FEATURE_DISABLED, message }
+    return true
+}
+
+/**
+ * Marks `result` refused when `account` has no XM budget left for
+ * `operations` operations; otherwise they are counted against it, before any
+ * goes out, so a run refused after its reads still spends its share.
+ */
+function refusedByXmBudget(
+    result: ExecutionResult,
+    account: string,
+    operations: number,
+): boolean {
+    const retryAfterMs = takeXmRun(account, operations)
+    if (retryAfterMs === 0) return false
+    const message = Number.isFinite(retryAfterMs)
+        ? `Too many XM operations from this account; retry in ${Math.ceil(retryAfterMs / 1000)}s`
+        : `Too many XM operations in one tx: at most ${XM_OP_BURST}`
+    result.success = false
+    result.response = { error: "XM_RATE_LIMITED", message }
+    result.extra = {
+        error: "XM_RATE_LIMITED",
+        message,
+        ...(Number.isFinite(retryAfterMs) ? { retryAfterMs } : {}),
+    }
     return true
 }
 
@@ -320,9 +356,9 @@ export async function handleExecuteTransaction(
     if (!signatureValid) {
         log.error(
             "[handleExecuteTransaction] Invalid validityData signature: " +
-                validatedData.signature.data +
+                sanitizeForLog(validatedData.signature?.data) +
                 " - " +
-                validatedData.rpc_public_key.data,
+                sanitizeForLog(validatedData.rpc_public_key?.data),
         )
         result.success = false
         result.response = false
@@ -409,6 +445,9 @@ export async function handleExecuteTransaction(
     switch (tx.content.type as string) {
         case "crosschainOperation": {
             if (refusedAsDisabled(result, "xm")) break
+            if (refusedByXmBudget(result, String(tx.content.from), xmScriptOperations(tx.content.data?.[1]))) {
+                break
+            }
             if (await refusedBeforeOutbound(result, validatedData, queriedTx, outboundRun)) {
                 return result
             }
@@ -522,6 +561,19 @@ export async function handleExecuteTransaction(
                 result.success = true
                 break
             }
+            // Past here this node fetches the origin itself. Only a fetch can
+            // stand behind the tx: a create fetches nothing, so its 200 would
+            // put the tx, and whatever result it carries, on chain unchecked.
+            if (recorded?.raw?.action !== EnumWeb2Actions.START_PROXY) {
+                result.success = false
+                result.response = {
+                    result: 400,
+                    response: null,
+                    require_reply: false,
+                    extra: "A web2Request tx is broadcast for a proxied request (startProxy), not for a create",
+                }
+                break
+            }
             const params = parseWeb2ProxyRequest(payload)
             // Without that attested response, this re-runs the request when
             // the tx is broadcast. Only the allow-listed headers and no
@@ -535,8 +587,20 @@ export async function handleExecuteTransaction(
                 web2CallerForAddress(tx.content.from),
             )
             result.response = web2Result
-            // A refused or failed fetch has no response to record on chain.
-            result.success = web2Result?.result === 200
+            // A refused or failed fetch has no response to record on chain,
+            // and the result the tx carries must be the one fetched now: it is
+            // what the chain records as attested.
+            result.success =
+                web2Result?.result === 200 &&
+                claimedResultMatches(recorded?.result, web2Result.response)
+            if (web2Result?.result === 200 && !result.success) {
+                result.response = {
+                    result: 409,
+                    response: null,
+                    require_reply: false,
+                    extra: "The result the tx carries is not the response this node fetched; attest it first (startProxy) and broadcast the same result",
+                }
+            }
             const handleWeb2RequestEnd = Date.now()
             log.only(
                 `[SERVER] Web2 request processed in ${handleWeb2RequestEnd - handleWeb2RequestStart}ms`,
@@ -563,6 +627,11 @@ export async function handleExecuteTransaction(
                 result.success = false
                 result.response = { error: "DEMOSWORK_SCRIPT_REFUSED", message }
                 result.extra = { error: "DEMOSWORK_SCRIPT_REFUSED", message }
+                break
+            }
+            // Its xm steps go out through the same dispatcher, under the same budget.
+            const xmOperations = demoScriptXmOperations(demosWorkScript)
+            if (xmOperations > 0 && refusedByXmBudget(result, String(tx.content.from), xmOperations)) {
                 break
             }
             if (await refusedBeforeOutbound(result, validatedData, queriedTx, outboundRun)) {

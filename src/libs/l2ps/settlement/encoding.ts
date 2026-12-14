@@ -23,6 +23,20 @@ export const SETTLEMENT_SIGNATURE_DOMAIN = "l2ps-settlement:v2:"
  */
 export const L2PS_UID_MAX_LENGTH = 128
 
+/**
+ * A subnet uid a node loads from `data/l2ps/<uid>/`: 1 to
+ * L2PS_UID_MAX_LENGTH characters of [A-Za-z0-9_-], so it is one path segment.
+ * scripts/l2ps-create-subnet.sh applies the same rule.
+ */
+export function isLoadableL2psUid(uid: unknown): uid is string {
+    return (
+        typeof uid === "string" &&
+        uid.length > 0 &&
+        uid.length <= L2PS_UID_MAX_LENGTH &&
+        /^[A-Za-z0-9_-]+$/.test(uid)
+    )
+}
+
 /** A uid a settlement can bind: non-empty, bounded, and without the message separator. */
 export function isSettlementL2psUid(l2psUid: unknown): l2psUid is string {
     return (
@@ -86,6 +100,11 @@ export function parseUnsigned(value: string, limit: bigint, what: string): bigin
     if (typeof value !== "string" || !DECIMAL.test(value)) {
         throw new SettlementEncodingError(`${what} is not a decimal string`)
     }
+    // DECIMAL has no leading zeros, so a longer string is at least `limit`:
+    // refused before BigInt spends time on it.
+    if (value.length > limit.toString().length) {
+        throw new SettlementEncodingError(`${what} is out of range`)
+    }
     const n = BigInt(value)
     if (n >= limit) throw new SettlementEncodingError(`${what} is out of range`)
     return n
@@ -99,6 +118,9 @@ export function parseUnsigned(value: string, limit: bigint, what: string): bigin
 export function parseDelta(value: string): bigint {
     if (typeof value !== "string" || !SIGNED_DECIMAL.test(value)) {
         throw new SettlementEncodingError("delta is not a signed decimal string")
+    }
+    if (value.replace(/^-/, "").length > AMOUNT_LIMIT.toString().length) {
+        throw new SettlementEncodingError("delta is out of range")
     }
     const n = BigInt(value)
     if ((n < 0n ? -n : n) >= AMOUNT_LIMIT) {

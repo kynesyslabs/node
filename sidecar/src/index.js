@@ -215,7 +215,12 @@ const verdicts = new Verdicts(
     (id, source, result) => pubsub.reportMessageValidationResult(id, source, result),
     PENDING_VERDICTS, VERDICT_TIMEOUT_MS, slog,
 )
-const blockPolicy = new BlockPolicy()
+// GOSSIP_SOURCE_BLOCK_BURST raises a peer's block budget for the relay tests,
+// whose one sender publishes far more blocks than any real peer relays.
+const sourceBlockBurst = parseInt(process.env.GOSSIP_SOURCE_BLOCK_BURST ?? "", 10)
+const blockPolicy = new BlockPolicy(Date.now, Number.isInteger(sourceBlockBurst) && sourceBlockBurst > 0
+    ? { burst: sourceBlockBurst, perSec: sourceBlockBurst }
+    : {})
 // Before any subscription, so no message is forwarded unchecked. A block is
 // held to its size bound before the known-block check parses it.
 const topicValidators = topicValidatorsFor(ALL_TOPICS, topicLimits, noteOversized, {
@@ -233,7 +238,8 @@ let client = null
 let clientGoneTimer = null
 
 function send(obj) {
-    if (!client || client.destroyed) return
+    // Callbacks such as peer disconnects may fire while the node closes IPC.
+    if (!client || client.destroyed || !client.writable) return
     client.write(JSON.stringify({ v: PROTOCOL_VERSION, ...obj }) + "\n")
 }
 
@@ -405,6 +411,9 @@ const server = net.createServer((socket) => {
     client = socket
     if (clientGoneTimer) clearTimeout(clientGoneTimer)
     const rl = readline.createInterface({ input: socket })
+    // readline re-emits the socket's errors (EPIPE when the node goes away
+    // mid-write); unhandled, one would crash the sidecar during teardown.
+    rl.on("error", (e) => slog(`IPC read error: ${e.code ?? e.message}`))
     rl.on("line", (line) => {
         let cmd
         try {

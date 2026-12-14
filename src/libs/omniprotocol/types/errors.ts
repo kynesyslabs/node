@@ -64,7 +64,15 @@ export class RequestTimeoutError extends ConnectionTimeoutError {
 // An established connection went away with the request on it. The peer may
 // already have acted on the request, so it must not be resent elsewhere.
 export class ConnectionLostError extends ConnectionError {
-    constructor(message: string) {
+    /**
+     * @param refusedAtCapacity the peer said it had no room for the
+     *   connection before reading anything on it, so no handler ran. A close
+     *   without that word, even before any reply, stays inconclusive.
+     */
+    constructor(
+        message: string,
+        readonly refusedAtCapacity = false,
+    ) {
         super(message)
         this.name = "ConnectionLostError"
     }
@@ -88,5 +96,18 @@ export class InvalidAuthBlockFormatError extends OmniProtocolError {
     constructor(message: string) {
         super(message, 0xf006)
         this.name = "InvalidAuthBlockFormatError"
+    }
+}
+
+/**
+ * The peer refused the request before any handler ran (its authentication
+ * check failed, e.g. its replay cache had no slot for us), so it did not act
+ * on it and the call may be sent again over HTTP. A plain Error: the peer's
+ * refusal is no protocol fault of ours, so OMNI_FATAL does not apply.
+ */
+export class PeerRefusedRequestError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = "PeerRefusedRequestError"
     }
 }

@@ -160,7 +160,8 @@ export async function verifySeededNfts(
             owner: row.nft_owner as string,
             proofTx: row.nft_proof_tx as string,
         }
-        const proof = await verifyNftProof(nft, row.address, Date.now(), Infinity)
+        // Every seat at once: the pool lane, as the intake lane refuses past 3 running + 4 queued.
+        const proof = await verifyNftProof(nft, row.address, Date.now(), Infinity, { lane: "pool" })
         if (proof.status !== "valid") return `${where}: NFT proof ${proof.status}: ${proof.reason}`
         return null
     })

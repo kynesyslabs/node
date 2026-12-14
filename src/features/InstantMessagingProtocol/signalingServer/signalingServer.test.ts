@@ -37,6 +37,7 @@ mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({
     default: {
         getInstance: () => ({
             verify: async () => true,
+            verifyUnlessBusy: async () => true,
             sign: async () => ({ signature: new Uint8Array(64) }),
         }),
     },
@@ -62,6 +63,7 @@ mock.module("@/model/datasource", () => ({
 }))
 
 const { SignalingServer } = await import("./signalingServer")
+const { CHAIN_WRITE_BUSY, IM_CHAIN_WRITE_LIMITS } = await import("./chainWriteBudget")
 const { getSharedState } = await import("@/utilities/sharedState")
 const { INDEX_KEY_MAX_BYTES } = await import("@/libs/blockchain/validation/postgresStorable")
 
@@ -90,8 +92,8 @@ afterEach(() => {
 })
 
 /** A client socket; `next` is the next message it receives, or null after `ms`. */
-async function connect() {
-    const ws = new WebSocket(url)
+async function connect(headers?: Record<string, string>) {
+    const ws = new WebSocket(url, headers ? ({ headers } as never) : undefined)
     const inbox: any[] = []
     let wake: (() => void) | null = null
     ws.onmessage = event => {
@@ -118,8 +120,8 @@ async function connect() {
     }
 }
 
-async function registered(clientId: string) {
-    const client = await connect()
+async function registered(clientId: string, headers?: Record<string, string>) {
+    const client = await connect(headers)
     // A proof without a challenge must sign the advertised key bytes ([1, 2, 3]).
     const proof = { algorithm: "ed25519", serializedSignedData: "AA==", serializedPublicKey: "AA==", serializedMessage: "AQID" }
     client.send({ type: "register", payload: { clientId, publicKey: [1, 2, 3], verification: proof } })
@@ -139,6 +141,7 @@ function online(clientId: string): unknown[] {
         publicKey: new Uint8Array([1, 2, 3]),
         signingPublicKey: new Uint8Array(32),
         deliverQueued: false,
+        keyBound: false,
     })
     return received
 }
@@ -236,6 +239,69 @@ describe("SignalingServer message target", () => {
     })
 })
 
+describe("SignalingServer chain write budget", () => {
+    const busy = { type: "error", payload: { errorType: "INTERNAL_ERROR", details: CHAIN_WRITE_BUSY } }
+    async function drain(client: { next: (ms?: number) => Promise<any> }) {
+        const frames: any[] = []
+        for (let f = await client.next(300); f !== null; f = await client.next(300)) frames.push(f)
+        return frames
+    }
+
+    it("writes at most a sender's burst of online messages at once, and refuses the rest unwritten", async () => {
+        const sender = await registered("alice")
+        const target = await registered(ACCOUNT)
+        for (let i = 0; i < IM_CHAIN_WRITE_LIMITS.perSenderBurst + 5; i++) sender.send(send(ACCOUNT))
+        const refusals = await drain(sender)
+        const delivered = await drain(target)
+        expect(added).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        expect(delivered).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        expect(refusals).toHaveLength(5)
+        for (const r of refusals) expect(r).toMatchObject(busy)
+    })
+
+    it("holds the offline path to the same budget, and keeps no row for a refused message", async () => {
+        const sender = await registered("alice")
+        ;(server as any).registerMode = "strict"
+        for (let i = 0; i < IM_CHAIN_WRITE_LIMITS.perSenderBurst + 5; i++) sender.send(send(ACCOUNT))
+        const frames = await drain(sender)
+        expect(frames.filter(f => f.type === "message_queued")).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        expect(frames.filter(f => f.type === "error")).toHaveLength(5)
+        expect(added).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        expect(stored).toHaveLength(IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+    })
+
+    it("tells clients behind a trusted proxy apart by their forwarded address", async () => {
+        const { RateLimiter } = await import("@/libs/network/middleware/rateLimiter")
+        const limiter = new RateLimiter({ ...getSharedState.rateLimitConfig, trustedProxies: ["127.0.0.1/32"], xffMode: "strict" })
+        server.disconnect()
+        server = new SignalingServer(0, (req, s) => limiter.getClientIP(req, s))
+        url = `ws://127.0.0.1:${(server as any).server.port}`
+        const target = await registered(ACCOUNT)
+        const behind = (ip: string) => ({ "X-Forwarded-For": ip })
+        // Two keys on one forwarded address fill that address; a third key on
+        // another address still has its own burst
+        const senders = [
+            await registered("a1", behind("203.0.113.1")),
+            await registered("a2", behind("203.0.113.1")),
+            await registered("b1", behind("203.0.113.2")),
+        ]
+        for (const s of senders) for (let i = 0; i < IM_CHAIN_WRITE_LIMITS.perSenderBurst; i++) s.send(send(ACCOUNT))
+        await drain(target)
+        for (const s of senders) await drain(s)
+        expect(added).toHaveLength(IM_CHAIN_WRITE_LIMITS.perAddressBurst + IM_CHAIN_WRITE_LIMITS.perSenderBurst)
+        limiter.destroy()
+    })
+
+    it("counts fresh sender IDs on one address against that address", async () => {
+        const target = await registered(ACCOUNT)
+        const senders = await Promise.all(["s1", "s2", "s3"].map(id => registered(id)))
+        for (const s of senders) for (let i = 0; i < IM_CHAIN_WRITE_LIMITS.perSenderBurst; i++) s.send(send(ACCOUNT))
+        await drain(target)
+        for (const s of senders) await drain(s)
+        expect(added).toHaveLength(IM_CHAIN_WRITE_LIMITS.perAddressBurst)
+    })
+})
+
 describe("SignalingServer public key request", () => {
     it("refuses a target ID longer than its columns index", async () => {
         const client = await registered("alice")
@@ -248,6 +314,87 @@ describe("SignalingServer public key request", () => {
         const client = await registered("alice")
         await registered(ACCOUNT)
         client.send({ type: "request_public_key", payload: { targetId: ACCOUNT } })
-        expect(await client.next()).toMatchObject({ type: "public_key_response", payload: { peerId: ACCOUNT, publicKey: [1, 2, 3] } })
+        // Registered under an ID its signing key does not prove: marked so
+        expect(await client.next()).toMatchObject({
+            type: "public_key_response",
+            payload: { peerId: ACCOUNT, publicKey: [1, 2, 3], keyBound: false },
+        })
     })
 })
+
+describe("SignalingServer error frames", () => {
+    const keyRequest = (targetId: unknown, requestId?: unknown) => ({
+        type: "request_public_key",
+        ...(requestId === undefined ? {} : { requestId }),
+        payload: { targetId },
+    })
+
+    it("name the request they refuse", async () => {
+        const client = await registered("alice")
+        client.send(keyRequest("nobody", "r7"))
+        const error = await client.next()
+        expect(error).toMatchObject({ type: "error", requestId: "r7" })
+    })
+
+    it("name no request when the frame named none", async () => {
+        const client = await registered("alice")
+        client.send(keyRequest("nobody"))
+        const error = await client.next()
+        expect(error.type).toBe("error")
+        expect(error).not.toHaveProperty("requestId")
+    })
+
+    it.each([5, "", "x".repeat(65), { id: "r1" }])("do not echo a request id that is not a short string (%p)", async requestId => {
+        const client = await registered("alice")
+        client.send(keyRequest("nobody", requestId))
+        const error = await client.next()
+        expect(error.type).toBe("error")
+        expect(error).not.toHaveProperty("requestId")
+    })
+
+    it("keep each request's id when requests are handled at the same time", async () => {
+        const client = await registered("alice")
+        client.send(keyRequest("nobody", "r1"))
+        client.send(keyRequest(LONG_ID, "r2"))
+        client.send({ type: "message", requestId: "r3", payload: { targetId: "nobody", message: ENCRYPTED } })
+        const errors = [await client.next(), await client.next(), await client.next()]
+        const byId = Object.fromEntries(errors.map(error => [error.requestId, error.payload.errorType]))
+        expect(byId).toEqual({
+            r1: "PEER_NOT_FOUND",
+            r2: "INVALID_MESSAGE",
+            r3: expect.any(String),
+        })
+    })
+
+    it("keep each request's id across the awaits before the refusal", async () => {
+        const sender = await registered("alice")
+        ;(server as any).registerMode = "strict"
+        const held = new Map<string, (error: Error) => void>()
+        ;(server as any).storeOfflineMessage = (_from: string, to: string) =>
+            new Promise((_resolve, reject) => held.set(to, reject))
+        const first = "0x" + "a".repeat(64)
+        const second = "0x" + "b".repeat(64)
+        sender.send({ ...send(first), requestId: "r1" })
+        sender.send({ ...send(second), requestId: "r2" })
+        while (held.size < 2) await new Promise(resolve => setTimeout(resolve, 5))
+        held.get(second)!(new Error("store down"))
+        const secondError = await sender.next()
+        held.get(first)!(new Error("store down"))
+        const firstError = await sender.next()
+        expect([secondError.requestId, firstError.requestId]).toEqual(["r2", "r1"])
+        expect(secondError.payload.errorType).toBe("INTERNAL_ERROR")
+        expect(firstError.payload.errorType).toBe("INTERNAL_ERROR")
+    })
+
+    it("name no request on a frame that is not JSON", async () => {
+        const raw = new WebSocket(url)
+        await new Promise(resolve => (raw.onopen = resolve))
+        sockets.push(raw)
+        const reply = new Promise<any>(resolve => (raw.onmessage = event => resolve(JSON.parse(String(event.data)))))
+        raw.send("{not json")
+        const error = await reply
+        expect(error.type).toBe("error")
+        expect(error).not.toHaveProperty("requestId")
+    })
+})
+

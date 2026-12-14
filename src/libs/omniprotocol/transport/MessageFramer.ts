@@ -12,6 +12,10 @@ import { PrimitiveDecoder, PrimitiveEncoder } from "../serialization/primitives"
 import { AuthBlockParser } from "../auth/parser"
 import type { AuthBlock } from "../auth/types"
 import { InvalidAuthBlockFormatError } from "../types/errors"
+import {
+    SMALL_REQUEST_MAX_PAYLOAD_SIZE,
+    SMALL_REQUEST_OPCODES,
+} from "../constants"
 
 /** A frame announced a payload larger than the framer currently accepts. */
 export class FrameTooLargeError extends Error {
@@ -66,6 +70,43 @@ export class MessageFramer {
      */
     setMaxPayloadSize(bytes: number): void {
         this.maxPayloadSize = Math.min(bytes, MessageFramer.MAX_PAYLOAD_SIZE)
+    }
+
+    private smallRequestCaps = false
+
+    /**
+     * Hold requests on SMALL_REQUEST_OPCODES to SMALL_REQUEST_MAX_PAYLOAD_SIZE,
+     * whoever sends them: on by the side that serves requests.
+     */
+    capSmallRequests(): void {
+        this.smallRequestCaps = true
+    }
+
+    private largeFrameAllowed: (opcode: number, sequence: number) => boolean =
+        () => false
+
+    /**
+     * Frames past the lowered cap that `allowed` names (e.g. the answer to a
+     * request this side sent) may still use the full MAX_PAYLOAD_SIZE.
+     */
+    setLargeFrameAllowance(
+        allowed: (opcode: number, sequence: number) => boolean,
+    ): void {
+        this.largeFrameAllowed = allowed
+    }
+
+    /**
+     * Whole size of the frame at the head of the buffer as its header
+     * announces it (header, payload, checksum; auth block not counted), or
+     * the buffered bytes while the header is still incomplete.
+     */
+    announcedFrameBytes(): number {
+        if (this.buffer.length < MessageFramer.HEADER_SIZE) {
+            return this.buffer.length
+        }
+        return (
+            MessageFramer.MIN_MESSAGE_SIZE + this.buffer.readUInt32BE(4)
+        )
     }
 
     /**
@@ -260,18 +301,37 @@ export class MessageFramer {
             PrimitiveDecoder.decodeUInt32(this.buffer, offset)
         offset += lengthBytes
 
-        // Validate payload size to prevent DoS attacks
-        if (payloadLength > this.maxPayloadSize) {
-            // Drop buffered data so we don't retain attacker-controlled bytes in memory
-            this.buffer = Buffer.alloc(0)
-            this.store = Buffer.alloc(0)
-            throw new FrameTooLargeError(payloadLength, this.maxPayloadSize)
-        }
-
         // Sequence/Message ID (4 bytes)
         const { value: sequence, bytesRead: sequenceBytes } =
             PrimitiveDecoder.decodeUInt32(this.buffer, offset)
         offset += sequenceBytes
+
+        // Validate payload size to prevent DoS attacks
+        const limit =
+            payloadLength > this.maxPayloadSize &&
+            payloadLength <= MessageFramer.MAX_PAYLOAD_SIZE &&
+            this.largeFrameAllowed(opcode, sequence)
+                ? MessageFramer.MAX_PAYLOAD_SIZE
+                : this.maxPayloadSize
+        // Requests only: answers travel under their own opcode.
+        if (
+            this.smallRequestCaps &&
+            SMALL_REQUEST_OPCODES.has(opcode) &&
+            payloadLength > SMALL_REQUEST_MAX_PAYLOAD_SIZE
+        ) {
+            this.buffer = Buffer.alloc(0)
+            this.store = Buffer.alloc(0)
+            throw new FrameTooLargeError(
+                payloadLength,
+                SMALL_REQUEST_MAX_PAYLOAD_SIZE,
+            )
+        }
+        if (payloadLength > limit) {
+            // Drop buffered data so we don't retain attacker-controlled bytes in memory
+            this.buffer = Buffer.alloc(0)
+            this.store = Buffer.alloc(0)
+            throw new FrameTooLargeError(payloadLength, limit)
+        }
 
         return {
             version,

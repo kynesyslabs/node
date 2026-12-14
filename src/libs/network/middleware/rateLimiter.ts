@@ -10,6 +10,7 @@ import { getAuthContext, setAuthContext } from "../authContext"
 import { AUDIENCE_HEADER, BODY_HASH_HEADER } from "../peerHttpAuth"
 import {
     verifySignature,
+    identityKey,
     isKeyWhitelisted,
     VerificationResult,
 } from "../verifySignature"
@@ -17,8 +18,11 @@ import { PeerManager } from "@/libs/peer"
 import { getStakedSet } from "@/libs/consensus/stakedSet"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import {
+    RATE_LIMIT_CONFIRMS_PER_BLOCK,
     RATE_LIMIT_DEFAULT_BLOCK_DURATION_MS,
+    RATE_LIMIT_EXEMPT_VERIFIES_IN_FLIGHT,
     RATE_LIMIT_MAX_TRACKED_COUNTERS,
+    RATE_LIMIT_VERIFIES_IN_FLIGHT,
 } from "@/utilities/constants"
 
 /** Separates the bucket name from the client IP in a counter key. */
@@ -43,6 +47,8 @@ interface RateLimitData {
      * The block expiry time in milliseconds
      */
     blockExpiry?: number
+    /** Requests refused during the current block: logged once, when it ends. */
+    refusedWhileBlocked?: number
 }
 
 /** Counter key: one per limit bucket per client subject. */
@@ -93,6 +99,8 @@ interface RateLimitConfig {
     whitelistedKeys: string[]
     methodLimits: Record<string, MethodLimitConfig>
     txPerBlock: number
+    /** confirmTx calls of other types per /64 per block. */
+    confirmsPerBlock?: number
     /** Optional — most counters kept at once; the oldest are dropped past it. */
     maxTrackedCounters?: number
     /**
@@ -278,9 +286,11 @@ export function explicitXffMode(
 
 export class RateLimiter {
     public ipRequests = new Map<string, RateLimitData>()
+    /** Signature checks running per source; an entry lives while one runs. */
+    private verifiesInFlight = new Map<string, number>()
     public config: RateLimitConfig
     /** Identity confirmTx requests per client address in the current block. */
-    private identityConfirms = new Map<string, { block: number; count: number }>()
+    private confirmsThisBlock = new Map<string, { block: number; count: number }>()
     public cleanupInterval: Timer
     private static instance: RateLimiter
     /**
@@ -448,6 +458,68 @@ export class RateLimiter {
      * value falls back to the default: a block that expires the moment it
      * is set, or never gets a valid expiry, would not block at all.
      */
+    /**
+     * The 429 for a signed request whose source is blocked on the bucket the
+     * request counts against, or null. Read only: nothing is counted here.
+     */
+    private overRequestBudget(req: Request, clientIP: string, identity: string): Response | null {
+        if (this.isTrustedInternalRequest(req, clientIP)) return null
+        // A key exempt once verified (whitelisted, or a validator) is let
+        // through to prove itself; a false claim fails verification and is
+        // counted in that key's own failure bucket.
+        if (this.claimsExemptKey(identity)) return null
+        const data = this.ipRequests.get(bucketKey(this.bucketFor(this.getMethodFromRequest(req)), clientIP))
+        const now = Date.now()
+        if (!data?.blocked || !(data.blockExpiry > now)) return null
+        data.refusedWhileBlocked = (data.refusedWhileBlocked ?? 0) + 1
+        return this.blockedResponse(Math.ceil((data.blockExpiry - now) / 1000), "IP blocked due to rate limiting")
+    }
+
+    /**
+     * Takes one of the source's in-flight verify slots. Returns the release,
+     * or null when the source already has its limit running. A claim of a
+     * validator key gets its own, larger allowance, so a source faking one
+     * cannot take the slots of an honest client behind the same address.
+     */
+    private startVerify(req: Request, clientIP: string, exemptClaim: boolean): (() => void) | null {
+        if (this.isTrustedInternalRequest(req, clientIP)) return () => {}
+        const key = `${exemptClaim ? "exempt" : "open"}${BUCKET_SEPARATOR}${rateLimitSubject(clientIP)}`
+        const limit = exemptClaim
+            ? RATE_LIMIT_EXEMPT_VERIFIES_IN_FLIGHT
+            : RATE_LIMIT_VERIFIES_IN_FLIGHT
+        const running = this.verifiesInFlight.get(key) ?? 0
+        if (running >= limit) return null
+        this.verifiesInFlight.set(key, running + 1)
+        let released = false
+        return () => {
+            if (released) return
+            released = true
+            const left = (this.verifiesInFlight.get(key) ?? 1) - 1
+            if (left > 0) this.verifiesInFlight.set(key, left)
+            else this.verifiesInFlight.delete(key)
+        }
+    }
+
+    /** Whether a signed request's identity names a key exempt once verified. */
+    private claimsExemptKey(identity: string): boolean {
+        const claimedKey = identityKey(identity).publicKeyHex
+        return (
+            isKeyWhitelisted(claimedKey, this.config.whitelistedKeys) ||
+            this.isTrustedPeerKey(claimedKey)
+        )
+    }
+
+    /** Logs how many requests a block refused, once it is over. */
+    private logBlockEnd(clientIP: string, ipData: RateLimitData): void {
+        const refused = ipData.refusedWhileBlocked ?? 0
+        delete ipData.refusedWhileBlocked
+        if (refused > 0) {
+            log.warning(
+                `[Rate Limiter] Block on IP ${clientIP} ended; it refused ${refused} request(s)`,
+            )
+        }
+    }
+
     private blockDurationMs(): number {
         const configured = this.config.blockDurationMs
         return Number.isFinite(configured) && configured > 0
@@ -525,6 +597,8 @@ export class RateLimiter {
             if (data.blocked && data.blockExpiry > now) {
                 continue
             }
+            // A block that ran out with no request after it is reported here.
+            if (data.refusedWhileBlocked) this.logBlockEnd(parts.ip, data)
 
             // Past its block the entry still carries the count of its
             // window, which is what holds a long-window cap.
@@ -742,8 +816,7 @@ export class RateLimiter {
      * behind the same address claiming that very key can block it.
      */
     private authFailureBucketFor(identity: string): string {
-        const claimed = identity.slice(identity.indexOf(":") + 1)
-        const key = claimed.trim().toLowerCase().replace(/^0x/, "")
+        const key = identityKey(identity).publicKeyHex.trim().toLowerCase().replace(/^0x/, "")
         if (!/^[0-9a-f]+$/.test(key)) return AUTH_FAILURE_BUCKET
         const localKey = getSharedState.keypair?.publicKey
             ? uint8ArrayToHex(getSharedState.keypair.publicKey as Uint8Array)
@@ -773,7 +846,15 @@ export class RateLimiter {
         if (!authCtx.verified || !authCtx.publicKey) {
             return false
         }
-        return this.isTrustedPeerKey(authCtx.publicKey)
+        return (
+            this.isTrustedPeerKey(authCtx.publicKey) ||
+            this.isWhitelistedKey(authCtx.publicKey)
+        )
+    }
+
+    /** Whether `publicKey` is one the operator listed to bypass the limits. */
+    public isWhitelistedKey(publicKey: string): boolean {
+        return isKeyWhitelisted(publicKey, this.config.whitelistedKeys)
     }
 
     /**
@@ -783,20 +864,36 @@ export class RateLimiter {
      * port gets around the other's limit.
      */
     public admitIdentityConfirm(ip: string): boolean {
-        const key = ip.startsWith("::ffff:") ? ip.slice("::ffff:".length) : ip
+        return this.admitConfirm(ip, true)
+    }
+
+    /**
+     * Counts one confirmTx from `ip` in the current block; false once its
+     * limit is already counted there. Identity confirms keep `txPerBlock`;
+     * every other type shares `confirmsPerBlock`.
+     */
+    public admitConfirm(ip: string, identity: boolean): boolean {
+        const key = `${identity ? "identity" : "other"}${BUCKET_SEPARATOR}${rateLimitSubject(ip)}`
+        const limit = identity
+            ? this.config.txPerBlock
+            : (this.config.confirmsPerBlock ?? RATE_LIMIT_CONFIRMS_PER_BLOCK)
         const block = getSharedState.lastBlockNumber
-        const entry = this.identityConfirms.get(key)
+        const entry = this.confirmsThisBlock.get(key)
         if (entry && entry.block === block) {
             entry.count++
-            return entry.count <= this.config.txPerBlock
+            return entry.count <= limit
         }
-        this.identityConfirms.delete(key)
-        this.identityConfirms.set(key, { block, count: 1 })
+        this.confirmsThisBlock.delete(key)
+        this.confirmsThisBlock.set(key, { block, count: 1 })
         const max = this.config.maxTrackedCounters ?? RATE_LIMIT_MAX_TRACKED_COUNTERS
-        if (this.identityConfirms.size > max) {
-            for (const [oldKey, old] of this.identityConfirms) {
-                if (this.identityConfirms.size <= max / 2) break
-                if (old.block !== block) this.identityConfirms.delete(oldKey)
+        // Oldest first, in insertion order, down to half: one scan per
+        // max/2 new sources however many count in this block. A source cut
+        // here starts its count again, which more than max/2 sources could
+        // spend anyway.
+        if (this.confirmsThisBlock.size > max) {
+            for (const oldKey of this.confirmsThisBlock.keys()) {
+                if (this.confirmsThisBlock.size <= max / 2) break
+                this.confirmsThisBlock.delete(oldKey)
             }
         }
         return true
@@ -890,13 +987,16 @@ export class RateLimiter {
             // Skip rate limiting for infra/probe endpoints. LB and k8s
             // liveness/readiness probes hit /health frequently from a single
             // source IP and should never be 429-throttled. /version is small
-            // and equally cheap to serve unconditionally.
+            // and equally cheap to serve unconditionally. A signed probe is an
+            // operator asking for the error details these routes keep from
+            // others: it is verified and limited as any signed request.
             const path = new URL(req.url).pathname
             if (
-                path === "/health" ||
-                path === "/health/live" ||
-                path === "/health/subsystems" ||
-                path === "/version"
+                (path === "/health" ||
+                    path === "/health/live" ||
+                    path === "/health/subsystems" ||
+                    path === "/version") &&
+                !(req.headers.get("identity") && req.headers.get("signature"))
             ) {
                 return await next()
             }
@@ -930,6 +1030,11 @@ export class RateLimiter {
                     )
                 }
 
+                // So is a source already over its request budget: a valid
+                // signature would not get it served, so none is verified.
+                const overBudget = this.overRequestBudget(req, clientIP, identity)
+                if (overBudget) return overBudget
+
                 // AUDIT C3b — once nonceEnforcement is active, require the
                 // timestamp-bound auth signature (kills the static replayable
                 // token). Pre-fork keeps the legacy bare-pubkey verification so
@@ -938,14 +1043,34 @@ export class RateLimiter {
                     "nonceEnforcement",
                     getSharedState.lastBlockNumber ?? 0,
                 )
-                verifyResult = await verifySignature(
-                    identity,
-                    signature,
-                    timestamp,
-                    requireTimestampBinding,
-                    bodyHash,
-                    audience,
-                )
+                const exemptClaim = this.claimsExemptKey(identity)
+                const release = this.startVerify(req, clientIP, exemptClaim)
+                if (!release) {
+                    return this.blockedResponse(1, "Too many signed requests in flight")
+                }
+                try {
+                    verifyResult = await verifySignature(
+                        identity,
+                        signature,
+                        timestamp,
+                        requireTimestampBinding,
+                        bodyHash,
+                        audience,
+                        { reserved: exemptClaim },
+                    )
+                } finally {
+                    release()
+                }
+
+                if (verifyResult.busy) {
+                    return new Response(
+                        JSON.stringify({ error: verifyResult.error }),
+                        {
+                            status: 503,
+                            headers: { "Content-Type": "application/json", "Retry-After": "1" },
+                        },
+                    )
+                }
 
                 if (!verifyResult.valid) {
                     log.error(
@@ -1069,18 +1194,19 @@ export class RateLimiter {
         if (ipData.blocked && !(ipData.blockExpiry > now)) {
             ipData.blocked = false
             delete ipData.blockExpiry
+            this.logBlockEnd(clientIP, ipData)
         }
 
         const isBlocked = ipData.blocked
 
-        // Check if IP is currently blocked
+        // Check if IP is currently blocked. One line when the block starts
+        // and one when it ends: a line per refused request would let the
+        // refused flood itself fill the log pipe.
         if (isBlocked) {
             const remainingTime = Math.ceil(
                 (ipData.blockExpiry - now) / 1000,
             )
-            log.warning(
-                `[Rate Limiter] Blocked request from IP ${clientIP}, ${remainingTime}s remaining`,
-            )
+            ipData.refusedWhileBlocked = (ipData.refusedWhileBlocked ?? 0) + 1
 
             return this.blockedResponse(
                 remainingTime,
@@ -1201,6 +1327,7 @@ export class RateLimiter {
             const parts = splitBucketKey(key)
             const asked = parts ? bySubject.get(parts.ip) : undefined
             if (!asked || !ipData.blocked) continue
+            this.logBlockEnd(parts!.ip, ipData)
             ipData.blocked = false
             delete ipData.blockExpiry
             ipData.count = 0

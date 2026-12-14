@@ -282,19 +282,10 @@ export class ConnectionPool extends EventEmitter {
         peerIdentity: string,
     ): Promise<void> {
         if (!this.ipSlots.has(connection)) return
-        let validator = false
-        try {
-            const { isMergePeerEligible } = await import(
-                "src/libs/consensus/mergePeerEligibility"
-            )
-            // Same rule as committee membership: the staked set and the
-            // eligible pool from chain state, not the self-reported peerlist.
-            validator = await isMergePeerEligible(peerIdentity)
-        } catch (error) {
-            log.warning(
-                `[ConnectionPool] Validator lookup failed for ${peerIdentity}, keeping its per-IP slot: ${error}`,
-            )
-        }
+        // The connection asked the chain when the identity was proven (same
+        // rule as committee membership: the staked set and the eligible
+        // pool, not the self-reported peerlist); a failed lookup is no.
+        const validator = await connection.provenValidatorVerdict()
         if (validator) {
             connection.markProvenValidator()
             this.releaseIpSlot(connection, true)
@@ -337,7 +328,9 @@ export class ConnectionPool extends EventEmitter {
         options: ConnectionOptions = {},
     ): Promise<PeerConnection | null> {
         // Try to reuse existing usable connection (prefers newest)
-        const totalConnections = this.getTotalConnectionCount()
+        // Only the sockets this node opened: inbound ones are the peers' to
+        // spend, and counting them let outsiders exhaust our own dialing.
+        const totalConnections = this.getOutboundConnectionCount()
         const existing = this.findUsableConnection(
             peerIdentity,
             connectionString,
@@ -403,8 +396,14 @@ export class ConnectionPool extends EventEmitter {
             retiring = this.closeConnection(retired)
         }
 
-        // Create new outbound connection
-        const connection = new PeerConnection(peerIdentity, connectionString)
+        // Create new outbound connection. The peer can send requests on it
+        // too, so they count against the same limits as on inbound ones.
+        const connection = new PeerConnection(
+            peerIdentity,
+            connectionString,
+            undefined,
+            this.rateLimiter,
+        )
 
         // Add to pool before connecting (allows tracking). Re-read: retiring
         // may have removed this peer's entry.
@@ -870,6 +869,48 @@ export class ConnectionPool extends EventEmitter {
         )
     }
 
+    /** Connections this node opened, across all peers. */
+    public getOutboundConnectionCount(): number {
+        let count = 0
+        for (const peerConnections of this.connections.values()) {
+            for (const c of peerConnections) if (c.origin === "outbound") count++
+        }
+        return count
+    }
+
+    /**
+     * At the server's connection cap, closes the least recently active
+     * inbound connection that is not a proven validator's (pending ones
+     * included, idle ones first), so the newcomer, which may be a validator,
+     * gets its place. Free keys cannot then hold every slot. Returns whether
+     * one was closed.
+     */
+    evictForNewcomer(): boolean {
+        const candidates: PeerConnection[] = [...this.pendingConnections.values()]
+        for (const peerConnections of this.connections.values()) {
+            for (const c of peerConnections) {
+                if (c.origin === "inbound" && !c.isProvenValidator()) candidates.push(c)
+            }
+        }
+        const victim = candidates.sort(
+            (a, b) =>
+                Number(a.hasPendingWork()) - Number(b.hasPendingWork()) ||
+                a.getLastActivity() - b.getLastActivity(),
+        )[0]
+        if (!victim) return false
+        log.warning(
+            `[ConnectionPool] Connection cap reached: closing ${victim.socketId} (${victim.peerIdentity}), the least recently active non-validator inbound connection`,
+        )
+        // Out of the count now, not when its socket finishes closing: a burst
+        // of newcomers would otherwise all pick this one and pass the cap.
+        for (const [tempId, pending] of this.pendingConnections) {
+            if (pending === victim) this.pendingConnections.delete(tempId)
+        }
+        this.closeConnection(victim).catch(() => {})
+        this.emit("connection_evicted", victim.peerIdentity, victim.socketId)
+        return true
+    }
+
     /**
      * Get total connection count across all peers (excluding pending)
      */
@@ -946,13 +987,20 @@ export class ConnectionPool extends EventEmitter {
 
             connectionsToClose.push(...terminalConnections)
 
-            // Keep one idle connection per identity to maintain peer presence
-            if (
-                activeConnections.length === 0 &&
-                idleTimedOutConnections.length > 0
-            ) {
-                connectionsToClose.push(...idleTimedOutConnections.slice(1))
-                activeConnections.push(idleTimedOutConnections[0])
+            // Keep one idle connection per identity to maintain peer
+            // presence: one we opened, or one from a proven validator. An
+            // idle inbound connection from any other key is closed, or a
+            // fresh key per connection would keep each one forever.
+            const keep = idleTimedOutConnections.find(
+                connection =>
+                    connection.origin === "outbound" ||
+                    connection.isProvenValidator(),
+            )
+            if (activeConnections.length === 0 && keep) {
+                connectionsToClose.push(
+                    ...idleTimedOutConnections.filter(c => c !== keep),
+                )
+                activeConnections.push(keep)
             } else {
                 connectionsToClose.push(...idleTimedOutConnections)
             }

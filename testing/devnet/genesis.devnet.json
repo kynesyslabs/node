@@ -76,6 +76,18 @@
     "txShapeBinding": {
       "activationHeight": 0
     },
+    "committeeEvidence": {
+      "activationHeight": 0
+    },
+    "storageMetadataCap": {
+      "activationHeight": 0
+    },
+    "uniformTxFee": {
+      "activationHeight": 0
+    },
+    "mempoolBalanceCheck": {
+      "activationHeight": 0
+    },
     "web2ProofBinding": {
       "activationHeight": 0
     },
@@ -95,6 +107,24 @@
       "activationHeight": null
     },
     "nftValidatorGating": {
+      "activationHeight": null
+    },
+    "seatHolderChallenge": {
+      "activationHeight": null
+    },
+    "l2psSubnetCap": {
+      "activationHeight": null
+    },
+    "canonicalTxAmounts": {
+      "activationHeight": null
+    },
+    "phaseReplySigning": {
+      "activationHeight": null
+    },
+    "l2psBatchSeats": {
+      "activationHeight": null
+    },
+    "telegramBotKeys": {
       "activationHeight": null
     },
     "tlsnVerified": {
