@@ -68,7 +68,14 @@ port.on("message", async (msg: WorkerRequest) => {
         }
 
         if (msg.type === "verify") {
-            const result = await ucrypto.verify(msg.signedObject)
+            // A key or signature the library cannot read does not verify;
+            // it is the sender's input, never a reason to fail the request.
+            let result = false
+            try {
+                result = await ucrypto.verify(msg.signedObject)
+            } catch {
+                result = false
+            }
             port.postMessage({
                 type: "verifyResult",
                 requestId: msg.requestId,

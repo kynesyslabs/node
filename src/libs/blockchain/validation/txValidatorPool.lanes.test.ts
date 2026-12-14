@@ -123,4 +123,12 @@ describe("TxValidatorPool lanes", () => {
         await expect(pool.verifyUnlessBusy(signed)).rejects.toBeInstanceOf(PoolBusyError)
         for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
     })
+
+    it("answers false for an algorithm the crypto library does not know, without a worker", async () => {
+        const { pool, messages } = poolWith(2)
+        for (const algorithm of ["rsa", "", undefined, "__proto__"]) {
+            expect(await pool.verify({ ...signed, algorithm })).toBe(false)
+        }
+        expect(messages.length).toBe(0)
+    })
 })

@@ -129,6 +129,9 @@ function chunkContiguous<T>(items: T[], buckets: number): T[][] {
  *     to inline execution and logs a warning. (Defensive only; `start()`
  *     succeeding implies all workers are ready.)
  */
+/** The algorithms unifiedCrypto.verify knows. */
+const VERIFY_ALGORITHMS: ReadonlySet<unknown> = new Set(["ed25519", "falcon", "ml-dsa"])
+
 export default class TxValidatorPool {
     private static _instance: TxValidatorPool | null = null
     private workers: WorkerHandle[] = []
@@ -448,6 +451,9 @@ export default class TxValidatorPool {
                 "TxValidatorPool.verify() called but pool is not started",
             )
         }
+        // The algorithm comes from whoever sent the signature: one the crypto
+        // library does not know is an invalid signature, not a worker failure.
+        if (!VERIFY_ALGORITHMS.has(signed?.algorithm)) return false
         const handle = this.pickWorker(lane)
         if (!handle) {
             throw new Error("no workers available")
