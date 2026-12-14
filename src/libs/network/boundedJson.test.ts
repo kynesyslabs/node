@@ -21,6 +21,16 @@ describe("parseBoundedJson", () => {
         expect(parseBoundedJson(text)).toEqual(tx)
     })
 
+    it("parses a block reply carrying a transaction nested as deep as admission allows", async () => {
+        const { TX_MAX_NESTING } = await import("src/libs/blockchain/validation/postgresStorable")
+        // The transaction object itself is one level; its data fills the rest
+        let data: unknown = 1
+        for (let i = 0; i < TX_MAX_NESTING - 3; i++) data = [data]
+        const tx = { hash: "0x1", content: { data } }
+        const reply = { result: 200, response: { block: { number: 1 }, transactions: [tx] }, extra: null }
+        expect(parseBoundedJson(JSON.stringify(reply))).toEqual(reply)
+    })
+
     it("accepts nesting up to the depth bound and refuses one level more", () => {
         const at = "[".repeat(MAX_JSON_DEPTH) + "]".repeat(MAX_JSON_DEPTH)
         expect(jsonShapeProblem(at)).toBeNull()

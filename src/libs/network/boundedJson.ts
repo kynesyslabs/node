@@ -1,3 +1,5 @@
+import { TX_MAX_NESTING } from "src/libs/blockchain/validation/postgresStorable"
+
 /**
  * JSON from the network is parsed only when its shape is one a protocol
  * message can have. JSON.parse runs on the main thread, which the node's RPC,
@@ -9,8 +11,14 @@
  * payloads carry byte arrays as long lists of numbers.
  */
 
-/** Deepest nesting any protocol message uses, with ample room; a tx is about 6 deep. */
-export const MAX_JSON_DEPTH = 64
+/**
+ * Deepest nesting a message may have: the deepest transaction admission
+ * takes, plus room for the RPC, block and envelope objects that carry it.
+ * A reply carrying a valid transaction must parse wherever it arrives, or a
+ * block holding one could not be fetched. Parse cost is held by the
+ * per-byte container bound below, not by depth.
+ */
+export const MAX_JSON_DEPTH = TX_MAX_NESTING + 16
 
 /**
  * Bytes of document per array or object it may open. Transactions, blocks
