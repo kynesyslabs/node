@@ -24,7 +24,7 @@ jest.mock("src/libs/blockchain/validation/verifyBlock", () => ({ verifyBlock: as
 jest.mock("src/libs/blockchain/chain", () => ({ __esModule: true, default: { getBlockByHash: async () => null } }))
 jest.mock("@/forks", () => ({ serializeBlockContent: () => "" }))
 jest.mock("src/libs/crypto/hashing", () => ({ __esModule: true, default: { sha256: () => "" } }))
-jest.mock("./records", () => ({ isHeightsRecordShape: () => false, verifyHeightsRecord: async () => false }))
+jest.mock("./records", () => ({ isHeightsRecordShape: () => false, isCanonicalPubkey: () => true, verifyHeightsRecord: async () => false }))
 jest.mock("./metrics", () => ({ countTxRateLimited: jest.fn(), recordVerdict: jest.fn() }))
 
 const { validateTxMessage, __resetTxEnvelopes, __setTxEnvelopeMemoryCap } = await import(

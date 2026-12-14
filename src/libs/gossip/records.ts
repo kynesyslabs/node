@@ -85,6 +85,17 @@ export async function verifyHeightsRecord(
     }
 }
 
+/** How every node writes its own key: 0x and lowercase hex, 32 to 2592 bytes. */
+const CANONICAL_PUBKEY = /^0x(?:[0-9a-f]{2}){32,2592}$/
+
+/**
+ * Whether `pubkey` is spelled as nodes publish their own key. Records are
+ * tracked by key (sequence, origin), so one key must have one spelling.
+ */
+export function isCanonicalPubkey(pubkey: string): boolean {
+    return CANONICAL_PUBKEY.test(pubkey)
+}
+
 export function isHeightsRecordShape(x: unknown): x is HeightsRecord {
     const r = x as HeightsRecord
     return (

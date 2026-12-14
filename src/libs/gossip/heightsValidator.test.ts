@@ -25,7 +25,8 @@ jest.mock("src/libs/blockchain/validation/verifyBlock", () => ({ verifyBlock: as
 jest.mock("src/libs/blockchain/chain", () => ({ __esModule: true, default: { getBlockByHash: async () => null } }))
 jest.mock("@/forks", () => ({ serializeBlockContent: () => "" }))
 jest.mock("src/libs/crypto/hashing", () => ({ __esModule: true, default: { sha256: () => "" } }))
-jest.mock("./records", () => ({ isHeightsRecordShape: () => true, verifyHeightsRecord: verify }))
+const canonical = jest.fn((_key: string) => true)
+jest.mock("./records", () => ({ isHeightsRecordShape: () => true, isCanonicalPubkey: canonical, verifyHeightsRecord: verify }))
 jest.mock("./metrics", () => ({ countTxRateLimited: jest.fn(), recordVerdict: jest.fn() }))
 
 const { validateHeightsMessage, validateBlockMessage, resetBlockOriginBudgets } = await import("./validators?heights-validator-test" as "./validators")
@@ -87,6 +88,24 @@ describe("validateHeightsMessage budgets", () => {
             setSystemTime(new Date(start + i * 1000))
             expect((await validateHeightsMessage(record(nextSeq++, key), "dd-node")).result).toBe("accept")
         }
+    })
+})
+
+describe("heights key spelling", () => {
+    it("ignores a record whose key is not in canonical spelling, before any budget or signature check", async () => {
+        canonical.mockImplementation(() => false)
+        try {
+            verify.mockImplementation(async () => true)
+            for (let i = 0; i < HEIGHTS_PUBKEY_BURST + 2; i++) {
+                expect((await validateHeightsMessage(record(undefined, KEY.toUpperCase(), "p-spell"), "p-spell")).result).toBe("ignore")
+            }
+            expect(verify).not.toHaveBeenCalled()
+        } finally {
+            canonical.mockImplementation(() => true)
+        }
+        // The key's own budget and sequence were not touched
+        verify.mockImplementation(async () => true)
+        expect((await validateHeightsMessage(record(undefined, KEY, "p-spell"), "p-spell")).result).toBe("accept")
     })
 })
 

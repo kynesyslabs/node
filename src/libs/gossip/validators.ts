@@ -14,6 +14,7 @@ import log from "src/utilities/logger"
 
 import {
     HeightsRecord,
+    isCanonicalPubkey,
     isHeightsRecordShape,
     verifyHeightsRecord,
 } from "./records"
@@ -201,6 +202,13 @@ export async function validateHeightsMessage(
         log.debug("[GOSSIP] heights reject: malformed record shape")
         recordVerdict("heights", "reject")
         return { result: "reject" }
+    }
+    // Another spelling of a key would be tracked as another key. Ignored, not
+    // rejected: an older node relays such a record without fault of its own.
+    if (!isCanonicalPubkey(record.pubkey)) {
+        log.debug("[GOSSIP] heights ignore: key not in canonical spelling")
+        recordVerdict("heights", "ignore")
+        return { result: "ignore" }
     }
 
     // The staked set is this node's own state.

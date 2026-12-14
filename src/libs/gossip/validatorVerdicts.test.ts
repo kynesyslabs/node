@@ -9,6 +9,8 @@ import { beforeEach, describe, expect, it, mock } from "bun:test"
 
 const quiet = () => undefined
 const PUBLISHER = "aa".repeat(32)
+// Heights records name the key as a node writes its own: 0x and lowercase hex
+const HEIGHTS_KEY = "0x" + PUBLISHER
 const staked = new Set<string>()
 const poolVerify = mock(async (_req: unknown): Promise<boolean> => true)
 const sharedState = { signingAlgorithm: "ed25519", lastBlockNumber: 100, publicKeyHex: "00" }
@@ -36,7 +38,7 @@ const { validateHeightsMessage, validateTxMessage } = await import("./validators
 
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
 let seq = 1_800_000_000_000
-const heights = (pubkey = PUBLISHER, sig = "bb".repeat(64)) =>
+const heights = (pubkey = HEIGHTS_KEY, sig = "bb".repeat(64)) =>
     encode({ v: 1, pubkey, peerId: "peer", addrs: [], url: "", height: 100, headHash: "cd".repeat(32), seq: ++seq, sig })
 let txNonce = 0
 // A fresh signature per envelope: an accepted envelope's later copies are ignored (GHSA-x653).
@@ -62,6 +64,7 @@ const wrongLength = async () => {
 beforeEach(() => {
     staked.clear()
     staked.add(PUBLISHER)
+    staked.add(HEIGHTS_KEY)
     poolVerify.mockReset()
     poolVerify.mockImplementation(async () => true)
 })
@@ -69,6 +72,13 @@ beforeEach(() => {
 describe("heights gossip verdicts", () => {
     it("accepts a record signed by a staked key", async () => {
         expect((await validateHeightsMessage(heights())).result).toBe("accept")
+    })
+
+    it("ignores another spelling of a staked key without checking its signature", async () => {
+        const calls = poolVerify.mock.calls.length
+        expect(await validateHeightsMessage(heights("0x" + PUBLISHER.toUpperCase()))).toEqual({ result: "ignore" })
+        expect(await validateHeightsMessage(heights(PUBLISHER))).toEqual({ result: "ignore" })
+        expect(poolVerify.mock.calls.length).toBe(calls)
     })
 
     it("ignores a record from a key missing from this node's staked set", async () => {
@@ -86,14 +96,14 @@ describe("heights gossip verdicts", () => {
     it("rejects a record that is not JSON or not of record shape, and at the signature check one whose signature verifies false", async () => {
         poolVerify.mockImplementation(async () => false)
         expect(await validateHeightsMessage(heights())).toEqual({ result: "reject" })
-        expect(await validateHeightsMessage(encode({ v: 1, pubkey: PUBLISHER }))).toEqual({ result: "reject" })
+        expect(await validateHeightsMessage(encode({ v: 1, pubkey: HEIGHTS_KEY }))).toEqual({ result: "reject" })
         expect(await validateHeightsMessage(new TextEncoder().encode("{"))).toEqual({ result: "reject" })
     })
 
     it("rejects a record whose signature is not hex or has the wrong length for the algorithm, before the verifier", async () => {
         poolVerify.mockImplementation(wrongLength)
         for (const sig of MALFORMED) {
-            expect(await validateHeightsMessage(heights(PUBLISHER, sig))).toEqual({ result: "reject" })
+            expect(await validateHeightsMessage(heights(HEIGHTS_KEY, sig))).toEqual({ result: "reject" })
         }
         expect(poolVerify).not.toHaveBeenCalled()
     })

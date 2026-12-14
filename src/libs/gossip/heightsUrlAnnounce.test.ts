@@ -51,7 +51,7 @@ mock.module("src/libs/communications/broadcastManager", () => ({
 }))
 mock.module("src/libs/peer/identityLiveness", () => ({ reportTwin: quiet, twinSeenWithin: () => false }))
 mock.module("src/libs/network/txSubmission", () => ({ retryUnpublishedTxs: async () => undefined }))
-mock.module("./records", () => ({ buildHeightsRecord: async () => ({}), isHeightsRecordShape: () => false }))
+mock.module("./records", () => ({ buildHeightsRecord: async () => ({}), isHeightsRecordShape: () => false, isCanonicalPubkey: () => true }))
 mock.module("./validators", () => ({
     validateBlockMessage: async () => ({ result: "ignore" }),
     applyingBlocks: new Set<string>(),
