@@ -6,6 +6,7 @@
  */
 
 import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
 
 const getAccountTransactions = jest.fn()
 const decryptTx = jest.fn()
@@ -46,6 +47,7 @@ const structured = {
 }
 
 const row = (id: number, overrides: Record<string, unknown> = {}) => ({
+    id,
     hash: `h-${id}`,
     encrypted_hash: `e-${id}`,
     l1_batch_hash: null,
@@ -77,6 +79,74 @@ beforeEach(() => {
 })
 
 describe("getL2PSAccountTransactions", () => {
+    it("counts an oversized row in the offset but omits it from transactions", async () => {
+        const rows = [
+            row(3), row(2, { encrypted_payload: { data: "x".repeat(READ_PAGE_MAX_BYTES) } }), row(1),
+        ]
+        getAccountTransactions.mockImplementation(async (_uid, _keys, take, offset) =>
+            rows.slice(offset, offset + take),
+        )
+        decryptTx.mockResolvedValue({ content: structured })
+        const read = async (offset: number) => {
+            const reply: any = {}
+            await l2psHandlers.getL2PSAccountTransactions({ ...request(), limit: 2, offset } as any, reply)
+            expect(reply.result).toBe(200)
+            return reply.response
+        }
+        const first = await read(0)
+        expect(first).toMatchObject({ count: 1, hasMore: true, nextOffset: 1 })
+        const last = await read(first.nextOffset)
+        expect(last).toMatchObject({ count: 1, unrecoverable: 1, hasMore: false, nextOffset: 3 })
+        expect(last.transactions[0].encrypted_payload).toEqual({ id: 1 })
+    })
+
+    it("returns a bounded page with the offset for the next page", async () => {
+        const rows = Array.from({ length: 100 }, (_, index) =>
+            row(100 - index, { encrypted_payload: { data: "x".repeat(200_000) } }),
+        )
+        getAccountTransactions.mockImplementation(async (_uid: string, _key: string[], take: number, offset: number,
+            _since: number, after?: { id: number }) =>
+            rows.filter(tx => !after || tx.id < after.id).slice(offset, offset + take),
+        )
+        decryptTx.mockResolvedValue({ content: structured })
+
+        const response: any = {}
+        await l2psHandlers.getL2PSAccountTransactions({ ...request(), limit: 100 } as any, response)
+        expect(response.result).toBe(200)
+        expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(READ_PAGE_MAX_BYTES)
+        expect(response.response.hasMore).toBe(true)
+        expect(response.response.count).toBeLessThan(100)
+        expect(response.response.nextOffset).toBe(response.response.count)
+
+        const next: any = {}
+        await l2psHandlers.getL2PSAccountTransactions(
+            { ...request(), limit: 100, offset: response.response.nextOffset } as any, next,
+        )
+        expect(next.result).toBe(200)
+        expect(next.response.hasMore).toBe(false)
+        expect([...response.response.transactions, ...next.response.transactions].map(tx => tx.hash))
+            .toEqual(rows.map(tx => tx.hash))
+    })
+    it("keeps a page in order when a newer row arrives between batches", async () => {
+        const rows = Array.from({ length: 120 }, (_, index) => row(120 - index))
+        getAccountTransactions.mockImplementation(async (_uid: string, _key: string[], take: number, offset: number,
+            _since: number, after?: { timestamp: bigint; id: number }) => {
+            const page = rows.filter(tx => !after || tx.timestamp < after.timestamp ||
+                (tx.timestamp === after.timestamp && tx.id < after.id)).slice(offset, offset + take)
+            if (!after && rows.length === 120) rows.unshift(row(121))
+            return page
+        })
+        decryptTx.mockResolvedValue({ content: structured })
+
+        const response: any = {}
+        await l2psHandlers.getL2PSAccountTransactions({ ...request(), limit: 100 } as any, response)
+
+        expect(response.result).toBe(200)
+        expect(response.response.transactions.map((tx: { hash: string }) => tx.hash)).toEqual(
+            Array.from({ length: 100 }, (_, index) => `h-${120 - index}`),
+        )
+        expect(response.response.nextOffset).toBe(100)
+    })
     it("returns the decrypted content next to the existing fields", async () => {
         getAccountTransactions.mockResolvedValue([row(1)])
         decryptTx.mockResolvedValue({ content: structured })

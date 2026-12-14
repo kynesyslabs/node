@@ -1,3 +1,4 @@
+import { DEFAULT_RPC_TIMEOUT_MS } from "./rpcTimeout"
 import log from "src/utilities/logger"
 import { IPeer, RPCRequest, RPCResponse } from "@kynesyslabs/demosdk/types"
 import axios, { AxiosError } from "axios"
@@ -47,7 +48,7 @@ export interface CallOptions {
     maxResponseBytes?: number
 }
 
-export const DEFAULT_RPC_TIMEOUT_MS = 3000
+export { DEFAULT_RPC_TIMEOUT_MS }
 
 export default class Peer {
     // connection informations

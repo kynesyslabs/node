@@ -294,7 +294,7 @@ describe("page values, version 2", () => {
     ])("%s", async (_n, page, signed, asked) => {
         const response = await run(page, signed as [number, number, number])
         expect(response.result).toBe(200)
-        expect(getAccountTransactions.mock.calls[0][2]).toBe(asked)
+        expect(getAccountTransactions.mock.calls[0][2]).toBe(Math.min(asked, 33))
     })
 
     it.each([

@@ -1,0 +1,1 @@
+export const DEFAULT_RPC_TIMEOUT_MS = 3000

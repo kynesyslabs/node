@@ -102,7 +102,7 @@ describe("getL2PSAccountTransactions, version 2 signature", () => {
         const response = await call(v2Request(v2Message(NODE_KEY, ts), ts))
 
         expect(response.result).toBe(200)
-        expect(getAccountTransactions).toHaveBeenCalledWith(UID, [address, address.slice(2)], 101, 0, 0)
+        expect(getAccountTransactions).toHaveBeenCalledWith(UID, [address, address.slice(2)], 33, 0, 0)
     })
 
     it("accepts the node address regardless of case and 0x prefix", async () => {
@@ -361,7 +361,7 @@ describe("getL2PSAccountTransactions, unversioned signature", () => {
         const response = await call(legacyRequest(ts))
 
         expect(response.result).toBe(200)
-        expect(getAccountTransactions).toHaveBeenCalledWith(UID, [address, address.slice(2)], 101, 0, 0)
+        expect(getAccountTransactions).toHaveBeenCalledWith(UID, [address, address.slice(2)], 33, 0, 0)
     })
 
     it("keeps applying the unsigned page values", async () => {
@@ -403,7 +403,7 @@ describe("getL2PSAccountTransactions, unversioned signature", () => {
         const response = await call(legacyRequest(ts, { limit: hostile, offset: hostile, since: hostile }))
 
         expect(response.result).toBe(200)
-        expect(getAccountTransactions).toHaveBeenCalledWith(UID, [address, address.slice(2)], 101, 0, 0)
+        expect(getAccountTransactions).toHaveBeenCalledWith(UID, [address, address.slice(2)], 33, 0, 0)
     })
 
     it("gives a bad signature with an object page value the usual 403", async () => {
