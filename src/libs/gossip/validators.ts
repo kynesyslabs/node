@@ -126,22 +126,24 @@ const heightsKnownOriginLimiter = heightsLimiter(
 // origin was the record's own signed peerId: the key's publisher itself.
 const knownOrigin = new Map<string, string>()
 
-// How many keys each known origin is the origin of, for a lookup by origin.
-const knownOriginKeys = new Map<string, number>()
+// The keys each known origin is the origin of, for a lookup by origin.
+const knownOriginKeys = new Map<string, Set<string>>()
 
 function forgetOrigin(pubkey: string): void {
     const origin = knownOrigin.get(pubkey)
     if (origin === undefined) return
     knownOrigin.delete(pubkey)
-    const keys = (knownOriginKeys.get(origin) ?? 1) - 1
-    if (keys > 0) knownOriginKeys.set(origin, keys)
-    else knownOriginKeys.delete(origin)
+    const keys = knownOriginKeys.get(origin)
+    keys?.delete(pubkey)
+    if (!keys?.size) knownOriginKeys.delete(origin)
 }
 
 function rememberOrigin(pubkey: string, origin: string): void {
     forgetOrigin(pubkey)
     knownOrigin.set(pubkey, origin)
-    knownOriginKeys.set(origin, (knownOriginKeys.get(origin) ?? 0) + 1)
+    const keys = knownOriginKeys.get(origin) ?? new Set<string>()
+    keys.add(pubkey)
+    knownOriginKeys.set(origin, keys)
     if (knownOrigin.size > SEQ_LRU_MAX) {
         forgetOrigin(knownOrigin.keys().next().value)
     }
@@ -318,7 +320,15 @@ export function resetBlockOriginBudgets(): void {
     blocksOriginLimiter = blocksLimiter(BLOCKS_UNKNOWN_RATE_PER_SEC, BLOCKS_UNKNOWN_BURST)
 }
 
-function blockOriginLimiter(origin: string): TxRateLimiter {
+// An origin keeps its own lane only while one of its keys is still staked:
+// a key that unstaked must not leave its peer an unmetered block lane.
+async function blockOriginLimiter(origin: string): Promise<TxRateLimiter> {
+    const keys = knownOriginKeys.get(origin)
+    if (!keys) return blocksOriginLimiter
+    const staked = await getStakedSet()
+    for (const key of [...keys]) {
+        if (!staked.has(key.toLowerCase())) forgetOrigin(key)
+    }
     return knownOriginKeys.has(origin) ? blocksKnownOriginLimiter : blocksOriginLimiter
 }
 
@@ -327,15 +337,15 @@ function blockOriginLimiter(origin: string): TxRateLimiter {
  * when the origin is over its budget. A message without an origin (a direct
  * call) is not charged.
  */
-function admitBlockOrigin(origin: string): boolean {
+async function admitBlockOrigin(origin: string): Promise<boolean> {
     if (!origin) return true
-    return blockOriginLimiter(origin).admit(origin, 0) === "ok"
+    return (await blockOriginLimiter(origin)).admit(origin, 0) === "ok"
 }
 
 /** A block that passed its hash and failed verification costs its origin more. */
-function chargeFailedBlock(origin: string): void {
+async function chargeFailedBlock(origin: string): Promise<void> {
     if (!origin) return
-    const limiter = blockOriginLimiter(origin)
+    const limiter = await blockOriginLimiter(origin)
     for (let i = 0; i < BLOCKS_FAILED_EXTRA; i++) limiter.admit(origin, 0)
 }
 
@@ -348,7 +358,7 @@ export async function validateBlockMessage(
         recordVerdict("blocks", "reject")
         return { result: "reject" }
     }
-    if (!admitBlockOrigin(from)) {
+    if (!(await admitBlockOrigin(from))) {
         log.debug(`[GOSSIP] block ignore: origin ${from} over its block budget`)
         recordVerdict("blocks", "ignore")
         return { result: "ignore" }
@@ -461,7 +471,7 @@ export async function validateBlockMessage(
                     `[GOSSIP] block ignore: ${verdict.reason} (local lag)`,
                 )
             } else {
-                chargeFailedBlock(from)
+                await chargeFailedBlock(from)
                 log.warning(
                     `[GOSSIP] ignoring block ${block.number}: ${verdict.reason}`,
                 )

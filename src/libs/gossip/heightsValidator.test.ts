@@ -13,9 +13,11 @@ const quietLog = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), warning: 
 
 jest.mock("src/utilities/logger", () => ({ __esModule: true, default: quietLog }))
 jest.mock("@/utilities/sharedState", () => ({ getSharedState: { signingAlgorithm: "ed25519", lastBlockNumber: 100 } }))
+// Every key is staked unless a case unstakes it.
+const unstaked = new Set<string>()
 jest.mock("src/libs/consensus/stakedSet", () => ({
-    isStaked: async () => true,
-    getStakedSet: async () => new Set([KEY]),
+    isStaked: async (key: string) => !unstaked.has(key),
+    getStakedSet: async () => ({ size: 1, has: (key: string) => !unstaked.has(key) }),
     getStakedSetHeight: () => 100,
 }))
 jest.mock("src/libs/blockchain/validation/validityData", () => ({ verifyValidityDataSignature: async () => false }))
@@ -129,6 +131,22 @@ describe("a forged flood under fresh origins", () => {
         }
         expect((await validateBlockMessage(junk, "stranger-last")).result).toBe("ignore")
         expect((await validateBlockMessage(junk, "peer-e4")).result).toBe("reject")
+    })
+
+    it("moves an origin back to the shared blocks budget once its key unstakes", async () => {
+        resetBlockOriginBudgets()
+        const key = "e5".repeat(32)
+        expect((await validateHeightsMessage(genuine(key, "peer-e5"), "peer-e5")).result).toBe("accept")
+        unstaked.add(key)
+        try {
+            const junk = new TextEncoder().encode("{not json")
+            for (let i = 0; i < BLOCKS_UNKNOWN_BURST; i++) {
+                expect((await validateBlockMessage(junk, `stranger-u${i}`)).result).toBe("reject")
+            }
+            expect((await validateBlockMessage(junk, "peer-e5")).result).toBe("ignore")
+        } finally {
+            unstaked.delete(key)
+        }
     })
 
     it("learns an origin only from a verified record sent from its own signed peer id", async () => {
