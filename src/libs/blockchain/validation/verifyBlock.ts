@@ -138,6 +138,30 @@ async function checkOwnSignatureIn(
 }
 
 /**
+ * With blockCaps and committeeBinding active, the key limit is twice the
+ * given shard size, which defaults to the genesis shard size.
+ */
+export function exceedsSignatureLimit(
+    block: SignedBlock,
+    shardSize: number = getSharedState.shardSize,
+): boolean {
+    if (
+        !isForkActive("blockCaps", block.number) ||
+        !isForkActive("committeeBinding", block.number)
+    ) {
+        return false
+    }
+    const signatures = block.validation_data?.signatures
+    if (!signatures || typeof signatures !== "object") return false
+    const limit = 2 * shardSize
+    let count = 0
+    for (const key in signatures) {
+        if (Object.hasOwn(signatures, key) && ++count > limit) return true
+    }
+    return false
+}
+
+/**
  * The own-signature check verifyBlock makes, for a new certificate of a
  * block this node already holds: another holder of our key may sign it.
  * Only our key is tallied, one verify instead of the whole quorum, and the
@@ -150,13 +174,21 @@ export async function checkKnownBlockOwnSignature(block: Block): Promise<void> {
     if (typeof ownKey !== "string" || !signatures || typeof signatures !== "object") {
         return
     }
+    if (exceedsSignatureLimit(block)) return
     const canonical = isForkActive("canonicalSigners", block.number)
     const ownLower = ownKey.toLowerCase()
-    // No spelling of our key, nothing to check: a copy costs no table read.
-    const spellsOurs = Object.keys(signatures).some(key =>
-        canonical ? key.toLowerCase() === ownLower : key === ownKey,
-    )
-    if (!spellsOurs) return
+    if (canonical) {
+        let found = false
+        for (const key in signatures) {
+            if (Object.hasOwn(signatures, key) && key.toLowerCase() === ownLower) {
+                found = true
+                break
+            }
+        }
+        if (!found) return
+    } else if (!Object.hasOwn(signatures, ownKey)) {
+        return
+    }
 
     let counted = new Map<string, string>()
     const message = canonical ? certificateMessageOf(block) : null
@@ -197,26 +229,28 @@ export async function countedSignatures(
     const members = canonical
         ? new Set([...eligible].map(id => id.toLowerCase()))
         : eligible
-    const entries = Object.entries(signatures)
-    // Under `canonical` a peer can spell one member's key in many cases, and
-    // each spelling is a member. Only the first spelling in map order is
-    // tried: a later one is skipped before any verify, so the work is at most
-    // one verify per member. If that first signature does not verify the
-    // member does not count, even when a later spelling carries a valid one.
-    // That is deterministic for every node holding the same map, and it
-    // grants a relay nothing new: it could already strip a signature.
-    const tried = new Set<string>()
-    const signers = await Promise.all(
-        entries.map(async ([key, signature]) => {
-            const identity = canonical ? key.toLowerCase() : key
-            if (!members.has(identity)) return null
-            if (canonical) {
-                if (tried.has(identity)) return null
-                tried.add(identity)
+    // Canonical identities use the first spelling in map order, even
+    // when its signature does not verify.
+    const spellings = new Map<string, string>()
+    if (canonical) {
+        for (const key in signatures) {
+            if (!Object.hasOwn(signatures, key)) continue
+            const identity = key.toLowerCase()
+            if (members.has(identity) && !spellings.has(identity)) {
+                spellings.set(identity, key)
+                if (spellings.size === members.size) break
             }
-            // A signature that is not hex or of the wrong length is not
-            // reported in `unverified`; a verify that throws is, and the caller
-            // decides whose failure it is.
+        }
+    } else {
+        for (const identity of members) {
+            if (Object.prototype.propertyIsEnumerable.call(signatures, identity)) {
+                spellings.set(identity, identity)
+            }
+        }
+    }
+    const signers = await Promise.all(
+        Array.from(spellings, async ([identity, key]) => {
+            const signature = signatures[key]
             const signatureBytes = signatureBytesOf(
                 getSharedState.signingAlgorithm,
                 signature,
@@ -237,7 +271,7 @@ export async function countedSignatures(
                     },
                     "consensus",
                 )
-                return ok ? identity : null
+                return ok ? ([identity, signature as string] as const) : null
             } catch (e) {
                 log.error(
                     `[verifyBlock] signature verify threw for ${key}: ${getErrorMessage(e)}`,
@@ -248,12 +282,9 @@ export async function countedSignatures(
         }),
     )
     const counted = new Map<string, string>()
-    entries.forEach(([, signature], i) => {
-        const identity = signers[i]
-        if (identity !== null && !counted.has(identity)) {
-            counted.set(identity, signature as string)
-        }
-    })
+    for (const signer of signers) {
+        if (signer !== null) counted.set(...signer)
+    }
     return counted
 }
 
@@ -353,6 +384,10 @@ async function tallySigners(block: SignedBlock): Promise<SignerTally> {
         }
     }
 
+    if (exceedsSignatureLimit(block)) {
+        return { valid: false, reason: "block exceeds the signature key limit" }
+    }
+
     // Under commitLock the certificate is one round's precommits; a block
     // without a valid round has no certificate at all.
     const message = certificateMessageOf(block)
@@ -363,7 +398,7 @@ async function tallySigners(block: SignedBlock): Promise<SignerTally> {
         }
     }
 
-    // Verify each signature over the recomputed hash (or its precommit message)
+    // Verify eligible signatures over the recomputed hash or precommit message.
     const canonical = isForkActive("canonicalSigners", block.number)
     const unverified: string[] = []
     const counted = await countedSignatures(
