@@ -45,6 +45,7 @@ import {
 } from "./validation/identityAdmission"
 import { takeIdentityProofCheck } from "./validation/identityProofBudget"
 import { proofJudgedAtAdmissionOnly } from "./validation/identityProofKind"
+import { createMainThreadXmBudgets, withRebuildXmChecks } from "@/libs/identity/xmMainThreadBudget"
 import { mergeRowValues } from "./mempoolRow"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
 import {
@@ -2045,15 +2046,23 @@ export default class Mempool {
         }
 
         // One copy of each hash: a later copy is work for nothing, and for an
-        // identity tx a full proof check
-        const seenHashes = new Set<unknown>()
-        incoming = incoming.filter(tx => {
+        // identity tx a full proof check. Entries without a non-empty string
+        // hash are refused here without stringifying the value.
+        const seenHashes = new Set<string>()
+        const uniqueIncoming: Transaction[] = []
+        for (const tx of incoming) {
             const hash = tx?.hash
-            if (typeof hash !== "string") return true
-            if (seenHashes.has(hash)) return false
+            if (typeof hash !== "string" || hash.length === 0) {
+                log.error(
+                    `[Mempool.receive] Rejecting tx (${hash === "" ? "empty" : typeof hash} hash): missing transaction hash`,
+                )
+                continue
+            }
+            if (seenHashes.has(hash)) continue
             seenHashes.add(hash)
-            return true
-        })
+            uniqueIncoming.push(tx)
+        }
+        incoming = uniqueIncoming
 
         // Under identityQuorum a member's request vouches for the identity
         // txs it carries, whether this node holds, pools or refuses them.
@@ -2166,7 +2175,7 @@ export default class Mempool {
         )
 
         if (unseenTransactions.length === 0) {
-            const incomingHashes = new Set(incoming.map(tx => tx.hash))
+            if (!returnDiff) return { success: true, mempool: [] }
             const pool = await this.getMempool(blockNumber)
             const finalPool = capped
                 ? holdSendersToCap(pool.filter(tx => tx.blockNumber <= blockNumber))
@@ -2174,7 +2183,7 @@ export default class Mempool {
             const final = finalPool.filter(
                 tx =>
                     tx.blockNumber <= blockNumber &&
-                    !incomingHashes.has(tx.hash),
+                    !seenHashes.has(tx.hash),
             )
 
             return {
@@ -2369,11 +2378,25 @@ export default class Mempool {
                 if (offeredBy !== null) keepSpare(options.round, offeredBy, tx)
                 return false
             })
-            const verdicts = await Promise.all(
-                judged.map(tx =>
-                    checkIdentityAdmission(tx, IDENTITY_ADMISSION_TIMEOUT_MS, mode),
-                ),
-            )
+            const budgets = options.rebuild ? null : createMainThreadXmBudgets()
+            const started: Array<ReturnType<typeof checkIdentityAdmission>> = []
+            let identityCount = 0
+            for (const tx of judged) {
+                if (tx.content?.type === "identity") {
+                    if (identityCount > 0 && identityCount % 64 === 0) {
+                        await new Promise(resolve => setImmediate(resolve))
+                    }
+                    identityCount++
+                }
+                const check = () => checkIdentityAdmission(tx, IDENTITY_ADMISSION_TIMEOUT_MS, mode)
+                const source = options.mergePeer ?? options.replySources?.get(tx.hash)
+                started.push(
+                    budgets
+                        ? budgets.run(source, check, performance.now() + IDENTITY_ADMISSION_TIMEOUT_MS)
+                        : withRebuildXmChecks(check),
+                )
+            }
+            const verdicts = await Promise.all(started)
             const proofChecked: Transaction[] = []
             verdicts.forEach((verdict, i) => {
                 const tx = judged[i]
@@ -2535,7 +2558,6 @@ export default class Mempool {
             // Every row through this block, as in the empty-request reply,
             // less what the caller sent: a reply is paged, and pages spent on
             // txs it holds would leave out ones it lacks.
-            const incomingHashes = new Set(incoming.map(tx => tx.hash))
             return {
                 success: true,
                 mempool: holdSendersToCap(
@@ -2543,7 +2565,7 @@ export default class Mempool {
                 ).filter(
                     tx =>
                         !noSendBackTxs.has(tx.hash) &&
-                        !incomingHashes.has(tx.hash),
+                        !seenHashes.has(tx.hash),
                 ),
             }
         }

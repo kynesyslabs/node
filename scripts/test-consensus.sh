@@ -90,6 +90,7 @@ SUITE_FILES=(
     src/libs/blockchain/mempool.nonceIntegrity.test.ts
     src/libs/blockchain/mempool.editBinding.test.ts
     src/libs/blockchain/mempool.identityAdmission.test.ts
+    src/libs/blockchain/mempool.xmSignerWorker.test.ts
     src/libs/blockchain/mempool.nextBlockRef.test.ts
     src/libs/blockchain/mempool.receive.test.ts
     src/libs/blockchain/mempool.rowLimits.test.ts
@@ -138,6 +139,7 @@ SUITE_FILES=(
     src/libs/identity/signingRecord.test.ts
     src/libs/identity/tools/twitter.request.test.ts
     src/libs/identity/web2Unlink.test.ts
+    src/libs/identity/xmSignature.parity.test.ts
     src/libs/network/broadcastDisposition.test.ts
     src/libs/network/broadcastReferenceWindow.test.ts
     src/libs/network/consensusSenderCase.test.ts

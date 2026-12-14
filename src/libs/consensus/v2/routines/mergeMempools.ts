@@ -205,7 +205,7 @@ export async function mergeMempools(
         )
 
         for (const tx of txs) {
-            if (tx && typeof tx.hash === "string" && !merged.has(tx.hash)) {
+            if (tx && typeof tx.hash === "string" && tx.hash.length > 0 && !merged.has(tx.hash)) {
                 merged.set(tx.hash, tx)
                 sources.set(tx.hash, peer.identity)
             }
@@ -219,7 +219,7 @@ export async function mergeMempools(
     log.only(
         `[mergeMempools] Forwarding ${merged.size} unique txs to Mempool.receive`,
     )
-    await Mempool.receive(Array.from(merged.values()), true, { replySources: sources })
+    await Mempool.receive(Array.from(merged.values()), false, { replySources: sources })
 
     const end = Date.now()
     log.only(

@@ -1,4 +1,8 @@
 import { Ed25519PublicKey } from "@aptos-labs/ts-sdk"
+import btcEcc from "@bitcoinerlab/secp256k1"
+import * as bitcoin from "bitcoinjs-lib"
+import * as bitcoinMessage from "bitcoinjs-message"
+import { ECPairFactory } from "ecpair"
 import { rawSecp256k1PubkeyToRawAddress } from "@cosmjs/amino"
 import { Secp256k1 } from "@cosmjs/crypto"
 import { toBase64, toBech32 } from "@cosmjs/encoding"
@@ -110,6 +114,20 @@ export function nearFixture(tag = 3): ChainFixture {
         publicKey: `ed25519:${bs58.encode(pair.publicKey)}`,
         sign: async m =>
             bs58.encode(nacl.sign.detached(Buffer.from(m, "utf8"), pair.secretKey)),
+    }
+}
+
+/** A P2PKH address; the signature is a compressed-key message signature, base64. */
+export function btcFixture(tag = 6): ChainFixture {
+    const key = ECPairFactory(btcEcc).fromPrivateKey(Buffer.from(seed32(tag)))
+    const { address } = bitcoin.payments.p2pkh({ pubkey: Buffer.from(key.publicKey) })
+    return {
+        chain: "btc",
+        subchain: "mainnet",
+        isEVM: false,
+        targetAddress: address,
+        sign: async m =>
+            bitcoinMessage.sign(m, Buffer.from(key.privateKey), true).toString("base64"),
     }
 }
 

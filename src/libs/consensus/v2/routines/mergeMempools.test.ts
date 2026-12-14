@@ -16,6 +16,7 @@ const quietLog = {
     custom: jest.fn(),
 }
 const received: Array<unknown[]> = []
+const receivedDiffs: Array<boolean | undefined> = []
 const receivedOptions: any[] = []
 const startSeatRejudge = jest.fn(async (): Promise<string[]> => [])
 
@@ -41,8 +42,9 @@ mock.module("@/libs/blockchain/mempool", () => ({
     __esModule: true,
     default: {
         startSeatRejudge,
-        receive: jest.fn(async (txs: unknown[], _diff?: boolean, options?: any) => {
+        receive: jest.fn(async (txs: unknown[], diff?: boolean, options?: any) => {
             received.push(txs)
+            receivedDiffs.push(diff)
             receivedOptions.push(options)
             return { success: true, mempool: [] }
         }),
@@ -80,6 +82,7 @@ const ok = (txs: unknown[] = []) => ({
 
 beforeEach(() => {
     received.length = 0
+    receivedDiffs.length = 0
     receivedOptions.length = 0
     __resetMempoolLimits()
 })
@@ -93,12 +96,13 @@ describe("mergeMempools batching", () => {
         expect(peer.requests[0].blockRef).toBe(7)
     })
 
-    it("names the member each reply tx came from, so its proof checks count against that member", async () => {
-        const p1 = fakePeer("0xp1", () => ok([tx("a"), tx("b")]))
+    it("names the member each reply tx came from, skips empty hashes, and does not ask for an unused diff", async () => {
+        const p1 = fakePeer("0xp1", () => ok([tx(""), tx("a"), tx("b")]))
         const p2 = fakePeer("0xp2", () => ok([tx("b"), tx("c")]))
         await mergeMempools([], [p1, p2], 7)
         const sources = receivedOptions[0]?.replySources as Map<string, string>
         expect(Object.fromEntries(sources)).toEqual({ a: "0xp1", b: "0xp1", c: "0xp2" })
+        expect(receivedDiffs[0]).toBe(false)
     })
 
     it("sends an empty pool as one empty request so the peer's pool still comes back", async () => {

@@ -10,8 +10,10 @@ import { mockLogger } from "@/utilities/testSupport/coreMocks"
 mockLogger()
 mock.module("./prefetchIdentities", () => ({ __esModule: true, default: async () => ({}) }))
 
-const { default: TxValidatorPool, GENERAL_LANE_MAX_PENDING, GENERAL_LANE_RESERVED } = await import("./txValidatorPool")
+const { default: TxValidatorPool, GENERAL_LANE_MAX_PENDING, GENERAL_LANE_RESERVED, XM_VERIFY_MAX_PENDING } = await import("./txValidatorPool")
 const { PoolBusyError } = await import("./txValidatorPool.errors")
+
+const xmCheck = { chainId: "evm", signedData: "message", signature: "0x00", targetAddress: "0x" + "00".repeat(20) }
 
 /** Fake workers return only the responses a test supplies. */
 function poolWith(workerCount: number) {
@@ -110,6 +112,69 @@ describe("TxValidatorPool lanes", () => {
         expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING + 3)
         expect(posted.at(-1)).toBe(0)
         for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
+    })
+
+    it("checks xm proof signatures on the general lane only, off slot 0", () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < 30; i++) void pool.verifyXmSignatureUnlessBusy(xmCheck)
+        expect(posted).toHaveLength(30)
+        expect(new Set(posted)).toEqual(new Set([1, 2, 3]))
+        void pool.verify(signed, "consensus")
+        expect(posted.at(-1)).toBe(0)
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
+    })
+
+    it("refuses xm proof checks past the general lane's cap, and still takes consensus work", async () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < GENERAL_LANE_MAX_PENDING; i++) void pool.verifyUnlessBusy(signed)
+        await expect(pool.verifyXmSignatureUnlessBusy(xmCheck)).rejects.toBeInstanceOf(PoolBusyError)
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING)
+        void pool.sign("ed25519", new Uint8Array(1), "consensus")
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING + 1)
+        expect(posted.at(-1)).toBe(0)
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
+    })
+
+    it("refuses xm proof checks past their own cap, leaves the rest of the lane to outside verifies, and frees a place per answer", async () => {
+        const { pool, posted } = poolWith(4)
+        expect(XM_VERIFY_MAX_PENDING).toBeLessThan(GENERAL_LANE_MAX_PENDING)
+        for (let i = 0; i < XM_VERIFY_MAX_PENDING; i++) void pool.verifyXmSignatureUnlessBusy(xmCheck)
+        expect(posted).toHaveLength(XM_VERIFY_MAX_PENDING)
+        await expect(pool.verifyXmSignatureUnlessBusy(xmCheck)).rejects.toBeInstanceOf(PoolBusyError)
+        expect(posted).toHaveLength(XM_VERIFY_MAX_PENDING)
+
+        // The lane's other places still take outside verifies.
+        for (let i = XM_VERIFY_MAX_PENDING; i < GENERAL_LANE_MAX_PENDING - 1; i++) void pool.verifyUnlessBusy(signed)
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING - 1)
+
+        // An answered check gives its place back.
+        const handle = pool.workers[1]
+        const [requestId] = handle.pending.keys()
+        pool.handleMessage(handle, { type: "verifyXmSignatureResult", requestId, result: { verified: true } })
+        await new Promise(r => setTimeout(r, 0))
+        void pool.verifyXmSignatureUnlessBusy(xmCheck)
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING)
+        await expect(pool.verifyXmSignatureUnlessBusy(xmCheck)).rejects.toBeInstanceOf(PoolBusyError)
+        for (const h of pool.workers) for (const req of h.pending.values()) clearTimeout(req.timeout)
+    })
+
+    it("refuses xm proof checks with PoolBusyError while the pool is not started", async () => {
+        const pool = new (TxValidatorPool as any)()
+        await expect(pool.verifyXmSignatureUnlessBusy(xmCheck)).rejects.toBeInstanceOf(PoolBusyError)
+        await expect(pool.verifyXmSignature(xmCheck, "consensus")).rejects.toBeInstanceOf(PoolBusyError)
+    })
+
+    it("runs consensus-lane xm checks on slot 0 even when general lane and xm cap are saturated", async () => {
+        const { pool, posted } = poolWith(4)
+        for (let i = 0; i < XM_VERIFY_MAX_PENDING; i++) void pool.verifyXmSignatureUnlessBusy(xmCheck)
+        for (let i = XM_VERIFY_MAX_PENDING; i < GENERAL_LANE_MAX_PENDING; i++) void pool.verifyUnlessBusy(signed)
+        await expect(pool.verifyXmSignatureUnlessBusy(xmCheck)).rejects.toBeInstanceOf(PoolBusyError)
+
+        void pool.verifyXmSignature(xmCheck, "consensus")
+        expect(posted).toHaveLength(GENERAL_LANE_MAX_PENDING + 1)
+        expect(posted.at(-1)).toBe(0)
+        expect((pool as any).xmVerifyPending).toBe(XM_VERIFY_MAX_PENDING)
+        for (const h of pool.workers) for (const req of h.pending.values()) clearTimeout(req.timeout)
     })
 
     it("keeps room past a full lane for requests that claim an exempt key, then refuses those too", async () => {

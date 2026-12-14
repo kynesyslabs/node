@@ -6,6 +6,7 @@ import { Wallet } from "ethers"
 import { cloneDefaultForkConfig } from "@/forks/forkConfig"
 import { getSharedState } from "@/utilities/sharedState"
 import { evmFixture, type ChainFixture } from "@/libs/identity/testSupport/xmProofFixtures"
+import { verifyXmSignature, type XmSignatureCheck } from "@/libs/identity/xmSignature"
 
 // Identity transactions reaching a node by gossip or by the consensus mempool
 // merge must pass the same proof checks as the RPC confirm path; block
@@ -57,17 +58,29 @@ mock.module("src/libs/blockchain/chain", () => ({
     },
 }))
 
-mock.module("src/libs/blockchain/validation/txValidatorPool", () => ({
-    __esModule: true,
-    default: {
-        getInstance: () => ({
-            validate: jest.fn(async (txs: Array<{ hash: string }>) =>
-                txs.map(t => ({ valid: true, hash: t.hash })),
-            ),
-            verify: jest.fn(async () => true),
-        }),
-    },
-}))
+mock.module("src/libs/blockchain/validation/txValidatorPool", () => {
+    const verifyXm = jest.fn(async (check: XmSignatureCheck) => {
+        try {
+            return { verified: await verifyXmSignature(check) }
+        } catch (error) {
+            return { error: String(error) }
+        }
+    })
+    return {
+        __esModule: true,
+        default: {
+            getInstance: () => ({
+                validate: jest.fn(async (txs: Array<{ hash: string }>) =>
+                    txs.map(t => ({ valid: true, hash: t.hash })),
+                ),
+                verify: jest.fn(async () => true),
+                // The worker's answer, computed here: mempool.xmSignerWorker.test.ts runs the worker.
+                verifyXmSignature: verifyXm,
+                verifyXmSignatureUnlessBusy: verifyXm,
+            }),
+        },
+    }
+})
 
 const editsMatch = { match: true }
 mock.module("src/libs/blockchain/validation/verifyGcrEdits", () => ({
@@ -131,6 +144,7 @@ const { holdSendersToCap, txWireBytes } = await import("./mempoolLimits")
 const { storedRow } = await import("./mempoolRow")
 const { __resetIdentityProofBudget } = await import("./validation/identityProofBudget")
 const { MERGE_IDENTITY_PROOFS_BURST } = await import("src/utilities/constants")
+const admission = await import("./validation/identityAdmission")
 
 function identityTx(hash: string, method: string, payload: unknown) {
     return {
@@ -635,6 +649,43 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
             expect(insertedRows).toEqual([])
             expect(ethosScore).not.toHaveBeenCalled()
         })
+
+        it("rejects a tx whose hash cannot be turned into a string and merges the rest", async () => {
+            const good = await xmTx("0xxmbesideodd")
+            const odd = { ...good, hash: { toString: null } }
+            const res = await Mempool.receive([odd, { ...good, hash: "" }, good] as any, false)
+            expect(res.success).toBe(true)
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xxmbesideodd"])
+            const rejections = logError.mock.calls
+                .map(c => String(c[0]))
+                .filter(m => m.startsWith("[Mempool.receive] Rejecting tx"))
+            expect(rejections).toEqual([
+                "[Mempool.receive] Rejecting tx (object hash): missing transaction hash",
+                "[Mempool.receive] Rejecting tx (empty hash): missing transaction hash",
+            ])
+        })
+
+        it("checks every identity tx of a merge at once: a check behind 64 slow ones still gets its whole timeout", async () => {
+            const WAIT_MS = admission.IDENTITY_ADMISSION_TIMEOUT_MS / 2 + 100
+            const realVerify = IdentityManager.verifyPayload.bind(IdentityManager)
+            const verifySpy = spyOn(IdentityManager, "verifyPayload").mockImplementation(
+                async (...args: Parameters<typeof realVerify>) => {
+                    await new Promise(resolve => setTimeout(resolve, WAIT_MS))
+                    return realVerify(...args)
+                },
+            )
+            restores.push(() => verifySpy.mockRestore())
+            const base = await xmTx("0xwave")
+            const txs = Array.from({ length: 65 }, (_, i) => ({ ...base, hash: `0xwave-${i}` }))
+
+            const start = performance.now()
+            await Mempool.receive(txs, false)
+            const elapsedMs = performance.now() - start
+
+            expect(verifySpy).toHaveBeenCalledTimes(65)
+            expect(insertedRows.map(r => r.hash)).toEqual(txs.map(tx => tx.hash))
+            expect(elapsedMs).toBeLessThan(2 * WAIT_MS)
+        }, 30_000)
 
         describe("under identityQuorum", () => {
             const MEMBERS = ["e1", "e2", "e3"].map(byte => "0x" + byte.repeat(32))
