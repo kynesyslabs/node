@@ -90,7 +90,7 @@ beforeAll(() => {
             const headers = { "Content-Type": "application/json" }
             const path = new URL(request.url).pathname
             if (path === "/nested" || path === "/compressed") {
-                const nested = `{"result":200,"response":${"[".repeat(100)}0${"]".repeat(100)}}`
+                const nested = `{"result":200,"response":${"[".repeat(1000)}0${"]".repeat(1000)}}`
                 const body = path === "/compressed" ? gzipSync(nested) : nested
                 return new Response(body, {
                     headers: path === "/compressed"
