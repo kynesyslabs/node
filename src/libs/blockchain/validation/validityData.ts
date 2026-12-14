@@ -38,11 +38,13 @@ export async function signValidityData(
 
 /**
  * True when `signature` was produced by `rpc_public_key` over `data`. False
- * too when the verifier cannot run here; that case also calls `onUnavailable`.
+ * too when the verifier cannot run here, or with `unlessBusy` when its lane is
+ * full; those cases also call `onUnavailable`.
  */
 export async function verifyValidityDataSignature(
     validityData: ValidityData,
     onUnavailable?: () => void,
+    options: { unlessBusy?: boolean } = {},
 ): Promise<boolean> {
     const signature = validityData.signature
     const signer = validityData.rpc_public_key
@@ -55,12 +57,15 @@ export async function verifyValidityDataSignature(
         const signed = signatureBytesOf(signature.type, signature.data)
         if (signed === null) return false
         decoded = true
-        return await TxValidatorPool.getInstance().verify({
+        const request = {
             algorithm: signature.type as SigningAlgorithm,
             message,
             publicKey,
             signature: signed,
-        })
+        }
+        const pool = TxValidatorPool.getInstance()
+        // An outside request is refused, not queued, once the lane is full
+        return await (options.unlessBusy ? pool.verifyUnlessBusy(request) : pool.verify(request))
     } catch {
         if (decoded) onUnavailable?.()
         return false

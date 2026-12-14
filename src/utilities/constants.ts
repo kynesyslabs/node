@@ -210,6 +210,17 @@ export const RATE_LIMIT_TX_PER_BLOCK = 4
  * type is limited; identity confirms keep RATE_LIMIT_TX_PER_BLOCK.
  */
 export const RATE_LIMIT_CONFIRMS_PER_BLOCK = 200
+/**
+ * broadcastTx calls one /64 may make per block, on their own count: each
+ * follows a confirm, and is hashed and verified before it is refused.
+ */
+export const RATE_LIMIT_BROADCASTS_PER_BLOCK = 200
+/**
+ * What a broadcastTx body may carry past its envelope (the RPC frame around
+ * it) while gossip is on: an envelope over TXS_MAX_BYTES is never published,
+ * so a larger body is refused before it is parsed into work.
+ */
+export const BROADCAST_BODY_SLACK_BYTES = 16 * 1024
 /** How long an IP stays blocked after it exceeds a rate limit. */
 export const RATE_LIMIT_DEFAULT_BLOCK_DURATION_MS = 60_000
 /** Most per-source rate-limit counters held at once. */

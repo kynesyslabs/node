@@ -18,6 +18,7 @@ import { PeerManager } from "@/libs/peer"
 import { getStakedSet } from "@/libs/consensus/stakedSet"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import {
+    RATE_LIMIT_BROADCASTS_PER_BLOCK,
     RATE_LIMIT_CONFIRMS_PER_BLOCK,
     RATE_LIMIT_DEFAULT_BLOCK_DURATION_MS,
     RATE_LIMIT_EXEMPT_VERIFIES_IN_FLIGHT,
@@ -101,6 +102,8 @@ interface RateLimitConfig {
     txPerBlock: number
     /** confirmTx calls of other types per /64 per block. */
     confirmsPerBlock?: number
+    /** broadcastTx calls per /64 per block. */
+    broadcastsPerBlock?: number
     /** Optional — most counters kept at once; the oldest are dropped past it. */
     maxTrackedCounters?: number
     /**
@@ -873,10 +876,27 @@ export class RateLimiter {
      * every other type shares `confirmsPerBlock`.
      */
     public admitConfirm(ip: string, identity: boolean): boolean {
-        const key = `${identity ? "identity" : "other"}${BUCKET_SEPARATOR}${rateLimitSubject(ip)}`
         const limit = identity
             ? this.config.txPerBlock
             : (this.config.confirmsPerBlock ?? RATE_LIMIT_CONFIRMS_PER_BLOCK)
+        return this.admitPerBlock(identity ? "identity" : "other", ip, limit)
+    }
+
+    /**
+     * Counts one broadcastTx from `ip` in the current block, on its own count
+     * shared by HTTP and OmniProtocol; false once `broadcastsPerBlock` are
+     * already counted there.
+     */
+    public admitBroadcast(ip: string): boolean {
+        return this.admitPerBlock(
+            "broadcast",
+            ip,
+            this.config.broadcastsPerBlock ?? RATE_LIMIT_BROADCASTS_PER_BLOCK,
+        )
+    }
+
+    private admitPerBlock(lane: string, ip: string, limit: number): boolean {
+        const key = `${lane}${BUCKET_SEPARATOR}${rateLimitSubject(ip)}`
         const block = getSharedState.lastBlockNumber
         const entry = this.confirmsThisBlock.get(key)
         if (entry && entry.block === block) {

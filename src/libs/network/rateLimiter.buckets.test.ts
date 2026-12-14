@@ -790,3 +790,52 @@ describe("RateLimiter signature checks in flight", () => {
         }
     })
 })
+
+describe("RateLimiter broadcast count", () => {
+    const broadcast = (bytes?: number, extra = "broadcastTx") =>
+        handleIdentityTxRateLimit(
+            new Request("http://node/", { method: "POST" }),
+            IP,
+            { method: "execute", params: [{ extra, data: {} }] } as never,
+            limiter,
+            bytes,
+        )
+    let limiter: InstanceType<typeof RateLimiter>
+
+    beforeEach(async () => {
+        limiter = makeLimiter({ broadcastsPerBlock: 2, confirmsPerBlock: 2 })
+        await hit(limiter, "/", "POST")
+    })
+
+    it("counts broadcasts per address per block, apart from confirms", () => {
+        expect(broadcast()).toBeNull()
+        expect(broadcast()).toBeNull()
+        expect(broadcast()?.status).toBe(429)
+        // The confirms of the same address are counted on their own
+        expect(broadcast(undefined, "confirmTx")).toBeNull()
+        sharedState.lastBlockNumber++
+        expect(broadcast()).toBeNull()
+    })
+
+    it("refuses a body over the tx topic's limit while gossip is on, before counting it", async () => {
+        const { Config } = await import("src/config")
+        const { TXS_MAX_BYTES } = await import("src/libs/gossip/topics")
+        const { BROADCAST_BODY_SLACK_BYTES } = await import("src/utilities/constants")
+        const real = Config.getInstance()
+        const config = spyOn(Config, "getInstance")
+        try {
+            config.mockReturnValue({ ...real, gossip: { ...real.gossip, enabled: true } } as never)
+            const over = TXS_MAX_BYTES + BROADCAST_BODY_SLACK_BYTES + 1
+            expect(broadcast(over)?.status).toBe(413)
+            expect(broadcast(over - 1)).toBeNull()
+            expect(broadcast(over - 1)).toBeNull()
+            // The oversized one was not counted
+            expect(broadcast(over - 1)?.status).toBe(429)
+            config.mockReturnValue({ ...real, gossip: { ...real.gossip, enabled: false } } as never)
+            sharedState.lastBlockNumber++
+            expect(broadcast(4 * 1024 * 1024)).toBeNull()
+        } finally {
+            config.mockRestore()
+        }
+    })
+})

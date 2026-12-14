@@ -321,21 +321,9 @@ export async function handleExecuteTransaction(
         .publicKey
 
     const hexOurKey = uint8ArrayToHex(ourKey as Uint8Array)
-    const queriedTx = _.cloneDeep(validatedData.data.transaction)
-    if (!queriedTx.blockNumber) {
-        log.warning(
-            "[handleExecuteTransaction] Queried tx has no block number: " +
-                queriedTx.hash,
-        )
-        const lastBlockNumber = await Chain.getLastBlockNumber()
-        queriedTx.blockNumber = lastBlockNumber + 1
-        log.warning(
-            "[handleExecuteTransaction] Queried tx block number set to: " +
-                queriedTx.blockNumber,
-        )
-    }
-
-    if (validatedData.rpc_public_key.data !== hexOurKey) {
+    // Who signed the envelope, and that the signature holds, before any copy
+    // or other work on the transaction: the request is unauthenticated.
+    if (validatedData.rpc_public_key?.data !== hexOurKey) {
         log.warning(
             "[handleExecuteTransaction] Invalid validityData signature key (not us) 💀",
         )
@@ -346,12 +334,26 @@ export async function handleExecuteTransaction(
     }
 
     const handleVerifyStart = Date.now()
-    const signatureValid = await verifyValidityDataSignature(validatedData)
+    let verifierBusy = false
+    const signatureValid = await verifyValidityDataSignature(
+        validatedData,
+        () => {
+            verifierBusy = true
+        },
+        { unlessBusy: true },
+    )
 
     const handleVerifyEnd = Date.now()
     log.only(
         `[SERVER] Transaction verified in ${handleVerifyEnd - handleVerifyStart}ms`,
     )
+
+    if (verifierBusy) {
+        result.success = false
+        result.response = false
+        result.extra = "This node is busy verifying signatures; send the transaction again shortly"
+        return result
+    }
 
     if (!signatureValid) {
         log.error(
@@ -364,6 +366,20 @@ export async function handleExecuteTransaction(
         result.response = false
         result.extra = "Invalid signature"
         return result
+    }
+
+    const queriedTx = _.cloneDeep(validatedData.data.transaction)
+    if (!queriedTx.blockNumber) {
+        log.warning(
+            "[handleExecuteTransaction] Queried tx has no block number: " +
+                queriedTx.hash,
+        )
+        const lastBlockNumber = await Chain.getLastBlockNumber()
+        queriedTx.blockNumber = lastBlockNumber + 1
+        log.warning(
+            "[handleExecuteTransaction] Queried tx block number set to: " +
+                queriedTx.blockNumber,
+        )
     }
 
     // The signed value, not the envelope's copy; -1 fails the window check.

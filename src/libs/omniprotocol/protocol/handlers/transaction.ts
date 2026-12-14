@@ -3,6 +3,8 @@ import log from "src/utilities/logger"
 import { withAdmissionCaller } from "src/libs/network/admissionCaller"
 import { OmniHandler, type ReceiveContext } from "../../types/message"
 import {
+    broadcastSizeRefusal,
+    isBroadcast,
     isConfirm,
     isIdentityConfirm,
     normaliseClientIP,
@@ -68,6 +70,28 @@ async function refuseConfirm(
 }
 
 /**
+ * The answer for a broadcastTx over this port refused before any work: a
+ * payload over the tx topic's limit (413), or once the client's address used
+ * up its per-block broadcasts, which HTTP shares (429); null to go on. The
+ * same addresses and keys are exempt as for confirms.
+ */
+async function refuseBroadcast(context: ReceiveContext, bytes: number): Promise<Buffer | null> {
+    const oversize = broadcastSizeRefusal(bytes)
+    if (oversize) return encodeResponse(errorResponse(413, oversize))
+    const { RateLimiter } = await import("../../../network/middleware/rateLimiter")
+    const limiter = RateLimiter.getInstance()
+    const ip = context.remoteAddress ?? "unknown"
+    if (limiter.isWhitelistedIP(normaliseClientIP(ip))) return null
+    if (context.isAuthenticated && context.peerIdentity) {
+        await limiter.refreshValidatorKeys()
+        if (limiter.isTrustedPeerKey(context.peerIdentity)) return null
+        if (limiter.isWhitelistedKey(context.peerIdentity)) return null
+    }
+    if (limiter.admitBroadcast(ip)) return null
+    return encodeResponse(errorResponse(429, "Rate limit exceeded"))
+}
+
+/**
  * Handler for 0x10 EXECUTE opcode
  *
  * Handles transaction execution (both confirmTx and broadcastTx flows).
@@ -97,6 +121,10 @@ export const handleExecute: OmniHandler<Buffer> = async ({
                 context,
                 isIdentityConfirm(request.content),
             )
+            if (refused) return refused
+        }
+        if (isBroadcast(request.content)) {
+            const refused = await refuseBroadcast(context, message.payload.length)
             if (refused) return refused
         }
 
@@ -279,6 +307,9 @@ export const handleBroadcast: OmniHandler<Buffer> = async ({
             errorResponse(400, "Missing payload for broadcast"),
         )
     }
+    // Before the payload is decoded
+    const refused = await refuseBroadcast(context, message.payload.length)
+    if (refused) return refused
 
     try {
         const request = decodeJsonRequest<BroadcastRequest>(message.payload)
