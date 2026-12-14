@@ -63,30 +63,81 @@ const repo = {
     },
     count: async (query?: { where?: Row }) =>
         [...rows.values()].filter(r => Object.entries(query?.where ?? {}).every(([k, v]) => r[k] === v)).length,
-    createQueryBuilder: () => {
-        const qb: any = {
-            where: () => qb,
-            andWhere: (_clause: string, params: unknown) => {
-                conditions.push(params)
-                return qb
-            },
-            orderBy: (column: string, dir: string) => {
-                orderings.push(`${column} ${dir}`)
-                return qb
-            },
-            addOrderBy: (column: string, dir: string) => {
-                orderings.push(`${column} ${dir}`)
-                return qb
-            },
-            take: (n: unknown) => {
-                queryTake.push(n)
-                return qb
-            },
-            getMany: async () => historyRows.map(r => ({ ...r })),
-        }
-        return qb
-    },
 }
+
+function pageQuery() {
+    let ids: string[] | undefined
+    let sizing = false
+    let source = historyRows
+    let history = true
+    let take = 0
+    const qb = {
+        where: (_sql: string, params: Row) => {
+            if (_sql === "m.id = ANY(:ids)") {
+                ids = params.ids
+                sizeQueries.push(params.ids)
+            }
+            if (params.toKey) {
+                history = false
+                source = [...rows.values()].filter(r => r.toKey === params.toKey &&
+                    r.l2psUid === params.l2psUid && r.status === "queued")
+                    .sort((a, b) => Number(a.timestamp) - Number(b.timestamp))
+            }
+            return qb
+        },
+        andWhere: (_sql: string, params: Row) => {
+            conditions.push(params)
+            if (params.cursorTime) source = source.filter(r => {
+                const order = Number(r.timestamp) - Number(params.cursorTime) || r.id.localeCompare(params.cursorId)
+                return history ? order < 0 : order > 0
+            })
+            if (params.before) source = source.filter(r => Number(r.timestamp) < Number(params.before) ||
+                (r.timestamp === params.before && params.beforeId && r.id < params.beforeId))
+            return qb
+        },
+        orderBy: (column: string, dir: string) => {
+            if (history) orderings.push(`${column} ${dir}`)
+            return qb
+        },
+        addOrderBy: (column: string, dir: string) => qb.orderBy(column, dir),
+        select: () => qb,
+        addSelect: (sql: string) => {
+            if (sql.includes("row_to_json")) sizing = true
+            return qb
+        },
+        take: (n: number) => {
+            take = n
+            if (history) queryTake.push(n)
+            return qb
+        },
+        getRawMany: async () => {
+            if (sizing && ids) {
+                return allRows().filter(row => ids!.includes(row.id)).reverse().map(row => ({
+                    id: row.id, bytes: Buffer.byteLength(JSON.stringify(row)),
+                }))
+            }
+            return source.slice(0, take).map(row => ({
+                id: row.id, timestamp: row.timestamp,
+                bytes: sizing ? Buffer.byteLength(JSON.stringify(row)) : undefined,
+            }))
+        },
+    }
+    return qb
+}
+
+const allRows = () => [...historyRows, ...rows.values()]
+function pageRepository() {
+    return {
+        createQueryBuilder: pageQuery,
+        update: repo.update,
+        find: async ({ where }: { where: Row[] }) => {
+            pageLoads.push(where.length)
+            return allRows().filter(row => where.some(w => w.id === row.id)).reverse()
+        },
+    }
+}
+export const sizeQueries: string[][] = []
+export const pageLoads: number[] = []
 /** What the history query builder answers with; tests fill it. */
 export const historyRows: Row[] = []
 export const orderings: string[] = []
@@ -97,7 +148,11 @@ const SUBNETS = new Set(["subnet_a", "subnet_b"])
 
 jest.mock("@/model/datasource", () => ({
     __esModule: true,
-    dataSource: { getRepository: () => repo },
+    dataSource: {
+        getRepository: () => repo,
+        transaction: async (_level: string, run: (manager: unknown) => Promise<unknown>) =>
+            run({ getRepository: pageRepository }),
+    },
     default: { getInstance: async () => ({ getDataSource: () => ({ getRepository: () => repo }) }) },
 }))
 jest.mock("@/libs/l2ps/parallelNetworks", () => ({
@@ -193,6 +248,8 @@ export function resetRelay(): void {
     relay.server?.rejectedHistoryProofs.clear()
     rows.clear()
     queryTake.length = 0
+    pageLoads.length = 0
+    sizeQueries.length = 0
     historyRows.length = 0
     orderings.length = 0
     conditions.length = 0

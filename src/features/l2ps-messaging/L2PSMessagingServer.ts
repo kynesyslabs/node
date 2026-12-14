@@ -18,6 +18,7 @@ import { l2psOff, L2PS_GATE_REFUSAL } from "@/forks/l2psGate"
 import {
     L2PSMessagingService,
     parseHistoryPage,
+    MAX_MESSAGE_PAGE_BYTES,
     QUEUED_DELIVERY_PAGE,
     type ProcessMessageResult,
 } from "./L2PSMessagingService"
@@ -126,6 +127,7 @@ const IDLE_TIMEOUT_SECONDS = 120
 export const REGISTER_PROOF_MAX_SKEW_MS = 5 * 60_000
 
 interface WSData {
+    closed?: boolean
     publicKey: string | null
     l2psUid: string | null
     /** Last hop named by x-forwarded-for; only read when the relay is told it sits behind a trusted proxy. */
@@ -302,7 +304,15 @@ function checkSendFrame(payload: SendMessage["payload"], senderKey: string): Sen
     if (!encrypted.ciphertext || !encrypted.nonce) {
         return refusal("INVALID_MESSAGE", "Encrypted payload must have ciphertext and nonce")
     }
-    if (encrypted.ciphertext.length > MAX_CIPHERTEXT_SIZE) {
+    if (
+        Object.keys(encrypted).some(key => !["ciphertext", "nonce", "ephemeralKey"].includes(key)) ||
+        Buffer.byteLength(encrypted.nonce) > 16 ||
+        (encrypted.ephemeralKey !== undefined &&
+            (typeof encrypted.ephemeralKey !== "string" || Buffer.byteLength(encrypted.ephemeralKey) > 66))
+    ) {
+        return refusal("INVALID_MESSAGE", "Invalid encrypted fields")
+    }
+    if (Buffer.byteLength(encrypted.ciphertext) > MAX_CIPHERTEXT_SIZE) {
         return refusal("INVALID_MESSAGE", `Ciphertext too large (max ${MAX_CIPHERTEXT_SIZE} bytes)`)
     }
     const toKey = canonicalizeKey(to) // canonical recipient identity for routing
@@ -322,6 +332,7 @@ export class L2PSMessagingServer {
     /** History proofs already accepted, by peer and subnet and then proof bytes, until their timestamp leaves the window. */
     private usedHistoryProofs = new Map<string, Map<string, number>>()
     private rejectedHistoryProofs = new Map<string, number>()
+    private historyReads = new Map<string, number>()
     /**
      * Named in every proof and sent in `hello`. A restart clears the replay
      * memory and picks a new session, so a proof from before it is refused.
@@ -919,7 +930,6 @@ export class L2PSMessagingServer {
             this.refuse(ws, refusal("RATE_LIMITED", "Too many recent history reads, retry later", REGISTER_PROOF_MAX_SKEW_MS), msg.requestId)
             return
         }
-        used.set(proofKey, msg.timestamp + REGISTER_PROOF_MAX_SKEW_MS)
 
         const page = parseHistoryPage(before, limit)
         if ("error" in page) {
@@ -927,16 +937,37 @@ export class L2PSMessagingServer {
             return
         }
 
-        // getHistory canonicalises both keys for the lookup; peerKey stays raw
-        // here because the proof above was signed over the client's own form.
-        const result = await this.service.getHistory(myKey, peerKey, l2psUid, page.before, page.limit)
-
-        this.send(ws, {
-            type: "history_response",
-            payload: { messages: result.messages, hasMore: result.hasMore },
-            timestamp: Date.now(),
-            requestId: msg.requestId,
-        })
+        const beforeId = msg.payload.beforeId ?? undefined
+        if (beforeId !== undefined && (!page.before || typeof beforeId !== "string" || !beforeId || beforeId.includes("\0"))) {
+            this.sendError(ws, "INVALID_MESSAGE", "Invalid history cursor", msg.requestId)
+            return
+        }
+        // The socket may have closed during proof verification.
+        if (ws.data.closed) return
+        const active = this.historyReads.get(myKey) ?? 0
+        if (active >= 3) {
+            this.refuse(ws, refusal("RATE_LIMITED", "Too many active history reads", 100), msg.requestId)
+            return
+        }
+        this.historyReads.set(myKey, active + 1)
+        try {
+            used.set(proofKey, msg.timestamp + REGISTER_PROOF_MAX_SKEW_MS)
+            const header = { type: "history_response", timestamp: Date.now(), requestId: msg.requestId }
+            const headerBytes = Buffer.byteLength(JSON.stringify({ ...header, payload: { messages: [], hasMore: false } }))
+            const payload = await this.service.getHistory(
+                myKey, peerKey, l2psUid, page.before, page.limit, headerBytes, beforeId,
+            )
+            if (ws.data.closed) return
+            const response = { ...header, payload }
+            if (Buffer.byteLength(JSON.stringify(response)) > MAX_MESSAGE_PAGE_BYTES) {
+                throw new Error("History response exceeds page budget")
+            }
+            this.send(ws, response)
+        } finally {
+            const count = this.historyReads.get(myKey)!
+            if (count === 1) this.historyReads.delete(myKey)
+            else this.historyReads.set(myKey, count - 1)
+        }
     }
 
     // ─── Discover ────────────────────────────────────────────────
@@ -989,6 +1020,7 @@ export class L2PSMessagingServer {
     // ─── Connection Close ────────────────────────────────────────
 
     private handleClose(ws: ServerWebSocket<WSData>): void {
+        ws.data.closed = true
         this.detach(ws)
     }
 
@@ -1040,8 +1072,9 @@ export class L2PSMessagingServer {
             previousFirstId = page[0].id
 
             const deliveredIds: string[] = []
+            let remaining = MAX_MESSAGE_PAGE_BYTES
             for (const msg of page) {
-                const sent = this.send(ws, {
+                const frame = {
                     type: "message",
                     payload: {
                         from: msg.from,
@@ -1050,8 +1083,9 @@ export class L2PSMessagingServer {
                         offline: true,
                     },
                     timestamp: Date.now(),
-                })
-                if (!sent) break // Maintain order — stop on first failure
+                }
+                remaining -= Buffer.byteLength(JSON.stringify(frame))
+                if (remaining < 0 || !this.send(ws, frame)) break
                 deliveredIds.push(msg.id)
             }
 
@@ -1061,7 +1095,7 @@ export class L2PSMessagingServer {
                 await this.service.markDelivered(deliveredIds)
                 delivered += deliveredIds.length
             }
-            if (deliveredIds.length < page.length || page.length < QUEUED_DELIVERY_PAGE) break
+            if (deliveredIds.length < page.length) break
         }
 
         if (delivered > 0) {

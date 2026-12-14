@@ -101,7 +101,9 @@ export interface HistoryMessage extends ProtocolFrame<"history"> {
         peerKey: string
         /** Pagination: messages before this timestamp */
         before?: number
-        /** Max messages to return */
+        /** Last message id for continuation within the same timestamp. */
+        beforeId?: string
+        /** Target count. Without beforeId, the relay may exceed it to finish the leading timestamp group within the byte limit. */
         limit?: number
         /** Proof: sign(historyProofMessage(nodeKey, session, l2psUid, peerKey, timestamp)), see proofs.ts */
         proof: string

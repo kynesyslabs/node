@@ -10,6 +10,8 @@ import {
     historyRows,
     identity,
     orderings,
+    pageLoads,
+    sizeQueries,
     historyProofFor,
     proofFor,
     register,
@@ -329,6 +331,18 @@ describe("a submitted message is never submitted twice", () => {
 })
 
 describe("queued delivery is paged", () => {
+    it("marks offline pages within one MiB each and continues to the end", async () => {
+        const victim = identity()
+        const padded = { ciphertext: "a", nonce: "漢".repeat(70_000) }
+        for (let i = 0; i < 6; i++) rows.set(`row-${i}`, queuedRow(i, victim.publicKey, { encrypted: padded }))
+        const marked = jest.spyOn(service, "markDelivered")
+        const r = await register(victim)
+        for (let i = 0; i < 6; i++) expect((await r.client.next("message")).payload.messageHash).toBe(`h${i}`)
+        expect(marked.mock.calls.map(c => (c[0] as string[]).length)).toEqual([4, 2])
+        marked.mockRestore()
+        r.client.close()
+    })
+
     it("250 queued rows are delivered in pages of 100, marked per page, in order", async () => {
         const victim = identity()
         for (let i = 0; i < 250; i++) rows.set(`row-${i}`, queuedRow(i, victim.publicKey))
@@ -407,6 +421,25 @@ describe("frame limits are enforced on bytes", () => {
         await Promise.race([closed, Bun.sleep(2000).then(() => Promise.reject(new Error("socket stayed open")))])
     })
 
+    it("accepts a full ciphertext, AES-GCM nonce and hex X25519 key", async () => {
+        const s = await register(identity())
+        const envelope = { ciphertext: "A".repeat(128 * 1024), nonce: "A".repeat(16), ephemeralKey: "ab".repeat(32) }
+        s.client.frame("send", { to: identity().publicKey, encrypted: envelope, messageHash: "h" })
+        expect((await s.client.next("message_queued")).type).toBe("message_queued")
+        s.client.close()
+    })
+
+    it("accepts only bounded encrypted fields", async () => {
+        const s = await register(identity())
+        for (const fields of [{ nonce: "a".repeat(200_000) }, { extra: "x" }, { ephemeralKey: 1 }, { ephemeralKey: "a".repeat(67) }]) {
+            s.client.frame("send", { to: identity().publicKey, encrypted: { ...encrypted, ...fields }, messageHash: "h" })
+            const reply = await s.client.next(["message_sent", "message_queued"])
+            expect(reply.payload.code).toBe("INVALID_MESSAGE")
+        }
+        expect(rows.size).toBe(0)
+        s.client.close()
+    })
+
     it("a messageHash of 2048 multi-byte characters exceeds the index row limit and is refused", async () => {
         const sender = identity()
         const s = await register(sender)
@@ -422,16 +455,21 @@ describe("frame limits are enforced on bytes", () => {
 // ─── History ─────────────────────────────────────────────────────
 
 describe("a history read needs a fresh proof and has a bounded reply", () => {
-    const ask = async (timestamp: number) => {
+    const ask = async (timestamp: number, beforeId?: string | null) => {
         const me = identity()
         const peer = identity()
         const m = await register(me)
         const proof = historyProofFor(me, peer.publicKey, timestamp)
-        m.client.frame("history", { peerKey: peer.publicKey, proof }, timestamp)
+        m.client.frame("history", { peerKey: peer.publicKey, proof, beforeId }, timestamp)
         const reply = await m.client.next("history_response")
         m.client.close()
         return reply
     }
+
+    it("treats a null beforeId as absent on the first history page", async () => {
+        const reply = await ask(Date.now(), null)
+        expect(reply.type).toBe("history_response")
+    })
 
     it("refuses a proof outside the clock window, in either direction", async () => {
         for (const offset of [-6 * 60_000, 6 * 60_000]) {
@@ -565,6 +603,91 @@ describe("a history read needs a fresh proof and has a bounded reply", () => {
         m.client.close()
     })
 
+    for (const prior of ["success", "error", "socket close"]) {
+        it(`enforces the three-read limit across ${prior} and accepts a retry`, async () => {
+            const me = identity()
+            const ts = Date.now()
+            let { client } = await register(me, "subnet_a", ts)
+            const peerKey = identity().publicKey
+            const request = (time: number) =>
+                client.frame("history", { peerKey, proof: historyProofFor(me, peerKey, time) }, time, String(time))
+            const page = { messages: [], hasMore: false }
+            const reconnect = prior === "socket close"
+            let finishOriginal!: () => void
+            const original = new Promise<void>(resolve => { finishOriginal = resolve })
+            let release!: () => void
+            const pending = new Promise<void>(resolve => { release = resolve })
+            const read = jest.spyOn(service, "getHistory")
+            try {
+                if (reconnect) {
+                    let started!: () => void
+                    const entered = new Promise<void>(resolve => { started = resolve })
+                    read.mockImplementationOnce(async () => {
+                        started()
+                        await original
+                        return page
+                    })
+                    request(ts)
+                    await entered
+                    const closed = new Promise(resolve => client.ws.addEventListener("close", resolve))
+                    client.close()
+                    await closed
+                    client = (await register(me, "subnet_a", ts + 1)).client
+                } else {
+                    if (prior === "error") read.mockRejectedValueOnce(new Error("history unavailable"))
+                    else read.mockResolvedValueOnce(page)
+                    request(ts)
+                    const first = await client.next("history_response")
+                    if (prior === "error") expect(first.payload.code).toBe("INTERNAL_ERROR")
+                    else expect(first.type).toBe("history_response")
+                }
+
+                read.mockImplementation(async () => {
+                    await pending
+                    return page
+                })
+                const available = reconnect ? 2 : 3
+                for (let i = 1; i <= available + 1; i++) request(ts + i)
+                const refused = await client.next("history_response")
+                expect(refused.payload.code).toBe("RATE_LIMITED")
+                expect(refused.payload.retryAfterMs).toBeGreaterThan(0)
+                expect(refused.requestId).toBe(String(ts + available + 1))
+                expect(read).toHaveBeenCalledTimes(1 + available)
+
+                if (reconnect) {
+                    // Only the disconnected read finishes. Both newer reads stay pending.
+                    finishOriginal()
+                    read.mockResolvedValueOnce(page)
+                } else {
+                    release()
+                    for (let i = 0; i < available; i++) {
+                        expect((await client.next("history_response")).type).toBe("history_response")
+                    }
+                }
+                request(Number(refused.requestId))
+                const retry = await client.next("history_response")
+                expect(retry.type).toBe("history_response")
+                expect(retry.requestId).toBe(refused.requestId)
+            } finally {
+                finishOriginal()
+                release()
+                read.mockRestore()
+                client.close()
+            }
+        })
+    }
+
+    it("counts all stored fields in the history response", async () => {
+        for (let i = 0; i < 10; i++) {
+            historyRows.push(queuedRow(i, "aa", { encrypted: { ...encrypted, extra: "漢".repeat(70_000) } }))
+        }
+        const reply = await ask(Date.now())
+        expect(pageLoads).toEqual([4])
+        expect(reply.payload.messages).toHaveLength(4)
+        expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThanOrEqual(1024 * 1024)
+        expect(reply.payload.hasMore).toBe(true)
+    })
+
     it("stops adding rows at the byte budget and says there is more", async () => {
         const big = "A".repeat(128 * 1024)
         for (let i = 0; i < 12; i++) {
@@ -572,31 +695,35 @@ describe("a history read needs a fresh proof and has a bounded reply", () => {
         }
         const reply = await ask(Date.now())
         expect(reply.type).toBe("history_response")
-        expect(reply.payload.messages).toHaveLength(8)
+        expect(reply.payload.messages).toHaveLength(7)
+        expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThanOrEqual(1024 * 1024)
         expect(reply.payload.hasMore).toBe(true)
     })
 
-    it("never cuts inside a group of rows that share a timestamp, so the next page cannot skip any", async () => {
+    it("continues a full timestamp group by message id", async () => {
         const big = { ciphertext: "A".repeat(128 * 1024), nonce: "n" }
-        for (let i = 0; i < 9; i++) {
+        for (let i = 8; i >= 0; i--) {
             historyRows.push(queuedRow(i, "aa".repeat(32), { timestamp: "5000", encrypted: big }))
         }
         const result = await service.getHistory("aa", "bb", "subnet_a")
 
-        expect(result.messages.map((m: any) => m.id)).toEqual(Array.from({ length: 9 }, (_, i) => `row-${i}`))
-        expect(result.hasMore).toBe(false)
+        expect(result.messages).toHaveLength(7)
+        expect(result.hasMore).toBe(true)
+        const rest = await service.getHistory("aa", "bb", "subnet_a", 5000, 50, 128, result.messages.at(-1).id)
+        expect(rest.messages.map((m: any) => m.id)).toEqual(["row-1", "row-0"])
+        expect(rest.hasMore).toBe(false)
     })
 
-    it("runs a page past the budget only to the end of the group the cutoff landed in", async () => {
+    it("moves a partial timestamp group to the next page", async () => {
         const big = { ciphertext: "A".repeat(128 * 1024), nonce: "n" }
-        for (let i = 0; i < 7; i++) historyRows.push(queuedRow(i, "aa".repeat(32), { timestamp: String(9000 - i), encrypted: big }))
-        for (let i = 7; i < 10; i++) historyRows.push(queuedRow(i, "aa".repeat(32), { timestamp: "100", encrypted: big }))
+        for (let i = 0; i < 6; i++) historyRows.push(queuedRow(i, "aa".repeat(32), { timestamp: String(9000 - i), encrypted: big }))
+        for (let i = 6; i < 10; i++) historyRows.push(queuedRow(i, "aa".repeat(32), { timestamp: "100", encrypted: big }))
         historyRows.push(queuedRow(10, "aa".repeat(32), { timestamp: "50", encrypted: big }))
 
         const result = await service.getHistory("aa", "bb", "subnet_a")
 
-        expect(result.messages).toHaveLength(10)
-        expect(result.messages.at(-1)!.timestamp).toBe(100)
+        expect(result.messages).toHaveLength(6)
+        expect(result.messages.at(-1)!.timestamp).toBe(8995)
         expect(result.hasMore).toBe(true)
     })
 
@@ -605,12 +732,40 @@ describe("a history read needs a fresh proof and has a bounded reply", () => {
         expect(orderings).toEqual(["m.timestamp DESC", "m.id DESC"])
     })
 
-    it("always returns the first row, whatever its size, so a page is never empty", async () => {
-        const huge = "A".repeat(2 * 1024 * 1024)
-        historyRows.push(queuedRow(1, "aa".repeat(32), { encrypted: { ciphertext: huge, nonce: "n" } }))
-        historyRows.push(queuedRow(2, "aa".repeat(32)))
-        const result = await service.getHistory("aa", "bb", "subnet_a")
-        expect(result.messages).toHaveLength(1)
-        expect(result.hasMore).toBe(true)
+    it("sizes only the ordered page and lookahead by id", async () => {
+        for (let i = 5; i > 0; i--) historyRows.push(queuedRow(i, "aa"))
+        const page = await service.getHistory("aa", "bb", "subnet_a", undefined, 2)
+        expect(sizeQueries).toEqual([["row-5", "row-4", "row-3"]])
+        expect(page.messages.map((m: any) => m.id)).toEqual(["row-5", "row-4"])
+    })
+
+    it("finishes a leading group that fits for a timestamp-only client", async () => {
+        for (let i = 4; i > 0; i--) historyRows.push(queuedRow(i, "aa", { timestamp: "5000" }))
+        historyRows.push(queuedRow(0, "aa", { timestamp: "4000" }))
+        const page = await service.getHistory("aa", "bb", "subnet_a", 6000, 1)
+        expect(page.messages.map((m: any) => m.id)).toEqual(["row-4", "row-3", "row-2", "row-1"])
+        expect(page.hasMore).toBe(true)
+        const rest = await service.getHistory("aa", "bb", "subnet_a", 5000, 1)
+        expect(rest.messages.map((m: any) => m.id)).toEqual(["row-0"])
+    })
+
+    it("skips oversized history rows even across a full candidate batch", async () => {
+        const encrypted = { ciphertext: "A".repeat(2 * 1024 * 1024), nonce: "n" }
+        historyRows.push(queuedRow(3, "aa", { encrypted }), queuedRow(2, "aa", { encrypted }), queuedRow(1, "aa"))
+        const page = await service.getHistory("aa", "bb", "subnet_a", undefined, 1)
+        expect(page.messages.map((m: any) => m.id)).toEqual(["row-1"])
+        expect(page.hasMore).toBe(false)
+        expect(pageLoads).toEqual([1])
+    })
+
+    it("fails an oversized queued head and delivers the following message", async () => {
+        const victim = identity()
+        const encrypted = { ciphertext: "A".repeat(2 * 1024 * 1024), nonce: "n" }
+        rows.set("row-1", queuedRow(1, victim.publicKey, { encrypted }))
+        rows.set("row-2", queuedRow(2, victim.publicKey))
+        const r = await register(victim)
+        expect((await r.client.next("message")).payload.messageHash).toBe("h2")
+        expect(rows.get("row-1")?.status).toBe("failed")
+        r.client.close()
     })
 })
