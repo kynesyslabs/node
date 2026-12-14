@@ -147,7 +147,7 @@ export async function verifyBlockTransactions(
 }
 
 /**
- * Left out of the comparison before `tlsnVerified`: its hash covers a
+ * Left out of the comparison before either deterministic TLSN fork: its hash covers a
  * `createdAt` the database stamps with each node's own clock, so no two nodes
  * hold the same value for the same row. Under the fork the hash covers only
  * chain-written columns and the chain writes the table, so it is compared.
@@ -155,7 +155,11 @@ export async function verifyBlockTransactions(
 const TLSN_TABLE_HASH = "native_tlsnotary"
 
 function nodeLocalTableHash(key: string, blockNumber: number): boolean {
-    return key === TLSN_TABLE_HASH && !isForkActive("tlsnVerified", blockNumber)
+    return (
+        key === TLSN_TABLE_HASH &&
+        !isForkActive("tlsnVerified", blockNumber) &&
+        !isForkActive("tlsnProofHash", blockNumber)
+    )
 }
 
 /**

@@ -75,11 +75,11 @@ export async function hashSubnetsTxsTable(): Promise<string> {
 }
 
 /**
- * The digest of the TLSN table rows. Before `tlsnVerified` it covers the
- * `createdAt` each node's database stamps, so it differs between nodes and
- * Sync leaves it out; that branch stays as it was, so old blocks keep their
- * hash. Under the fork it covers only what the chain wrote, the token and
- * proof columns, and no wall-clock field, so it is the same on every node.
+ * Before `tlsnProofHash`, both formats include the full proof text.
+ * The original format includes the node-local `createdAt`, so sync skips
+ * the comparison. With `tlsnVerified`, only chain fields contribute.
+ * Once `tlsnProofHash` activates, hashTLSNotaryTable bypasses this helper
+ * and uses the stored proof digest.
  */
 export function tlsnTableDigest(rows: GCRTLSNotary[], verified: boolean): string {
     const records = [...rows].sort(byKeyBytes(r => r.tokenId))
@@ -99,6 +99,13 @@ export function tlsnTableDigest(rows: GCRTLSNotary[], verified: boolean): string
             ),
         )
     }
+    return chainFieldsDigest(records, r => r.proof ?? null)
+}
+
+function chainFieldsDigest(
+    records: GCRTLSNotary[],
+    proof: (row: GCRTLSNotary) => string | null,
+): string {
     const int = (v: number | string | null | undefined) =>
         v === null || v === undefined ? null : Number(v)
     return Hashing.sha256(
@@ -110,7 +117,7 @@ export function tlsnTableDigest(rows: GCRTLSNotary[], verified: boolean): string
                 status: r.status ?? null,
                 requestHeight: int(r.requestHeight),
                 expiresAtHeight: int(r.expiresAtHeight),
-                proof: r.proof ?? null,
+                proof: proof(r),
                 storageType: r.storageType ?? null,
                 txhash: r.txhash,
                 proofTimestamp: String(r.proofTimestamp),
@@ -121,12 +128,42 @@ export function tlsnTableDigest(rows: GCRTLSNotary[], verified: boolean): string
     )
 }
 
-/** SHA-256 of the TLSN table as it stands before the block at `blockHeight` applies. */
+/**
+ * Hash the TLSNotary rows in token ID order before applying `blockHeight`.
+ * With `tlsnProofHash` active, read only chain fields and the stored SHA-256
+ * digest in place of each proof. An absent proof contributes JSON null.
+ */
 export async function hashTLSNotaryTable(
     blockHeight: number = getSharedState.lastBlockNumber ?? 0,
 ): Promise<string> {
     const db = await Datasource.getInstance()
     const repository = db.getDataSource().getRepository(GCRTLSNotary)
+
+    if (isForkActive("tlsnProofHash", blockHeight)) {
+        const rows = await repository.find({
+            select: {
+                tokenId: true,
+                owner: true,
+                domain: true,
+                status: true,
+                requestHeight: true,
+                expiresAtHeight: true,
+                proofHash: true,
+                storageType: true,
+                txhash: true,
+                proofTimestamp: true,
+                attestationId: true,
+                storedAtHeight: true,
+            },
+        })
+        return chainFieldsDigest(rows.sort(byKeyBytes(r => r.tokenId)), r => {
+            if (r.proofHash === null) return null
+            if (typeof r.proofHash !== "string" || !/^[0-9a-f]{64}$/.test(r.proofHash)) {
+                throw new Error("Invalid TLSNotary proof hash")
+            }
+            return r.proofHash
+        })
+    }
 
     const records = await repository.find({
         order: {

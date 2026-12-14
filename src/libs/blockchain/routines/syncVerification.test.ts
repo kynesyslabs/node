@@ -251,6 +251,14 @@ describe("verifyNativeTablesHashes", () => {
         ).rejects.toBeInstanceOf(SyncBlockRejectedError)
     })
 
+    it("compares the TLSNotary proof hash from its own activation height", async () => {
+        getSharedState.forkConfig.tlsnProofHash.activationHeight = HEIGHT
+        hashGCRTables.mockResolvedValue({ native_subnets_txs: "a", native_tlsnotary: "t" })
+        await expect(
+            verifyNativeTablesHashes(makeBlock([], { native_subnets_txs: "a", native_tlsnotary: "u" })),
+        ).rejects.toBeInstanceOf(SyncBlockRejectedError)
+    })
+
     it("still leaves the TLSNotary entry out of a block before tlsnVerified activates", async () => {
         getSharedState.forkConfig.tlsnVerified.activationHeight = HEIGHT + 1
         hashGCRTables.mockResolvedValue({ native_subnets_txs: "a", native_tlsnotary: "t" })

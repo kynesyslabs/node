@@ -305,7 +305,7 @@ describe("launch fork set (drill_inputs.py launch-forks)", () => {
         for (const n of [
             "osDenomination", "nonceEnforcement", "signatureDomain", "editBinding", "nonceIntegrity",
             "quorumParity", "committeeBinding", "commitLock", "finalityProofs", "gasFeeSeparation",
-            "web2ProofBinding", "tlsnProofEnforcement", "xmProofBinding", "l2psSettlement", "tlsnVerified",
+            "web2ProofBinding", "tlsnProofEnforcement", "xmProofBinding", "l2psSettlement", "tlsnProofHash", "tlsnVerified",
         ]) {
             expect(expected[n]).toBe(0)
         }

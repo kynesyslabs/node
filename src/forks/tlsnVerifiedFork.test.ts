@@ -74,6 +74,7 @@ describe("tlsnVerified fork", () => {
         it("loads from the devnet genesis active at 0, with its test keys and the kill switch off", () => {
             loadForkConfigFromGenesis(devnetGenesis)
             expect(isForkActive("tlsnVerified", 0)).toBe(true)
+            expect(isForkActive("tlsnProofHash", 0)).toBe(true)
             expect(isForkActive("tlsnDisabled", 1_000_000)).toBe(false)
             const params = tlsnVerifiedParams(0)
             expect(params?.notaryKeys.map(k => k.id)).toEqual(["devnet-test-notary-1", "devnet-test-notary-2"])
