@@ -110,4 +110,17 @@ describe("handleMempoolMerge budget and reply", () => {
         expect((await call(STAKED, frame)).status).toBe(429)
         expect(decodeRequest).not.toHaveBeenCalled()
     })
+
+    it("keeps the bytes of frames that fail to decode, so malformed merges are not free", async () => {
+        const { MERGE_BYTES_BURST } = await import("src/utilities/constants")
+        const frame = Buffer.alloc(16 * 1024 * 1024 - 2)
+        batch = [Buffer.from("{not json")]
+        decodeRequest.mockClear()
+        const codes: number[] = []
+        for (let i = 0; i < 4; i++) codes.push((await call(STAKED, frame)).status)
+        const decodedOnce = Math.floor(MERGE_BYTES_BURST / frame.length)
+        expect(codes.filter(code => code === 400).length).toBe(decodedOnce)
+        expect(codes.filter(code => code === 429).length).toBe(4 - decodedOnce)
+        expect(decodeRequest).toHaveBeenCalledTimes(decodedOnce)
+    })
 })

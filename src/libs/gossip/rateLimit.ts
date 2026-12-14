@@ -103,6 +103,16 @@ export class TxRateLimiter {
         return "ok"
     }
 
+    /**
+     * Charge `bytes` to `publisher`'s byte bucket alone, for a message whose
+     * count `admit` already took; false, charging nothing, when they do not
+     * fit. A negative amount refunds.
+     */
+    takeBytes(publisher: string, bytes: number): boolean {
+        const now = this.clock()
+        return this.entryFor(publisher, now).bytes.take(bytes, now)
+    }
+
     /** Check known buckets without creating or refreshing a publisher entry. */
     preflight(publisher?: string, bytes = 0): RateLimitVerdict {
         const now = this.clock()

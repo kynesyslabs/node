@@ -326,10 +326,11 @@ export const handleMempoolMerge: OmniHandler<Buffer> = async ({
         return encodeMempoolResponse({ status: 401, transactions: [] })
     }
 
-    // Checked on the frame as received, before anything in it is decoded
-    const { chargeMerge, peekMergeBytes } = await import("src/libs/network/mergeBudget")
+    // Spent on the frame as received, before anything in it is decoded, and
+    // kept when it fails to decode
+    const { chargeMerge, reserveMergeBytes } = await import("src/libs/network/mergeBudget")
     const sender = context.peerIdentity ?? ""
-    if (peekMergeBytes(sender, message.payload.length)) {
+    if (reserveMergeBytes(sender, message.payload.length)) {
         return encodeMempoolResponse({ status: 429, transactions: [] })
     }
 
@@ -365,8 +366,8 @@ export const handleMempoolMerge: OmniHandler<Buffer> = async ({
         return encodeMempoolResponse({ status: 400, transactions: [] })
     }
 
-    // The same budget as the HTTP merge, charged on the frame's wire size
-    // or the txs as decoded, whichever is more
+    // The same budget as the HTTP merge: the txs as decoded, past the bytes
+    // the frame already spent
     if (chargeMerge(sender, transactions, message.payload.length)) {
         return encodeMempoolResponse({ status: 429, transactions: [] })
     }
