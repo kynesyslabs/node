@@ -217,7 +217,7 @@ describe("a member's last phase report to the secretary", () => {
         // The member is at its last phase: the round does not wait out a timeout for it
         expect(manager.shard.validationPhases[MEMBER].currentPhase).toBe(LAST_PHASE)
         expect(manager.shard.validationPhases[MEMBER].waitStatus).toBe(true)
-        expect([...untakenTxs(HEIGHT)]).toEqual([LIST[1]])
+        expect([...untakenTxs(HEIGHT, 1)]).toEqual([LIST[1]])
     })
 
     it("names nothing at another phase, and nothing from outside the round", async () => {
@@ -237,6 +237,6 @@ describe("a member's last phase report to the secretary", () => {
         })
 
         expect(res.result).toBe(401)
-        expect(untakenTxs(HEIGHT).size).toBe(0)
+        expect(untakenTxs(HEIGHT, 1).size).toBe(0)
     })
 })

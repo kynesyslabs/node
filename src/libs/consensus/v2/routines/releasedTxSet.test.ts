@@ -91,9 +91,10 @@ const {
     rebuildReleasedSet,
     sameTxSet,
     takeReleasedSet,
+    untakenReportsNeeded,
     withoutUntaken,
 } = releasedTxSet
-const { heldRoundTxs, noteUntakenTxs, resetRoundTxs, roundTxHashes } = await import("./roundTxs")
+const { heldRoundTxs, noteUntakenReport, resetRoundTxs, roundTxHashes } = await import("./roundTxs")
 
 const HEIGHT = 101
 const account = (i: number) => "0x" + i.toString(16).padStart(64, "0")
@@ -328,8 +329,8 @@ describe("the released list as a member forges it", () => {
         // counted for the list.
         expect(receiveOptions).toStrictEqual([{ rebuild: true, listChecks: { started: 0 } }])
         expect(set).toEqual({ txs: null, untaken: [settlement.hash] })
-        noteUntakenTxs(HEIGHT, set.untaken)
-        expect(withoutUntaken(HEIGHT, [a1, settlement]).map(t => t.hash)).toEqual([a1.hash])
+        noteUntakenReport(HEIGHT, "0xm1", set.untaken)
+        expect(withoutUntaken(HEIGHT, [a1, settlement], 1).map(t => t.hash)).toEqual([a1.hash])
     })
 
     it("counts the proof checks of one list's fetches together, and another list's apart", async () => {
@@ -605,14 +606,26 @@ describe("the pool the secretary judges its list from", () => {
         expect(withoutUntaken(HEIGHT, merged)).toBe(merged)
     })
 
-    it("leaves out what a member could not forge of an earlier list at this height", () => {
-        noteUntakenTxs(HEIGHT, [a2.hash, "0xnotpooled"])
-        expect(withoutUntaken(HEIGHT, [a1, a2, b1]).map(t => t.hash)).toEqual([a1.hash, b1.hash])
+    it("keeps what only one member reported when two are needed", () => {
+        noteUntakenReport(HEIGHT, "0xm1", [a2.hash])
+        noteUntakenReport(HEIGHT, "0xm1", [a2.hash])
+        expect(withoutUntaken(HEIGHT, [a1, a2, b1], 2)).toHaveLength(3)
+    })
+
+    it("leaves out what enough members could not forge of an earlier list at this height", () => {
+        noteUntakenReport(HEIGHT, "0xm1", [a2.hash, "0xnotpooled"])
+        noteUntakenReport(HEIGHT, "0xm2", [a2.hash, b1.hash])
+        expect(withoutUntaken(HEIGHT, [a1, a2, b1], 2).map(t => t.hash)).toEqual([a1.hash, b1.hash])
     })
 
     it("holds everything again at the next height", () => {
-        noteUntakenTxs(HEIGHT, [a2.hash])
-        expect(withoutUntaken(HEIGHT + 1, [a1, a2, b1])).toHaveLength(3)
+        noteUntakenReport(HEIGHT, "0xm1", [a2.hash])
+        noteUntakenReport(HEIGHT, "0xm2", [a2.hash])
+        expect(withoutUntaken(HEIGHT + 1, [a1, a2, b1], 2)).toHaveLength(3)
+    })
+
+    it("needs one more report than a committee can lose and still reach quorum", () => {
+        expect([1, 3, 4, 7, 10, 16].map(untakenReportsNeeded)).toEqual([1, 1, 2, 3, 4, 6])
     })
 })
 

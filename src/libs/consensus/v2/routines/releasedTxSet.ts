@@ -10,7 +10,8 @@ import { isStakingTxType } from "@/features/staking/types"
 import { judgeBlockTransactions, type BlockTransactions } from "./blockTransactions"
 import { compareTxDeterministic } from "./deterministicOrder"
 import type { FailedTranscation, MempoolTransaction } from "./mempoolFilters"
-import { heldRoundTxs, holdRoundTxs, untakenTxs } from "./roundTxs"
+import { hasUntakenReports, heldRoundTxs, holdRoundTxs, untakenTxs } from "./roundTxs"
+import { peerlistFloorThreshold, quorumThreshold } from "../quorum"
 import { fetchTxsInBatches } from "@/libs/blockchain/routines/txBatchFetch"
 
 /**
@@ -260,20 +261,33 @@ async function refuseSeats(
 }
 
 /**
+ * How many distinct members must report a listed transaction untaken at a
+ * height before the secretary leaves it out: one more than a committee of
+ * `committeeSize` can lose and still reach quorum. Fewer non-forgers cannot
+ * have failed the attempt, and at least one of that many is honest.
+ */
+export function untakenReportsNeeded(committeeSize: number): number {
+    return peerlistFloorThreshold(committeeSize, quorumThreshold(committeeSize))
+}
+
+/**
  * The pool the secretary judges its list from: its merged pool without the
- * transactions a member reported it could not forge of an earlier list at
- * this height (see noteUntakenTxs). They stay pooled for later blocks.
+ * transactions enough members reported they could not forge of an earlier
+ * list at this height (see untakenTxs). They stay pooled for later blocks.
  */
 export function withoutUntaken<T extends { hash: string }>(
     height: number,
     pool: T[],
+    needed?: number,
 ): T[] {
-    const untaken = untakenTxs(height)
+    if (!hasUntakenReports(height)) return pool
+    needed ??= untakenReportsNeeded(getSharedState.shardSize)
+    const untaken = untakenTxs(height, needed)
     if (untaken.size === 0) return pool
     const kept = pool.filter(tx => !untaken.has(tx.hash))
     if (kept.length < pool.length) {
         log.warning(
-            `[releasedTxSet] Block ${height}: our list leaves out ${pool.length - kept.length} pooled tx(s) a member could not forge in an earlier attempt at this height`,
+            `[releasedTxSet] Block ${height}: our list leaves out ${pool.length - kept.length} pooled tx(s) that ${needed} or more members could not forge in an earlier attempt at this height`,
         )
     }
     return kept

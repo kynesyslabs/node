@@ -86,25 +86,65 @@ export function endRoundTxs(height: number): void {
 }
 
 /**
- * The listed transactions committee members reported they could not forge
- * at one height. The secretary leaves them out of the next list it makes at
- * that height; they stay pooled for later blocks. Counted in memory, for
- * the height last reported on.
+ * What this node could not forge of a list at one height. Reported to the
+ * secretary in the last phase of that attempt and again in the first phase
+ * of the next, so a new secretary hears of it before it lists. Counted in
+ * memory, for the height last noted.
  */
-let untaken = { height: -1, hashes: new Set<string>() }
+let ownUntaken = { height: -1, hashes: new Set<string>() }
 
-export function noteUntakenTxs(height: number, hashes: readonly string[]): void {
-    if (untaken.height !== height) untaken = { height, hashes: new Set() }
-    for (const hash of hashes) untaken.hashes.add(hash)
+export function noteOwnUntakenTxs(height: number, hashes: readonly string[]): void {
+    if (ownUntaken.height !== height) ownUntaken = { height, hashes: new Set() }
+    for (const hash of hashes) ownUntaken.hashes.add(hash)
 }
 
-export function untakenTxs(height: number): ReadonlySet<string> {
-    return untaken.height === height ? untaken.hashes : new Set()
+export function ownUntakenTxs(height: number): ReadonlySet<string> {
+    return ownUntaken.height === height ? ownUntaken.hashes : new Set()
+}
+
+/**
+ * Secretary: the members that reported each listed transaction untaken at
+ * one height, across its attempts. One member's word leaves nothing out
+ * (see untakenTxs). Counted in memory, for the height last reported on.
+ */
+let reports = { height: -1, by: new Map<string, Set<string>>() }
+
+export function noteUntakenReport(
+    height: number,
+    member: string,
+    hashes: readonly string[],
+): void {
+    if (reports.height !== height) reports = { height, by: new Map() }
+    const key = member.toLowerCase()
+    for (const hash of hashes) {
+        let members = reports.by.get(hash)
+        if (!members) reports.by.set(hash, (members = new Set()))
+        members.add(key)
+    }
+}
+
+export function hasUntakenReports(height: number): boolean {
+    return reports.height === height && reports.by.size > 0
+}
+
+/**
+ * The transactions at `height` that at least `needed` distinct members
+ * reported they could not forge. With `needed` above the faulty members a
+ * committee tolerates, at least one honest member could not forge each.
+ */
+export function untakenTxs(height: number, needed: number): ReadonlySet<string> {
+    const out = new Set<string>()
+    if (reports.height !== height) return out
+    for (const [hash, members] of reports.by) {
+        if (members.size >= needed) out.add(hash)
+    }
+    return out
 }
 
 /** Test support: forgets every hold and report. */
 export function resetRoundTxs(): void {
     held = null
     listed = { height: -1, hashes: new Set() }
-    untaken = { height: -1, hashes: new Set() }
+    ownUntaken = { height: -1, hashes: new Set() }
+    reports = { height: -1, by: new Map() }
 }
