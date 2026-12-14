@@ -51,13 +51,26 @@ function newBudget(): TxRateLimiter {
     })
 }
 
+const budgetKey = (sender: string) => sender.toLowerCase().replace(/^0x/, "")
+
+/**
+ * Whether `sender` has `wireBytes` of byte budget left, without charging it:
+ * a frame is checked before it is decoded, so decoding it is never free.
+ */
+export function peekMergeBytes(sender: string, wireBytes: number): string | null {
+    const byBytes = bytesBudget.peek(budgetKey(sender), wireBytes)
+    return byBytes === "ok" ? null : byBytes.replace("publisher_bytes", "publisher_merge_bytes")
+}
+
 /**
  * Charge one merge request of `txs` to `sender`; null when admitted, else why
- * not. A refused request charges neither budget.
+ * not. A refused request charges neither budget. `wireBytes` is the request
+ * as received, charged when it is more than the txs as decoded.
  */
-export function chargeMerge(sender: string, txs: readonly unknown[]): string | null {
-    const key = sender.toLowerCase().replace(/^0x/, "")
-    const bytes = txs.reduce<number>((sum, tx) => sum + txWireBytes(tx), 0)
+export function chargeMerge(sender: string, txs: readonly unknown[], wireBytes = 0): string | null {
+    const key = budgetKey(sender)
+    const decoded = txs.reduce<number>((sum, tx) => sum + txWireBytes(tx), 0)
+    const bytes = Math.max(decoded, wireBytes)
     const byBytes = bytesBudget.peek(key, bytes)
     if (byBytes !== "ok") return byBytes.replace("publisher_bytes", "publisher_merge_bytes")
     const verdict = budget.admit(key, txs.length)

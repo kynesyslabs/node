@@ -20,7 +20,7 @@ mock.module("../../serialization/sync", () => ({
     decodeBlockHashRequest: jest.fn(),
     decodeBlockSyncRequest: jest.fn(),
     decodeBlocksRequest: jest.fn(),
-    decodeMempoolMergeRequest: () => ({ transactions: batch }),
+    decodeMempoolMergeRequest: () => decodeRequest(),
     decodeMempoolSyncRequest: jest.fn(),
     decodeTransactionHashRequest: jest.fn(),
     encodeBlockResponse: jest.fn(),
@@ -36,13 +36,14 @@ mock.module("../../serialization/transaction", () => ({
     encodeTransactionEnvelope: jest.fn(),
 }))
 
+const decodeRequest = jest.fn(() => ({ transactions: batch }))
 const { handleMempoolMerge } = await import("./sync")
 const { __resetMergeBudget } = await import("src/libs/network/mergeBudget")
 const { getMempoolLimits } = await import("src/libs/blockchain/mempoolLimits")
 
-const call = (peerIdentity: string | undefined) =>
+const call = (peerIdentity: string | undefined, payload = Buffer.from("x")) =>
     (handleMempoolMerge as any)({
-        message: { payload: Buffer.from("x") },
+        message: { payload },
         context: { peerIdentity },
     })
 
@@ -96,5 +97,17 @@ describe("handleMempoolMerge budget and reply", () => {
         expect(reply.status).toBe(200)
         expect(reply.transactions.length).toBeLessThanOrEqual(maxTxs)
         expect(reply.transactions.length).toBeGreaterThan(0)
+    })
+
+    it("refuses a frame over the byte budget before decoding it, and charges frames at their wire size", async () => {
+        const { MERGE_BYTES_BURST } = await import("src/utilities/constants")
+        const frame = Buffer.alloc(16 * 1024 * 1024 - 2)
+        const codes: number[] = []
+        for (let i = 0; i < 4; i++) codes.push((await call(STAKED, frame)).status)
+        // The decoded txs are tiny; the frames still spend the burst
+        expect(codes.filter(code => code === 200).length).toBe(Math.floor(MERGE_BYTES_BURST / frame.length))
+        decodeRequest.mockClear()
+        expect((await call(STAKED, frame)).status).toBe(429)
+        expect(decodeRequest).not.toHaveBeenCalled()
     })
 })
