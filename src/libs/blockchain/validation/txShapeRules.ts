@@ -18,6 +18,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 import { CLIENT_TX_TYPES } from "./txTypes"
 import { nestsDeeperThan } from "./postgresStorable"
 import { groth16ProofProblem } from "@/features/zk/proof/groth16Shape"
+import { pqcAssignPayloadsRefusal } from "@/libs/identity/pqcBounds"
 import {
     calculateDataSize,
     STORAGE_PROGRAM_MAX_JSON_DEPTH,
@@ -231,6 +232,15 @@ export function validatorUnstakeExitPayloadRefusal(tx: TxView): string | null {
     return null
 }
 
+/** Checks a `pqc_identity_assign` payload against the PQC algorithm, field, and entry count bounds. */
+export function pqcAssignPayloadRefusal(tx: TxView): string | null {
+    const content = contentOf(tx)
+    if (content?.type !== "identity") return null
+    const payload = payloadOf(content)
+    if (!isPlainObject(payload) || payload.method !== "pqc_identity_assign") return null
+    return pqcAssignPayloadsRefusal(payload.payload)
+}
+
 /** Why `tx` is refused under `txShapeBinding`, or null. */
 export function txShapeRefusal(tx: TxView): string | null {
     return (
@@ -239,6 +249,7 @@ export function txShapeRefusal(tx: TxView): string | null {
         d402PayloadRefusal(tx) ??
         validatorUnstakeExitPayloadRefusal(tx) ??
         storagePayloadRefusal(tx) ??
-        zkAttestationProofRefusal(tx)
+        zkAttestationProofRefusal(tx) ??
+        pqcAssignPayloadRefusal(tx)
     )
 }

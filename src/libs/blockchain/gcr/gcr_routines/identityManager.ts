@@ -31,6 +31,9 @@ import {
 } from "@/libs/identity/humanPassportClaim"
 import TxValidatorPool from "../../validation/txValidatorPool"
 import { PoolBusyError } from "../../validation/txValidatorPool.errors"
+import { IDENTITY_ADMISSION_TIMEOUT_MS } from "../../validation/identityAdmission"
+import { pqcAssignPayloadsRefusal } from "@/libs/identity/pqcBounds"
+import type { IdentityResponse } from "@/libs/network/routines/transactions/identityReply"
 import { NomisApiClient } from "@/libs/identity/tools/nomis"
 import { EthosApiClient } from "@/libs/identity/tools/ethos"
 import {
@@ -69,6 +72,35 @@ import {
     type XmChainSdk,
 } from "@/libs/identity/xmSignature"
 import { isXmRebuild, verifyWithinMainThreadBudget } from "@/libs/identity/xmMainThreadBudget"
+
+type PqcVerifyOutcome = "verified" | "invalid" | "busy" | "timeout"
+
+async function verifyPqcSignatureBefore(
+    pool: Pick<TxValidatorPool, "verifyUnlessBusy">,
+    signed: {
+        algorithm: "ed25519"
+        signature: Uint8Array
+        publicKey: Uint8Array
+        message: Uint8Array
+    },
+    timeoutMs: number,
+): Promise<PqcVerifyOutcome> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const verifyPromise: Promise<PqcVerifyOutcome> = Promise.resolve()
+        .then(() => pool.verifyUnlessBusy(signed))
+        .then(
+            (ok): PqcVerifyOutcome => (ok ? "verified" : "invalid"),
+            (err): PqcVerifyOutcome => (err instanceof PoolBusyError ? "busy" : "invalid"),
+        )
+    const timeoutPromise = new Promise<PqcVerifyOutcome>(resolve => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs)
+    })
+    try {
+        return await Promise.race([verifyPromise, timeoutPromise])
+    } finally {
+        clearTimeout(timer)
+    }
+}
 
 /*
  * Example of a payload for the gcr_routine method
@@ -406,23 +438,83 @@ export default class IdentityManager {
      * Verify the payload signature for a pqc identity assign payload
      *
      * @param payloads - An array of payloads to verify
-     * @param message - The message to verify. Should be the same for all payloads (the ed25519 public key of the sender)
+     * @param senderEd25519 - The ed25519 public key of the sender
+     * @param deadlineAt - Admission deadline timestamp (performance.now())
      *
-     * @returns {success: boolean, message: string}
+     * @returns {IdentityResponse}
      */
     static async verifyPqcPayload(
         payloads: PqcIdentityAssignPayload["payload"],
         senderEd25519: string,
-    ): Promise<{ success: boolean; message: string }> {
-        for (const payload of payloads) {
-            const verified = await TxValidatorPool.getInstance().verify({
-                algorithm: "ed25519",
-                signature: hexToUint8Array(payload.signature),
-                publicKey: hexToUint8Array(senderEd25519),
-                message: new TextEncoder().encode(payload.address),
-            })
+        deadlineAt: number = performance.now() + IDENTITY_ADMISSION_TIMEOUT_MS,
+    ): Promise<IdentityResponse> {
+        const refusal = pqcAssignPayloadsRefusal(payloads)
+        if (refusal) {
+            return { success: false, message: refusal }
+        }
 
-            if (!verified) {
+        let publicKey: Uint8Array
+        try {
+            publicKey = hexToUint8Array(senderEd25519)
+        } catch {
+            return { success: false, message: "Invalid sender public key" }
+        }
+        if (publicKey.length !== 32) {
+            return { success: false, message: "Invalid sender public key" }
+        }
+
+        const pool = TxValidatorPool.getInstance()
+        for (const payload of payloads) {
+            let signature: Uint8Array
+            try {
+                signature = hexToUint8Array(payload.signature)
+            } catch {
+                return {
+                    success: false,
+                    message: `${payload.algorithm} payload has invalid signature encoding`,
+                }
+            }
+            if (signature.length !== 64) {
+                return {
+                    success: false,
+                    message: `${payload.algorithm} payload could not be verified`,
+                }
+            }
+
+            const remainingMs = deadlineAt - performance.now()
+            if (remainingMs <= 0) {
+                return {
+                    success: false,
+                    retryable: true,
+                    message: "PQC identity verification timed out",
+                }
+            }
+
+            const outcome = await verifyPqcSignatureBefore(
+                pool,
+                {
+                    algorithm: "ed25519",
+                    signature,
+                    publicKey,
+                    message: new TextEncoder().encode(payload.address),
+                },
+                remainingMs,
+            )
+            if (outcome === "busy") {
+                return {
+                    success: false,
+                    retryable: true,
+                    message: "Node busy, retry later",
+                }
+            }
+            if (outcome === "timeout") {
+                return {
+                    success: false,
+                    retryable: true,
+                    message: "PQC identity verification timed out",
+                }
+            }
+            if (outcome !== "verified") {
                 return {
                     success: false,
                     message: `${payload.algorithm} payload could not be verified`,
@@ -432,10 +524,11 @@ export default class IdentityManager {
 
         return {
             success: true,
-            message: `Signature proof${payloads.length > 1 ? "s" : ""
-                } verified. ${JSON.stringify(
-                    payloads.map(p => p.algorithm),
-                )} identities assigned`,
+            message: `Signature proof${
+                payloads.length > 1 ? "s" : ""
+            } verified. ${JSON.stringify(
+                payloads.map(p => p.algorithm),
+            )} identities assigned`,
         }
     }
 
