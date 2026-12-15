@@ -3,6 +3,7 @@ import Datasource from "@/model/datasource"
 import { Validators } from "@/model/entities/Validators"
 import log from "src/utilities/logger"
 import type { NodeCallHandler } from "./types"
+import { VALIDATOR_CONNECTION_URL_MAX } from "@/libs/blockchain/validation/txShapeRules"
 
 /**
  * Phase-0 RPC surface for staking state. The underlying GCR methods already
@@ -136,7 +137,11 @@ function serializeValidator(v: Validators) {
     return {
         address: v.address,
         status: v.status,
-        connectionUrl: v.connection_url,
+        // A URL stored before the stake shape bound may be padded: not served.
+        connectionUrl: v.connection_url !== null &&
+            Buffer.byteLength(v.connection_url, "utf8") <= VALIDATOR_CONNECTION_URL_MAX
+            ? v.connection_url
+            : null,
         stakedAmount: v.staked_amount ?? "0",
         firstSeen: v.first_seen,
         validAt: v.valid_at,
