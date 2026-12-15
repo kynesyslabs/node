@@ -15,6 +15,10 @@ import { HelloPeerRequest, manageHelloPeer } from "./manageHelloPeer"
 import { manageNodeCall, NodeCall } from "./manageNodeCall"
 import { handleWeb2ProxyRequest } from "./routines/transactions/handleWeb2ProxyRequest"
 import { parseWeb2ProxyRequest } from "../utils/web2RequestUtils"
+import {
+    WEB2_PROXY_REQUEST_MAX_BYTES,
+    exceedsJsonBytes,
+} from "src/features/web2/web2RequestLimits"
 import manageBridges from "./manageBridge"
 import { bridge } from "@kynesyslabs/demosdk"
 import { manageNativeBridge } from "./manageNativeBridge"
@@ -167,7 +171,26 @@ export async function processPayload(
             return await manageBridges(sender, payload.params[0])
 
         case "web2ProxyRequest": {
-            const params = parseWeb2ProxyRequest(payload.params[0])
+            const rawPayload = payload.params[0]
+            if (exceedsJsonBytes(rawPayload, WEB2_PROXY_REQUEST_MAX_BYTES)) {
+                return {
+                    result: 413,
+                    response: null,
+                    require_reply: false,
+                    extra: `Web2 proxy request exceeds ${WEB2_PROXY_REQUEST_MAX_BYTES} bytes`,
+                }
+            }
+            let params: ReturnType<typeof parseWeb2ProxyRequest>
+            try {
+                params = parseWeb2ProxyRequest(rawPayload)
+            } catch (error) {
+                return {
+                    result: 400,
+                    response: null,
+                    require_reply: false,
+                    extra: error instanceof Error ? error.message : String(error),
+                }
+            }
             return await handleWeb2ProxyRequest(
                 params,
                 web2CallerForClient(clientIP),

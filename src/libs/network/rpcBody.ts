@@ -1,8 +1,12 @@
 import Hashing from "src/libs/crypto/hashing"
 
 import type { AuthContext } from "./authContext"
-import { parseBoundedJson } from "./boundedJson"
+import { parseBoundedJson, topLevelMemberIs } from "./boundedJson"
 import { LARGE_BODY_METHOD } from "./peerHttpAuth"
+import {
+    WEB2_PROXY_REQUEST_MAX_BYTES,
+    WEB2_PROXY_REQUEST_METHOD,
+} from "src/features/web2/web2RequestLimits"
 
 /** What the main RPC route made of a request body: the payload, or the answer refusing it. */
 export type RpcBody =
@@ -41,8 +45,10 @@ function startsWith(raw: Uint8Array, prefix: string): boolean {
 /**
  * Reads and parses the main RPC route's body. A body-bound signature must
  * cover these exact bytes; a body past `maxBytes` (the limit middleware let
- * it through as a validator's merge) must be the merge; anything else must
- * be a JSON object within the bounded parser's shape.
+ * it through as a validator's merge) must be the merge; a `web2ProxyRequest`
+ * body past WEB2_PROXY_REQUEST_MAX_BYTES is refused before parsing, wherever
+ * its method member sits; anything else must be a JSON object within the
+ * bounded parser's shape.
  */
 export async function readRpcBody(
     req: Request,
@@ -70,9 +76,17 @@ export async function readRpcBody(
         return { ok: false, status: 400, error: "Invalid request format" }
     }
 
+    const text = new TextDecoder().decode(raw)
+    if (
+        raw.length > WEB2_PROXY_REQUEST_MAX_BYTES &&
+        topLevelMemberIs(text, "method", WEB2_PROXY_REQUEST_METHOD)
+    ) {
+        return { ok: false, status: 413, error: "Request body too large" }
+    }
+
     let payload: unknown
     try {
-        payload = parseBoundedJson(new TextDecoder().decode(raw))
+        payload = parseBoundedJson(text)
     } catch {
         return { ok: false, status: 400, error: "Invalid request format" }
     }

@@ -132,6 +132,7 @@ export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
     OmniOpcode.GCR_GET_ACCOUNT_BY_IDENTITY,
     OmniOpcode.GCR_GET_ADDRESS_INFO,
     OmniOpcode.GCR_GET_ADDRESS_NONCE,
+    OmniOpcode.WEB2_PROXY_REQUEST,
     OmniOpcode.GET_TWEET,
     OmniOpcode.GET_DISCORD_MESSAGE,
     OmniOpcode.GET_DOMAIN_PROOF,

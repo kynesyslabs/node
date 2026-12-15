@@ -249,6 +249,8 @@ SUITE_FILES=(
     tests/staking/stakeProofAgreement.test.ts
     tests/web2/proxy.test.ts
     tests/web2/dahrSessionCap.test.ts
+    tests/web2/web2ProxyRequestLimits.test.ts
+    src/libs/network/web2ProxyRequestRpc.test.ts
     src/libs/abstraction/web2/domainLookup.test.ts
     src/libs/abstraction/web2/githubToken.test.ts
     scripts/test-consensus.registration.test.ts
