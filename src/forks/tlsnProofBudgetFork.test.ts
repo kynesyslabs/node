@@ -513,6 +513,25 @@ describe("the block's grant of presentation checks", () => {
         expect(grant.has(`l${left[0].hash}`)).toBe(false)
         expect(grant.size).toBe(8)
     })
+
+    it("under tlsnRefusalAccounting keeps a sender's stores after its link behind that link", () => {
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: 100 }
+        // A link at nonce 1, then N stores: the stores alone would fill the budget.
+        const block = [
+            identityTx("link", A, 1, [["tlsn", "add"]]),
+            ...Array.from({ length: N }, (_, i) => storeTx(`after${i}`, A, i + 2)),
+        ]
+        for (const height of [101, 102, 103]) {
+            const grant = grantPresentationChecks(block, height)
+            expect(grant.get("link")).toEqual({ used: 0, limit: 1 })
+            expect([...grant.keys()]).toEqual(["link", ...Array.from({ length: N - 1 }, (_, i) => `after${i}`)])
+        }
+        // A store before the link still takes its turn ahead of other senders' links.
+        const lead = [storeTx("first", B, 1), identityTx("then", B, 2, Array(N).fill(["tlsn", "add"]))]
+        const grant = grantPresentationChecks(lead, 101)
+        expect(grant.get("first")).toEqual({ used: 0, limit: 1 })
+        expect(grant.has("then")).toBe(false)
+    })
 })
 
 describe("charging stores refused in prepareTlsnTransitions under tlsnRefusalAccounting", () => {

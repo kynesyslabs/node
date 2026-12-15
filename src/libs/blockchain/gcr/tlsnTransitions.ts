@@ -229,8 +229,8 @@ export function presentationsOf(tx: Transaction, tip: number): number {
  * (takeTurns). A transaction gets all the checks it can use or none, a
  * sender whose next transaction does not fit what is left gets no more, and
  * the block grants at most TLSN_PRESENTATION_CHECKS_PER_BLOCK; under
- * tlsnRefusalAccounting the stores take their turns before the identity
- * links. Depends only on `txs`, their order and the height, so every node
+ * tlsnRefusalAccounting each sender's stores before its first identity link take
+ * their turns before the links. Depends only on `txs`, their order and the height, so every node
  * grants the same.
  */
 export function grantPresentationChecks(txs: readonly Transaction[], height: number): PresentationGrant {
@@ -245,11 +245,11 @@ export function grantPresentationChecks(txs: readonly Transaction[], height: num
     const needing = [...need.keys()]
     // Under tlsnRefusalAccounting the stores, which pay, take their turns
     // first and the identity links, which are free, share what is left: a
-    // free link with a bad proof never makes a paying store fail.
-    const storesFirst = isForkActive("tlsnRefusalAccounting", tip)
-    const isStore = (tx: Transaction) => nativeOf(tx)?.operation === "tlsn_store"
-    const phases = storesFirst
-        ? [needing.filter(isStore), needing.filter(tx => !isStore(tx))]
+    // free link with a bad proof never makes a paying store fail. A sender's
+    // stores after its first link wait with that link, in nonce order: a
+    // store granted ahead of its sender's earlier link could never run.
+    const phases = isForkActive("tlsnRefusalAccounting", tip)
+        ? storesBeforeLinks(needing)
         : [needing]
     let left = TLSN_PRESENTATION_CHECKS_PER_BLOCK
     // A sender stopped in one phase takes no turn in the next, as takeTurns
@@ -265,6 +265,26 @@ export function grantPresentationChecks(txs: readonly Transaction[], height: num
         }
     }
     return grant
+}
+
+/**
+ * `needing` (block order) split in two phases: each sender's stores before
+ * its first other transaction, then the rest.
+ */
+function storesBeforeLinks(needing: readonly Transaction[]): [Transaction[], Transaction[]] {
+    const first: Transaction[] = []
+    const rest: Transaction[] = []
+    const linked = new Set<string>()
+    for (const tx of needing) {
+        const sender = turnSenderOf(tx)
+        if (nativeOf(tx)?.operation === "tlsn_store" && !linked.has(sender)) {
+            first.push(tx)
+        } else {
+            linked.add(sender)
+            rest.push(tx)
+        }
+    }
+    return [first, rest]
 }
 
 /**
