@@ -402,7 +402,7 @@ describe("peerBootstrap at boot", () => {
                 await expect(peerBootstrap([seed])).rejects.toThrow("failed identity verification")
                 expect(verify).not.toHaveBeenCalled()
                 expect(log.warning).toHaveBeenCalledWith(
-                    `[PEERMANAGER] ${seed.connection.string} answered "Peer is us" without a valid proof for our URL ${sharedState.exposedUrl}: dropping bogus peer 0xstale`,
+                    `[PEERMANAGER] ${seed.connection.string} answered "Peer is us" without a valid proof for our URL ${sharedState.exposedUrl}: rejecting reply for 0xstale`,
                 )
                 expect(log.error.mock.calls.some((call: unknown[]) =>
                     String(call[0]).startsWith("[PEERMANAGER]"),
@@ -435,7 +435,7 @@ describe("peerBootstrap at boot", () => {
                 expect(answer.verdict).toBe("invalid")
                 expect(log.error).not.toHaveBeenCalled()
                 expect(log.warning).toHaveBeenCalledWith(
-                    `[PEERMANAGER] ${peer.connection.string} answered as ourselves: dropping bogus peer ${peer.identity}`,
+                    `[PEERMANAGER] ${peer.connection.string} answered as ourselves: rejecting reply for ${peer.identity}`,
                 )
                 expectNoSigningHalt(halt)
             } finally {
