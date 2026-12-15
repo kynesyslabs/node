@@ -10,7 +10,8 @@ import getBlockByHash from "../routines/nodecalls/getBlockByHash"
 import getBlocks from "../routines/nodecalls/getBlocks"
 import getFinalizedHead from "../routines/nodecalls/getFinalizedHead"
 import getBlockSegment from "../routines/nodecalls/getBlockSegment"
-import { callerKey, pageReads, segmentBuilds } from "../routines/nodecalls/inFlightCap"
+import { pageReads, segmentBuilds } from "../routines/nodecalls/inFlightCap"
+import { trustedCallerKey } from "../publicReadCap"
 import getValidatorSet from "../routines/nodecalls/getValidatorSet"
 import getChainIdentity from "../routines/nodecalls/getChainIdentity"
 import log from "src/utilities/logger"
@@ -19,8 +20,8 @@ import type { NodeCallHandler } from "./types"
 import { runBlockRead } from "../runBlockRead"
 
 function singleBlock(handler: NodeCallHandler): NodeCallHandler {
-    return (data, response, sender, clientIP) =>
-        runBlockRead(callerKey(sender, clientIP), () =>
+    return async (data, response, sender, clientIP) =>
+        runBlockRead(await trustedCallerKey(sender, clientIP), () =>
             handler(data, response, sender, clientIP),
         )
 }
@@ -144,7 +145,7 @@ export const blockHandlers: Record<string, NodeCallHandler> = {
     }),
 
     getBlocks: async (data, _response, sender, clientIP) => {
-        return await pageReads.run(callerKey(sender, clientIP), () => getBlocks(data))
+        return await pageReads.run(await trustedCallerKey(sender, clientIP), () => getBlocks(data))
     },
 
     getBlockByHash: singleBlock(async (data, response) => {

@@ -13,7 +13,9 @@ export default async function getBlocks(
     const params = [data.start, data.limit].map((value, index) => {
         if (index === 0 && value === "latest") {
             return "latest"
-        } else if (typeof value === "number") {
+        } else if (index === 0 && Number.isSafeInteger(value) && (value as number) >= 0) {
+            return value
+        } else if (index === 1 && Number.isSafeInteger(value) && (value as number) > 0) {
             return value
         } else {
             return null

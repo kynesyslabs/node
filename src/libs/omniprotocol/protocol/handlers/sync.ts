@@ -215,12 +215,13 @@ async function readPage<T>(
     context: ReceiveContext,
     read: () => Promise<T>,
 ): Promise<T | null> {
-    const { callerKey, pageReads } = await import(
+    const { pageReads } = await import(
         "src/libs/network/routines/nodecalls/inFlightCap"
     )
+    const { trustedCallerKey } = await import("src/libs/network/publicReadCap")
     let value: T | null = null
     const answer = await pageReads.run(
-        callerKey(context.isAuthenticated ? context.peerIdentity ?? "" : "", context.remoteAddress),
+        await trustedCallerKey(context.isAuthenticated ? context.peerIdentity ?? "" : "", context.remoteAddress),
         async () => {
             value = await read()
             return { result: 200, response: null, require_reply: false, extra: null }

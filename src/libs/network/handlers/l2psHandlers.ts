@@ -11,7 +11,7 @@ import { isRefusal, parseHistoryRequest } from "@/libs/l2ps/historyRequest"
 import { L2PS_GATE_REFUSAL, l2psOff } from "@/forks/l2psGate"
 import { L2PS_UID_MAX_LENGTH } from "@/libs/l2ps/settlement/encoding"
 import { READ_PAGE_MAX_BYTES, TX_REPLY_ROW_OVERHEAD_BYTES } from "src/utilities/constants"
-import { callerKey, l2psHistoryReads } from "../routines/nodecalls/inFlightCap"
+import { l2psHistoryReads } from "../routines/nodecalls/inFlightCap"
 
 const HISTORY_READ_BATCH = 32
 
@@ -455,16 +455,8 @@ function l2psGated(handler: NodeCallHandler): NodeCallHandler {
 }
 
 async function historyCallerKey(sender: string, clientIP?: string): Promise<string> {
-    const key = callerKey(sender, clientIP)
-    if (!sender) return key
-    const { RateLimiter } = await import("../middleware/rateLimiter")
-    const limiter = RateLimiter.getInstance()
-    try {
-        await limiter.refreshValidatorKeys()
-    } catch {
-        return key
-    }
-    return limiter.isTrustedPeerKey(sender) ? `trusted:${key}` : key
+    const { trustedCallerKey } = await import("../publicReadCap")
+    return await trustedCallerKey(sender, clientIP)
 }
 
 export const l2psHandlers: Record<string, NodeCallHandler> = Object.fromEntries(

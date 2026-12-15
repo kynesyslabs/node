@@ -8,6 +8,10 @@ import { readBlockValue } from "../runBlockRead"
 import { blockHandlers } from "./blockHandlers"
 import { callerKey, pageReads } from "../routines/nodecalls/inFlightCap"
 import { askTxsForBlock } from "../../blockchain/routines/Sync"
+import { RateLimiter } from "../middleware/rateLimiter"
+
+// No validator set to load here: every caller is an outsider to the caps.
+spyOn(RateLimiter.prototype, "refreshValidatorKeys").mockResolvedValue(undefined)
 
 const ok = { result: 200, response: null, extra: null, require_reply: false }
 const call = (name: string, data: any = {}) =>

@@ -88,7 +88,15 @@ import {
 
 export type GetNativeSubnetsTxsOptions = {
     txData?: boolean
+    /** Rows to skip, newest first; a page holds SUBNET_TXS_PAGE rows. */
+    offset?: number
 }
+
+/** Rows one getNativeSubnetsTxs call returns. */
+export const SUBNET_TXS_PAGE = 100
+
+/** Accounts one getAccountByIdentity call returns. */
+export const IDENTITY_ACCOUNTS_MAX = 50
 
 interface Web2AccountParams {
     username: string
@@ -375,25 +383,24 @@ export default class GCR {
         const gcrSubnetsTxsRepository = db
             .getDataSource()
             .getRepository(GCRSubnetsTxs)
-        // Getting the status subnets txs data
-        const gcrSubnetsTxsSearch = await gcrSubnetsTxsRepository.findBy({
-            subnet_id: subnetId,
-        })
-        if (!gcrSubnetsTxsSearch) {
-            response.response = "Subnet not found"
-            response.result = 404
+        if (typeof subnetId !== "string" || subnetId.length === 0 || subnetId.length > 256) {
+            response.response = "Invalid subnet id"
+            response.result = 400
             return response
         }
-        // Preparing the response
-        const gcrSubnetsTxsData: GCRSubnetsTxs[] = []
-        // Selecting only the requested data
-        if (!options.txData) {
-            for (const tx of gcrSubnetsTxsSearch) {
-                tx.tx_data = null
-                gcrSubnetsTxsData.push(tx)
-            }
-        }
-        response.response = gcrSubnetsTxsData
+        const offset = Number.isSafeInteger(options?.offset) && options.offset > 0 ? options.offset : 0
+        // One page per call, newest first; the tx data column is read only
+        // when the caller asks for it.
+        const rows = await gcrSubnetsTxsRepository.find({
+            where: { subnet_id: subnetId },
+            select: options?.txData
+                ? undefined
+                : { tx_hash: true, subnet_id: true, status: true, block_hash: true, block_number: true },
+            order: { block_number: "DESC", tx_hash: "ASC" },
+            skip: offset,
+            take: SUBNET_TXS_PAGE,
+        })
+        response.response = options?.txData ? rows : rows.map(row => ({ ...row, tx_data: null }))
         return response
     }
 
@@ -475,6 +482,8 @@ export default class GCR {
                               username: identity.username,
                           },
                 )
+                .orderBy("gcr.pubkey", "ASC")
+                .limit(IDENTITY_ACCOUNTS_MAX)
                 .getMany()
 
             return accounts
@@ -503,6 +512,8 @@ export default class GCR {
                     "EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(gcr.identities->'xm'->:chain->:subchain, '[]'::jsonb)) AS xm_id WHERE lower(xm_id->>'address') = lower(:address))",
                     { chain, subchain, address: identity.address },
                 )
+                .orderBy("gcr.pubkey", "ASC")
+                .limit(IDENTITY_ACCOUNTS_MAX)
                 .getMany()
 
             return accounts

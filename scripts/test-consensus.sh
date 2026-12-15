@@ -341,6 +341,10 @@ SUITE_FILES=(
     src/libs/omniprotocol/transport/MessageFramer.smallRequests.test.ts
     src/features/storageprogram/restReadGate.test.ts
     src/features/zk/proof/groth16Outcome.test.ts
+    src/libs/network/publicReadCap.test.ts
+    src/libs/network/handlers/readRouteBounds.test.ts
+    src/libs/network/routines/nodecalls/inFlightCap.test.ts
+    src/libs/network/handlers/l2psHandlers.test.ts
     src/libs/blockchain/gcr/gcr_routines/udProviderLoops.test.ts
     src/libs/peer/helloBackBound.test.ts
     src/libs/peer/helloUrlTakeover.test.ts
