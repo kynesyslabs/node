@@ -23,6 +23,7 @@ const isMergePeerEligible = jest.fn(async (key: string) => key === STAKED)
 // The caller's page key; trust is judged by publicReadCap's own tests.
 mock.module("src/libs/network/publicReadCap", () => ({
     trustedCallerKey: async (sender: string, ip?: string) => (sender ? `key:${sender}` : `ip:${ip}`),
+    runPublicRead: async (_sender: string, _ip: string | undefined, read: () => Promise<unknown>) => read(),
 }))
 mock.module("src/libs/consensus/mergePeerEligibility", () => ({
     isMergePeerEligible,

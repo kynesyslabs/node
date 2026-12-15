@@ -11,9 +11,11 @@ const STAKED = "0x" + "11".repeat(32)
 const getMempool = jest.fn(async (..._args: unknown[]) => [{ hash: "a" }, { hash: "b" }] as any[])
 const getMempoolPage = jest.fn(async (..._args: unknown[]) => ({ txs: [{ hash: "a" }] as any[], total: 2 }))
 
+const publicRead = jest.fn(async (_sender: string, _ip: string | undefined, read: () => Promise<unknown>) => read())
 // The caller's page key; trust is judged by publicReadCap's own tests.
 mock.module("src/libs/network/publicReadCap", () => ({
     trustedCallerKey: async (sender: string, ip?: string) => (sender ? `key:${sender}` : `ip:${ip}`),
+    runPublicRead: (sender: string, ip: string | undefined, read: () => Promise<unknown>) => publicRead(sender, ip, read),
 }))
 mock.module("src/libs/consensus/mergePeerEligibility", () => ({
     isMergePeerEligible: async (key: string) => key === STAKED,
@@ -44,10 +46,11 @@ mock.module("../../serialization/transaction", () => ({
 
 const { handleGetMempool } = await import("./sync")
 
-const call = (context: { peerIdentity?: string; isAuthenticated?: boolean }) =>
+const call = (context: { peerIdentity?: string; isAuthenticated?: boolean; remoteAddress?: string }) =>
     (handleGetMempool as any)({ message: { payload: Buffer.alloc(0) }, context })
 
 beforeEach(() => {
+    publicRead.mockClear()
     getMempool.mockClear()
     getMempoolPage.mockClear()
 })
@@ -68,6 +71,12 @@ describe("handleGetMempool", () => {
     it("does not take an unproven identity for a validator", async () => {
         await call({ peerIdentity: STAKED, isAuthenticated: false })
         expect(getMempool).not.toHaveBeenCalled()
+    })
+
+    it("reads under the public read budget, as the HTTP readers do", async () => {
+        await call({ peerIdentity: "0x" + "99".repeat(32), isAuthenticated: true, remoteAddress: "198.51.100.7" })
+        expect(publicRead).toHaveBeenCalledTimes(1)
+        expect(publicRead.mock.calls[0].slice(0, 2)).toEqual(["0x" + "99".repeat(32), "198.51.100.7"])
     })
 
     it("serves a merge-eligible validator the whole pool", async () => {

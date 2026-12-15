@@ -230,14 +230,15 @@ async function readPage<T>(
     const { pageReads } = await import(
         "src/libs/network/routines/nodecalls/inFlightCap"
     )
-    const { trustedCallerKey } = await import("src/libs/network/publicReadCap")
+    const { runPublicRead, trustedCallerKey } = await import("src/libs/network/publicReadCap")
+    const sender = context.isAuthenticated ? context.peerIdentity ?? "" : ""
     let value: T | null = null
-    const answer = await pageReads.run(
-        await trustedCallerKey(context.isAuthenticated ? context.peerIdentity ?? "" : "", context.remoteAddress),
-        async () => {
+    // The public read budget first, as for the HTTP and node-call readers.
+    const answer = await runPublicRead(sender, context.remoteAddress, async () =>
+        pageReads.run(await trustedCallerKey(sender, context.remoteAddress), async () => {
             value = await read()
             return { result: 200, response: null, require_reply: false, extra: null }
-        },
+        }),
     )
     return answer.result === 200 ? value : null
 }

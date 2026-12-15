@@ -36,7 +36,7 @@ test("a full page queue refuses block reads but leaves identity and finality ava
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
     const pending = Array.from({ length: 10 }, () =>
-        pageReads.run(callerKey("abc"), async () => {
+        pageReads.run(callerKey("", "localhost"), async () => {
             await gate
             return ok
         }),
