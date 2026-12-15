@@ -182,7 +182,7 @@ const reader = {
                 addresses.flatMap(a => {
                     if (!table.has(a)) return []
                     const row = stored(table.get(a))
-                    return [{ storageAddress: a, version: JSON.stringify(row), sizeBytes: Number(row.sizeBytes) }]
+                    return [{ storageAddress: a, version: JSON.stringify(row), sizeBytes: Number(row.sizeBytes), aclBytes: 0, metadataBytes: null }]
                 }),
             history: (from: number, to: number) => readStorageHistory(em, from, to),
         }),

@@ -40,7 +40,7 @@ export interface StoredLeaf {
 export interface StorageRootSnapshot {
     leaves(): Promise<StoredLeaf[]>
     rows(addresses: string[]): Promise<StorageProgramRow[]>
-    /** Version and data size of each listed row, without reading its data. */
+    /** Version and sizes of each listed row, without reading its fields. */
     versions(addresses: string[]): Promise<RowVersion[]>
     /** Undo-log rows of blocks `from`..`to`, newest block first. */
     history(from: number, to: number): Promise<StorageHistoryRow[]>
@@ -49,7 +49,11 @@ export interface StorageRootSnapshot {
 export interface RowVersion {
     storageAddress: string
     version: string
+    /** Data size as the write path records it; binary data is counted decoded. */
     sizeBytes: number
+    /** Stored (possibly compressed) sizes; `metadataBytes` is null without metadata. */
+    aclBytes: number
+    metadataBytes: number | null
 }
 
 export interface StorageRootReader {
@@ -176,8 +180,33 @@ interface HeldRecord {
     leaf: string
 }
 
-/** Charged per row read for a proof on top of its data size: ACL, metadata and fixed fields. */
-const ROW_READ_OVERHEAD_BYTES = 4096
+/**
+ * Largest ACL and metadata the write path accepts (STORAGE_ACL_MAX_BYTES,
+ * STORAGE_PROGRAM_METADATA_MAX_BYTES). Stored sizes may be compressed, so a
+ * row is charged at least these bounds; storageRoot.test.ts pins them to the
+ * write limits.
+ */
+export const RECORD_FIELD_BOUNDS = { aclBytes: 8192, metadataBytes: 65536 }
+
+/** Fixed fields: addresses, names, transaction hashes. */
+const ROW_FIXED_BYTES = 1024
+
+const nonNegative = (value: unknown): number => Math.max(0, Number(value) || 0)
+
+/**
+ * Bytes a proof reads and hashes for one row, bounded from above: data at
+ * its base64 size, ACL and metadata at the larger of their write limit and
+ * stored size.
+ */
+export function rowReadCharge(row: RowVersion): number {
+    const data = Math.ceil((nonNegative(row.sizeBytes) * 4) / 3)
+    const acl = Math.max(RECORD_FIELD_BOUNDS.aclBytes, nonNegative(row.aclBytes))
+    const metadata =
+        row.metadataBytes === null || row.metadataBytes === undefined
+            ? 0
+            : Math.max(RECORD_FIELD_BOUNDS.metadataBytes, nonNegative(row.metadataBytes))
+    return data + acl + metadata + ROW_FIXED_BYTES
+}
 
 /** A built tree with the leaves it holds and the records undo put back, by storage address. */
 interface BuiltTree {
@@ -230,7 +259,7 @@ async function proveIn(
             continue
         }
         unread.set(row.storageAddress, row.version)
-        unreadBytes += Math.max(0, Number(row.sizeBytes) || 0) + ROW_READ_OVERHEAD_BYTES
+        unreadBytes += rowReadCharge(row)
     }
     work.charge(unreadBytes)
     const fresh: [string, HeldRecord][] = []
@@ -301,7 +330,7 @@ export const PROOF_TREE_LIMITS: ProofTreeLimits = {
     trees: 4,
     buildsPerWindow: 8,
     windowMs: 10_000,
-    recordBytesPerWindow: 16 * 1024 * 1024,
+    recordBytesPerWindow: 32 * 1024 * 1024,
     records: 4096,
 }
 
@@ -556,7 +585,10 @@ const databaseReader: StorageRootReader = {
                     addresses.length === 0
                         ? []
                         : await em.query(
-                              `SELECT "storageAddress", xmin::text AS "version", "sizeBytes"
+                              // pg_column_size reads the stored size without detoasting
+                              `SELECT "storageAddress", xmin::text AS "version", "sizeBytes",
+                                      pg_column_size("acl") AS "aclBytes",
+                                      pg_column_size("metadata") AS "metadataBytes"
                                FROM "gcr_storageprogram" WHERE "storageAddress" = ANY($1::text[])`,
                               [addresses],
                           ),

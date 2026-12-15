@@ -511,7 +511,7 @@ describe("getStorageProof", () => {
                 versions: async (addresses: string[]) =>
                     addresses.flatMap(a => {
                         const row = table.get(a)
-                        return row ? [{ storageAddress: a, version: JSON.stringify(row), sizeBytes: row.sizeBytes }] : []
+                        return row ? [{ storageAddress: a, version: JSON.stringify(row), sizeBytes: row.sizeBytes, aclBytes: 0, metadataBytes: null }] : []
                     }),
                 history: async (from, to) =>
                     structuredClone(history.filter(h => h.block >= from && h.block <= to).sort((a, b) => b.block - a.block)),

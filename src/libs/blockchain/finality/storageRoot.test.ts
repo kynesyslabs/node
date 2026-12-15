@@ -15,7 +15,11 @@ import {
     type StorageProgramRow,
 } from "./storageRecord"
 import type { StorageHistoryRow } from "./storageHistory"
+import { STORAGE_ACL_MAX_BYTES } from "@/libs/blockchain/gcr/gcr_routines/storageAclRules"
+import { STORAGE_PROGRAM_METADATA_MAX_BYTES } from "@/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
 import {
+    RECORD_FIELD_BOUNDS,
+    rowReadCharge,
     StorageProgramsRoot,
     StorageProofBusyError,
     type StorageRootReader,
@@ -84,7 +88,17 @@ class FakeTable implements StorageRootReader {
             versions: async (addresses: string[]) =>
                 addresses.flatMap(a => {
                     const row = view.get(a)
-                    return row ? [{ storageAddress: a, version: String(row.version), sizeBytes: row.sizeBytes }] : []
+                    if (!row) return []
+                    const metadata = row.metadata === null || row.metadata === undefined ? null : JSON.stringify(row.metadata).length
+                    return [
+                        {
+                            storageAddress: a,
+                            version: String(row.version),
+                            sizeBytes: row.sizeBytes,
+                            aclBytes: JSON.stringify(row.acl ?? null).length,
+                            metadataBytes: metadata,
+                        },
+                    ]
                 }),
             history: async (from: number, to: number) =>
                 structuredClone(
@@ -569,9 +583,9 @@ describe("proof trees under load", () => {
     })
 
     it("charges rows it reads on a kept tree and answers busy past the window's byte budget", async () => {
-        const big = (i: number) => program(i, { sizeBytes: 1_000_000 })
+        const big = (i: number) => program(i, { sizeBytes: 1_000_000, metadata: null })
         for (let i = 10; i < 16; i++) table.write(big(i))
-        const proofs = capped(4, 100, 2_100_000, 2)
+        const proofs = capped(4, 100, 2_800_000, 2)
         await proofs.prove([big(10).storageAddress])
         await proofs.prove([big(11).storageAddress])
         const refused = await proofs.prove([big(12).storageAddress]).catch(error => error)
@@ -581,6 +595,19 @@ describe("proof trees under load", () => {
         expect((await proofs.prove([big(11).storageAddress])).proofs[0].record).not.toBeNull()
         clock = 10_001
         expect((await proofs.prove([big(12).storageAddress])).proofs[0].record).not.toBeNull()
+    })
+
+    it("charges metadata and ACL at least at their write limits, whatever their stored size", async () => {
+        expect(RECORD_FIELD_BOUNDS.aclBytes).toBeGreaterThanOrEqual(STORAGE_ACL_MAX_BYTES)
+        expect(RECORD_FIELD_BOUNDS.metadataBytes).toBeGreaterThanOrEqual(STORAGE_PROGRAM_METADATA_MAX_BYTES)
+        const row = { storageAddress: "stor-m", version: "1", sizeBytes: 0, aclBytes: 20, metadataBytes: 300 }
+        // A program with no data and compressible metadata is still charged the metadata bound
+        expect(rowReadCharge(row)).toBeGreaterThan(STORAGE_PROGRAM_METADATA_MAX_BYTES + STORAGE_ACL_MAX_BYTES)
+        expect(rowReadCharge({ ...row, metadataBytes: null })).toBeLessThan(STORAGE_PROGRAM_METADATA_MAX_BYTES)
+        // Binary data is stored as base64, a third larger than the decoded size
+        expect(rowReadCharge({ ...row, sizeBytes: 3_000_000, metadataBytes: null })).toBeGreaterThanOrEqual(4_000_000)
+        // A legacy row stored larger than the limit is charged its stored size
+        expect(rowReadCharge({ ...row, metadataBytes: 500_000 })).toBeGreaterThanOrEqual(500_000)
     })
 
     it("still serves one request larger than the whole budget on an idle window", async () => {
