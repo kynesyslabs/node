@@ -638,9 +638,11 @@ describe("the hellos one exchange starts", () => {
     })
 
     it("go to the peers a peer list names, one each, and not to the peers those list", async () => {
-        // A peer list is not held to the size of a reply's list; each peer it
-        // names answers with as long a list as a reply contributes.
+        // A peer list of staked validators is not held to the size of a
+        // reply's list or stranger hello slots; each peer it names answers
+        // with as long a list as a reply contributes.
         const listed = unseen(HELLO_PEERLIST_SAMPLE_SIZE + 8)
+        for (const { publicKey, url } of listed) stake(publicKey, url)
         const listedByThose = listed.flatMap(({ publicKey }) => {
             const theirs = unseen(HELLO_PEERLIST_SAMPLE_SIZE)
             lists.set(publicKey, theirs)

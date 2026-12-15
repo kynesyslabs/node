@@ -44,9 +44,74 @@ import {
     capMergeReply,
     getMempoolLimits,
 } from "src/libs/blockchain/mempoolLimits"
+import { audienceKey } from "./peerHttpAuth"
 
-// Bounds the hellos one call can start.
+// Bounds per-call and per-window peerlist announcements per sender.
 const MAX_ANNOUNCED_PEERS = 200
+export const PEERLIST_SENDER_COOLDOWN_MS = 15_000
+export const PEERLIST_WINDOW_MS = 60_000
+export const PEERLIST_MAX_PEERS_PER_WINDOW = 200
+const MAX_PEERLIST_SENDER_ENTRIES = 1024
+
+interface PeerlistSenderState {
+    lastCallAt: number
+    windowStart: number
+    announcedInWindow: number
+}
+
+const peerlistSenderState = new Map<string, PeerlistSenderState>()
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export function __resetPeerlistBudget(): void {
+    peerlistSenderState.clear()
+}
+
+function peerlistBudgetFor(
+    sender: string,
+    now: number,
+): { remaining: number; record: (announcedCount: number) => void } | null {
+    const key = audienceKey(sender)
+    let state = peerlistSenderState.get(key)
+    if (state) {
+        if (now - state.lastCallAt < PEERLIST_SENDER_COOLDOWN_MS) {
+            return null
+        }
+        if (now - state.windowStart >= PEERLIST_WINDOW_MS) {
+            state.windowStart = now
+            state.announcedInWindow = 0
+        }
+    }
+    const remaining = PEERLIST_MAX_PEERS_PER_WINDOW - (state ? state.announcedInWindow : 0)
+    if (remaining <= 0) {
+        return null
+    }
+    return {
+        remaining,
+        record(announcedCount: number) {
+            if (!state) {
+                if (peerlistSenderState.size >= MAX_PEERLIST_SENDER_ENTRIES) {
+                    for (const [k, s] of peerlistSenderState) {
+                        if (
+                            now - s.lastCallAt >= PEERLIST_SENDER_COOLDOWN_MS &&
+                            now - s.windowStart >= PEERLIST_WINDOW_MS
+                        ) {
+                            peerlistSenderState.delete(k)
+                        }
+                    }
+                }
+                state = {
+                    lastCallAt: now,
+                    windowStart: now,
+                    announcedInWindow: announcedCount,
+                }
+                peerlistSenderState.set(key, state)
+            } else {
+                state.lastCallAt = now
+                state.announcedInWindow += announcedCount
+            }
+        },
+    }
+}
 
 /**
  * ServerHandlers facade — delegates to focused sub-modules:
@@ -248,23 +313,40 @@ export default class ServerHandlers {
             }
         }
 
+        const budget = peerlistBudgetFor(sender, Date.now())
+        if (!budget) {
+            return {
+                result: 429,
+                extra: { peerlistState: "rejected" },
+                requireReply,
+                response: false,
+            }
+        }
+
         const announced: Peer[] = []
         const seen = new Set<string>()
+        const limit = Math.min(MAX_ANNOUNCED_PEERS, budget.remaining)
         for (const entry of content.slice(0, MAX_ANNOUNCED_PEERS)) {
+            if (announced.length >= limit) {
+                break
+            }
             const identity = entry?.identity
             const url = entry?.connection?.string
-            if (
-                typeof identity !== "string" ||
-                typeof url !== "string" ||
-                seen.has(identity)
-            ) {
+            if (typeof identity !== "string" || typeof url !== "string") {
                 continue
             }
-            seen.add(identity)
+            const normalized = audienceKey(identity)
+            if (seen.has(normalized)) {
+                continue
+            }
+            seen.add(normalized)
             announced.push(new Peer(url, identity))
         }
 
-        await PeerManager.getInstance().setPeers(announced)
+        budget.record(announced.length)
+        if (announced.length > 0) {
+            await PeerManager.getInstance().setPeers(announced)
+        }
         return { extra: { peerlistState: "merged" }, requireReply, response: true }
     }
 }
