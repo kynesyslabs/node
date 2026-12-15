@@ -6,7 +6,7 @@
  */
 
 import { beforeEach, describe, expect, it, jest } from "bun:test"
-import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
+import { PUBLIC_READ_PAGE_MAX_BYTES, READ_PAGE_MAX_BYTES } from "src/utilities/constants"
 
 const getAccountTransactions = jest.fn()
 const decryptTx = jest.fn()
@@ -110,22 +110,25 @@ describe("getL2PSAccountTransactions", () => {
         )
         decryptTx.mockResolvedValue({ content: structured })
 
-        const response: any = {}
-        await l2psHandlers.getL2PSAccountTransactions({ ...request(), limit: 100 } as any, response)
-        expect(response.result).toBe(200)
-        expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(READ_PAGE_MAX_BYTES)
-        expect(response.response.hasMore).toBe(true)
-        expect(response.response.count).toBeLessThan(100)
-        expect(response.response.nextOffset).toBe(response.response.count)
-
-        const next: any = {}
-        await l2psHandlers.getL2PSAccountTransactions(
-            { ...request(), limit: 100, offset: response.response.nextOffset } as any, next,
-        )
-        expect(next.result).toBe(200)
-        expect(next.response.hasMore).toBe(false)
-        expect([...response.response.transactions, ...next.response.transactions].map(tx => tx.hash))
-            .toEqual(rows.map(tx => tx.hash))
+        // An outside caller's page is held to PUBLIC_READ_PAGE_MAX_BYTES
+        const seen: string[] = []
+        let offset = 0
+        let pages = 0
+        for (;;) {
+            const response: any = {}
+            await l2psHandlers.getL2PSAccountTransactions({ ...request(), limit: 100, offset } as any, response)
+            expect(response.result).toBe(200)
+            expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(PUBLIC_READ_PAGE_MAX_BYTES)
+            expect(response.response.count).toBeGreaterThan(0)
+            expect(response.response.nextOffset).toBe(offset + response.response.count)
+            seen.push(...response.response.transactions.map((tx: any) => tx.hash))
+            offset = response.response.nextOffset
+            pages++
+            if (!response.response.hasMore) break
+            expect(pages).toBeLessThan(100)
+        }
+        expect(pages).toBeGreaterThan(1)
+        expect(seen).toEqual(rows.map(tx => tx.hash))
     })
     it("keeps a page in order when a newer row arrives between batches", async () => {
         const rows = Array.from({ length: 120 }, (_, index) => row(120 - index))
