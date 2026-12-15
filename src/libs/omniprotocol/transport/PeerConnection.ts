@@ -98,6 +98,33 @@ class SequenceManager {
  * Search sibling connections for an in-flight request.
  * Used when response arrives on different connection than request was sent.
  */
+/**
+ * Answers a peer still owes to requests of ours on a connection to it that
+ * was lost: it may send them on another connection to us, where they are
+ * late answers rather than unsolicited ones. Per peer identity, at most
+ * LATE_ANSWERS_MAX each, for at most LOST_ANSWERS_PEERS peers.
+ */
+const lostAnswers = new Map<string, number>()
+const LOST_ANSWERS_PEERS = 1024
+
+function noteLostAnswers(identity: string, count: number): void {
+    if (count <= 0) return
+    const owed = Math.min((lostAnswers.get(identity) ?? 0) + count, LATE_ANSWERS_MAX)
+    lostAnswers.delete(identity)
+    if (lostAnswers.size >= LOST_ANSWERS_PEERS) {
+        lostAnswers.delete(lostAnswers.keys().next().value!)
+    }
+    lostAnswers.set(identity, owed)
+}
+
+function takeLostAnswer(identity: string): boolean {
+    const owed = lostAnswers.get(identity) ?? 0
+    if (owed <= 0) return false
+    if (owed === 1) lostAnswers.delete(identity)
+    else lostAnswers.set(identity, owed - 1)
+    return true
+}
+
 function findInFlightRequestAcrossConnections(
     peerIdentity: string,
     sequence: number,
@@ -951,6 +978,7 @@ export class PeerConnection extends EventEmitter {
         }
 
         // Reject all pending requests
+        this.noteLostRequests()
         for (const [, pending] of this.inFlightRequests) {
             clearTimeout(pending.timer)
             pending.reject(
@@ -1267,10 +1295,18 @@ export class PeerConnection extends EventEmitter {
             this.lateAnswersExpected--
             return
         }
+        if (takeLostAnswer(this._peerIdentity)) return
         const now = performance.now()
         const times = this.unmatchedReplyTimes
         while (times.length && times[0] <= now - 60_000) times.shift()
         if (times.push(now) >= UNSOLICITED_REPLIES_PER_MINUTE) return this.close()
+    }
+
+    /** Requests of ours this connection loses, whose answers may come on another one. */
+    private noteLostRequests(): void {
+        // Only an identity this connection proved, or the one we dialled
+        if (this._peerIdentity === "pending") return
+        noteLostAnswers(this._peerIdentity, this.inFlightRequests.size)
     }
 
     private discardUnmatchedReply(): Promise<void> | void {
@@ -1491,6 +1527,7 @@ export class PeerConnection extends EventEmitter {
         }
 
         // Reject all pending requests
+        this.noteLostRequests()
         for (const [, pending] of this.inFlightRequests) {
             clearTimeout(pending.timer)
             pending.reject(new ConnectionLostError("Connection closed", this.refusedAtCapacity))

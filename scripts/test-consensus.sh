@@ -61,6 +61,8 @@ SUITE_FILES=(
     src/libs/network/boundedJson.test.ts
     src/libs/network/clientJsonNames.test.ts
     src/libs/omniprotocol/transport/MessageFramer.retained.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.requestCharge.test.ts
+    src/libs/omniprotocol/transport/ConnectionPool.capEviction.test.ts
     src/libs/blockchain/chainTransactions.insert.test.ts
     src/libs/blockchain/chainTransactions.status.test.ts
     src/libs/blockchain/droppedTransactions.test.ts
