@@ -80,6 +80,7 @@ let blockValidation: { result: string; knownHash?: string; block?: unknown } = {
 let heightsValidation: { result: string } | Error = { result: "ignore" }
 const confirmedHashes: string[] = []
 const applyingBlocks = new Set<string>()
+let txValidation: { result: string; validityData?: unknown } = { result: "reject" }
 mock.module("./validators", () => ({
     validateBlockMessage: async () => blockValidation,
     applyingBlocks,
@@ -88,7 +89,7 @@ mock.module("./validators", () => ({
         if (heightsValidation instanceof Error) throw heightsValidation
         return heightsValidation
     },
-    validateTxMessage: async () => ({ result: "reject" }),
+    validateTxMessage: async () => txValidation,
 }))
 const degradedGauge: boolean[] = []
 let relaunchFailures = 0
@@ -228,6 +229,28 @@ describe("GossipManager sidecar lifecycle", () => {
         await gm.onIpcMessage({ type: "stats", txDepthRefusals: 0 })
         expect(recordVerdict).toHaveBeenCalledTimes(1)
         expect(recordVerdict).toHaveBeenCalledWith("txs", "depth_refusal", 3)
+    })
+
+    it("admits a gossiped tx as its verified publisher, whatever peer ID authored the message", async () => {
+        const { admissionCaller } = await import("src/libs/network/admissionCaller")
+        const gm = manager() as any
+        spyOn(gm, "send").mockImplementation(() => undefined)
+        const callers: unknown[] = []
+        spyOn(gm, "applyTx").mockImplementation(async () => { callers.push(admissionCaller()) })
+        txValidation = {
+            result: "accept",
+            validityData: { rpc_public_key: { data: "0x" + "AB".repeat(32) }, data: { transaction: { hash: "01" } } },
+        }
+        try {
+            await gm.onGossipMessage("demos/txs/1", Buffer.from("{}"), "12D3KooWfirst")
+            await gm.onGossipMessage("demos/txs/1", Buffer.from("{}"), "12D3KooWsecond")
+        } finally {
+            txValidation = { result: "reject" }
+        }
+        expect(callers).toEqual([
+            { kind: "peer", id: "ab".repeat(32) },
+            { kind: "peer", id: "ab".repeat(32) },
+        ])
     })
 
     it("allows retry after applying is skipped or fails", async () => {
