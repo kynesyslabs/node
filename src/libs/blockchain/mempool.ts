@@ -1943,8 +1943,9 @@ export default class Mempool {
 
     /**
      * The round's candidate `txs` with only the seat txs this node admitted
-     * itself, and of those the SEAT_TXS_JUDGED_PER_BATCH lowest hashes; the
-     * rest stay pooled for a later round. A merge judges and imports that
+     * itself, and of those at most SEAT_TXS_JUDGED_PER_BATCH, lowest hashes
+     * first, whose nonces can run (chooseRunnableSeats); the rest stay
+     * pooled for a later round. A merge judges and imports that
      * many per peer batch, so one member may hold more than another, but
      * the lowest hashes of all of them reach every member's pool, and taking
      * only those keeps the members' blocks equal. Our locked block's txs are
@@ -1955,63 +1956,84 @@ export default class Mempool {
         const { isStakingTxType } = await import("src/features/staking/types")
         const locked = this.lockedHashes()
         const counted = (tx: T) => isStakingTxType(tx.content?.type ?? "") && !locked.has(tx.hash)
-        // A seat tx whose nonce cannot run this round would hold a slot
-        // until it expires, and keep runnable ones out
-        const runnable = await this.seatNonceRunnable(txs, counted)
-        const kept = new Set(
-            txs
-                .filter(tx => counted(tx) && seatAdmittedHere(tx.hash) && runnable(tx))
-                .map(tx => tx.hash)
-                .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-                .slice(0, SEAT_TXS_JUDGED_PER_BATCH),
-        )
-        return txs.filter(tx => !counted(tx) || kept.has(tx.hash))
+        const eligible = txs.filter(tx => counted(tx) && seatAdmittedHere(tx.hash))
+        const chosen = await this.chooseRunnableSeats(txs, counted, eligible)
+        return txs.filter(tx => !counted(tx) || chosen.has(tx.hash))
     }
 
     /**
-     * Whether a seat tx of `txs` can run in the round: each nonce it edits
-     * follows its account's confirmed nonce through nonces other txs of
-     * `txs` take for that account, with no gap. Judged on the list and the
-     * tip alone, so every member holding the list judges it alike.
+     * The hashes of at most SEAT_TXS_JUDGED_PER_BATCH txs of `eligible`,
+     * lowest hash first, each taken with the seat txs its nonce needs: each
+     * nonce it edits must follow its account's confirmed nonce with no gap,
+     * through nonces the round's other txs take (they stay listed) or seat
+     * txs taken with it. A seat tx whose nonce cannot run this round would
+     * hold a slot until it expires and keep runnable ones out, and one taken
+     * without the seat tx before it would fail the nonce filter the same way
+     * each round. Judged on the list and the tip alone, so every member
+     * holding the list judges it alike.
      */
-    private static async seatNonceRunnable<T extends Transaction>(
+    private static async chooseRunnableSeats<T extends Transaction>(
         txs: T[],
         isSeat: (tx: T) => boolean,
-    ): Promise<(tx: T) => boolean> {
+        eligible: T[],
+    ): Promise<Set<string>> {
+        const chosen = new Set<string>()
+        if (eligible.length === 0) return chosen
         const nonceAccounts = (tx: T): string[] =>
             (Array.isArray(tx.content?.gcr_edits) ? tx.content.gcr_edits : [])
                 .filter(edit => edit?.type === "nonce")
                 .map(edit => normalizeAccount((edit as { account: string }).account))
-        const seatAccounts = new Set<string>()
-        for (const tx of txs) {
-            if (isSeat(tx)) for (const account of nonceAccounts(tx)) seatAccounts.add(account)
-        }
-        if (seatAccounts.size === 0) return () => true
-        const taken = new Map<string, Set<number>>()
+        const byHash = [...eligible].sort((a, b) => (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0))
+        const seatAccounts = new Set(byHash.flatMap(nonceAccounts))
+        const listed = new Map<string, Set<number>>()
         for (const tx of txs) {
             const nonce = tx.content?.nonce
-            if (!Number.isSafeInteger(nonce)) continue
+            if (isSeat(tx) || !Number.isSafeInteger(nonce)) continue
             for (const account of nonceAccounts(tx)) {
                 if (!seatAccounts.has(account)) continue
-                let nonces = taken.get(account)
-                if (!nonces) taken.set(account, (nonces = new Set()))
+                let nonces = listed.get(account)
+                if (!nonces) listed.set(account, (nonces = new Set()))
                 nonces.add(nonce)
             }
         }
+        // The lowest-hash eligible seat tx at each account and nonce.
+        const seatAt = new Map<string, T>()
+        for (const tx of byHash) {
+            for (const account of nonceAccounts(tx)) {
+                const key = `${account}:${tx.content?.nonce}`
+                if (!seatAt.has(key)) seatAt.set(key, tx)
+            }
+        }
         const { default: GCR } = await import("./gcr/gcr")
-        const confirmed = await GCR.getAccountNonces([...seatAccounts])
-        return tx =>
-            nonceAccounts(tx).every(account => {
-                const nonce = tx.content?.nonce
+        const confirmed = seatAccounts.size > 0 ? await GCR.getAccountNonces([...seatAccounts]) : {}
+        // Adds `tx` and the seat txs before it to `need`; false when a nonce has no tx.
+        const withPredecessors = (tx: T, need: Set<T>): boolean => {
+            if (need.has(tx)) return true
+            need.add(tx)
+            const nonce = tx.content?.nonce
+            return nonceAccounts(tx).every(account => {
                 const base = confirmed[account] ?? 0
                 if (!Number.isSafeInteger(nonce) || nonce <= base) return false
-                const nonces = taken.get(account)
-                if (!nonces || nonce - base > nonces.size) return false
+                const others = listed.get(account)
+                if (nonce - base - 1 > (others?.size ?? 0) + byHash.length) return false
                 for (let next = base + 1; next < nonce; next++) {
-                    if (!nonces.has(next)) return false
+                    if (others?.has(next)) continue
+                    const before = seatAt.get(`${account}:${next}`)
+                    if (!before || !withPredecessors(before, need)) return false
                 }
                 return true
             })
+        }
+        for (const tx of byHash) {
+            if (chosen.size >= SEAT_TXS_JUDGED_PER_BATCH) break
+            if (chosen.has(tx.hash)) continue
+            const need = new Set<T>()
+            if (!withPredecessors(tx, need)) continue
+            const added = [...need].filter(t => !chosen.has(t.hash))
+            if (chosen.size + added.length > SEAT_TXS_JUDGED_PER_BATCH) continue
+            for (const t of added) chosen.add(t.hash)
+        }
+        return chosen
     }
 
     /**
@@ -2399,7 +2421,14 @@ export default class Mempool {
         const peerSupplied =
             options.mergePeer !== undefined || options.replySources !== undefined
         const verifyLane: PoolLane = peerSupplied ? "merge" : "consensus"
-        if (peerSupplied) {
+        // Only where the block is forged from the secretary's released list,
+        // as the merge ceiling: without it each member forges its own pool,
+        // so a cut would split the committee.
+        if (
+            peerSupplied &&
+            options.rebuild !== true &&
+            releasedTxSetActive((getSharedState.lastBlockNumber ?? 0) + 1)
+        ) {
             const kept = this.withinFeeFreeMergeCap(
                 unseenTransactions,
                 getSharedState.lastBlockNumber ?? 0,

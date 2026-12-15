@@ -519,6 +519,15 @@ describe("Mempool.receive admission", () => {
             const rebuilt = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
             expect(rebuilt).toHaveLength(batch.length)
             expect(poolValidate.mock.calls.every(call => call[3] === "consensus")).toBe(true)
+
+            // Where each member forges its own pool a cut would split the
+            // committee: every tx is verified, still on the merge lane
+            releasedListOn = false
+            poolValidate.mockClear()
+            await Mempool.receive(structuredClone(batch), true, { mergePeer: "0xpeer" })
+            const own = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+            expect(own).toHaveLength(batch.length)
+            expect(poolValidate.mock.calls.every(call => call[3] === "merge")).toBe(true)
         } finally {
             debit.mockRestore()
             usage.mockRestore()
@@ -752,6 +761,37 @@ describe("the round's seat transactions", () => {
             // Without the tx before it, the chained one waits too
             const alone = (await Mempool.boundSeatTransactions([...gapped, chained])).map(t => t.hash)
             expect(alone).toEqual([])
+        } finally {
+            nonces.mockRestore()
+        }
+    })
+
+    it("give a seat tx its slot only with the seat tx its nonce follows", async () => {
+        const { default: GCR } = await import("./gcr/gcr")
+        const nonces = spyOn(GCR, "getAccountNonces").mockImplementation((async (keys: string[]) =>
+            Object.fromEntries(keys.map(k => [k, 3]))) as any)
+        const withNonce = (t: any, account: string, nonce: number) => {
+            t.content = { ...t.content, nonce, gcr_edits: [{ type: "nonce", operation: "add", account, amount: 1 }] }
+            return t
+        }
+        try {
+            // Each account's second tx hashes below every first tx
+            const account = (i: number) => "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32)
+            const firsts = Array.from({ length: SEAT_TXS_JUDGED_PER_BATCH }, (_, i) =>
+                withNonce(seatTx(`0xf${i.toString(16).padStart(4, "0")}`), account(i), 4))
+            const seconds = Array.from({ length: SEAT_TXS_JUDGED_PER_BATCH }, (_, i) =>
+                withNonce(seatTx(`0x0${i.toString(16).padStart(4, "0")}`), account(i), 5))
+            const all = [...firsts, ...seconds]
+            for (const t of all) recordSeatVerdict(t.hash, { success: true })
+
+            const kept = new Set((await Mempool.boundSeatTransactions(all)).map(t => t.hash))
+            expect(kept.size).toBe(SEAT_TXS_JUDGED_PER_BATCH)
+            // Whole chains: half the accounts, both txs each, all of which run
+            const half = SEAT_TXS_JUDGED_PER_BATCH / 2
+            for (let i = 0; i < SEAT_TXS_JUDGED_PER_BATCH; i++) {
+                expect(kept.has(firsts[i].hash)).toBe(i < half)
+                expect(kept.has(seconds[i].hash)).toBe(i < half)
+            }
         } finally {
             nonces.mockRestore()
         }
