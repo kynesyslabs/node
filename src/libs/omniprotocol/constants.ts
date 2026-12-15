@@ -142,7 +142,11 @@ export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
     OmniOpcode.PROTO_CAPABILITY_EXCHANGE,
     OmniOpcode.PROTO_PING,
     OmniOpcode.PROTO_DISCONNECT,
+    OmniOpcode.PROTO_ERROR,
 ])
+
+/** Characters of a peer-reported protocol error message the node logs. */
+export const PROTO_ERROR_LOGGED_CHARS = 256
 
 /**
  * Auth blocks on one connection that may fail verification before it is

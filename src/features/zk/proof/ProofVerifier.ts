@@ -31,7 +31,7 @@ import { DataSource, Repository, EntityManager } from "typeorm"
 import { UsedNullifier } from "@/model/entities/GCRv2/UsedNullifier.js"
 import { MerkleTreeState } from "@/model/entities/GCRv2/MerkleTreeState.js"
 // REVIEW: Bun-compatible verification wrapper (avoids worker thread crashes)
-import { groth16VerifyBun } from "./BunSnarkjsWrapper.js"
+import { groth16VerifyBun, groth16VerifyOutcome } from "./BunSnarkjsWrapper.js"
 import log from "src/utilities/logger"
 import { handleError } from "src/errors"
 
@@ -461,5 +461,17 @@ export class ProofVerifier {
      */
     static async verifyProofOnly(proof: ZKProof, publicSignals: string[]): Promise<boolean> {
         return await this.verifyCryptographically(proof, publicSignals)
+    }
+
+    /**
+     * As verifyProofOnly, but throws when the verifier itself failed rather
+     * than answering false, so a caller that remembers invalid proofs never
+     * remembers one the check did not judge.
+     */
+    static async verifyProofJudged(proof: ZKProof, publicSignals: string[]): Promise<boolean> {
+        await this.loadVerificationKey()
+        const outcome = await groth16VerifyOutcome(this.vKey, publicSignals, proof)
+        if (outcome === "error") throw new Error("Cryptographic verification system error")
+        return outcome === "valid"
     }
 }

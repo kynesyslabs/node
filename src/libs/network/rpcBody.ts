@@ -6,7 +6,7 @@ import { LARGE_BODY_METHOD } from "./peerHttpAuth"
 
 /** What the main RPC route made of a request body: the payload, or the answer refusing it. */
 export type RpcBody =
-    | { ok: true; payload: unknown }
+    | { ok: true; payload: unknown; bytes: number }
     | { ok: false; status: number; error: string }
 
 /**
@@ -81,5 +81,5 @@ export async function readRpcBody(
     if (large && (payload as { method?: unknown }).method !== LARGE_BODY_METHOD) {
         return { ok: false, status: 413, error: "Request body too large" }
     }
-    return { ok: true, payload }
+    return { ok: true, payload, bytes: raw.length }
 }

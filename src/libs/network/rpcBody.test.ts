@@ -21,6 +21,7 @@ describe("readRpcBody", () => {
         expect(await readRpcBody(request(body), unsigned, MAX)).toEqual({
             ok: true,
             payload: { method: "nodeCall", params: [{ message: "getPeerlist" }] },
+            bytes: Buffer.byteLength(body),
         })
     })
 

@@ -1,4 +1,5 @@
 import { Config } from "src/config"
+import { L2PS_UID_MAX_LENGTH } from "./settlement/encoding"
 import {
     isOwnHistoryHost,
     readPageValue,
@@ -20,6 +21,12 @@ export interface HistoryRequest {
 }
 
 const MAX_LIMIT = 1000
+/** The longest DNS name; a v2 host is the node's key or its hostname. */
+const MAX_HOST_LENGTH = 253
+/** An ed25519 public key, the only key a history signature verifies under. */
+const ACCOUNT_HEX = /^(0x)?[0-9a-fA-F]{64}$/
+/** An ed25519 signature. */
+const SIGNATURE_HEX = /^(0x)?[0-9a-fA-F]{128}$/
 const REQUEST_MAX_AGE_MS = 5 * 60 * 1000
 const REQUEST_MAX_AHEAD_MS = 60 * 1000
 
@@ -44,6 +51,35 @@ function checkTypes(data: Record<string, any>): HistoryRefusal | null {
         typeof data.signature !== "string"
     ) {
         return refuse(400, "Subnet, address and signature must be strings.")
+    }
+    return null
+}
+
+/**
+ * The subnet and the account bounded before anything reads them: both are
+ * echoed in the signing hint and hashed into the signed message, and a body
+ * may carry megabytes of either.
+ */
+function checkSubject(data: Record<string, any>): HistoryRefusal | null {
+    if (typeof data.l2psUid !== "string" || typeof data.address !== "string") {
+        return refuse(400, "Subnet, address and signature must be strings.")
+    }
+    if (data.l2psUid.length > L2PS_UID_MAX_LENGTH) {
+        return refuse(400, `Subnet uid is longer than ${L2PS_UID_MAX_LENGTH} characters.`)
+    }
+    if (!ACCOUNT_HEX.test(data.address)) {
+        return refuse(400, "Address must be an ed25519 public key in hex.")
+    }
+    return null
+}
+
+/** A signature or host no check could accept, refused before the message is built. */
+function checkSignatureShape(data: Record<string, any>): HistoryRefusal | null {
+    if (!SIGNATURE_HEX.test(data.signature)) {
+        return refuse(400, "Signature must be an ed25519 signature in hex.")
+    }
+    if (data.host !== undefined && (typeof data.host !== "string" || data.host.length > MAX_HOST_LENGTH)) {
+        return refuse(400, "Malformed host.")
     }
     return null
 }
@@ -126,10 +162,12 @@ export function parseHistoryRequest(
     if (!data.l2psUid || !data.address) {
         return refuse(400, "L2PS UID and address are required")
     }
+    const subject = checkSubject(data)
+    if (subject) return subject
     if (!data.signature || !data.timestamp) {
         return refuse(401, "Authentication required. Provide signature and timestamp.", hint())
     }
-    const refusal = checkTypes(data) ?? checkTimestamp(data.timestamp, now)
+    const refusal = checkTypes(data) ?? checkSignatureShape(data) ?? checkTimestamp(data.timestamp, now)
     if (refusal) return refusal
 
     // An explicit null is a malformed version, not an omitted one, so it is

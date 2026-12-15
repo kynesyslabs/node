@@ -74,6 +74,7 @@ mock.module("src/libs/network/txSubmission", () => ({
 mock.module("./records", () => ({
     buildHeightsRecord: async () => ({}),
     isHeightsRecordShape: () => false,
+    isCanonicalPubkey: () => true,
 }))
 let blockValidation: { result: string; knownHash?: string; block?: unknown } = { result: "ignore" }
 let heightsValidation: { result: string } | Error = { result: "ignore" }

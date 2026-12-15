@@ -125,6 +125,29 @@ function nativeOf(tx: Transaction): { operation: string; args: unknown[] } | nul
     return { operation, args: Array.isArray(payload?.args) ? payload.args : [] }
 }
 
+/**
+ * Why apply refuses a native TLSNotary transaction for its arguments alone,
+ * or null: the checks that need neither chain state nor the verifier, in the
+ * order apply runs them. Admission runs them too, on every path, so a
+ * transaction apply would only store as failed never enters the pool.
+ */
+export function tlsnArgsRefusal(tx: Transaction): string | null {
+    const native = nativeOf(tx)
+    if (!native) return null
+    if (native.operation === "tlsn_request") {
+        return tlsnRequestDomain(native.args[0]) === null ? "tlsn_request needs an https URL with a host" : null
+    }
+    const [tokenId, proof, storageType] = native.args
+    if (typeof tokenId !== "string" || !TLSN_TOKEN_ID.test(tokenId)) {
+        return "tlsn_store must name a tlsn_request tx hash"
+    }
+    if (storageType !== "onchain") {
+        return `tlsn_store storage "${String(storageType)}" is refused; only onchain is stored`
+    }
+    if (typeof proof !== "string") return "tlsn_store carries no proof"
+    return null
+}
+
 function senderOf(tx: Transaction): string {
     return normalizePubkey(
         (tx.content.from_ed25519_address || tx.content.from) as string,
@@ -212,13 +235,15 @@ export function prepareTlsnTransitions(
         const native = nativeOf(tx)
         if (!native) continue
         const account = senderOf(tx)
+        const argsRefusal = ctx.isRollback ? null : tlsnArgsRefusal(tx)
+        if (argsRefusal !== null) {
+            ctx.refuse(tx, argsRefusal)
+            continue
+        }
 
         if (native.operation === "tlsn_request") {
             const domain = tlsnRequestDomain(native.args[0])
-            if (domain === null) {
-                if (!ctx.isRollback) ctx.refuse(tx, "tlsn_request needs an https URL with a host")
-                continue
-            }
+            if (domain === null) continue // a rollback of a refused request
             prepared.set(
                 tx.hash,
                 mark({
@@ -238,22 +263,12 @@ export function prepareTlsnTransitions(
             continue
         }
 
-        const [tokenId, proof, storageType] = native.args
-        if (typeof tokenId !== "string" || !TLSN_TOKEN_ID.test(tokenId)) {
-            if (!ctx.isRollback) ctx.refuse(tx, "tlsn_store must name a tlsn_request tx hash")
-            continue
-        }
+        const [tokenId, proof] = native.args as [string, string]
         if (ctx.isRollback) {
+            // A refused store wrote no row: nothing to undo
+            if (typeof tokenId !== "string" || !TLSN_TOKEN_ID.test(tokenId)) continue
             // Undone from the row the store wrote, which this edit names.
             prepared.set(tx.hash, mark(storeEdit(account, tx.hash, tokenId, null, ctx.height)))
-            continue
-        }
-        if (storageType !== "onchain") {
-            ctx.refuse(tx, `tlsn_store storage "${String(storageType)}" is refused; only onchain is stored`)
-            continue
-        }
-        if (typeof proof !== "string") {
-            ctx.refuse(tx, "tlsn_store carries no proof")
             continue
         }
         let verdict: ReturnType<typeof verifyStoredPresentation>

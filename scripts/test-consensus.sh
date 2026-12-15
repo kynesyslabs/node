@@ -325,6 +325,22 @@ SUITE_FILES=(
     src/libs/network/routines/transactions/demosWork/handleDemosWorkRequest.outcomes.test.ts
     src/libs/network/routines/transactions/web2AttestedResponse.test.ts
     src/utilities/checkSignedPayloads.test.ts
+    src/features/zk/proof/verifyProofGate.test.ts
+    src/libs/blockchain/gcr/gcr_routines/storageAclRules.test.ts
+    src/libs/gossip/heightsUrlAnnounce.test.ts
+    src/libs/gossip/recordsCanonicalKey.test.ts
+    src/libs/gossip/txValidator.test.ts
+    src/libs/l2ps/historyRequest.bounds.test.ts
+    src/libs/l2ps/innerTxDecrypt.admission.test.ts
+    src/libs/network/handlers/l2psAccountHistory.test.ts
+    src/libs/network/handlers/storageReadGate.test.ts
+    src/libs/network/rateLimiter.buckets.test.ts
+    src/libs/network/routines/transactions/handleL2PSBacklog.test.ts
+    src/libs/network/rpcBody.test.ts
+    src/libs/omniprotocol/protocol/handlers/metaPeerText.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.smallRequests.test.ts
+    src/features/storageprogram/restReadGate.test.ts
+    src/features/zk/proof/groth16Outcome.test.ts
 )
 
 list_suite_files() {

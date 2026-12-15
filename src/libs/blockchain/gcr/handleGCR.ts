@@ -139,6 +139,7 @@ import {
     ATOMIC_ONLY_EDIT_TYPES,
     carriesWorkEdits,
     requiresAtomicApplication,
+    WORK_DORMANT_REFUSAL,
 } from "@/libs/atomic-work/atomicApply"
 import {
     settledEdits,
@@ -1666,7 +1667,7 @@ export default class HandleGCR {
             if (
                 !isForkActive("atomicWork", getSharedState.lastBlockNumber ?? 0)
             ) {
-                return refusal("Work edits are not active at this height")
+                return refusal(WORK_DORMANT_REFUSAL)
             }
             // Built and sealed after every edit passed, in the same transition.
             let seal: ((caches: GCREntityCaches) => GCRResult) | undefined

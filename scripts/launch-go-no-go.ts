@@ -240,6 +240,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "phaseReplySigning",
     "l2psBatchSeats",
     "telegramBotKeys",
+    "storageAclCap",
 ]
 
 /**

@@ -560,6 +560,7 @@ export async function serverRpcBun() {
                 clientIP,
                 payload,
                 rateLimiter,
+                body.bytes,
             )
 
             if (rateLimitResponse) {

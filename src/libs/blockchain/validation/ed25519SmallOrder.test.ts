@@ -319,8 +319,13 @@ describe("L2PS inner transaction admission", () => {
         const savedChainId = getSharedState.chainId
         getSharedState.forkConfig.signatureDomain.activationHeight = 0
         getSharedState.chainId = CHAIN_ID
-        const open = (inner: unknown) =>
-            decryptInnerTx({ decryptTx: async () => inner as never }, {} as never, "admit")
+        // Each inner transaction comes in its own envelope, as a real one does
+        const open = (inner: { hash: string }) =>
+            decryptInnerTx(
+                { decryptTx: async () => inner as never },
+                { content: { data: ["l2psEncryptedTx", { encrypted_data: inner.hash }] } } as never,
+                "admit",
+            )
         try {
             for (const key of SMALL_ORDER_KEYS) {
                 for (const signature of ZERO_S_SIGNATURES) {

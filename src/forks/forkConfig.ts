@@ -1062,6 +1062,16 @@ export type CommitteeEvidenceConfig = BaseForkConfig
 export type StorageMetadataCapConfig = BaseForkConfig
 
 /**
+ * `storageAclCap` fork: a Storage Program ACL, which the fee does not price
+ * and every read matches against, keeps the shape and bounds of
+ * storageAclRules (at most 8 KiB and 128 entries, entries in lowercase hex)
+ * on create and on updateAcl. Checked at confirm, pool admission and block
+ * apply. Dormant by default: it refuses what a block could apply before. A
+ * chain launched from genesis with this build sets 0.
+ */
+export type StorageAclCapConfig = BaseForkConfig
+
+/**
  * `uniformTxFee` fork: every transaction that pays gas pays its bound
  * `transaction_fee` (network fee + RPC fee), as a native send does under
  * `gasFeeSeparation` and `feeBinding`, instead of the SDK's flat 1 DEM gas
@@ -1218,6 +1228,7 @@ export type ForkName =
     | "txShapeBinding"
     | "committeeEvidence"
     | "storageMetadataCap"
+    | "storageAclCap"
     | "uniformTxFee"
     | "mempoolBalanceCheck"
     | "seatHolderChallenge"
@@ -1284,6 +1295,7 @@ export interface ForkConfigByName {
     txShapeBinding: TxShapeBindingConfig
     committeeEvidence: CommitteeEvidenceConfig
     storageMetadataCap: StorageMetadataCapConfig
+    storageAclCap: StorageAclCapConfig
     uniformTxFee: UniformTxFeeConfig
     mempoolBalanceCheck: MempoolBalanceCheckConfig
     seatHolderChallenge: SeatHolderChallengeConfig
@@ -1863,6 +1875,13 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         description:
             "A Telegram attestation counts only when one of the listed bot keys signed it, never the account it links.",
     },
+    storageAclCap: {
+        // Dormant by default: it changes what a block may apply. A mainnet
+        // genesis sets 0.
+        activationHeight: null,
+        description:
+            "A Storage Program's ACL keeps its shape, fits 8 KiB and 128 entries, and lists addresses in lowercase hex.",
+    },
 }
 
 /**
@@ -1925,6 +1944,7 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         txShapeBinding: { ...DEFAULT_FORK_CONFIG.txShapeBinding },
         committeeEvidence: { ...DEFAULT_FORK_CONFIG.committeeEvidence },
         storageMetadataCap: { ...DEFAULT_FORK_CONFIG.storageMetadataCap },
+        storageAclCap: { ...DEFAULT_FORK_CONFIG.storageAclCap },
         uniformTxFee: { ...DEFAULT_FORK_CONFIG.uniformTxFee },
         mempoolBalanceCheck: { ...DEFAULT_FORK_CONFIG.mempoolBalanceCheck },
         seatHolderChallenge: { ...DEFAULT_FORK_CONFIG.seatHolderChallenge },

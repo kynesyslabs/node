@@ -19,6 +19,7 @@ import {
     NOT_STORABLE,
 } from "@/libs/blockchain/validation/postgresStorable"
 import { isForkActive } from "@/forks/forkGates"
+import { storageAclRefusal } from "./storageAclRules"
 import { getSharedState } from "@/utilities/sharedState"
 import type { GCRResult } from "../handleGCR"
 
@@ -420,6 +421,12 @@ function metadataCapped(): boolean {
     return isForkActive("storageMetadataCap", getSharedState.lastBlockNumber ?? 0)
 }
 
+/** Under `storageAclCap`, why `acl` cannot be stored (storageAclRules), or null. */
+function aclCapRefusal(acl: unknown): string | null {
+    if (!isForkActive("storageAclCap", getSharedState.lastBlockNumber ?? 0)) return null
+    return storageAclRefusal(acl)
+}
+
 /** Under `storageMetadataCap`, why `metadata` is too large to store, or null. */
 function metadataSizeRefusal(metadata: unknown, what: "sent" | "stored"): string | null {
     if (!metadataCapped() || metadata === undefined || metadata === null) return null
@@ -812,6 +819,10 @@ export class GCRStorageProgramRoutines {
         }
         const metadataRefusal = metadataSizeRefusal(metadata, "sent")
         if (metadataRefusal) return { success: false, message: metadataRefusal }
+        if (variables.acl) {
+            const aclRefusal = aclCapRefusal(variables.acl)
+            if (aclRefusal) return { success: false, message: aclRefusal }
+        }
 
         const chunks = Math.ceil(
             sizeBytes / STORAGE_PROGRAM_PRICING_CHUNK_BYTES,
@@ -1035,6 +1046,8 @@ export class GCRStorageProgramRoutines {
                     "Missing acl in data.variables for updateAcl operation",
             }
         }
+        const aclRefusal = aclCapRefusal(variables.acl)
+        if (aclRefusal) return { success: false, message: aclRefusal }
 
         if (!program) {
             return {

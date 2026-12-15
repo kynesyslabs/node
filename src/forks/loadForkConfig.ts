@@ -26,6 +26,7 @@ import type {
     TxShapeBindingConfig,
     CommitteeEvidenceConfig,
     StorageMetadataCapConfig,
+    StorageAclCapConfig,
     UniformTxFeeConfig,
     MempoolBalanceCheckConfig,
     BlockCapsConfig,
@@ -624,6 +625,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "storageMetadataCap":
             getSharedState.forkConfig.storageMetadataCap = config as StorageMetadataCapConfig
             return
+        case "storageAclCap":
+            getSharedState.forkConfig.storageAclCap = config as StorageAclCapConfig
+            return
         case "uniformTxFee":
             getSharedState.forkConfig.uniformTxFee = config as UniformTxFeeConfig
             return
@@ -859,6 +863,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as CommitteeEvidenceConfig
         case "storageMetadataCap":
             return base as StorageMetadataCapConfig
+        case "storageAclCap":
+            return base as StorageAclCapConfig
         case "uniformTxFee":
             return base as UniformTxFeeConfig
         case "mempoolBalanceCheck":
