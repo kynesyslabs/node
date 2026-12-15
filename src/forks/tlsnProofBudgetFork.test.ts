@@ -488,6 +488,31 @@ describe("the block's grant of presentation checks", () => {
         for (const tx of invalid) expect(preFork.get(tx.hash)).toEqual({ used: 0, limit: 1 })
         expect(preFork.get("good")).toEqual({ used: 0, limit: 1 })
     })
+
+    it("under tlsnRefusalAccounting grants the stores before the free identity links", () => {
+        const key = (i: number) => "0x" + i.toString(16).padStart(2, "0").repeat(32)
+        // Two links of 4 checks each would take the whole budget ahead of the store.
+        const links = [identityTx("l1", key(1), 1, Array(4).fill(["tlsn", "add"])), identityTx("l2", key(2), 1, Array(4).fill(["tlsn", "add"]))]
+        const store = storeTx("s1", key(3), 1)
+        const before = grantPresentationChecks([...links, store], 101)
+        expect([...before.values()].reduce((sum, c) => sum + c.limit, 0)).toBeLessThanOrEqual(N)
+
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: 100 }
+        for (const height of [101, 102, 103, 104]) {
+            const grant = grantPresentationChecks([...links, store], height)
+            expect(grant.get("s1")).toEqual({ used: 0, limit: 1 })
+            expect(grant.size).toBe(2)
+        }
+
+        // Nine stores from nine senders: the ninth does not fit, and its sender's link gets no turn after.
+        const stores = Array.from({ length: 9 }, (_, i) => storeTx(`s${i + 10}`, key(i + 10), 1))
+        const late = stores.map(tx => ({ tx, link: identityTx(`l${tx.hash}`, tx.content.from_ed25519_address, 2, [["tlsn", "add"]]) }))
+        const grant = grantPresentationChecks([...stores, ...late.map(l => l.link)], 101)
+        const left = stores.filter(tx => !grant.has(tx.hash))
+        expect(left).toHaveLength(1)
+        expect(grant.has(`l${left[0].hash}`)).toBe(false)
+        expect(grant.size).toBe(8)
+    })
 })
 
 describe("charging stores refused in prepareTlsnTransitions under tlsnRefusalAccounting", () => {

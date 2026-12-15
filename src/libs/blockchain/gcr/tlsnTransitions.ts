@@ -15,7 +15,7 @@ import { isForkActive } from "@/forks/forkGates"
 import { tlsnVerifiedParams } from "@/forks/tlsnVerifiedGate"
 import { TLSN_REQUEST_TTL_BLOCKS, TLSN_TOKEN_ID, tlsnRequestOf, tlsnRequestRefusal } from "@/libs/tlsnotary/onchainRequests"
 import { canonicallyOrderable, compareTxDeterministic } from "@/libs/consensus/v2/routines/deterministicOrder"
-import { takeTurns } from "@/libs/consensus/v2/routines/blockCaps"
+import { senderOf as turnSenderOf, takeTurns } from "@/libs/consensus/v2/routines/blockCaps"
 import { grantedChecks, type PresentationGrant } from "@/libs/tlsnotary/presentationGate"
 import { TLSN_PRESENTATION_CHECKS_PER_BLOCK, TLSN_REFUSED_BROADCASTS_KEPT } from "@/utilities/constants"
 import { keptRefusal, startBroadcastCheck, type KeptRefusal, type StorePass } from "@/libs/tlsnotary/broadcastChecks"
@@ -228,8 +228,10 @@ export function presentationsOf(tx: Transaction, tip: number): number {
  * turn in block order, in an order drawn per block from the height
  * (takeTurns). A transaction gets all the checks it can use or none, a
  * sender whose next transaction does not fit what is left gets no more, and
- * the block grants at most TLSN_PRESENTATION_CHECKS_PER_BLOCK. Depends only
- * on `txs`, their order and the height, so every node grants the same.
+ * the block grants at most TLSN_PRESENTATION_CHECKS_PER_BLOCK; under
+ * tlsnRefusalAccounting the stores take their turns before the identity
+ * links. Depends only on `txs`, their order and the height, so every node
+ * grants the same.
  */
 export function grantPresentationChecks(txs: readonly Transaction[], height: number): PresentationGrant {
     const tip = height - 1
@@ -240,8 +242,28 @@ export function grantPresentationChecks(txs: readonly Transaction[], height: num
         if (count > 0 && canonicallyOrderable(tx)) need.set(tx, count)
     }
     const grant: PresentationGrant = new Map()
-    const granted = takeTurns([...need.keys()], height, tx => need.get(tx), TLSN_PRESENTATION_CHECKS_PER_BLOCK)
-    for (const tx of granted) grant.set(tx.hash, { used: 0, limit: need.get(tx) })
+    const needing = [...need.keys()]
+    // Under tlsnRefusalAccounting the stores, which pay, take their turns
+    // first and the identity links, which are free, share what is left: a
+    // free link with a bad proof never makes a paying store fail.
+    const storesFirst = isForkActive("tlsnRefusalAccounting", tip)
+    const isStore = (tx: Transaction) => nativeOf(tx)?.operation === "tlsn_store"
+    const phases = storesFirst
+        ? [needing.filter(isStore), needing.filter(tx => !isStore(tx))]
+        : [needing]
+    let left = TLSN_PRESENTATION_CHECKS_PER_BLOCK
+    // A sender stopped in one phase takes no turn in the next, as takeTurns
+    // stops it within a phase.
+    const stopped = new Set<string>()
+    for (const phase of phases) {
+        const open = phase.filter(tx => !stopped.has(turnSenderOf(tx)))
+        const taken = takeTurns(open, height, tx => need.get(tx), left)
+        for (const tx of open) {
+            if (!taken.has(tx)) { stopped.add(turnSenderOf(tx)); continue }
+            grant.set(tx.hash, { used: 0, limit: need.get(tx) })
+            left -= need.get(tx)
+        }
+    }
     return grant
 }
 
