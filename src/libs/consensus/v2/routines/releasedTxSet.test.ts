@@ -82,6 +82,7 @@ mockBoth("libs/blockchain/mempool", () => ({
 }))
 
 const mempoolLimits = await import("src/libs/blockchain/mempoolLimits")
+const { TLSN_PRESENTATION_CHECKS_PER_BLOCK } = await import("src/utilities/constants")
 const releasedTxSet = await import("./releasedTxSet")
 const {
     OWN_LIST_RELEASES_PER_HEIGHT,
@@ -217,7 +218,7 @@ describe("the released list as a member forges it", () => {
         expect(options.timeoutMs).toBeLessThanOrEqual(2000)
         expect(received).toEqual([[b1]])
         // Judged on the list as a whole, not by the cap of the receiving pool
-        expect(receiveOptions).toEqual([{ rebuild: true, listChecks: { started: 0 } }])
+        expect(receiveOptions).toEqual([{ rebuild: true, listChecks: { started: 0 }, tlsnListChecks: { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK } }])
         expect(other.call).not.toHaveBeenCalled()
     })
 
@@ -327,7 +328,7 @@ describe("the released list as a member forges it", () => {
 
         // Not a locked candidate's txs: admission checks the batch's proof,
         // counted for the list.
-        expect(receiveOptions).toStrictEqual([{ rebuild: true, listChecks: { started: 0 } }])
+        expect(receiveOptions).toStrictEqual([{ rebuild: true, listChecks: { started: 0 }, tlsnListChecks: { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK } }])
         expect(set).toEqual({ txs: null, untaken: [settlement.hash] })
         noteUntakenReport(HEIGHT, "0xm1", set.untaken)
         expect(withoutUntaken(HEIGHT, [a1, settlement], 1).map(t => t.hash)).toEqual([a1.hash])
@@ -349,6 +350,42 @@ describe("the released list as a member forges it", () => {
         expect(counts).toHaveLength(3)
         expect(counts[1]).toBe(counts[0])
         expect(counts[2]).not.toBe(counts[0])
+        const tlsnBudgets = receiveOptions.map(options => (options as { tlsnListChecks: { remaining: number } }).tlsnListChecks)
+        expect(tlsnBudgets[0]).toEqual({ remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK })
+        expect(tlsnBudgets[1]).toBe(tlsnBudgets[0])
+        expect(tlsnBudgets[2]).not.toBe(tlsnBudgets[0])
+    })
+
+    it("enforces one TLSN check budget across multi-batch replies and names overflow stores untaken", async () => {
+        const stores = Array.from({ length: TLSN_PRESENTATION_CHECKS_PER_BLOCK + 4 }, (_, i) =>
+            tx(account(10 + i), 1, `0xs${i.toString().padStart(2, "0")}`),
+        )
+        const secretary = member("secretary", stores)
+        const mempool = (await import("src/libs/blockchain/mempool")).default as any
+        const realReceive = mempool.receive
+        sharedState.batchSyncTxSize = 4
+        mempool.receive = async (txs: any[], _returnDiff?: boolean, options?: { tlsnListChecks?: { remaining: number } }) => {
+            received.push(txs)
+            receiveOptions.push(options)
+            const budget = options?.tlsnListChecks ?? { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK }
+            for (const item of txs) {
+                if (budget.remaining <= 0) continue
+                budget.remaining--
+                pool.set(item.hash, structuredClone(item))
+            }
+            return { success: true, mempool: [] }
+        }
+        try {
+            const set = await rebuildReleasedSet(HEIGHT, stores.map(t => t.hash), [secretary])
+            expect(received).toHaveLength(3)
+            expect(set).toEqual({
+                txs: null,
+                untaken: stores.slice(TLSN_PRESENTATION_CHECKS_PER_BLOCK).map(t => t.hash),
+            })
+        } finally {
+            mempool.receive = realReceive
+            sharedState.batchSyncTxSize = 1000
+        }
     })
 
     it("takes only what was asked for from a member's answer", async () => {

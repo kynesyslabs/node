@@ -130,6 +130,9 @@
     "telegramBotKeys": {
       "activationHeight": null
     },
+    "tlsnRefusalAccounting": {
+      "activationHeight": null
+    },
     "tlsnVerified": {
       "activationHeight": 0,
       "notaryKeys": [

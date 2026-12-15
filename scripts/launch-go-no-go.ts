@@ -241,6 +241,7 @@ export const MAINNET_FORKS: readonly ForkName[] = [
     "l2psBatchSeats",
     "telegramBotKeys",
     "storageAclCap",
+    "tlsnRefusalAccounting",
 ]
 
 /**

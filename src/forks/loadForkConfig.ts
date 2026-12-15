@@ -652,6 +652,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "telegramBotKeys":
             getSharedState.forkConfig.telegramBotKeys = config as TelegramBotKeysConfig
             return
+        case "tlsnRefusalAccounting":
+            getSharedState.forkConfig.tlsnRefusalAccounting = config as BaseForkConfig
+            return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
             // without a case here will fail the type check.
@@ -881,6 +884,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as L2psBatchSeatsConfig
         case "telegramBotKeys":
             return validateTelegramBotKeysEntry(base, entry)
+        case "tlsnRefusalAccounting":
+            return base
         default: {
             const _exhaustive: never = name
             void _exhaustive

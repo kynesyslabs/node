@@ -293,6 +293,11 @@ export interface GCREntityCaches {
      * check it used.
      */
     tlsnPresentationGrant?: PresentationGrant
+    /**
+     * TLSNotary transition refusals recorded during block apply under
+     * `nonceIntegrity`, by tx hash, so applyTransaction fails and charges them.
+     */
+    tlsnRefusals?: Map<string, string>
     /** What this set's identity unlinks removed, for their undo. */
     removedIdentities?: RemovedIdentities
     /**
@@ -1641,6 +1646,19 @@ export default class HandleGCR {
             }
         }
 
+        const tlsnRefusal =
+            !isRollback && !simulate ? entities.tlsnRefusals?.get(tx.hash) : undefined
+        if (tlsnRefusal !== undefined) {
+            return {
+                success: false,
+                entities,
+                message: tlsnRefusal,
+                sideEffects: [],
+                deferredWrites: [],
+                appliedEditsCount: 0,
+            }
+        }
+
         const gcrEdits = [...tx.content.gcr_edits]
 
         // INFO: Reverse order of gcr_edits for rollback
@@ -2676,6 +2694,7 @@ export default class HandleGCR {
             !isRollback && tlsnProofBudgetActiveAt(blockHeight - 1)
                 ? grantPresentationChecks(tlsnTxs, blockHeight)
                 : undefined
+        const tlsnRefusals = new Map<string, string>()
         const tlsnEdits = prepareTlsnTransitions(
             tlsnTxs,
             {
@@ -2688,7 +2707,11 @@ export default class HandleGCR {
                             (clock?.height !== undefined ? ` of block ${clock.height}` : "") +
                             `: ${reason}`,
                     )
-                    refused.add(tx.hash)
+                    if (!isRollback && nonceRule && isForkActive("tlsnRefusalAccounting", blockHeight - 1)) {
+                        tlsnRefusals.set(tx.hash, reason)
+                    } else {
+                        refused.add(tx.hash)
+                    }
                 },
             },
         )
@@ -2847,6 +2870,7 @@ export default class HandleGCR {
 
         const entities = await this.prepareEntities(finalTxs)
         if (tlsnGrant) entities.tlsnPresentationGrant = tlsnGrant
+        if (tlsnRefusals.size > 0) entities.tlsnRefusals = tlsnRefusals
         const unpaid = new Set<string>()
         if (!isRollback && l2psBatchSeatsActive(blockHeight)) {
             // Reserve fees before other block edits change producer balances.

@@ -977,6 +977,7 @@ describe("checkLaunch", () => {
         expect(LAUNCH_DORMANT_FORKS).toContain("tlsnDisabled")
         expect(MAINNET_FORKS).toContain("ed25519SmallOrderRefusal")
         expect(MAINNET_FORKS).toHaveLength(56)
+        expect(MAINNET_FORKS).toContain("tlsnRefusalAccounting")
         expect(MAINNET_FORKS).toContain("phaseReplySigning")
         expect(MAINNET_FORKS).toContain("l2psBatchSeats")
         expect(MAINNET_FORKS).toContain("canonicalTxAmounts")

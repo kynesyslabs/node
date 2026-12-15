@@ -381,13 +381,19 @@ describe("the block's grant of presentation checks", () => {
             gcr_edits: edits.map(([context, operation]) => ({ type: "identity", context, operation, account: from })),
         },
     })
-    const storeTx = (hash: string, from: string, nonce: number): any => ({
+    const storeTx = (hash: string, from: string, nonce: number, args?: unknown[]): any => ({
         hash,
         content: {
             type: "native",
             from_ed25519_address: from,
             nonce,
-            data: ["native", { nativeOperation: "tlsn_store", args: ["00".repeat(32), "{}", "onchain"] }],
+            data: [
+                "native",
+                {
+                    nativeOperation: "tlsn_store",
+                    args: args ?? ["00".repeat(32), JSON.stringify({ version: "0.1.0-alpha.12", data: HEX }), "onchain"],
+                },
+            ],
             gcr_edits: [],
         },
     })
@@ -426,6 +432,65 @@ describe("the block's grant of presentation checks", () => {
         expect(grantedChecks(grant, "x1")).toEqual({ used: 0, limit: 0 })
         expect(grantedChecks(grant, "a4")).toEqual({ used: 0, limit: 0 })
         expect(grantedChecks(undefined, "a1")).toBeUndefined()
+    })
+
+    it("excludes invalid-argument stores only when tlsnRefusalAccounting and tlsnVerified are active", () => {
+        const invalid = [
+            storeTx("bad-token", A, 1, ["bad", JSON.stringify({ version: "0.1.0-alpha.12", data: HEX }), "onchain"]),
+            storeTx("bad-storage", A, 2, ["00".repeat(32), JSON.stringify({ version: "0.1.0-alpha.12", data: HEX }), "ipfs"]),
+            storeTx("bad-proof", B, 1, ["00".repeat(32), "{}", "onchain"]),
+        ]
+        const valid = storeTx("good", B, 2)
+
+        // Dormant tlsnRefusalAccounting (default): preserves pre-fork grant behavior even with tlsnVerified active.
+        expect(DEFAULT_FORK_CONFIG.tlsnRefusalAccounting.activationHeight).toBeNull()
+        const preAccounting = grantPresentationChecks([...invalid, valid], 101)
+        for (const tx of invalid) expect(preAccounting.get(tx.hash)).toEqual({ used: 0, limit: 1 })
+        expect(preAccounting.get("good")).toEqual({ used: 0, limit: 1 })
+
+        // Active tlsnRefusalAccounting + tlsnVerified: invalid-argument stores get no slot.
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: 100 }
+        const postFork = grantPresentationChecks([...invalid, valid], 101)
+        for (const tx of invalid) expect(postFork.has(tx.hash)).toBe(false)
+        expect(postFork.get("good")).toEqual({ used: 0, limit: 1 })
+
+        // Dormant tlsnVerified: grantPresentationChecks counts every tlsn_store.
+        getSharedState.forkConfig.tlsnVerified = { ...getSharedState.forkConfig.tlsnVerified, activationHeight: null }
+        const preFork = grantPresentationChecks([...invalid, valid], 101)
+        for (const tx of invalid) expect(preFork.get(tx.hash)).toEqual({ used: 0, limit: 1 })
+        expect(preFork.get("good")).toEqual({ used: 0, limit: 1 })
+    })
+})
+
+describe("charging stores refused in prepareTlsnTransitions under tlsnRefusalAccounting", () => {
+    it("charges fee and nonce only when both nonceIntegrity and tlsnRefusalAccounting are active", async () => {
+        const block = await stores(N + 2) // nonces 8..17
+
+        // Active nonceIntegrity, dormant tlsnRefusalAccounting: preserves pre-fork behavior (0 fee, nonce unchanged).
+        getSharedState.forkConfig.nonceIntegrity = { ...getSharedState.forkConfig.nonceIntegrity, activationHeight: 100 }
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: null }
+        const dormant = await applyBlock(101, block)
+        expect(dormant.failedTxs).toHaveLength(N + 2)
+        expect(dormant.nonceChargedTxs).toEqual([])
+        expect(caches.accounts.get(SENDER).nonce).toBe(7)
+        expect(caches.accounts.get(SENDER).balance).toBe(100n * OS)
+
+        // Active tlsnRefusalAccounting, dormant nonceIntegrity: refused before apply, 0 fee, nonce unchanged.
+        getSharedState.forkConfig.nonceIntegrity = { ...getSharedState.forkConfig.nonceIntegrity, activationHeight: null }
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: 100 }
+        const pre = await applyBlock(101, block)
+        expect(pre.failedTxs).toHaveLength(N + 2)
+        expect(pre.nonceChargedTxs).toBeUndefined()
+        expect(caches.accounts.get(SENDER).nonce).toBe(7)
+        expect(caches.accounts.get(SENDER).balance).toBe(100n * OS)
+
+        // Both nonceIntegrity and tlsnRefusalAccounting active: every refused store pays its 1 DEM gas fee + nonce (no 2 DEM burn).
+        getSharedState.forkConfig.nonceIntegrity = { ...getSharedState.forkConfig.nonceIntegrity, activationHeight: 100 }
+        const post = await applyBlock(101, block)
+        expect(post.failedTxs).toHaveLength(N + 2)
+        expect(post.nonceChargedTxs).toEqual(block.map(tx => tx.hash))
+        expect(caches.accounts.get(SENDER).nonce).toBe(7 + N + 2)
+        expect(caches.accounts.get(SENDER).balance).toBe(100n * OS - BigInt(N + 2) * OS)
     })
 })
 

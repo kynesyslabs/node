@@ -35,6 +35,10 @@ import {
 } from "./validation/legacyGas"
 import { deriveFeeEditsForApply } from "./gcr/gcr_routines/applyFeeEdits"
 import {
+    isTlsnStore, orderTlsnMergeStores, safeTlsnArgumentsRefusal,
+    TLSN_MERGE_REPLY_SOURCE_REFUSED_LIMIT, tlsnGossipRefusal, tlsnMergeRefusal, tlsnVerifiedAtTip,
+} from "./gcr/tlsnTransitions"
+import {
     admissionRefusal,
     transactionRowRefusal,
 } from "./validation/postgresStorable"
@@ -91,6 +95,7 @@ import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
 import {
     MEMPOOL_MAX_NONCE_AHEAD,
     MERGE_POOL_CEILING_BYTES,
+    TLSN_PRESENTATION_CHECKS_PER_BLOCK,
     TRANSACTION_STATUS,
 } from "@/utilities/constants"
 import {
@@ -208,6 +213,8 @@ export interface ReceiveOptions {
     lockedCandidate?: boolean
     /** The txs are fetched for the round's released list: their settlement batches' new proof checks count for the list, not their senders. */
     listChecks?: ProofChecks
+    /** The txs are fetched for the round's released list: their TLSNotary stores' fresh verification checks count for the list. */
+    tlsnListChecks?: { remaining: number }
     /** The validator a merge transport authenticated as this merge request's sender. */
     mergePeer?: string
     /**
@@ -1055,6 +1062,20 @@ export default class Mempool {
             return { accepted: false, reason: identity.reason }
         }
 
+        if (isTlsnStore(tx) && isForkActive("tlsnVerified", head)) {
+            const argRefusal = safeTlsnArgumentsRefusal(tx, head)
+            if (argRefusal !== null) return { accepted: false, reason: argRefusal }
+            try {
+                const balanceRefusal = await this.feePayerBalanceRefusal(tx, head)
+                if (balanceRefusal !== null) return { accepted: false, reason: balanceRefusal }
+            } catch (e) {
+                log.error(`[Mempool.ingestGossiped] fee payer balance read failed for ${tx.hash}: ${e instanceof Error ? e.message : String(e)}`)
+                return { accepted: false, reason: "failed to read fee payer balance" }
+            }
+        }
+        const tlsnRefusal = await tlsnGossipRefusal(tx, head, validityData.rpc_public_key?.data)
+        if (tlsnRefusal !== null) return { accepted: false, reason: tlsnRefusal }
+
         const seatRefusal = await this.gossipSeatRefusal(tx)
         if (seatRefusal !== null) {
             return { accepted: false, reason: seatRefusal }
@@ -1301,7 +1322,8 @@ export default class Mempool {
         // feature gates hold here too, not only at RPC and gossip intake.
         const featureOff =
             l2psGateRefusal(transaction, l2psOff()) ??
-            tlsnDisabledRefusal(transaction, tlsnDisabled())
+            tlsnDisabledRefusal(transaction, tlsnDisabled()) ??
+            safeTlsnArgumentsRefusal(transaction)
         if (featureOff !== null) {
             return { confirmationBlock: null, error: featureOff }
         }
@@ -2300,6 +2322,53 @@ export default class Mempool {
             }
             validTransactions.length = 0
             validTransactions.push(...editVerifiedTransactions)
+        }
+
+        if (lockedCandidate !== true) {
+            const tlsnTip = getSharedState.lastBlockNumber ?? 0
+            const kept = validTransactions.filter(tx => {
+                const refusal = safeTlsnArgumentsRefusal(tx, tlsnTip)
+                if (refusal !== null) log.error(`[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`)
+                return refusal === null
+            })
+            validTransactions.length = 0
+            validTransactions.push(...kept)
+
+            let tlsnStores = tlsnVerifiedAtTip() ? orderTlsnMergeStores(validTransactions.filter(isTlsnStore), tlsnTip + 1) : []
+            if (tlsnStores.length > 0) {
+                const rejectedStores = new Set<string>()
+                if (options.rebuild !== true && isForkActive("mempoolBalanceCheck", tlsnTip)) {
+                    const balances = new Map<string, bigint>(), committed = new Map<string, bigint>()
+                    const storeHashes = new Set(tlsnStores.map(tx => tx.hash))
+                    await this.seedPooledDebits(tlsnStores, tlsnTip, committed, storeHashes)
+                    const funded: Transaction[] = []
+                    for (const tx of tlsnStores) {
+                        const refusal = await this.feePayerBalanceRefusal(tx, tlsnTip, balances, committed, storeHashes)
+                        if (refusal !== null) { log.error(`[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`); rejectedStores.add(tx.hash) }
+                        else funded.push(tx)
+                    }
+                    tlsnStores = funded
+                }
+                const freshBudget = (options.rebuild === true ? options.tlsnListChecks : undefined) ?? { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK }
+                const sourceRefused = new Map<string, { remaining: number }>()
+                const tipTime: { value?: number } = {}
+                for (const tx of tlsnStores) {
+                    const source = mergePeer === undefined ? options.replySources?.get(tx.hash)?.toLowerCase().replace(/^0x/, "") : undefined
+                    let replySourceBudget = source ? sourceRefused.get(source) : undefined
+                    if (source && !replySourceBudget) { replySourceBudget = { remaining: TLSN_MERGE_REPLY_SOURCE_REFUSED_LIMIT }; sourceRefused.set(source, replySourceBudget) }
+                    const before = freshBudget.remaining
+                    const refusal = await tlsnMergeRefusal(tx, {
+                        lockedCandidate: false, rebuild: options.rebuild === true, mergePeer, freshBudget, replySourceBudget, tipTime,
+                    })
+                    if (refusal !== null) { log.error(`[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`); rejectedStores.add(tx.hash) }
+                    if (freshBudget.remaining < before) await new Promise<void>(resolve => setImmediate(resolve))
+                }
+                if (rejectedStores.size > 0) {
+                    const remaining = validTransactions.filter(tx => !rejectedStores.has(tx.hash))
+                    validTransactions.length = 0
+                    validTransactions.push(...remaining)
+                }
+            }
         }
 
         // Staking policy is judged again here by every node that merges the
