@@ -69,16 +69,22 @@ describe("seat transaction rate", () => {
 })
 
 describe("seat transactions held in the pool", () => {
-    it("refuses once a sender holds the cap of stakes and challenges", () => {
+    it("refuses once a sender holds the cap across any seat transaction types", () => {
         expect(seatPoolRefusal([])).toBeNull()
         expect(seatPoolRefusal(["validatorStake", "native", "native"])).toBeNull()
         expect(seatPoolRefusal(["validatorStake", "validatorChallenge"])).toBe(
             `Sender already holds 2 seat transactions in the pool (at most ${MAX_PENDING_SEAT_TXS_PER_SENDER})`,
         )
+        expect(seatPoolRefusal(["validatorUnstake", "validatorExit"])).toBe(
+            `Sender already holds 2 seat transactions in the pool (at most ${MAX_PENDING_SEAT_TXS_PER_SENDER})`,
+        )
+        expect(seatPoolRefusal(["validatorUnstake", "validatorStake"])).toBe(
+            `Sender already holds 2 seat transactions in the pool (at most ${MAX_PENDING_SEAT_TXS_PER_SENDER})`,
+        )
     })
 
-    it("counts only the transactions that read Solana", () => {
-        expect(seatPoolRefusal(["validatorUnstake", "validatorExit", "validatorStake"])).toBeNull()
+    it("does not count non-seat transaction types", () => {
+        expect(seatPoolRefusal(["native", "identity", "storageProgram", "validatorUnstake"])).toBeNull()
     })
 })
 

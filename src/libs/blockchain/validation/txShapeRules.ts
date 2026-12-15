@@ -52,6 +52,10 @@ export const IDENTITY_METHOD_CONTEXT: ReadonlyMap<string, string> = new Map([
 export const D402_MEMO_MAX = 1024
 
 const D402_KEYS: ReadonlySet<string> = new Set(["to", "amount", "memo"])
+const EMPTY_PAYLOAD_SEAT_TYPES: ReadonlySet<string> = new Set([
+    "validatorUnstake",
+    "validatorExit",
+])
 const ACCOUNT = /^0x[0-9a-f]{64}$/
 /** A positive OS amount a transaction row holds: at most 38 digits. */
 const OS_DIGITS = /^[1-9]\d{0,37}$/
@@ -205,12 +209,35 @@ export function zkAttestationProofRefusal(tx: TxView): string | null {
     return null
 }
 
+/**
+ * Why a `validatorUnstake` or `validatorExit` transaction's `data` is not
+ * `[type, {}]`, or null; null for every other type. Neither carries payload
+ * fields.
+ */
+export function validatorUnstakeExitPayloadRefusal(tx: TxView): string | null {
+    const content = contentOf(tx)
+    const type = content?.type
+    if (typeof type !== "string" || !EMPTY_PAYLOAD_SEAT_TYPES.has(type)) return null
+    const data = content!.data
+    if (!Array.isArray(data) || data.length !== 2 || data[0] !== type) {
+        return `${type} data must be [${JSON.stringify(type)}, {}]`
+    }
+    const payload = data[1]
+    if (!isPlainObject(payload)) return `${type} payload must be an object`
+    const keys = Object.keys(payload)
+    if (keys.length > 0) {
+        return `${type} payload carries an unknown field ${JSON.stringify(keys[0])}`
+    }
+    return null
+}
+
 /** Why `tx` is refused under `txShapeBinding`, or null. */
 export function txShapeRefusal(tx: TxView): string | null {
     return (
         bodyFieldsRefusal(tx) ??
         identityContextRefusal(tx) ??
         d402PayloadRefusal(tx) ??
+        validatorUnstakeExitPayloadRefusal(tx) ??
         storagePayloadRefusal(tx) ??
         zkAttestationProofRefusal(tx)
     )

@@ -70,10 +70,12 @@ mock.module("src/libs/network/manageBridge", () => ({
 const realForks = await import("@/forks")
 mock.module("@/forks", () => ({
     ...realForks,
-    isForkActive: jest.fn(
-        (name: string) =>
-            (name === "nonceEnforcement" && nonceEnforced) || (name === "nftValidatorGating" && nftGated),
-    ),
+    isForkActive: jest.fn((name: string, height = sharedState.lastBlockNumber) => {
+        if (name === "nonceEnforcement" && nonceEnforced) return true
+        if (name === "nftValidatorGating" && nftGated) return true
+        const cfg = (sharedState as { forkConfig?: Record<string, { activationHeight: number | null }> }).forkConfig?.[name]
+        return !!cfg && cfg.activationHeight !== null && height >= cfg.activationHeight
+    }),
     pendingTxSignatureContext: jest.fn(() => ({})),
 }))
 mock.module("src/libs/blockchain/validation/txValidatorPool", () => ({
@@ -118,13 +120,14 @@ mock.module("@/forks/blockCapsGate", () => ({
     blockCapsActiveForPendingBlock: () => blockCapsOn,
 }))
 
-const { default: Mempool } = await import("./mempool")
+const { default: Mempool, evictionFee } = await import("./mempool")
 const { __resetMempoolLimits, __setMempoolLimits, chooseVictims, txStoredBytes, txTotalFee } =
     await import("./mempoolLimits")
 const { __clearDroppedTxs: clearDroppedTxs, getDroppedTx, recordDropped } = await import("./droppedTransactions")
 const { default: chain } = await import("src/libs/blockchain/chain")
-// installPool replaces the sweep; the dropped-record tests run the real one.
+// installPool replaces the sweep and candidate scan; dedicated tests run the real ones.
 const realPruneExpiredByAge = Mempool.pruneExpiredByAge
+const realListEvictionCandidates = Mempool.listEvictionCandidates
 
 // What each bulk delete (query builder) returns, keyed by a column its WHERE names.
 let deletedBy: Record<string, string[]> = {}
@@ -181,7 +184,7 @@ function installPool() {
         pool.map(h => ({
             hash: h.hash,
             timestamp: tsOf(h),
-            fee: txTotalFee(h.tx.content.transaction_fee),
+            fee: evictionFee(h.tx as never),
             bytes: txStoredBytes(h.tx as never),
         }))
     m.pruneExpiredByAge = async (now: number, force = false) => {
@@ -972,28 +975,106 @@ describe("seat transactions per sender under nftValidatorGating", () => {
     }
     const seatTx = (type: string) => makeTx({ from: "0xSeat", type, fee: 0 })
 
-    it("holds at most two stakes and challenges of one sender, on every intake path", async () => {
+    it("holds at most two seat transactions of one sender across all seat types, on every intake path", async () => {
         gate()
         expect((await rpc(seatTx("validatorStake"))).error).toBe("")
-        expect((await gossip(seatTx("validatorChallenge"))).error).toBe("")
-        for (const add of [rpc, gossip, internal]) {
-            const out = await add(seatTx("validatorChallenge"))
-            expect(out.error).toBe("Sender already holds 2 seat transactions in the pool (at most 2)")
+        expect((await gossip(seatTx("validatorUnstake"))).error).toBe("")
+        for (const type of ["validatorStake", "validatorUnstake", "validatorExit", "validatorChallenge"]) {
+            for (const add of [rpc, gossip, internal]) {
+                const out = await add(seatTx(type))
+                expect(out.error).toBe("Sender already holds 2 seat transactions in the pool (at most 2)")
+            }
         }
         expect(pool).toHaveLength(2)
     })
 
-    it("does not count other transactions of the sender, nor limit their own types", async () => {
+    it("does not count non-seat transactions of the sender, nor limit their own types", async () => {
         gate()
         fund("0xseat", 100)
-        await rpc(seatTx("validatorStake"))
+        await rpc(seatTx("validatorUnstake"))
         expect((await rpc(makeTx({ from: "0xseat" }))).error).toBe("")
-        expect((await rpc(seatTx("validatorUnstake"))).error).toBe("")
-        expect((await rpc(seatTx("validatorChallenge"))).error).toBe("")
+        expect((await rpc(seatTx("validatorExit"))).error).toBe("")
+        expect((await rpc(seatTx("validatorChallenge"))).error).toBe(
+            "Sender already holds 2 seat transactions in the pool (at most 2)",
+        )
         expect((await rpc(makeTx({ from: "0xseat" }))).error).toBe("")
     })
 
     it("leaves the pool alone before the fork", async () => {
         for (let i = 0; i < 3; i++) expect((await rpc(seatTx("validatorStake"))).error).toBe("")
+    })
+})
+
+describe("free transaction eviction ranking", () => {
+    const state = sharedState as Record<string, unknown>
+
+    const enableLaunchForks = () => {
+        nftGated = true
+        state.forkConfig = {
+            nftValidatorGating: { activationHeight: 0 },
+            uniformTxFee: { activationHeight: 0 },
+            gasFeeSeparation: { activationHeight: 0 },
+            feeBinding: { activationHeight: 0 },
+            txShapeBinding: { activationHeight: 0 },
+        }
+    }
+
+    afterEach(() => {
+        delete state.forkConfig
+    })
+
+    it("ranks every transaction that pays no shipped fee at 0 in listEvictionCandidates", async () => {
+        enableLaunchForks()
+        ;(Mempool as any).listEvictionCandidates = realListEvictionCandidates
+        ;(Mempool as any).repo.query = async () => [
+            { hash: "0xunstake", ts: String(NOW), type: "validatorUnstake", fee: { network_fee: "9000000000" }, is_replay: false, bytes: "200" },
+            { hash: "0xexit", ts: String(NOW), type: "validatorExit", fee: { network_fee: "9000000000" }, is_replay: false, bytes: "200" },
+            { hash: "0xidentity", ts: String(NOW), type: "identity", fee: { network_fee: "9000000000" }, is_replay: false, bytes: "200" },
+            { hash: "0xreplay", ts: String(NOW), type: "demoswork", fee: { network_fee: "9000000000" }, is_replay: true, bytes: "200" },
+            { hash: "0xnative", ts: String(NOW), type: "native", fee: { network_fee: "2000000000" }, is_replay: false, bytes: "200" },
+            { hash: "0xstorage", ts: String(NOW), type: "storageProgram", fee: { network_fee: "2000000000" }, is_replay: false, bytes: "200" },
+        ]
+        const byHash = Object.fromEntries(
+            (await Mempool.listEvictionCandidates()).map(c => [c.hash, c.fee]),
+        )
+        expect(byHash).toEqual({
+            "0xunstake": 0n,
+            "0xexit": 0n,
+            "0xidentity": 0n,
+            "0xreplay": 0n,
+            "0xnative": 2_000_000_000n,
+            "0xstorage": 2_000_000_000n,
+        })
+    })
+
+    it("evicts free transactions before paying ones even when free rows declare a higher fee", async () => {
+        enableLaunchForks()
+        __setMempoolLimits({ maxTxs: 2 })
+        expect((await rpc(makeTx({ hash: "0xfree-unstake", type: "validatorUnstake", fee: 9, ts: NOW - 20 }))).error).toBe("")
+        expect((await rpc(makeTx({ hash: "0xfree-exit", type: "validatorExit", fee: 9, ts: NOW - 10 }))).error).toBe("")
+
+        fund("0xpayer", 10)
+        expect((await rpc(makeTx({ hash: "0xpaid", from: "0xpayer", type: "native", fee: 2 }))).error).toBe("")
+        expect(pool.map(h => h.hash).sort()).toEqual(["0xfree-exit", "0xpaid"])
+
+        // A second paying transaction evicts the remaining free row, never the paying one.
+        expect((await rpc(makeTx({ hash: "0xpaid2", from: "0xpayer", type: "native", fee: 2 }))).error).toBe("")
+        expect(pool.map(h => h.hash).sort()).toEqual(["0xpaid", "0xpaid2"])
+    })
+
+    it("refuses an incoming free transaction at a full pool without evicting held rows", async () => {
+        enableLaunchForks()
+        __setMempoolLimits({ maxTxs: 2 })
+        expect((await rpc(makeTx({ hash: "0xpaid1", type: "native", fee: 2 }))).error).toBe("")
+        expect((await rpc(makeTx({ hash: "0xpaid2", type: "native", fee: 2 }))).error).toBe("")
+
+        fund("0xfree", 100)
+        getAccountBalance.mockClear()
+        for (const type of ["validatorUnstake", "validatorExit", "identity"]) {
+            const refused = await rpc(makeTx({ from: "0xfree", type, fee: 99 }))
+            expect(refused.error).toMatch(/Mempool full/)
+        }
+        expect(getAccountBalance).not.toHaveBeenCalled()
+        expect(pool.map(h => h.hash).sort()).toEqual(["0xpaid1", "0xpaid2"])
     })
 })

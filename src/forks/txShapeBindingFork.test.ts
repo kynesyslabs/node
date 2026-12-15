@@ -67,6 +67,17 @@ const XM_REMOVE = { chain: "eth", subchain: "mainnet", targetAddress: "0x" + "ab
 const identity = (context: string, method = "xm_identity_remove", payload: unknown = XM_REMOVE) =>
     handMade("identity", { context, method, payload }).then(onTheWire)
 const d402 = (payload: unknown) => handMade("d402_payment", payload, PEER).then(onTheWire)
+const unstakeExit = async (
+    type: "validatorUnstake" | "validatorExit",
+    data: unknown,
+): Promise<Transaction> => {
+    const tx =
+        type === "validatorUnstake"
+            ? await DemosTransactions.unstake(demos)
+            : await DemosTransactions.validatorExit(demos)
+    ;(tx.content as any).data = data
+    return onTheWire(tx)
+}
 const STORE = "stor-" + "ab".repeat(20)
 /**
  * A storage program create. The SDK signer cannot price some of these bodies
@@ -138,6 +149,26 @@ async function malformed(): Promise<Array<[Transaction, string]>> {
             await storage({ data: { s: "x".repeat(700_000) }, metadata: { m: "y".repeat(400_000) } }),
             "storage data and metadata take 1100016 bytes, more than 1048576",
         ],
+        [
+            await unstakeExit("validatorUnstake", ["validatorUnstake", { pad: "x".repeat(1024) }]),
+            'validatorUnstake payload carries an unknown field "pad"',
+        ],
+        [
+            await unstakeExit("validatorExit", ["validatorExit", { extra: "y".repeat(1024) }]),
+            'validatorExit payload carries an unknown field "extra"',
+        ],
+        [
+            await unstakeExit("validatorUnstake", ["validatorUnstake", "x".repeat(1024)]),
+            "validatorUnstake payload must be an object",
+        ],
+        [
+            await unstakeExit("validatorExit", ["validatorExit", {}, "extra"]),
+            'validatorExit data must be ["validatorExit", {}]',
+        ],
+        [
+            await unstakeExit("validatorUnstake", ["other", {}]),
+            'validatorUnstake data must be ["validatorUnstake", {}]',
+        ],
     ]
 }
 
@@ -150,6 +181,8 @@ async function wellFormed(): Promise<Transaction[]> {
         await d402({ to: PEER, amount: 5 }),
         await builtStorage({ data: nested(64), metadata: { m: nested(63) } }),
         await builtStorage({ encoding: "binary", data: "AAAA" }),
+        onTheWire(await DemosTransactions.unstake(demos)),
+        onTheWire(await DemosTransactions.validatorExit(demos)),
     ]
 }
 

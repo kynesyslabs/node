@@ -6,6 +6,8 @@
  * them, so two nodes holding different limits still apply blocks alike.
  */
 
+import { SEAT_TX_TYPES } from "@/forks/nftValidatorGatingGate"
+
 /** The seat transactions that read Solana when they are judged. */
 export const SOLANA_SEAT_TX_TYPES: ReadonlySet<string> = new Set([
     "validatorStake",
@@ -178,7 +180,7 @@ export function seatIntakeRefusal(
  */
 export function seatPoolRefusal(pendingTypes: readonly unknown[]): string | null {
     const held = pendingTypes.filter(
-        type => typeof type === "string" && SOLANA_SEAT_TX_TYPES.has(type),
+        type => typeof type === "string" && SEAT_TX_TYPES.has(type),
     ).length
     return held >= MAX_PENDING_SEAT_TXS_PER_SENDER
         ? `Sender already holds ${held} seat transactions in the pool (at most ${MAX_PENDING_SEAT_TXS_PER_SENDER})`
