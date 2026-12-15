@@ -41,6 +41,8 @@ export interface ReceiveContext {
     receivedAt?: number
     requiresAuth?: boolean
     isAuthenticated?: boolean
+    /** Whether the identity this connection proved is a validator, once the chain has answered. */
+    isProvenValidator?: () => Promise<boolean>
 }
 
 export interface HandlerContext<TPayload = unknown> {

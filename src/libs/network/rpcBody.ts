@@ -1,7 +1,7 @@
 import Hashing from "src/libs/crypto/hashing"
 
 import type { AuthContext } from "./authContext"
-import { parseBoundedJson, topLevelMemberIs } from "./boundedJson"
+import { CLIENT_JSON_LIMITS, parseBoundedJson, topLevelMemberIs } from "./boundedJson"
 import { reserveMergeBytes } from "./mergeBudget"
 import { audienceKey, LARGE_BODY_METHOD } from "./peerHttpAuth"
 import { broadcastSizeRefusal } from "./rpcRateLimit"
@@ -60,6 +60,8 @@ export async function readRpcBody(
         Partial<Pick<AuthContext, "publicKey">>,
     maxBytes: number,
     preReservedBytes?: number,
+    /** The request is signed by a validator or this node (verified before the body is read). */
+    trustedSender = false,
 ): Promise<RpcBody> {
     const raw = new Uint8Array(await req.arrayBuffer())
     const large = raw.length > maxBytes
@@ -134,9 +136,12 @@ export async function readRpcBody(
         if (oversize) return { ok: false, status: 413, error: oversize }
     }
 
+    // A validator's body (a pool merge, a block push) combines many
+    // transactions, each held to the client bound when it entered a pool.
+    const limits = trustedSender ? undefined : CLIENT_JSON_LIMITS
     let payload: unknown
     try {
-        payload = parseBoundedJson(text)
+        payload = parseBoundedJson(text, limits)
     } catch {
         return { ok: false, status: 400, error: "Invalid request format" }
     }

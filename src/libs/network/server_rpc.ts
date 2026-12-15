@@ -565,6 +565,7 @@ export async function serverRpcBun() {
                 authCtx,
                 rpcMaxBodyBytes,
                 reservedMergeBytes.get(req),
+                rateLimiter.isTrustedInternalRequest(req, clientIP),
             )
             if ("error" in body) {
                 return jsonResponse({ error: body.error }, body.status)

@@ -123,7 +123,9 @@ export const handleNodeCall: OmniHandler<Buffer> = async ({
         })
     }
 
-    const request = decodeNodeCallRequest(message.payload as Buffer)
+    const trustedSender =
+        context.isAuthenticated === true && (await context.isProvenValidator?.()) === true
+    const request = decodeNodeCallRequest(message.payload as Buffer, trustedSender)
 
     if (requiresVerifiedSender(request) && !context.isAuthenticated) {
         return encodeNodeCallResponse({

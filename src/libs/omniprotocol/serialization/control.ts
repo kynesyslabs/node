@@ -1,5 +1,5 @@
 import { PrimitiveDecoder, PrimitiveEncoder } from "./primitives"
-import { parseBoundedJson, type JsonLimits } from "@/libs/network/boundedJson"
+import { CLIENT_JSON_MAX_KEY_NAMES, parseBoundedJson, type JsonLimits } from "@/libs/network/boundedJson"
 
 const enum NodeCallValueType {
     String = 0x01,
@@ -329,7 +329,12 @@ function encodeNodeCallValue(value: unknown): {
     }
 }
 
-export function decodeNodeCallRequest(buffer: Buffer): NodeCallRequestPayload {
+/**
+ * `trustedSender`: the caller proved a validator's or this node's key, whose
+ * calls (a pool merge, a block push) combine many transactions; anyone
+ * else's request is one request, held to the client name bound.
+ */
+export function decodeNodeCallRequest(buffer: Buffer, trustedSender = false): NodeCallRequestPayload {
     let offset = 0
     const method = PrimitiveDecoder.decodeString(buffer, offset)
     offset += method.bytesRead
@@ -337,9 +342,13 @@ export function decodeNodeCallRequest(buffer: Buffer): NodeCallRequestPayload {
     const paramCount = PrimitiveDecoder.decodeUInt16(buffer, offset)
     offset += paramCount.bytesRead
 
+    // One request's parameters share one name count.
+    const limits: JsonLimits | undefined = trustedSender
+        ? undefined
+        : { maxKeyNames: CLIENT_JSON_MAX_KEY_NAMES, seenNames: new Set<string>() }
     const params: unknown[] = []
     for (let i = 0; i < paramCount.value; i++) {
-        const decoded = decodeNodeCallParam(buffer, offset)
+        const decoded = decodeNodeCallParam(buffer, offset, limits)
         offset += decoded.bytesRead
         params.push(decoded.value)
     }

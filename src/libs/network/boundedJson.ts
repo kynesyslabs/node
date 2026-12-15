@@ -31,6 +31,21 @@ export const JSON_BYTES_PER_CONTAINER = 6
 /** Containers any document may open, however short. */
 export const MIN_JSON_CONTAINERS = 4096
 
+/**
+ * Distinct member names one client request (a transaction, a call) may use.
+ * Storage data, the largest free-form part of a transaction, is at most
+ * 1 MiB and could carry about 150k names; a request past this one is refused
+ * at intake as a policy, not judged invalid, so blocks and merges, which
+ * combine many requests, are parsed without it. At this bound a body parses
+ * in about 20 ms on Bun, against about 600 ms for 4 MiB of distinct names.
+ */
+export const CLIENT_JSON_MAX_KEY_NAMES = 65536
+
+/** The bounds a client's request body is parsed under. */
+export const CLIENT_JSON_LIMITS: Readonly<JsonLimits> = Object.freeze({
+    maxKeyNames: CLIENT_JSON_MAX_KEY_NAMES,
+})
+
 /** JSON whose shape the bounds refuse; a SyntaxError, as malformed JSON is. */
 export class JsonShapeError extends SyntaxError {
     constructor(reason: string) {
@@ -46,9 +61,10 @@ export interface JsonLimits {
      * Distinct member names a document may use, array indices ("0", "1"...)
      * not counted. JSON.parse pays most for names it has not seen in the
      * document: 8 MiB of `{"a1":0,"a2":0,...}` takes 150-300 ms on Bun,
-     * against 15 ms for the same bytes reusing a few names. Only for
-     * documents of a fixed shape; data users write (storage fields) may
-     * carry any names. Unbounded when absent.
+     * against 15 ms for the same bytes reusing a few names. Unbounded when
+     * absent: data users write (storage fields) may carry any names, so a
+     * document combining many transactions (a block, a merge) has no bound
+     * here; one request does (CLIENT_JSON_LIMITS).
      */
     maxKeyNames?: number
     /**
