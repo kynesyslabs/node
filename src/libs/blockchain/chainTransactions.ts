@@ -343,18 +343,24 @@ export async function getTransactionResultsFromHashes(
     hashes: string[],
 ): Promise<TransactionResultRow[]> {
     if (hashes.length === 0) return []
+    // Only the failure code of attrs enters a result leaf; the rest of attrs
+    // is unsigned and unbounded, so it is never loaded here.
     const rows = await getTransactionsRepo()
         .createQueryBuilder("tx")
         .select("tx.hash", "hash")
         .addSelect("tx.status", "status")
-        .addSelect("tx.attrs", "attrs")
+        .addSelect(
+            `CASE WHEN jsonb_typeof(tx.attrs -> 'code') = 'string' THEN tx.attrs ->> 'code' END`,
+            "code",
+        )
+        .addSelect("tx.attrs IS NULL", "attrsNull")
         .addSelect("tx.blockNumber", "blockNumber")
         .where("tx.hash IN (:...hashes)", { hashes })
         .getRawMany()
     return rows.map(row => ({
         hash: row.hash,
         status: row.status,
-        attrs: (row.attrs ?? null) as Record<string, unknown> | null,
+        attrs: row.attrsNull === true ? null : { code: typeof row.code === "string" ? row.code : null },
         blockNumber: Number(row.blockNumber),
     }))
 }

@@ -178,10 +178,24 @@ const ROOT_CACHE_MAX_ENTRIES = 8
 const rootCache = new Map<string, string>()
 const inFlightRoots = new Map<string, Promise<string>>()
 
+// Leaves served in transaction proofs, by block hash, for the same reason:
+// without them every proof request reads every result row of its block.
+const LEAF_CACHE_MAX_ENTRIES = 32
+const leafCache = new Map<string, Uint8Array[]>()
+const inFlightLeaves = new Map<string, Promise<Uint8Array[]>>()
+
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export function __resetCommitmentCache(): void {
     rootCache.clear()
     inFlightRoots.clear()
+    leafCache.clear()
+    inFlightLeaves.clear()
+}
+
+/** Drops the held leaves of `blockHash`, so the next proof reads its rows anew. */
+export function forgetBlockResultLeaves(blockHash: string): void {
+    leafCache.delete(blockHash)
+    inFlightLeaves.delete(blockHash)
 }
 
 /** Result root of an inserted block, read from its stored transaction rows. */
@@ -226,7 +240,33 @@ export async function parentResultsRoot(parent: ParentBlock): Promise<string> {
 export async function blockResultLeaves(block: ParentBlock): Promise<Uint8Array[]> {
     const hashes = block.content?.ordered_transactions ?? []
     if (block.number < 1 || hashes.length === 0) return []
-    return resultLeaves(hashes, await readResultRows(hashes), block.number)
+
+    const cached = leafCache.get(block.hash)
+    if (cached !== undefined) {
+        leafCache.delete(block.hash)
+        leafCache.set(block.hash, cached)
+        return cached
+    }
+    const pending = inFlightLeaves.get(block.hash)
+    if (pending !== undefined) return pending
+
+    const read: Promise<Uint8Array[]> = (async () => {
+        const leaves = resultLeaves(hashes, await readResultRows(hashes), block.number)
+        // A repair of these rows drops this read: its leaves are not kept then.
+        if (inFlightLeaves.get(block.hash) === read) {
+            leafCache.set(block.hash, leaves)
+            if (leafCache.size > LEAF_CACHE_MAX_ENTRIES) {
+                leafCache.delete(leafCache.keys().next().value as string)
+            }
+        }
+        return leaves
+    })()
+    inFlightLeaves.set(block.hash, read)
+    try {
+        return await read
+    } finally {
+        if (inFlightLeaves.get(block.hash) === read) inFlightLeaves.delete(block.hash)
+    }
 }
 
 /**
@@ -435,6 +475,7 @@ export async function repairParentResultCodes(
     // A read begun before the rewrite holds the old codes: the next one reads anew.
     rootCache.delete(parent.hash)
     inFlightRoots.delete(parent.hash)
+    forgetBlockResultLeaves(parent.hash)
     return changed.size
 }
 

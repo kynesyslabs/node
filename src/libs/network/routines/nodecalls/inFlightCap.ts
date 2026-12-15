@@ -180,5 +180,11 @@ export const atomicWorkReads = new KeyedInFlightCap(2, 8, 4, 64, 10_000)
 
 /** getBlockSegment: up to 8 MiB of block content each. */
 export const segmentBuilds = new InFlightCap(4)
-/** getTransactionProof: every result leaf of a block each. */
-export const transactionProofBuilds = new InFlightCap(8)
+/**
+ * getTransactionProof: a block's result leaves each, read once per block and
+ * then held. Two per caller; callers other than validators share six slots.
+ */
+export const transactionProofBuilds = new KeyedInFlightCap(2, 8, 4, 64, 10_000, {
+    active: 6,
+    waiting: 48,
+})

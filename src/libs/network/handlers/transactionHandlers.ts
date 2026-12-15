@@ -28,8 +28,10 @@ export const transactionHandlers: Record<string, NodeCallHandler> = {
         return await getTransactionStatus(data)
     },
 
-    getTransactionProof: async (data, _response) => {
-        return await transactionProofBuilds.run(() => getTransactionProof(data))
+    getTransactionProof: async (data, _response, sender, clientIP) => {
+        return await transactionProofBuilds.run(await trustedCallerKey(sender, clientIP), () =>
+            getTransactionProof(data),
+        )
     },
 
     getTxByHash: async (data, response) => {

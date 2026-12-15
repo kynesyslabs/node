@@ -30,6 +30,7 @@ interface TxRow {
     ed25519_signature: string | null
 }
 let txRows = new Map<string, TxRow>()
+let resultRowReads = 0
 const getTxByHash = jest.fn(async (hash: string) => txRows.get(hash) ?? null)
 const lastNumber = () => Math.max(-1, ...blocks.keys())
 
@@ -43,8 +44,10 @@ mock.module("src/libs/blockchain/chain", () => ({
         getLastBlockNumber: async () => lastNumber(),
         getBlockRange: async (from: number, to: number) =>
             [...blocks.values()].filter(b => b.number >= from && b.number <= to).sort((a, b) => a.number - b.number).map(b => structuredClone(b)),
-        getTransactionsFromHashes: async (hashes: string[]) =>
-            hashes.filter(h => txRows.has(h)).map(h => ({ ...txRows.get(h) })),
+        getTransactionsFromHashes: async (hashes: string[]) => {
+            resultRowReads += hashes.length
+            return hashes.filter(h => txRows.has(h)).map(h => ({ ...txRows.get(h) }))
+        },
     },
 }))
 
@@ -314,6 +317,25 @@ describe("getTransactionProof", () => {
         expect(reply.result).toBe(500)
         expect(reply.extra).toMatchObject({ reason: "content_unrecoverable" })
         expect(reply.response).toEqual({ error: "content_unrecoverable", blockNumber: 2, txHash: TX.ok })
+    })
+
+    it("reads a block's result rows once, then serves its proofs from the held leaves", async () => {
+        const first = await getTransactionProof({ hash: TX.ok })
+        const reads = resultRowReads
+        expect(reads).toBeGreaterThan(0)
+        for (let i = 0; i < 20; i++) {
+            expect(await getTransactionProof({ hash: TX.ok })).toEqual(first)
+            expect((await getTransactionProof({ hash: TX.failed })).result).toBe(200)
+        }
+        expect(resultRowReads).toBe(reads)
+    })
+
+    it("drops held leaves that do not rebuild the committed root, so a fixed row is read anew", async () => {
+        const good = structuredClone(txRows.get(TX.failed)!)
+        txRows.set(TX.failed, { ...good, attrs: { code: "WRONG_CODE" } } as TxRow)
+        expect((await getTransactionProof({ hash: TX.ok })).result).toBe(500)
+        txRows.set(TX.failed, good)
+        expect((await getTransactionProof({ hash: TX.ok })).result).toBe(200)
     })
 
     it("answers 409 not_yet_committed until the next block exists", async () => {
