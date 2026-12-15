@@ -643,7 +643,8 @@ export async function validateTxMessage(
         return { result: "reject" }
     }
     // IPC supplies the transport origin. The staked key is inside the envelope.
-    const originBudget = originRateLimiter.preflight(origin || "unknown", data.length)
+    // Charged before the parse, which is the cost a sender imposes here.
+    const originBudget = originRateLimiter.admit(origin || "unknown", data.length)
     if (originBudget !== "ok") {
         countTxRateLimited(`origin_${originBudget}`)
         recordVerdict("txs", "ignore")
@@ -689,8 +690,13 @@ export async function validateTxMessage(
     // Ignore: the window moves with our head, which may lag the sender's.
     const head = getSharedState.lastBlockNumber ?? 0
     const referenceBlock = signedReferenceBlock(validityData.data.transaction)
+    // A transaction without a signed reference block is the sender's doing.
+    if (referenceBlock === null) {
+        log.debug(`[GOSSIP] tx reject: no signed reference block from ${publisher}`)
+        recordVerdict("txs", "reject")
+        return { result: "reject" }
+    }
     if (
-        referenceBlock === null ||
         referenceBlock < deepWindowCutoff(head) ||
         referenceBlock > head + TXS_REFERENCE_AHEAD_SLACK
     ) {
@@ -716,7 +722,7 @@ export async function validateTxMessage(
     }
     pendingTxEnvelopes.add(pendingKey)
     try {
-        const verdict = await checkTxEnvelope(validityData, data.length, origin)
+        const verdict = await checkTxEnvelope(validityData, data.length)
         if (verdict.result === "accept") {
             rememberTxEnvelope(key, referenceBlock, head)
         }
@@ -731,7 +737,6 @@ export async function validateTxMessage(
 async function checkTxEnvelope(
     validityData: ValidityData,
     size: number,
-    origin: string,
 ): Promise<TxValidation> {
     const publisher = validityData.rpc_public_key.data
 
@@ -757,14 +762,6 @@ async function checkTxEnvelope(
     if (budget !== "ok") {
         log.debug(`[GOSSIP] tx ignore: ${budget} for publisher ${publisher}`)
         countTxRateLimited(budget)
-        return { result: "ignore" }
-    }
-    const originBudget = originRateLimiter.admit(origin || "unknown", size)
-    if (originBudget !== "ok") {
-        log.debug(
-            `[GOSSIP] tx ignore: origin_${originBudget} for origin ${origin || "unknown"} claiming ${publisher}`,
-        )
-        countTxRateLimited(`origin_${originBudget}`)
         return { result: "ignore" }
     }
     let unavailable = false

@@ -142,6 +142,7 @@ SUITE_FILES=(
     sidecar/src/blockPolicy.test.js
     src/libs/gossip/inflight.test.ts
     src/libs/gossip/heightsValidator.test.ts
+    sidecar/src/sourceBudget.test.js
     sidecar/src/verdicts.test.js
     src/libs/gossip/sidecarHealth.test.ts
     src/libs/gossip/sidecarLimits.test.ts
