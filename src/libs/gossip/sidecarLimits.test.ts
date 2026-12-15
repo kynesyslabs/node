@@ -24,7 +24,13 @@ const limitsPath = path.resolve(import.meta.dir, "../../../sidecar/src/limits.js
 const { parseTopicLimits, sizeValidator, topicValidatorsFor, withinTopicLimit } =
     await import(limitsPath)
 const blockPolicyPath = path.resolve(import.meta.dir, "../../../sidecar/src/blockPolicy.js")
-const { txDepthValidator, BlockPolicy, BLOCKS_TOPIC: SIDECAR_BLOCKS_TOPIC } = await import(blockPolicyPath)
+const {
+    txDepthValidator,
+    validatePrecommitShape,
+    BlockPolicy,
+    BLOCKS_TOPIC: SIDECAR_BLOCKS_TOPIC,
+    PRECOMMITS_TOPIC: SIDECAR_PRECOMMITS_TOPIC,
+} = await import(blockPolicyPath)
 
 const TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC, PRECOMMITS_TOPIC]
 /** What GossipManager puts in the sidecar's environment. */
@@ -173,6 +179,44 @@ describe("sidecar blocks topic validator", () => {
         expect(validators.get(TXS_TOPIC)(null, { topic: TXS_TOPIC, data })).toBe("accept")
         expect(validators.get(HEIGHTS_TOPIC)(null, { topic: HEIGHTS_TOPIC, data })).toBe("accept")
         expect(consulted).not.toHaveBeenCalled()
+    })
+})
+
+describe("sidecar precommits topic validator", () => {
+    const valid = {
+        height: 100,
+        round: 1_800_000_000,
+        hash: "ab".repeat(32),
+        signer: "0x" + "cd".repeat(32),
+        signature: "0x" + "ef".repeat(64),
+    }
+    const validators = topicValidatorsFor(TOPICS, parseTopicLimits(handedOver, TOPICS), undefined, {
+        [SIDECAR_PRECOMMITS_TOPIC]: validatePrecommitShape,
+    })
+    const check = (data: Uint8Array) =>
+        validators.get(PRECOMMITS_TOPIC)(null, { topic: PRECOMMITS_TOPIC, data })
+    const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+
+    it("names the topic the parent publishes precommits on", () => {
+        expect(SIDECAR_PRECOMMITS_TOPIC).toBe(PRECOMMITS_TOPIC)
+    })
+
+    it("accepts a flat five-key precommit record", () => {
+        expect(check(encode(valid))).toBe("accept")
+        expect(check(new TextEncoder().encode(JSON.stringify(valid, null, 2)))).toBe("accept")
+    })
+
+    it.each([
+        ["an unknown key", encode({ ...valid, extra: "x" })],
+        ["a nested array", encode({ ...valid, extra: [[[1]]] })],
+        ["a non-object", new TextEncoder().encode("[]")],
+        ["a missing field", encode({ height: 100, round: 1, hash: valid.hash, signer: valid.signer })],
+        ["an invalid height", encode({ ...valid, height: 0 })],
+        ["an oversized signature", encode({ ...valid, signature: "a".repeat(10 * 1024 + 1) })],
+        ["excess JSON padding", new TextEncoder().encode(JSON.stringify(valid) + " ".repeat(256))],
+        ["an oversized message", new Uint8Array(PRECOMMITS_MAX_BYTES + 1)],
+    ])("rejects %s", (_label, data) => {
+        expect(check(data)).toBe("reject")
     })
 })
 

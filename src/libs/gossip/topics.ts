@@ -19,6 +19,11 @@ export const TX_ENVELOPE_DEPTH = TX_MAX_NESTING + 2
 
 /** One precommit per message; a post-quantum signature in hex is under 10 KB. */
 export const PRECOMMITS_MAX_BYTES = 16 * 1024
+/** Flat five-key precommit object bounds shared by the node and sidecar. */
+export const PRECOMMIT_MAX_DEPTH = 1
+export const PRECOMMIT_SIGNER_MAX_LENGTH = 256
+export const PRECOMMIT_SIGNATURE_MAX_LENGTH = 10 * 1024
+export const PRECOMMIT_MAX_JSON_OVERHEAD = 64
 
 /**
  * Accepted tx envelopes remembered for duplicate detection. Entries leave

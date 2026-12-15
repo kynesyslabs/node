@@ -8,7 +8,13 @@ import path from "node:path"
 import { createHash } from "node:crypto"
 import { inspect } from "node:util"
 import readline from "node:readline"
-import { BlockPolicy, BLOCKS_TOPIC, txDepthValidator } from "./blockPolicy.js"
+import {
+    BlockPolicy,
+    BLOCKS_TOPIC,
+    PRECOMMITS_TOPIC,
+    txDepthValidator,
+    validatePrecommitShape,
+} from "./blockPolicy.js"
 
 import { createLibp2p } from "libp2p"
 import { tcp } from "@libp2p/tcp"
@@ -35,7 +41,6 @@ import { keepScoreOnReconnect, peerScoring, VERDICT_TIMEOUT_MS, Verdicts } from 
 const PROTOCOL_VERSION = 4
 const HEIGHTS_TOPIC = "demos/heights/1"
 const TXS_TOPIC = "demos/txs/1"
-const PRECOMMITS_TOPIC = "demos/precommits/1"
 // Subscribed on command from the Bun side: only staked nodes ingest txs.
 const ALWAYS_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, PRECOMMITS_TOPIC]
 const ALL_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC, PRECOMMITS_TOPIC]
@@ -245,6 +250,7 @@ const blockPolicy = new BlockPolicy(Date.now, Number.isInteger(sourceBlockBurst)
 const topicValidators = topicValidatorsFor(ALL_TOPICS, topicLimits, noteOversized, {
     [TXS_TOPIC]: validateTxDepth,
     [BLOCKS_TOPIC]: (peer, msg) => blockPolicy.validate(peer, msg),
+    [PRECOMMITS_TOPIC]: validatePrecommitShape,
 })
 for (const [topic, validate] of topicValidators) {
     pubsub.topicValidators.set(topic, validate)

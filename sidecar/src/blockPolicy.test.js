@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { BlockPolicy } from "./blockPolicy.js"
+import { BlockPolicy, validatePrecommitShape } from "./blockPolicy.js"
 
 const hash = "ab".repeat(32)
 const ourKey = "cd".repeat(32)
@@ -57,5 +57,30 @@ describe("sidecar block budget per relaying peer", () => {
         assert.equal(policy.validate("relay", fresh()), "ignore")
         now += 1000 / SOURCE_BLOCKS_PER_SEC
         assert.equal(policy.validate("relay", fresh()), "accept")
+    })
+})
+
+describe("sidecar precommit shape validator", () => {
+    const valid = {
+        height: 100,
+        round: 1_800_000_000,
+        hash: "ab".repeat(32),
+        signer: "0x" + "cd".repeat(32),
+        signature: "0x" + "ef".repeat(64),
+    }
+    const encode = (value) => ({ data: new TextEncoder().encode(JSON.stringify(value)) })
+
+    it("accepts a valid five-key precommit and rejects extra keys, nesting, padding, or oversized signatures", () => {
+        assert.equal(validatePrecommitShape("peer", encode(valid)), "accept")
+        assert.equal(validatePrecommitShape("peer", encode({ ...valid, extra: 1 })), "reject")
+        assert.equal(validatePrecommitShape("peer", encode({ ...valid, extra: [[[1]]] })), "reject")
+        assert.equal(
+            validatePrecommitShape("peer", { data: new TextEncoder().encode(JSON.stringify(valid) + " ".repeat(256)) }),
+            "reject",
+        )
+        assert.equal(
+            validatePrecommitShape("peer", encode({ ...valid, signature: "a".repeat(10 * 1024 + 1) })),
+            "reject",
+        )
     })
 })
