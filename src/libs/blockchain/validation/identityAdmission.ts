@@ -145,7 +145,10 @@ export async function checkIdentityAdmission(
             const { default: handleIdentityRequest } = await import(
                 "@/libs/network/routines/transactions/handleIdentityRequest"
             )
-            const result = await handleIdentityRequest(tx, sender, { broadcast: mode === "gossip", deadlineAt })
+            const { withAdmissionDeadline } = await import("@/libs/identity/admissionDeadline")
+            const result = await withAdmissionDeadline(deadlineAt, () =>
+                handleIdentityRequest(tx, sender, { broadcast: mode === "gossip", deadlineAt }),
+            )
             return result.success
                 ? { ok: true }
                 : { ok: false, reason: result.message }

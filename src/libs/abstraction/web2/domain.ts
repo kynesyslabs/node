@@ -184,14 +184,33 @@ export class DomainProofParser extends Web2ProofParser {
         const { Web2FetchLimiter, WEB2_FETCH_LIMITED, web2CallerForAddress } = await import(
             "@/features/web2/web2FetchLimiter"
         )
+        // Under an identity admission the fetch ends at its deadline, so the
+        // slot is not held after the transaction is refused for running late.
+        const { admissionTimeLeftMs } = await import("@/libs/identity/admissionDeadline")
+        const timeLeftMs = admissionTimeLeftMs()
+        if (timeLeftMs !== undefined && timeLeftMs <= 0) {
+            throw new Error("Domain proof fetch deadline passed before it started")
+        }
+        const { admissionCaller } = await import("@/libs/network/admissionCaller")
+        const source = admissionCaller()
+        const releaseSource = source
+            ? Web2FetchLimiter.instance.acquireSourceShare(`${source.kind}:${source.id}`)
+            : () => {}
+        if (!releaseSource) {
+            throw new Error(`${WEB2_FETCH_LIMITED}: this source already runs its share of web2 fetches`)
+        }
         const admission = Web2FetchLimiter.instance.acquire(web2CallerForAddress(claim?.sender))
         if (!admission.lease) {
+            releaseSource()
             throw new Error(`${WEB2_FETCH_LIMITED}: ${admission.refusal.message}`)
         }
         let body: string
         let bytes = 0
         try {
-            ;({ body, bytes } = await fetchDomainProof(proofUrl))
+            ;({ body, bytes } = await fetchDomainProof(
+                proofUrl,
+                timeLeftMs === undefined ? WEB2_REQUEST_TIMEOUT_MS : Math.min(WEB2_REQUEST_TIMEOUT_MS, timeLeftMs),
+            ))
         } catch (error) {
             const errorMsg =
                 error instanceof Error ? error.message : String(error)
@@ -204,6 +223,7 @@ export class DomainProofParser extends Web2ProofParser {
             throw new Error("Failed to fetch domain proof")
         } finally {
             admission.lease.release(bytes)
+            releaseSource()
         }
 
         const payload = this.parsePayload(body)
