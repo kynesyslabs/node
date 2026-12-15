@@ -3,6 +3,7 @@ import { UnifiedCrypto, ucrypto } from "@kynesyslabs/demosdk/encryption"
 
 const { Client, historyProofFor, identity, proofFor, register, relay, resetRelay, startRelayServer, stopRelayServer } = await import("./relayHarness")
 const { HISTORY_FRAMES_PER_SOCKET } = await import("../L2PSMessagingServer")
+const { FAILED_PROOFS_PER_SOURCE } = await import("../verificationBudget")
 
 // The SDK proxy binds methods on access. Spy on the instance it delegates to.
 const sdk = UnifiedCrypto.getInstance()
@@ -19,7 +20,7 @@ afterAll(() => {
     expect(ucrypto).toBe(originalCrypto)
 })
 
-it("does not verify history frames beyond a socket's attempt limit", async () => {
+it("does not verify history frames beyond a socket's attempt limit or a source's failure share", async () => {
     const me = identity()
     const peer = identity()
     const m = await register(me)
@@ -30,15 +31,16 @@ it("does not verify history frames beyond a socket's attempt limit", async () =>
         for (let i = 0; i < HISTORY_FRAMES_PER_SOCKET + 6; i++) {
             m.client.frame("history", { peerKey: peer.publicKey, proof }, timestamp + i)
             const reply = await m.client.next("history_response")
-            expect(reply.payload.code).toBe(i < HISTORY_FRAMES_PER_SOCKET ? "INVALID_PROOF" : "RATE_LIMITED")
+            // Failed proofs from one address are verified a few times a minute
+            expect(reply.payload.code).toBe(i < FAILED_PROOFS_PER_SOURCE ? "INVALID_PROOF" : "RATE_LIMITED")
         }
-        expect(verify).toHaveBeenCalledTimes(HISTORY_FRAMES_PER_SOCKET)
+        expect(verify).toHaveBeenCalledTimes(Math.min(FAILED_PROOFS_PER_SOURCE, HISTORY_FRAMES_PER_SOCKET))
     } finally {
         m.client.close()
     }
 })
 
-it("keeps registration available through a history burst and caps history at 15 checks per second", async () => {
+it("keeps registration and proven readers available while failing history proofs spend the open budget", async () => {
     const realNow = performance.now
     const previousTrust = process.env.L2PS_MESSAGING_TRUST_PROXY
     process.env.L2PS_MESSAGING_TRUST_PROXY = "true"
@@ -48,45 +50,44 @@ it("keeps registration available through a history burst and caps history at 15 
     const peerKey = identity().publicKey
     const timestamp = Date.now()
     const me = identity()
-    const proof = historyProofFor(me, peerKey, timestamp - 1)
+    const badProof = historyProofFor(me, peerKey, timestamp - 1)
     try {
-        for (let i = 0; i < 3; i++) {
-            const client = await Client.open("", `192.0.2.${Math.floor(i / 2) + 1}`)
+        // Five registered clients on five addresses, then their proofs fail
+        for (let i = 0; i < 5; i++) {
+            const client = await Client.open("", `192.0.2.${i + 1}`)
             clients.push(client)
             const ts = timestamp + i
             const id = identity()
-            client.frame("register", {
-                publicKey: id.publicKey,
-                l2psUid: "subnet_a",
-                proof: proofFor(id, ts),
-            }, ts)
+            client.frame("register", { publicKey: id.publicKey, l2psUid: "subnet_a", proof: proofFor(id, ts) }, ts)
             expect((await client.next("registered")).type).toBe("registered")
-            now += 1_000
         }
+        now += 1_000
         verify.mockClear()
-        const read = async (client: InstanceType<typeof Client>, offset: number) => {
+        const read = async (client: InstanceType<typeof Client>, offset: number, proof = badProof) => {
             client.frame("history", { peerKey, proof }, timestamp + offset)
             return (await client.next("history_response")).payload
         }
-        const freshRegistration = async () => {
-            const fresh = await register(identity())
-            fresh.client.close()
-            expect(fresh.reply.type).toBe("registered")
+        // 15 tokens; sources without a valid last proof stop at the 5 reserved
+        const codes: string[] = []
+        for (let round = 0; round < 3; round++) {
+            for (const client of clients) codes.push((await read(client, round)).code)
         }
-        for (let round = 0; round < 5; round++) {
-            for (const client of clients) {
-                expect((await read(client, round)).code).toBe("INVALID_PROOF")
-            }
-            if (round === 0) await freshRegistration()
+        expect(codes.filter(code => code === "INVALID_PROOF")).toHaveLength(10)
+        expect(codes.slice(10).every(code => code === "RATE_LIMITED")).toBe(true)
+        expect(verify).toHaveBeenCalledTimes(10)
+
+        // A user whose last proof was valid still reads from the reserve
+        const honestId = identity()
+        const honest = await register(honestId)
+        try {
+            expect(honest.reply.type).toBe("registered")
+            const other = identity().publicKey
+            honest.client.frame("history", { peerKey: other, proof: historyProofFor(honestId, other, timestamp + 50) }, timestamp + 50)
+            const reply = await honest.client.next("history_response")
+            expect(reply.payload.code).toBeUndefined()
+        } finally {
+            honest.client.close()
         }
-        const refused = await read(clients[0], 5)
-        expect(refused.code).toBe("RATE_LIMITED")
-        expect(refused.retryAfterMs).toBe(1_000)
-        await freshRegistration()
-        expect(verify).toHaveBeenCalledTimes(17)
-        now += 1_000
-        expect((await read(clients[0], 5)).code).toBe("INVALID_PROOF")
-        expect(verify).toHaveBeenCalledTimes(18)
     } finally {
         for (const client of clients) client.close()
         performance.now = realNow
@@ -115,12 +116,14 @@ it("limits registration to 10 checks per second across addresses", async () => {
     }
     try {
         verify.mockClear()
-        for (let i = 0; i < 10; i++) expect((await attempt(i)).code).toBe("INVALID_PROOF")
-        expect(await attempt(10)).toMatchObject({ code: "RATE_LIMITED", retryAfterMs: 1_000 })
-        expect(verify).toHaveBeenCalledTimes(10)
-        now += 1_000
-        expect((await attempt(11)).code).toBe("INVALID_PROOF")
-        expect(verify).toHaveBeenCalledTimes(11)
+        // Failing addresses get the 7 tokens outside the 3 reserved
+        for (let i = 0; i < 7; i++) expect((await attempt(i)).code).toBe("INVALID_PROOF")
+        expect(await attempt(7)).toMatchObject({ code: "RATE_LIMITED", retryAfterMs: 100 })
+        expect(verify).toHaveBeenCalledTimes(7)
+        // The budget refills continuously: a tenth of a second frees one token
+        now += 100
+        expect((await attempt(8)).code).toBe("INVALID_PROOF")
+        expect(verify).toHaveBeenCalledTimes(8)
     } finally {
         performance.now = realNow
         if (previousTrust === undefined) delete process.env.L2PS_MESSAGING_TRUST_PROXY
