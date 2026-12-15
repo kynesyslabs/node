@@ -1,7 +1,9 @@
 import { expect, test, spyOn } from "bun:test"
 import Chain from "../../blockchain/chain"
 import * as db from "../../blockchain/chainDb"
-import { TRANSACTION_STATUS, READ_PAGE_MAX_BYTES, BLOCK_MAX_CONTENT_BYTES } from "src/utilities/constants"
+import {
+    TRANSACTION_STATUS, READ_PAGE_MAX_BYTES, BLOCK_MAX_CONTENT_BYTES, PUBLIC_READ_PAGE_MAX_BYTES,
+} from "src/utilities/constants"
 import { getSharedState } from "src/utilities/sharedState"
 import { txMap } from "../../consensus/v2/PoRBFT"
 import { readBlockValue } from "../runBlockRead"
@@ -19,6 +21,15 @@ const call = (name: string, data: any = {}) =>
 const busy = {
     result: 503, response: { error: "busy", retryAfterSeconds: 1 },
     extra: { reason: "busy" }, require_reply: false,
+}
+// An outsider's block read over its byte limit: final, not busy.
+const tooLarge = {
+    result: 413,
+    response: {
+        error: "reply too large",
+        message: "The block's reply exceeds the public read size; fetch its transactions by hash",
+    },
+    extra: { reason: "reply too large" }, require_reply: false,
 }
 
 test("a full page queue refuses block reads but leaves identity and finality available", async () => {
@@ -95,7 +106,7 @@ spyOn(db, "getTransactionsRepo").mockReturnValue(repo(false))
 
 test("only complete transaction sets within the stored byte limit are loaded", async () => {
     for (txBytes of [READ_PAGE_MAX_BYTES + 1, null, "invalid", -1]) {
-        expect(await call("getBlockTransactions", data)).toEqual(busy)
+        expect(await call("getBlockTransactions", data)).toEqual(tooLarge)
     }
     expect(loads).toBe(0)
 })
@@ -103,14 +114,19 @@ test("only complete transaction sets within the stored byte limit are loaded", a
 test("block lookups enforce stored bytes before returning a row", async () => {
     blockBytes = READ_PAGE_MAX_BYTES + 1
     try {
-        expect(await call("getBlockByNumber", data)).toEqual(busy)
-        expect(await call("getBlockByHash", data)).toEqual(busy)
+        expect(await call("getBlockByNumber", data)).toEqual(tooLarge)
+        expect(await call("getBlockByHash", data)).toEqual(tooLarge)
     } finally {
         blockBytes = 100
     }
 })
 
+const asValidator = (name: string, data: any = {}) =>
+    blockHandlers[name](data, { ...ok }, "validator", "localhost")
+
 test("sync reads a complete block through the number and transaction handlers", async () => {
+    const trusted = spyOn(RateLimiter.prototype, "isTrustedPeerKey")
+        .mockImplementation((key: string) => key === "validator")
     const content = JSON.stringify({ payload: "x".repeat(BLOCK_MAX_CONTENT_BYTES / 16 - 14) })
     rows = Array.from({ length: 16 }, (_, i) => ({ ...row, hash: String(i), content }))
     block.content.ordered_transactions = rows.map(tx => tx.hash)
@@ -119,7 +135,7 @@ test("sync reads a complete block through the number and transaction handlers", 
         const head = await call("getBlockByNumber", data)
         expect(head.result).toBe(200)
         const txs = await askTxsForBlock(head.response, {
-            longCall: async ({ params: [request] }: any) => call(request.message, request.data),
+            longCall: async ({ params: [request] }: any) => asValidator(request.message, request.data),
         } as any)
         expect(txs.map(tx => tx.hash)).toEqual(block.content.ordered_transactions)
         expect(txs.reduce((sum, tx) => sum + JSON.stringify(tx.content).length, 0))
@@ -128,6 +144,28 @@ test("sync reads a complete block through the number and transaction handlers", 
         rows = [row]
         block.content.ordered_transactions = ["t"]
         txBytes = 100
+        trusted.mockRestore()
+    }
+})
+
+test("an outsider's single-block read stops at the public reply size; a validator's does not", async () => {
+    const trusted = spyOn(RateLimiter.prototype, "isTrustedPeerKey")
+        .mockImplementation((key: string) => key === "validator")
+    txBytes = PUBLIC_READ_PAGE_MAX_BYTES + 1
+    try {
+        const before = loads
+        expect(await call("getBlockTransactions", data)).toEqual(tooLarge)
+        expect(loads).toBe(before)
+        const reply = await asValidator("getBlockTransactions", data)
+        expect(reply.result).toBe(200)
+        expect(reply.response.map((tx: any) => tx.hash)).toEqual(["t"])
+        blockBytes = PUBLIC_READ_PAGE_MAX_BYTES + 1
+        expect(await call("getBlockByNumber", data)).toEqual(tooLarge)
+        expect((await asValidator("getBlockByNumber", data)).result).toBe(200)
+    } finally {
+        txBytes = 100
+        blockBytes = 100
+        trusted.mockRestore()
     }
 })
 
@@ -141,7 +179,7 @@ test("candidate and stored transactions share the same byte limit", async () => 
     try {
         txBytes = READ_PAGE_MAX_BYTES
         const before = loads
-        expect(await call("getBlockTransactions", data)).toEqual(busy)
+        expect(await call("getBlockTransactions", data)).toEqual(tooLarge)
         expect(loads).toBe(before)
         txBytes = 100
         const reply = await call("getBlockTransactions", data)
@@ -176,7 +214,7 @@ test("a near-limit stored block still has to fit with its reply envelope", async
     try {
         blockBytes = READ_PAGE_MAX_BYTES - 1
         block.content.ordered_transactions = ["é".repeat((READ_PAGE_MAX_BYTES - 100) / 2)]
-        expect(await call("getBlockByNumber", data)).toEqual(busy)
+        expect(await call("getBlockByNumber", data)).toEqual(tooLarge)
     } finally {
         block.content.ordered_transactions = original
         blockBytes = 100
