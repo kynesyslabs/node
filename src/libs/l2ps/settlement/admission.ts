@@ -27,6 +27,11 @@ export interface SettlementAdmissionContext {
     pendingProjection?: (settlement: ParsedSettlement, hash: string, readNonces: TipL2PSNonces) => Promise<string | null>
     producerFeeRefusal?: typeof producerFeeRefusal
     tipNonces?: TipL2PSNonces
+    /** Cached cheap-refusal verdict for this admission batch. */
+    cheapRefusal?: (
+        tx: { hash?: unknown; content?: unknown },
+        validators: ReadonlySet<string>,
+    ) => Promise<SettlementCheapResult>
     /** The batch restores a locked or proof-of-lock candidate: its proof is left to block apply, which fails only the batch. */
     lockedCandidate?: boolean
     /** The batch is fetched for the round's released list: its new proof checks are counted for the list (see proofAdmission). */
@@ -49,6 +54,10 @@ function validatorKey(value: string): string {
     return lower.startsWith("0x") ? lower : `0x${lower}`
 }
 
+export type SettlementCheapResult = { refusal: string | null; parsed?: ParsedSettlement; sender?: string }
+
+const MERGE_UNCHECKED_REFUSAL = `settlement proof was not checked: this merge carries more than ${MAX_SETTLEMENT_BATCHES_PER_BLOCK} settlement batches of its sender`
+
 /**
  * Why a settlement batch may not enter the pool, or null. The producer is staked at the tip and
  * orders the batch under its own key; the batch passes the checks apply makes before it reads state
@@ -63,7 +72,10 @@ export async function settlementAdmissionRefusal(
     validators: ReadonlySet<string>,
     context: SettlementAdmissionContext,
 ): Promise<string | null> {
-    const checked = await settlementCheapRefusal(tx, validators)
+    if (!context.lockedCandidate && context.mergeUnchecked?.has(String(tx.hash))) {
+        return MERGE_UNCHECKED_REFUSAL
+    }
+    const checked = await (context.cheapRefusal ?? settlementCheapRefusal)(tx, validators)
     if (checked.refusal) return checked.refusal
     const { parsed, sender } = checked
     return (
@@ -79,7 +91,7 @@ export async function settlementAdmissionRefusal(
 /** Checks that require no pending-pool or tip-account read, in admission order. */
 export async function settlementCheapRefusal(
     tx: { hash?: unknown; content?: unknown }, validators: ReadonlySet<string>,
-): Promise<{ refusal: string | null; parsed?: ParsedSettlement; sender?: string }> {
+): Promise<SettlementCheapResult> {
     if (!canonicallyOrderable(tx as never)) return { refusal: "settlement batch has no sender address to order it by" }
     const content = tx.content as { from?: unknown; from_ed25519_address: string }
     if (typeof content.from !== "string" || validatorKey(content.from) !== validatorKey(content.from_ed25519_address))
@@ -282,7 +294,7 @@ async function proofAdmission(
     { tip, listChecks, mergeUnchecked, mergePeer }: SettlementAdmissionContext,
 ): Promise<string | null> {
     if (mergeUnchecked?.has(hash)) {
-        return `settlement proof was not checked: this merge carries more than ${MAX_SETTLEMENT_BATCHES_PER_BLOCK} settlement batches of its sender`
+        return MERGE_UNCHECKED_REFUSAL
     }
     // At a stale tip a released list's batch is checked on the list's count, in a table kept nowhere.
     const current = (await checksAt(tip)) ?? (listChecks ? proofChecksAt(tip) : undefined)

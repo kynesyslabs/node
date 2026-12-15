@@ -160,4 +160,45 @@ describe("settlement admission with the node's verifier", () => {
         expect(await settlementAdmissionRefusal(tx, VALIDATORS, { tip: 100, listChecks: { started: 0 } })).toBeNull()
         expect(await admit(tx, 101)).toBeNull()
     })
+
+    it("refuses a batch in mergeUnchecked before cheap checks and settlement reads, while admitting valid batches", async () => {
+        __resetSettlementProofChecks()
+        const saved = getSharedState.forkConfig
+        getSharedState.forkConfig = cloneDefaultForkConfig()
+        getSharedState.forkConfig.l2psBatchSeats.activationHeight = 0
+        getSharedState.lastBlockNumber = 100
+        tipNonces = fixtureBatch().nonces
+        try {
+            const unchecked = fixtureBatchTx(fixture.proof)
+            const expected = `settlement proof was not checked: this merge carries more than ${MAX} settlement batches of its sender`
+            // Empty validator set would trigger a cheap refusal if cheap checks ran first.
+            expect(
+                await settlementAdmissionRefusal(unchecked, new Set(), {
+                    tip: 100,
+                    mergeUnchecked: new Set([unchecked.hash]),
+                    producerFeeRefusal: async () => {
+                        throw new Error("producerFeeRefusal must not run for mergeUnchecked")
+                    },
+                    tipNonces: async () => {
+                        throw new Error("tipNonces must not run for mergeUnchecked")
+                    },
+                    pendingBatches: async () => {
+                        throw new Error("pendingBatches must not run for mergeUnchecked")
+                    },
+                }),
+            ).toBe(expected)
+
+            // Normal path: a valid batch not in mergeUnchecked still passes.
+            const valid = fixtureBatchTx(fixture.proof)
+            expect(
+                await settlementAdmissionRefusal(valid, VALIDATORS, {
+                    tip: 100,
+                    mergeUnchecked: new Set([unchecked.hash]),
+                }),
+            ).toBeNull()
+        } finally {
+            getSharedState.forkConfig = saved
+            tipNonces = new Map()
+        }
+    })
 })

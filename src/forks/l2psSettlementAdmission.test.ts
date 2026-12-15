@@ -66,15 +66,20 @@ mock.module("@/libs/l2ps/settlement/prover", () => ({
 
 // The L2PS nonces at the tip, when a test sets them; else the real read
 let tipL2psNonces: Record<string, number> | null = null
+let tipAccountBalance = 0n
+let tipAccountReads: { accounts: string[]; uid: string }[] = []
 const tipState = await import("@/libs/l2ps/settlement/tipState")
 mock.module("@/libs/l2ps/settlement/tipState", () => ({
     ...tipState,
-    readTipAccounts: async (accounts: Iterable<string>, uid: string) =>
-        tipL2psNonces === null
-            ? tipState.readTipAccounts(accounts, uid)
+    readTipAccounts: async (accounts: Iterable<string>, uid: string) => {
+        const list = [...accounts]
+        tipAccountReads.push({ accounts: list, uid })
+        return tipL2psNonces === null
+            ? tipState.readTipAccounts(list, uid)
             : new Map(
-                  [...accounts].map(k => [k, { balance: 0n, nonce: BigInt(tipL2psNonces![k] ?? 0), l2psNonces: {} }]),
-              ),
+                  list.map(k => [k, { balance: tipAccountBalance, nonce: BigInt(tipL2psNonces![k] ?? 0), l2psNonces: {} }]),
+              )
+    },
 }))
 
 const { admissionReads, loadAdmissionReads, verifyAdmissionEdits } = await import(
@@ -156,6 +161,8 @@ beforeEach(() => {
     verifier.throws = false
     verifier.held = null
     verifier.ahead = []
+    tipAccountBalance = 0n
+    tipAccountReads = []
 })
 
 afterEach(() => {
@@ -310,6 +317,74 @@ describe("a peer's settlement batch in the merge", () => {
             mainnetForks({ l2psSettlement: 0, l2psBatchSeats: null })
             tipL2psNonces = { [ALICE.account]: 1 }
             expect(await verifyAdmissionEdits(batch({ nonce: 1n }))).toEqual({ ok: true })
+        })
+
+        it("skips unchecked merged batches before settlement reads and runs cheap refusal once per checked batch", async () => {
+            mainnetForks({
+                l2psSettlement: 0,
+                l2psBatchSeats: 0,
+                gasFeeSeparation: 0,
+                feeBinding: 0,
+                uniformTxFee: 0,
+            })
+            tipL2psNonces = { [ALICE.account]: 0 }
+            tipAccountBalance = 100n * OS
+            const listPending = Mempool.listPendingSettlementBatches
+            Mempool.listPendingSettlementBatches = (async () => []) as typeof Mempool.listPendingSettlementBatches
+            const cheapSpy = spyOn(admission, "settlementCheapRefusal")
+            try {
+                const count = MAX + 5
+                const txs = Array.from({ length: count }, (_, i) => {
+                    const l2psUid = `subnet-${i}`
+                    const record = recordOf([
+                        signedTransfer({
+                            from: ALICE,
+                            to: BOB.account,
+                            amount: 5n * OS,
+                            fee: FEE,
+                            nonce: 1n,
+                            l2psUid,
+                        }),
+                    ])
+                    record.proof = { ...PROVEN }
+                    const tx = batchTx(record, { from: NODE.account, nonce: i + 1, l2psUid })
+                    tx.content.transaction_fee = {
+                        network_fee: 1_000_000_000,
+                        rpc_fee: 1_000_000_000,
+                        additional_fee: 1_000_000_000,
+                        rpc_address: null,
+                    }
+                    return tx
+                })
+                const reads = admissionReads({ merge: true })
+                await loadAdmissionReads(txs, reads)
+                const verdicts = []
+                for (const tx of txs) {
+                    const verdict = await verifyAdmissionEdits(tx, reads)
+                    verdicts.push(verdict)
+                    if (verdict.ok) reads.acceptedBatch?.(tx)
+                }
+
+                expect(verdicts.slice(0, MAX)).toEqual(Array(MAX).fill({ ok: true }))
+                expect(verdicts.slice(MAX)).toEqual(
+                    Array(5).fill({
+                        ok: false,
+                        reason: `settlement proof was not checked: this merge carries more than ${MAX} settlement batches of its sender`,
+                    }),
+                )
+                // Cheap refusal ran once for each checked batch and never for unchecked batches.
+                expect(cheapSpy.mock.calls).toHaveLength(MAX)
+                // L2PS nonce reads ran only for checked batches' subnets.
+                const nonceSubnets = new Set(tipAccountReads.filter(r => r.uid !== "").map(r => r.uid))
+                for (let i = 0; i < MAX; i++) expect(nonceSubnets.has(`subnet-${i}`)).toBe(true)
+                for (let i = MAX; i < count; i++) expect(nonceSubnets.has(`subnet-${i}`)).toBe(false)
+                // Tip fee balance read was cached per account across the merge.
+                const feeReads = tipAccountReads.filter(r => r.uid === "")
+                expect(feeReads).toHaveLength(1)
+            } finally {
+                cheapSpy.mockRestore()
+                Mempool.listPendingSettlementBatches = listPending
+            }
         })
     })
 
