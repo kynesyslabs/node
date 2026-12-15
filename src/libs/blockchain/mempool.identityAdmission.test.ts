@@ -964,9 +964,14 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                         const transfer = { ...ethosTx("0xs-native", 1450), pad: "0".repeat(MOST) }
                         transfer.content = { ...transfer.content, type: "native", data: ["native", {}] }
                         await offer(transfer, MEMBERS[0])
-                        await offer({ ...zkAttestationTx("0xs-zk"), pad: "0".repeat(MOST) }, MEMBERS[0])
                         expect(insertedRows.map(r => r.hash)).toContain("0xs-native")
                         expect(logError).not.toHaveBeenCalledWith(expect.stringContaining("over the limit"))
+                    })
+
+                    it("holds an identity tx whose proof apply checks again to it too, since a failed one is still stored", async () => {
+                        await offer({ ...zkAttestationTx("0xs-zk"), pad: "0".repeat(MOST) }, MEMBERS[0])
+                        expect(insertedRows.map(r => r.hash)).not.toContain("0xs-zk")
+                        expect(logError).toHaveBeenCalledWith(expect.stringContaining("over the limit"))
                     })
 
                     it("takes one over the limit, as before, while the fork is off", async () => {

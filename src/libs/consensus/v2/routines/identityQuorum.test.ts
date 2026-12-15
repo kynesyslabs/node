@@ -14,6 +14,9 @@ mock.module("src/utilities/logger", () => ({ __esModule: true, default: quietLog
 mock.module("@/utilities/logger", () => ({ __esModule: true, default: quietLog }))
 mock.module("src/utilities/sharedState", () => ({ getSharedState: state }))
 mock.module("@/utilities/sharedState", () => ({ getSharedState: state }))
+// The presentation size the chain verifies, or null while tlsnVerified is dormant
+let tlsnParams: { maxPresentationBytes: number } | null = null
+mock.module("@/forks/tlsnVerifiedGate", () => ({ tlsnVerifiedParams: () => tlsnParams }))
 mock.module("src/features/metrics/MetricsService", () => ({
     getMetricsService: () => ({
         createCounter: () => undefined,
@@ -29,10 +32,12 @@ const {
 } = await import("@/libs/blockchain/mempoolLimits")
 const { mergeRowValues, storedRow } = await import("@/libs/blockchain/mempoolRow")
 const { REFERENCE_BLOCK_ROOM } = await import("@/libs/blockchain/referenceBlockWindow")
-const { MEMPOOL_MAX_BYTES } = await import("@/utilities/constants")
+const { BLOCK_MAX_CONTENT_BYTES, MEMPOOL_MAX_BYTES } = await import("@/utilities/constants")
+const { TXS_MAX_BYTES } = await import("@/libs/gossip/topics")
 const {
     __resetIdentityQuorum: resetIdentityQuorum,
     IDENTITY_TX_MAX_BYTES,
+    TLSN_IDENTITY_CLAIM_SLACK_BYTES,
     SPARE_BYTES_PER_SENDER,
     identitySizeRefusal,
     keepSpare,
@@ -1141,10 +1146,29 @@ describe("identityQuorum round", () => {
             )
         })
 
-        it("does not hold a tx whose proof apply checks again, or one that is no identity tx, to it", () => {
-            expect(identitySizeRefusal(sized("r", MOST + 1, "xm_identity_remove"))).toBeNull()
+        it("holds a tx whose proof apply checks again to its kind's limit, and no tx that is no identity tx", () => {
+            expect(identitySizeRefusal(sized("r", MOST, "xm_identity_remove"))).toBeNull()
+            expect(identitySizeRefusal(sized("r", MOST + 1, "xm_identity_remove"))).toMatch(/over the limit of 131072$/)
             expect(identitySizeRefusal(native("n", MOST + 1))).toBeNull()
             expect(identitySizeRefusal(undefined as never)).toBeNull()
+        })
+
+        it("holds a TLSN link to the presentation the chain verifies, or to what gossip carries while that fork is dormant", () => {
+            const tlsn = (hash: string, bytes: number) => sized(hash, bytes, "tlsn_identity_assign")
+            try {
+                tlsnParams = null
+                expect(identitySizeRefusal(tlsn("t", TXS_MAX_BYTES))).toBeNull()
+                expect(identitySizeRefusal(tlsn("t", TXS_MAX_BYTES + 1))).toMatch(`over the limit of ${TXS_MAX_BYTES}`)
+
+                tlsnParams = { maxPresentationBytes: 64 * 1024 }
+                const limit = 6 * 64 * 1024 + TLSN_IDENTITY_CLAIM_SLACK_BYTES
+                expect(identitySizeRefusal(tlsn("t", limit))).toBeNull()
+                expect(identitySizeRefusal(tlsn("t", limit + 1))).toMatch(`over the limit of ${limit}`)
+                // A block of 4 MiB holds many of the largest
+                expect(limit).toBeLessThan(BLOCK_MAX_CONTENT_BYTES / 8)
+            } finally {
+                tlsnParams = null
+            }
         })
 
         it("records a vouch for each tx of the kind a pool or request carries, and for no other", () => {
