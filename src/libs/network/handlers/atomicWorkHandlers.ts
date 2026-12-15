@@ -232,6 +232,11 @@ export const atomicWorkHandlers: Record<string, NodeCallHandler> = {
             response.response = "workId is required"
             return response
         }
+        if (workId.length > WORK_ID_MAX_CHARS) {
+            response.result = 400
+            response.response = "malformed workId"
+            return response
+        }
         return atomicWorkReads.run(callerKey(sender, clientIP), async () => {
             try {
                 const row = await dataSource.getRepository(GCRAtomicWork).findOneBy({ workId })

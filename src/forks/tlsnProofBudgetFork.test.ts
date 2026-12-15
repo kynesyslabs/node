@@ -235,6 +235,34 @@ describe("tlsnProofBudget", () => {
         expect(getSharedState.forkConfig.tlsnProofBudget.activationHeight).toBe(7)
     })
 
+    it("schedules tlsnRefusalAccounting at 0 in both genesis files, and refuses it before nonceIntegrity or tlsnProofBudget", () => {
+        for (const genesis of [template, devnet]) {
+            expect(genesis.forks.tlsnRefusalAccounting).toEqual({ activationHeight: 0 })
+        }
+        const refused: [Record<string, number | null>, string][] = [
+            [{ nonceIntegrity: null, tlsnProofBudget: 0 }, "nonceIntegrity is not scheduled"],
+            [{ nonceIntegrity: 0, tlsnProofBudget: 9 }, "tlsnProofBudget is scheduled only at 9"],
+        ]
+        for (const [forks, message] of refused) {
+            getSharedState.forkConfig = cloneDefaultForkConfig()
+            const schedule = Object.fromEntries(
+                Object.entries(forks).map(([name, h]) => [name, { activationHeight: h }]),
+            )
+            expect(() =>
+                loadForkConfigFromGenesis({ forks: { ...schedule, tlsnRefusalAccounting: { activationHeight: 5 } } }),
+            ).toThrow(`tlsnRefusalAccounting is scheduled at 5 but ${message}`)
+        }
+        getSharedState.forkConfig = cloneDefaultForkConfig()
+        loadForkConfigFromGenesis({
+            forks: {
+                nonceIntegrity: { activationHeight: 0 },
+                tlsnProofBudget: { activationHeight: 5 },
+                tlsnRefusalAccounting: { activationHeight: 5 },
+            },
+        })
+        expect(getSharedState.forkConfig.tlsnRefusalAccounting.activationHeight).toBe(5)
+    })
+
     it("verifies no more identity links of a block than its budget; the rest fail without a verify", async () => {
         const block = await links(0, N + 4)
         const out = await applyBlock(101, block)

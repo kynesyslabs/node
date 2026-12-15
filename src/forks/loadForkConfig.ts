@@ -341,6 +341,7 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
     assertHasReleasedList("mempoolBalanceCheck")
     assertBatchSeatsHaveFees()
     assertCommitteeEvidenceHasItsRules()
+    assertTlsnRefusalAccountingHasItsRules()
 
     primeFeeDistributionFromForkConfig()
 }
@@ -407,6 +408,23 @@ function assertBatchSeatsHaveFees(): void {
             const late = height === null ? "not scheduled" : height === seats
                 ? `scheduled at ${height} (must activate earlier)` : `scheduled only at ${height}`
             throw new ForkConfigValidationError(`[FORKS] l2psBatchSeats is scheduled at ${seats} but ${name} is ${late}`)
+        }
+    }
+}
+
+/**
+ * tlsnRefusalAccounting charges a refused TLSN transition its fee and nonce
+ * under nonceIntegrity, and changes what tlsnProofBudget grants: scheduled
+ * before either, a block would apply half of the rule.
+ */
+function assertTlsnRefusalAccountingHasItsRules(): void {
+    const accounting = getSharedState.forkConfig.tlsnRefusalAccounting?.activationHeight ?? null
+    if (accounting === null) return
+    for (const name of ["nonceIntegrity", "tlsnProofBudget"] as const) {
+        const height = getSharedState.forkConfig[name]?.activationHeight ?? null
+        if (height === null || height > accounting) {
+            const late = height === null ? "not scheduled" : `scheduled only at ${height}`
+            throw new ForkConfigValidationError(`[FORKS] tlsnRefusalAccounting is scheduled at ${accounting} but ${name} is ${late}`)
         }
     }
 }

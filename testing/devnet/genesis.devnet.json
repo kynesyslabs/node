@@ -131,7 +131,7 @@
       "activationHeight": null
     },
     "tlsnRefusalAccounting": {
-      "activationHeight": null
+      "activationHeight": 0
     },
     "tlsnVerified": {
       "activationHeight": 0,

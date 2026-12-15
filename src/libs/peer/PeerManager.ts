@@ -1007,6 +1007,11 @@ export default class PeerManager {
             if (!release) return "skipped" as HelloVerdict
             try {
                 return await PeerManager.sayHelloToPeer(new Peer(listed.url, listed.publicKey), false, false)
+            } catch (error) {
+                // Not awaited without waitForDiscovery: a throw here must not
+                // reach the process as an unhandled rejection.
+                log.debug(`[PeerManager] Greeting ${listed.url} failed: ${error instanceof Error ? error.message : String(error)}`)
+                return "skipped" as HelloVerdict
             } finally {
                 release()
             }

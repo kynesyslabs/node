@@ -263,10 +263,12 @@ describe("syncNewBlock and updateSyncData validation", () => {
         const lockSpy = jest.spyOn(syncLock, "runExclusive")
 
         try {
-            const burst = Array.from({ length: 8 }, () =>
+            const block = makeBlock(11, "h10", { content: { timestamp: 200 } })
+            const other = makeBlock(11, "h10", { content: { timestamp: 201 } })
+            const burst = Array.from({ length: 8 }, (_, i) =>
                 manageGCRRoutines(VALIDATOR, {
                     method: "syncNewBlock",
-                    params: [makeBlock(11)],
+                    params: [i < 4 ? block : other],
                 }),
             )
 
@@ -279,10 +281,13 @@ describe("syncNewBlock and updateSyncData validation", () => {
 
             hold.resolve("adopted")
             const replies = await Promise.all(burst)
-            const accepted = replies.filter(r => r.result === 200)
+            // Copies of the block in flight are told it is being processed,
+            // so their senders do not retry; another block is busy.
+            const processing = replies.filter(r => r.response === "Block is being processed")
             const busy = replies.filter(r => r.result === 503)
-            expect(accepted).toHaveLength(1)
-            expect(busy).toHaveLength(7)
+            expect(replies[0].result).toBe(200)
+            expect(processing).toHaveLength(3)
+            expect(busy).toHaveLength(4)
         } finally {
             hold.resolve("adopted")
             lockSpy.mockRestore()

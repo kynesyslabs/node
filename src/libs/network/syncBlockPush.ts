@@ -23,6 +23,8 @@ import { BUSY } from "./routines/nodecalls/inFlightCap"
 export const MAX_SYNC_PUSHES_IN_FLIGHT = 1
 
 let syncPushInFlight = 0
+/** The hash of the block the push in flight carries. */
+let syncPushInFlightHash: string | null = null
 
 function reply(result: number, response: unknown): RPCResponse {
     return {
@@ -157,9 +159,15 @@ export async function handleSyncNewBlockPush(
     }
 
     if (syncPushInFlight >= MAX_SYNC_PUSHES_IN_FLIGHT) {
+        // Validators push the same block at once: a copy of the one being
+        // handled needs no retry.
+        if (typeof block.hash === "string" && block.hash === syncPushInFlightHash) {
+            return reply(200, "Block is being processed")
+        }
         return { ...BUSY }
     }
     syncPushInFlight++
+    syncPushInFlightHash = typeof block.hash === "string" ? block.hash : null
     try {
         const cert = await verifyBlockCertificate(block)
         if (!cert.valid) {
@@ -180,5 +188,6 @@ export async function handleSyncNewBlockPush(
         return reply(200, handled)
     } finally {
         syncPushInFlight--
+        syncPushInFlightHash = null
     }
 }
