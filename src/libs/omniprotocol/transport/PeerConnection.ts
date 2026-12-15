@@ -33,6 +33,7 @@ import {
     ConnectionError,
     ConnectionLostError,
     OmniProtocolError,
+    ReplyTooLargeError,
 } from "../types/errors"
 import {
     ERROR_CODE_UNAUTHORIZED,
@@ -267,12 +268,14 @@ export class PeerConnection extends EventEmitter {
             // OUTBOUND connection - will connect later
             this.origin = "outbound"
             this._state = ConnectionState.UNINITIALIZED
-            // An answer no request of ours waits for is dropped from its
-            // header, before its body is read.
+            // An answer no request of ours waits for, or one larger than its
+            // request allows, is dropped from its header, before its body is
+            // read.
             this.framer.setUnwantedReply(
-                sequence =>
+                (sequence, payloadLength) =>
                     sequence !== CONNECTION_REPLY_SEQUENCE &&
-                    !this.awaitsResponse(sequence),
+                    (!this.awaitsResponse(sequence) ||
+                        this.overReplyCap(sequence, payloadLength)),
             )
         }
     }
@@ -539,6 +542,7 @@ export class PeerConnection extends EventEmitter {
                 reject,
                 timer: timeoutTimer,
                 sentAt: Date.now(),
+                maxReplyBytes: options.maxReplyBytes,
             })
 
             // Encode and send message
@@ -661,6 +665,7 @@ export class PeerConnection extends EventEmitter {
                 reject,
                 timer: timeoutTimer,
                 sentAt: Date.now(),
+                maxReplyBytes: options.maxReplyBytes,
             })
 
             // Encode and send message with auth
@@ -1177,7 +1182,16 @@ export class PeerConnection extends EventEmitter {
             return
         }
 
-        if (message.unsolicited) return this.noteUnsolicitedReply()
+        if (message.unsolicited) {
+            const pending = this.inFlightRequests.get(header.sequence)
+            if (pending && this.overReplyCap(header.sequence, header.payloadLength)) {
+                clearTimeout(pending.timer)
+                this.inFlightRequests.delete(header.sequence)
+                pending.reject(new ReplyTooLargeError(header.payloadLength, pending.maxReplyBytes!))
+                return
+            }
+            return this.noteUnsolicitedReply()
+        }
 
         if (header.opcode === 0xff) {
             const firstReply = !this.receivedReply
@@ -1239,6 +1253,12 @@ export class PeerConnection extends EventEmitter {
      * answer to a request of ours that timed out is expected; past those, a
      * peer that keeps sending them (64 a minute) is disconnected.
      */
+    /** Whether the answer to our request `sequence` is larger than it allows. */
+    private overReplyCap(sequence: number, payloadLength: number): boolean {
+        const max = this.inFlightRequests.get(sequence)?.maxReplyBytes
+        return max !== undefined && payloadLength > max
+    }
+
     private noteUnsolicitedReply(): Promise<void> | void {
         if (this.lateAnswersExpected > 0) {
             this.lateAnswersExpected--

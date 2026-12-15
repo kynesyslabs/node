@@ -142,6 +142,8 @@ export interface ConnectionOptions {
     timeout?: number
     /** Number of retry attempts (default: 0) */
     retries?: number
+    /** Most payload bytes of the answer; a larger one is refused from its header */
+    maxReplyBytes?: number
     /** Priority level for queueing (future use) */
     priority?: "high" | "normal" | "low"
 }
@@ -159,6 +161,8 @@ export interface PendingRequest {
     timer: NodeJS.Timeout
     /** Timestamp when request was sent (for metrics) */
     sentAt: number
+    /** Most payload bytes of the answer (ConnectionOptions.maxReplyBytes) */
+    maxReplyBytes?: number
 }
 
 /**

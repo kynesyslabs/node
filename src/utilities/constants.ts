@@ -193,6 +193,23 @@ export const BATCH_SYNC_BLOCK_LIMIT = 100
  * the rest. Under the 16 MiB Omni frame with room for the envelope.
  */
 export const TX_REPLY_MAX_BYTES = 12 * 1024 * 1024
+/**
+ * Most bytes read of one peer's reply, by call type (`peerReplyBound`). Bulk
+ * reads (blocks, transactions, pool merge, L2PS history) carry pages of at
+ * most READ_PAGE_MAX_BYTES / TX_REPLY_MAX_BYTES / MERGE_PAYLOAD_MAX_BYTES of
+ * rows plus one row past it, with room for JSON over HTTP. Any other call
+ * fits one Omni frame. Health and identity calls answer with a few fields.
+ */
+export const PEER_REPLY_BULK_MAX_BYTES = 32 * 1024 * 1024
+export const PEER_REPLY_DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+export const PEER_REPLY_SMALL_MAX_BYTES = 1024 * 1024
+/**
+ * Distinct member names a small-call reply may use. These replies have a
+ * fixed shape (the fork schedule is the largest, with one name per fork),
+ * so this is far above an honest one and keeps a parse of the cap near the
+ * cost of a flat document.
+ */
+export const PEER_REPLY_SMALL_MAX_KEY_NAMES = 1024
 /** Bytes counted per row on top of its content and signatures. */
 export const TX_REPLY_ROW_OVERHEAD_BYTES = 1024
 /**

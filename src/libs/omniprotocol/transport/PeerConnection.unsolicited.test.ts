@@ -83,3 +83,24 @@ describe("unsolicited answers on an outbound connection", () => {
         expect(close).toHaveBeenCalledTimes(1)
     })
 })
+
+describe("answers larger than their request allows", () => {
+    it("refuses one from its header without reading it, and keeps the connection", async () => {
+        const { ReplyTooLargeError } = await import("../types/errors")
+        const { conn, socket, close } = outbound()
+        const big = conn.send(0x00, Buffer.from("{}"), { timeout: 5_000, maxReplyBytes: 1024 })
+        const small = conn.send(0x00, Buffer.from("{}"), { timeout: 5_000, maxReplyBytes: 1024 })
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const [first, second] = [...(conn as any).inFlightRequests.keys()] as number[]
+        const frame = answer(first, 8 * 1024 * 1024)
+        socket.emit("data", frame.subarray(0, 64))
+        const error = await big.catch(e => e)
+        expect(error).toBeInstanceOf(ReplyTooLargeError)
+        // The rest of it is dropped as it arrives.
+        socket.emit("data", frame.subarray(64))
+        expect((conn as any).framer.getBufferSize()).toBe(0)
+        socket.emit("data", answer(second, 1024))
+        expect((await small).length).toBe(1024)
+        expect(close).not.toHaveBeenCalled()
+    })
+})

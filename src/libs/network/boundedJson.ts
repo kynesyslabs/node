@@ -39,10 +39,27 @@ export class JsonShapeError extends SyntaxError {
     }
 }
 
-interface JsonLimits {
-    maxDepth: number
-    maxContainers: number
+export interface JsonLimits {
+    maxDepth?: number
+    maxContainers?: number
+    /**
+     * Distinct member names a document may use, array indices ("0", "1"...)
+     * not counted. JSON.parse pays most for names it has not seen in the
+     * document: 8 MiB of `{"a1":0,"a2":0,...}` takes 150-300 ms on Bun,
+     * against 15 ms for the same bytes reusing a few names. Only for
+     * documents of a fixed shape; data users write (storage fields) may
+     * carry any names. Unbounded when absent.
+     */
+    maxKeyNames?: number
+    /**
+     * Names already counted against maxKeyNames, for a message made of
+     * several JSON documents that share one bound.
+     */
+    seenNames?: Set<string>
 }
+
+const INDEX_NAME = /^(?:0|[1-9][0-9]{0,9})$/
+const COLON = 58
 
 const QUOTE = 34
 const BACKSLASH = 92
@@ -65,6 +82,8 @@ export function jsonShapeProblem(text: string, limits?: JsonLimits): string | nu
         MIN_JSON_CONTAINERS,
         Math.floor(text.length / JSON_BYTES_PER_CONTAINER),
     )
+    const maxKeyNames = limits?.maxKeyNames
+    const names = maxKeyNames === undefined ? null : (limits?.seenNames ?? new Set<string>())
     let depth = 0
     let containers = 0
     for (let i = 0; i < text.length; i++) {
@@ -73,6 +92,14 @@ export function jsonShapeProblem(text: string, limits?: JsonLimits): string | nu
             const end = closingQuote(text, i)
             // JSON.parse reports the unterminated string
             if (end < 0) return null
+            if (names !== null && isMemberName(text, end)) {
+                // Raw spelling: two escapes of one name count twice, which
+                // only refuses sooner.
+                const name = text.slice(i + 1, end)
+                if (!INDEX_NAME.test(name) && names.add(name).size > maxKeyNames!) {
+                    return `more than ${maxKeyNames} distinct member names`
+                }
+            }
             i = end
         } else if (c === OPEN_ARRAY || c === OPEN_OBJECT) {
             if (++depth > maxDepth) {
@@ -86,6 +113,16 @@ export function jsonShapeProblem(text: string, limits?: JsonLimits): string | nu
         }
     }
     return null
+}
+
+/** Whether the string that ends at `close` is followed by a colon. */
+function isMemberName(text: string, close: number): boolean {
+    for (let at = close + 1; at < text.length; at++) {
+        const c = text.charCodeAt(at)
+        if (c === COLON) return true
+        if (c !== 32 && c !== 9 && c !== 10 && c !== 13) return false
+    }
+    return false
 }
 
 /** The index of the quote that ends the string opened at `open`, or -1. */

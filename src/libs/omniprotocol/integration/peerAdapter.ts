@@ -10,6 +10,7 @@ import { handleError } from "src/errors"
 import { RPCRequest, RPCResponse } from "@kynesyslabs/demosdk/types"
 import Peer, { CallOptions, DEFAULT_RPC_TIMEOUT_MS } from "src/libs/peer/Peer"
 import PeerManager from "src/libs/peer/PeerManager"
+import { peerReplyBound, type PeerReplyBound } from "src/libs/peer/peerReplyLimit"
 
 import { BaseOmniAdapter, BaseAdapterOptions } from "./BaseAdapter"
 import {
@@ -22,6 +23,7 @@ import {
     ConnectionLostError,
     PeerRefusedRequestError,
     PoolCapacityError,
+    ReplyTooLargeError,
     RequestTimeoutError,
 } from "../types/errors"
 import { ERROR_CODE_UNAUTHORIZED, MIN_HTTP_FALLBACK_MS } from "../constants"
@@ -78,6 +80,9 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         }
 
         const deadline = Date.now() + timeoutMs
+        // The bound HTTP reads this call's reply under. The binary answer is
+        // never larger than the same reply as HTTP JSON.
+        const bound = peerReplyBound(request, onTimeout.maxResponseBytes)
         let responseBuffer: Buffer | null
         try {
             responseBuffer = await this.sendNodeCall(
@@ -85,6 +90,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
                 request,
                 isAuthenticated,
                 timeoutMs,
+                bound,
             )
         } catch (error) {
             return this.omniFailure(
@@ -127,7 +133,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
                 extra: { transport: "omni" },
             }
         }
-        return this.toRpcResponse(peer, request, responseBuffer)
+        return this.toRpcResponse(peer, request, responseBuffer, bound)
     }
 
     /** The peer's raw answer, or null when our node keys are not loaded yet. */
@@ -136,6 +142,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         request: RPCRequest,
         isAuthenticated: boolean,
         timeoutMs: number,
+        bound: PeerReplyBound,
     ): Promise<Buffer | null> {
         // For self-calls, always use localhost to avoid going through the
         // public URL — the node may be unreachable from outside under load.
@@ -157,7 +164,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
                 if (privateKey && publicKey) {
                     return this.connectionPool.sendWithProof(
                         peer.identity, tcpConnectionString, OmniOpcode.NODE_CALL,
-                        payload, privateKey, publicKey, { timeout: timeoutMs },
+                        payload, privateKey, publicKey, { timeout: timeoutMs, maxReplyBytes: bound.maxBytes },
                     )
                 }
             }
@@ -166,7 +173,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
                 tcpConnectionString,
                 OmniOpcode.NODE_CALL,
                 payload,
-                { timeout: timeoutMs },
+                { timeout: timeoutMs, maxReplyBytes: bound.maxBytes },
             )
         }
 
@@ -185,7 +192,7 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
             payload,
             privateKey,
             publicKey,
-            { timeout: timeoutMs },
+            { timeout: timeoutMs, maxReplyBytes: bound.maxBytes },
         )
     }
 
@@ -193,10 +200,11 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         peer: Peer,
         request: RPCRequest,
         responseBuffer: Buffer,
+        bound: PeerReplyBound,
     ): RPCResponse {
         let decoded: ReturnType<typeof decodeNodeCallResponse>
         try {
-            decoded = decodeNodeCallResponse(responseBuffer)
+            decoded = decodeNodeCallResponse(responseBuffer, bound.json)
         } catch (error) {
             // The peer has already received and may have acted on the
             // request, so it is not resent over HTTP. Its later calls go
@@ -245,6 +253,20 @@ export class PeerOmniAdapter extends BaseOmniAdapter {
         // Omni exists to avoid, and double its wait. The pool keeps the
         // connection, so the peer stays online: dropping it from the table
         // for one slow answer is what took the shard below quorum under load.
+        if (error instanceof ReplyTooLargeError) {
+            // The peer answered; its answer was dropped unread. The call is
+            // not resent, as over HTTP past the same bound.
+            log.warning(
+                `[PeerOmniAdapter] [${request.method}] answer from ${peer.identity} refused: ${error.message}`,
+            )
+            this.noteOmniAnswer(peer.identity)
+            return {
+                result: 413,
+                response: "Peer reply too large",
+                require_reply: false,
+                extra: { code: "PEER_REPLY_TOO_LARGE", transport: "omni" },
+            }
+        }
         if (error instanceof RequestTimeoutError) {
             log.warning(
                 `[PeerOmniAdapter] [${request.method}] no answer from ${peer.identity} within ${timeoutMs}ms`,

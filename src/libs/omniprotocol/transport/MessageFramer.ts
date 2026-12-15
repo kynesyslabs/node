@@ -103,16 +103,17 @@ export class MessageFramer {
     private largeFrameAllowed: (opcode: number, sequence: number) => boolean =
         () => false
 
-    private unwantedReply: (sequence: number) => boolean = () => false
+    private unwantedReply: (sequence: number, payloadLength: number) => boolean = () => false
     /** Bytes of an unwanted answer frame still to drop as they arrive. */
     private skipping = 0
 
     /**
-     * Answer frames (0xff) whose sequence `unwanted` names are dropped from
-     * their header: their bytes are discarded as they arrive, never buffered,
-     * checksummed or decoded, and extractMessage reports them as unsolicited.
+     * Answer frames (0xff) that `unwanted` names, by sequence and announced
+     * payload length, are dropped from their header: their bytes are
+     * discarded as they arrive, never buffered, checksummed or decoded, and
+     * extractMessage reports them as unsolicited.
      */
-    setUnwantedReply(unwanted: (sequence: number) => boolean): void {
+    setUnwantedReply(unwanted: (sequence: number, payloadLength: number) => boolean): void {
         this.unwantedReply = unwanted
     }
 
@@ -222,7 +223,7 @@ export class MessageFramer {
         const totalSize =
             offset + header.payloadLength + MessageFramer.CHECKSUM_SIZE
 
-        if (header.opcode === 0xff && this.unwantedReply(header.sequence)) {
+        if (header.opcode === 0xff && this.unwantedReply(header.sequence, header.payloadLength)) {
             const held = Math.min(this.buffer.length, totalSize)
             this.skipping = totalSize - held
             this.buffer = this.buffer.subarray(held)

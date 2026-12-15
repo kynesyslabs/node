@@ -57,6 +57,8 @@ SUITE_FILES=(
     src/libs/omniprotocol/transport/MessageFramer.unsolicited.test.ts
     src/libs/omniprotocol/transport/PeerConnection.unsolicited.test.ts
     src/libs/omniprotocol/protocol/handlers/sync.getMempool.test.ts
+    src/libs/peer/peerReplyBound.test.ts
+    src/libs/network/boundedJson.test.ts
     src/libs/blockchain/chainTransactions.insert.test.ts
     src/libs/blockchain/chainTransactions.status.test.ts
     src/libs/blockchain/droppedTransactions.test.ts
