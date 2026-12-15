@@ -515,18 +515,44 @@ async function inspectProof(
     }
 }
 
-type TokenAccounts = Awaited<ReturnType<Connection["getParsedTokenAccountsByOwner"]>>
-
 /** What the shared owner read keeps of an answer. */
 type Holding = { slot: number; holds: boolean }
 
-function holdsOne(accounts: TokenAccounts): boolean {
-    return accounts.value.some(account => {
-        const info = account.account.data.parsed?.info as
-            | { tokenAmount?: { amount?: string } }
-            | undefined
-        return info?.tokenAmount?.amount === "1"
-    })
+/**
+ * Whether `expectedOwner` holds the single-supply NFT `mintKey` on one
+ * endpoint: reads the mint's bounded largest-accounts list, then reads the
+ * sole holding token account and checks its mint, owner and amount.
+ */
+async function readHoldingOnEndpoint(
+    connection: Connection,
+    mintKey: PublicKey,
+    expectedMint: string,
+    expectedOwner: string,
+): Promise<Holding> {
+    const largest = await connection.getTokenLargestAccounts(mintKey, "finalized")
+    if (typeof largest?.context?.slot !== "number") {
+        throw new Error("getTokenLargestAccounts returned no slot")
+    }
+    const holders = (largest.value ?? []).filter(entry => entry?.amount === "1")
+    if (holders.length === 0) {
+        return { slot: largest.context.slot, holds: false }
+    }
+    if (holders.length > 1) {
+        throw new Error(`getTokenLargestAccounts returned ${holders.length} accounts holding 1 token`)
+    }
+    const holderKey =
+        holders[0].address instanceof PublicKey
+            ? holders[0].address
+            : new PublicKey(holders[0].address)
+    const info = await connection.getParsedAccountInfo(holderKey, "finalized")
+    if (typeof info?.context?.slot !== "number") {
+        throw new Error("getParsedAccountInfo(token) returned no slot")
+    }
+    const account = parseTokenAccount(info)
+    if (!account || account.mint !== expectedMint || account.amount !== "1") {
+        throw new Error("holding token account state did not match largest-account read")
+    }
+    return { slot: info.context.slot, holds: account.owner === expectedOwner }
 }
 
 /** One host's answer to the owner read: held only if every answer from it says so. */
@@ -638,20 +664,18 @@ export async function verifyCurrentOwner(
     let poll: SolanaPoll<Holding>
     try {
         poll = await sharedSolanaRead(key, async () => {
-            const asked = await askEverySolana("getParsedTokenAccountsByOwner", connection =>
-                connection.getParsedTokenAccountsByOwner(
-                    new PublicKey(owner),
-                    { mint: new PublicKey(mint) },
-                    "finalized",
-                ),
-            options.lane, SOLANA_ACCOUNT_MAX_BYTES)
+            const asked = await askEverySolana("getTokenLargestAccounts", async connection => {
+                const mintKey = new PublicKey(mint)
+                const expectedOwner = new PublicKey(owner).toBase58()
+                return readHoldingOnEndpoint(connection, mintKey, mintKey.toBase58(), expectedOwner)
+            }, options.lane, SOLANA_ACCOUNT_MAX_BYTES)
             // Nothing answered: a transport failure, not shared past this read.
             if (asked.answers.length === 0) {
                 throw new SolanaUnreachableError(
-                    `getParsedTokenAccountsByOwner: ${asked.failures.join("; ")}`,
+                    `getTokenLargestAccounts: ${asked.failures.join("; ")}`,
                 )
             }
-            return { ...asked, answers: asked.answers.map(a => ({ slot: a.context.slot, holds: holdsOne(a) })) }
+            return asked
         }, options.lane, asked => asked.failures.length === 0)
     } catch (e) {
         return markUnreachable(key, unreachable(e), options)

@@ -1,12 +1,20 @@
 import Hashing from "src/libs/crypto/hashing"
 
 import type { AuthContext } from "./authContext"
-import { parseBoundedJson } from "./boundedJson"
-import { LARGE_BODY_METHOD } from "./peerHttpAuth"
+import { CLIENT_JSON_LIMITS, parseBoundedJson, topLevelMemberIs } from "./boundedJson"
+import { reserveMergeBytes } from "./mergeBudget"
+import { audienceKey, LARGE_BODY_METHOD } from "./peerHttpAuth"
+import { broadcastSizeRefusal } from "./rpcRateLimit"
+import { TXS_MAX_BYTES } from "src/libs/gossip/topics"
+import { BROADCAST_BODY_SLACK_BYTES } from "src/utilities/constants"
+import {
+    WEB2_PROXY_REQUEST_MAX_BYTES,
+    WEB2_PROXY_REQUEST_METHOD,
+} from "src/features/web2/web2RequestLimits"
 
 /** What the main RPC route made of a request body: the payload, or the answer refusing it. */
 export type RpcBody =
-    | { ok: true; payload: unknown; bytes: number }
+    | { ok: true; payload: unknown; rawBytes: number; reservedBytes?: number }
     | { ok: false; status: number; error: string }
 
 /**
@@ -41,15 +49,57 @@ function startsWith(raw: Uint8Array, prefix: string): boolean {
 /**
  * Reads and parses the main RPC route's body. A body-bound signature must
  * cover these exact bytes; a body past `maxBytes` (the limit middleware let
- * it through as a validator's merge) must be the merge; anything else must
- * be a JSON object within the bounded parser's shape.
+ * it through as a validator's merge) must be the merge; a `web2ProxyRequest`
+ * body past WEB2_PROXY_REQUEST_MAX_BYTES is refused before parsing, wherever
+ * its method member sits; anything else must be a JSON object within the
+ * bounded parser's shape.
  */
 export async function readRpcBody(
     req: Request,
-    auth: Pick<AuthContext, "verified" | "bodyHash">,
+    auth: Pick<AuthContext, "verified" | "bodyHash"> &
+        Partial<Pick<AuthContext, "publicKey">>,
     maxBytes: number,
+    preReservedBytes?: number,
+    /** The request is signed by a validator or this node (verified before the body is read). */
+    trustedSender = false,
 ): Promise<RpcBody> {
     const raw = new Uint8Array(await req.arrayBuffer())
+    const large = raw.length > maxBytes
+    let reservedBytes = preReservedBytes
+
+    // Charge a large body's bytes against the merge budget before hashing it.
+    if (large) {
+        const signer =
+            auth.verified && auth.publicKey
+                ? audienceKey(
+                      auth.publicKey.includes(":")
+                          ? auth.publicKey.split(":")[1]
+                          : auth.publicKey,
+                  )
+                : null
+        if (!signer) {
+            return { ok: false, status: 413, error: "Request body too large" }
+        }
+        if (reservedBytes === undefined) {
+            if (reserveMergeBytes(signer, raw.length)) {
+                return {
+                    ok: false,
+                    status: 429,
+                    error: "Mempool exchange over budget",
+                }
+            }
+            reservedBytes = raw.length
+        } else if (raw.length > reservedBytes) {
+            if (reserveMergeBytes(signer, raw.length - reservedBytes)) {
+                return {
+                    ok: false,
+                    status: 429,
+                    error: "Mempool exchange over budget",
+                }
+            }
+            reservedBytes = raw.length
+        }
+    }
 
     // Anything else is captured headers carrying another body.
     if (auth.verified && auth.bodyHash) {
@@ -62,7 +112,6 @@ export async function readRpcBody(
         }
     }
 
-    const large = raw.length > maxBytes
     if (large && !startsWith(raw, LARGE_BODY_PREFIX)) {
         return { ok: false, status: 413, error: "Request body too large" }
     }
@@ -70,9 +119,29 @@ export async function readRpcBody(
         return { ok: false, status: 400, error: "Invalid request format" }
     }
 
+    const text = new TextDecoder().decode(raw)
+    if (
+        raw.length > WEB2_PROXY_REQUEST_MAX_BYTES &&
+        topLevelMemberIs(text, "method", WEB2_PROXY_REQUEST_METHOD)
+    ) {
+        return { ok: false, status: 413, error: "Request body too large" }
+    }
+
+    // A confirmTx or broadcastTx over the tx limit is refused before parsing.
+    if (
+        raw.length > TXS_MAX_BYTES + BROADCAST_BODY_SLACK_BYTES &&
+        topLevelMemberIs(text, "method", "execute")
+    ) {
+        const oversize = broadcastSizeRefusal(raw.length)
+        if (oversize) return { ok: false, status: 413, error: oversize }
+    }
+
+    // A validator's body (a pool merge, a block push) combines many
+    // transactions, each held to the client bound when it entered a pool.
+    const limits = trustedSender ? undefined : CLIENT_JSON_LIMITS
     let payload: unknown
     try {
-        payload = parseBoundedJson(new TextDecoder().decode(raw))
+        payload = parseBoundedJson(text, limits)
     } catch {
         return { ok: false, status: 400, error: "Invalid request format" }
     }
@@ -81,5 +150,10 @@ export async function readRpcBody(
     if (large && (payload as { method?: unknown }).method !== LARGE_BODY_METHOD) {
         return { ok: false, status: 413, error: "Request body too large" }
     }
-    return { ok: true, payload, bytes: raw.length }
+    return {
+        ok: true,
+        payload,
+        rawBytes: raw.length,
+        ...(reservedBytes !== undefined ? { reservedBytes } : {}),
+    }
 }

@@ -2,7 +2,7 @@ import type { Transaction as SdkTransaction } from "@kynesyslabs/demosdk/types"
 import Transaction from "src/libs/blockchain/transaction"
 import Chain from "src/libs/blockchain/chain"
 import {
-    isWithinDeepWindow,
+    isWithinPoolWindow,
     signedReferenceBlock,
 } from "src/libs/blockchain/referenceBlockWindow"
 
@@ -24,7 +24,7 @@ export interface TxAdmissionVerdict {
 export interface TxAdmissionOptions {
     /** Chain head the reference-block window is measured against. */
     head: number
-    /** Enforce the deep reference-block window. Off for RPC intake, which holds the signed value to the inclusion window itself. */
+    /** Enforce the pool reference-block window (isWithinPoolWindow). Off for RPC intake, which holds the signed value to the inclusion window itself. */
     checkWindow?: boolean
     /** Reject a tx that is already pending locally. */
     checkMempool?: boolean
@@ -62,7 +62,7 @@ export async function checkTxAdmissible(
         const referenceBlock = signedReferenceBlock(tx)
         if (
             referenceBlock === null ||
-            !isWithinDeepWindow(referenceBlock, options.head)
+            !isWithinPoolWindow(referenceBlock, options.head)
         ) {
             return {
                 ok: false,

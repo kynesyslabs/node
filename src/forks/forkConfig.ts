@@ -1237,6 +1237,7 @@ export type ForkName =
     | "phaseReplySigning"
     | "l2psBatchSeats"
     | "telegramBotKeys"
+    | "tlsnRefusalAccounting"
 
 /**
  * Per-fork type map. Used by the loader and gates to narrow the union by
@@ -1304,6 +1305,7 @@ export interface ForkConfigByName {
     phaseReplySigning: PhaseReplySigningConfig
     l2psBatchSeats: L2psBatchSeatsConfig
     telegramBotKeys: TelegramBotKeysConfig
+    tlsnRefusalAccounting: BaseForkConfig
 }
 
 /**
@@ -1882,6 +1884,11 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
         description:
             "A Storage Program's ACL keeps its shape, fits 8 KiB and 128 entries, and lists addresses in lowercase hex.",
     },
+    tlsnRefusalAccounting: {
+        activationHeight: null,
+        description:
+            "Refused TLSNotary transitions fail through apply with fee and nonce charged under nonceIntegrity, and invalid-argument tlsn_store transactions receive no tlsnProofBudget slot, and a forged block leaves pooled the TLSN transactions its presentation grant does not cover; the grant serves the paying stores before the free identity links.",
+    },
 }
 
 /**
@@ -1953,5 +1960,6 @@ export function cloneDefaultForkConfig(): ForkConfigByName {
         phaseReplySigning: { ...DEFAULT_FORK_CONFIG.phaseReplySigning },
         l2psBatchSeats: { ...DEFAULT_FORK_CONFIG.l2psBatchSeats },
         telegramBotKeys: { ...DEFAULT_FORK_CONFIG.telegramBotKeys },
+        tlsnRefusalAccounting: { ...DEFAULT_FORK_CONFIG.tlsnRefusalAccounting },
     }
 }

@@ -4,6 +4,7 @@ import type {
     Transaction,
 } from "@kynesyslabs/demosdk/types"
 import type { signedObject } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto"
+import type { XmSignatureCheck, XmSignatureVerdict } from "../../identity/xmSignature"
 
 export interface TxValidationResult {
     hash: string
@@ -55,6 +56,12 @@ export type WorkerRequest =
           txJson: string
           refuseSmallOrderEd25519: boolean
       }
+    | {
+          // An xm identity proof's signature, for a chain in WORKER_XM_CHAINS
+          type: "verifyXmSignature"
+          requestId: string
+          check: XmSignatureCheck
+      }
     | { type: "shutdown" }
 
 /** Worker → parent messages. */
@@ -78,6 +85,12 @@ export type WorkerResponse =
           type: "verifyRelayTxResult"
           requestId: string
           result: TxValidationResult
+      }
+    | {
+          // `error` is String(thrown) when the chain's verifier throws
+          type: "verifyXmSignatureResult"
+          requestId: string
+          result: XmSignatureVerdict
       }
     | {
           type: "fatal"

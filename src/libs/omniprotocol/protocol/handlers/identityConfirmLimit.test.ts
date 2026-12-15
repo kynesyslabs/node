@@ -226,4 +226,24 @@ describe("broadcastTx limit over OmniProtocol", () => {
             config.mockRestore()
         }
     })
+
+    it("refuses an EXECUTE or CONFIRM confirm over the tx topic's limit before decoding it, while gossip is on", async () => {
+        const { Config } = await import("src/config")
+        const real = Config.getInstance()
+        const config = jest.spyOn(Config, "getInstance")
+        try {
+            config.mockReturnValue({ ...real, gossip: { ...real.gossip, enabled: true } } as never)
+            const big = { content: { type: "native", data: ["native", { pad: "x".repeat(300 * 1024) }] } }
+            const executions = manageExecution.mock.calls.length
+            const validations = handleValidateTransaction.mock.calls.length
+            expect(status(await execute(big, "198.51.100.22"))).toBe(413)
+            expect(status(await confirm(big, "198.51.100.22"))).toBe(413)
+            expect(manageExecution.mock.calls.length).toBe(executions)
+            expect(handleValidateTransaction.mock.calls.length).toBe(validations)
+            // Nothing was counted against the address either.
+            expect(status(await execute(nativeTx, "198.51.100.22"))).toBe(200)
+        } finally {
+            config.mockRestore()
+        }
+    })
 })

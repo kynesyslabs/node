@@ -37,6 +37,34 @@ export function logField(value: unknown): string {
     return `"${escaped}"`
 }
 
+export const MAX_XM_ERROR_CHARS = 512
+
+/** Returns an error message of at most `maxChars` characters with raw hex blobs omitted. */
+export function boundErrorMessage(error: unknown, maxChars = MAX_XM_ERROR_CHARS): string {
+    const e = error !== null && typeof error === "object" ? (error as { shortMessage?: unknown; message?: unknown }) : null
+    let raw: string
+    if (typeof e?.shortMessage === "string" && e.shortMessage.length > 0) raw = e.shortMessage
+    else if (typeof e?.message === "string" && e.message.length > 0) raw = e.message
+    else if (typeof error === "string") raw = error
+    else { try { raw = String(error) } catch { raw = "Unknown error" } }
+    const win = Math.max(maxChars * 4, 256)
+    const cut = raw.length > win
+    const cleaned = (cut ? raw.slice(0, win) : raw)
+        .replace(/\bdata="0x[0-9a-fA-F]*"?/g, 'data="[omitted]"')
+        .replace(/0x[0-9a-fA-F]{129,}/g, "[hex omitted]")
+    if (cleaned.length > maxChars) return cleaned.slice(0, Math.max(0, maxChars - 3)) + "..."
+    return cut && cleaned.length + 3 <= maxChars ? cleaned + "..." : cleaned
+}
+
+/** Replaces an XM op result's `error` with bounded text when that text, or its JSON form, is over MAX_XM_ERROR_CHARS. */
+export function boundResultError(result: unknown): void {
+    const r = result as { error?: unknown } | null
+    if (r === null || typeof r !== "object" || r.error == null) return
+    let text: unknown = r.error
+    try { if (typeof text !== "string") text = JSON.stringify(text, (_, v) => (typeof v === "bigint" ? v.toString() : v)) } catch { return }
+    if (typeof text === "string" && text.length > MAX_XM_ERROR_CHARS) r.error = boundErrorMessage(text)
+}
+
 /**
  * A caller-supplied collection as its entry count, its first 10 entries as
  * `describe` gives them and a count of the rest. Only an object or an array

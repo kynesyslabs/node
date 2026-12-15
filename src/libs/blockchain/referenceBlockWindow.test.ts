@@ -10,6 +10,7 @@ import {
     deepWindowCutoff,
     isReferenceBlockAllowed,
     isWithinDeepWindow,
+    isWithinPoolWindow,
     poolCutoffAfter,
     previousRuleHeights,
     referenceBlockRoomAt,
@@ -107,5 +108,18 @@ describe("poolCutoffAfter", () => {
             expect(isReferenceBlockAllowed(cutoff, head)).toBe(true)
             expect(isReferenceBlockAllowed(cutoff - 1, head)).toBe(false)
         }
+    })
+})
+
+describe("isWithinPoolWindow", () => {
+    const head = 100
+
+    it("admits what the pool keeps: the deep window before executedTxsOnly, the next block's window from it", () => {
+        roomFrom(0)
+        expect(isWithinPoolWindow(head - 50, head)).toBe(true)
+        getSharedState.forkConfig.executedTxsOnly = { activationHeight: 0 }
+        expect(isWithinPoolWindow(head - 10, head)).toBe(true)
+        expect(isWithinPoolWindow(head - 11, head)).toBe(false)
+        expect(isWithinPoolWindow(head + 1, head)).toBe(false)
     })
 })

@@ -4,6 +4,7 @@ import Mempool from "src/libs/blockchain/mempool"
 import { holdSendersToCap } from "src/libs/blockchain/mempoolLimits"
 import type Peer from "src/libs/peer/Peer"
 import { getSharedState } from "src/utilities/sharedState"
+import { TLSN_PRESENTATION_CHECKS_PER_BLOCK } from "src/utilities/constants"
 import log from "src/utilities/logger"
 import { isForkActive } from "@/forks/forkGates"
 import { isStakingTxType } from "@/features/staking/types"
@@ -63,6 +64,7 @@ async function readListed(
 
     // The proof checks the fetched settlement batches start for this list.
     const listChecks = { started: 0 }
+    const tlsnListChecks = { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK }
     const deadline = Date.now() + RELEASED_SET_FETCH_MS
     const remainingSources = [...sources]
     let initialSourcesLeft = sources.length
@@ -135,6 +137,7 @@ async function readListed(
                 await Mempool.receive(served, false, {
                     rebuild: true,
                     listChecks,
+                    tlsnListChecks,
                 })
                 await readPooled(served.map(tx => tx.hash))
                 return served.map(tx => tx.hash)

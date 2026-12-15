@@ -96,6 +96,11 @@ jest.mock("src/libs/consensus/v2/routines/networkAheadVeto", () => ({
     markCatchUp: (peer: any, claim: number) => marks.set(peer.identity, claim),
     endCatchUp: (peer: any) => marks.delete(peer.identity),
 }))
+// Identities the probe counts as validators
+let stakedIds = new Set<string>()
+jest.mock("src/libs/network/publicReadCap", () => ({
+    isTrustedSender: async (id: string) => stakedIds.has(id),
+}))
 jest.mock("src/libs/peer/PeerManager", () => ({
     __esModule: true,
     default: {
@@ -111,6 +116,7 @@ jest.mock("src/libs/peer/PeerManager", () => ({
 const {
     blockTxSource,
     ADOPT_LOCK_BUDGET_MS,
+    BLOCK_REPLY_MAX_BYTES,
     COMMITTED_HEIGHT_RESULT,
     HEIGHT_PROBE_INTERVAL_MS,
     PROBE_CATCHUP_MAX_BLOCKS,
@@ -452,6 +458,35 @@ describe("peers reporting heights", () => {
         state.lastBlockHash = "x6"
         expect(await probePeerHeight(peer("m", [b5, y6]), 6, "y6")).toBe("conflict")
         expect(await probePeerHeight(peer("m", [b5, x6]), 6, "x6")).toBe("none")
+    })
+
+    it("runs few probes for peers outside the validator set, and keeps slots for validators", async () => {
+        const slow = (id: string, host: string) =>
+            Object.assign(peer(id, [b5], 50), { connection: { string: `http://${host}:53550` } })
+        const flood = Array.from({ length: 20 }, (_, i) => slow(`0xfree${i}`, `198.51.100.${i % 3}`))
+        for (const p of flood) scheduleHeightProbe(p, 9)
+        stakedIds = new Set(["0xv1", "0xv2"])
+        const validators = [slow("0xv1", "203.0.113.9"), slow("0xv2", "203.0.113.9")]
+        for (const p of validators) scheduleHeightProbe(p, 9)
+        await new Promise(r => setTimeout(r, 10))
+        // Two outside slots, one per address; both validators, on one host
+        expect(flood.filter(p => p.calls > 0)).toHaveLength(2)
+        expect(validators.every(p => p.calls === 1)).toBe(true)
+        await new Promise(r => setTimeout(r, 80))
+        // A claim with no slot is dropped, not held against the peer
+        const dropped = flood.find(p => p.calls === 0)!
+        scheduleHeightProbe(dropped, 9)
+        await new Promise(r => setTimeout(r, 10))
+        expect(dropped.calls).toBe(1)
+        stakedIds = new Set()
+    })
+
+    it("caps the answer for one block above genesis", async () => {
+        const options: unknown[] = []
+        const p = { identity: "a", async call(_req: any, _auth: boolean, opts?: unknown) { options.push(opts); return { result: 404 } } }
+        await fetchBlockAt(p as any, 6)
+        await fetchBlockAt(p as any, 0)
+        expect(options).toEqual([{ maxResponseBytes: BLOCK_REPLY_MAX_BYTES }, undefined])
     })
 
     it("probes each peer at most once per window", async () => {

@@ -49,6 +49,13 @@ import {
     TXS_UNVERIFIED_BURST,
     TXS_UNVERIFIED_RATE_PER_SEC,
 } from "./topics"
+import {
+    forgetKnownOrigin,
+    hasKnownOrigin,
+    knownKeysOfOrigin,
+    knownOriginOf,
+    rememberKnownOrigin,
+} from "./knownOrigins"
 import { countTxRateLimited, recordVerdict } from "./metrics"
 import { TxRateLimiter } from "./rateLimit"
 import type { ValidityData } from "@kynesyslabs/demosdk/types"
@@ -121,33 +128,6 @@ const heightsKnownOriginLimiter = heightsLimiter(
     Number.MAX_SAFE_INTEGER,
     Number.MAX_SAFE_INTEGER,
 )
-
-// The origin each staked key's last verified record came from, when that
-// origin was the record's own signed peerId: the key's publisher itself.
-const knownOrigin = new Map<string, string>()
-
-// The keys each known origin is the origin of, for a lookup by origin.
-const knownOriginKeys = new Map<string, Set<string>>()
-
-function forgetOrigin(pubkey: string): void {
-    const origin = knownOrigin.get(pubkey)
-    if (origin === undefined) return
-    knownOrigin.delete(pubkey)
-    const keys = knownOriginKeys.get(origin)
-    keys?.delete(pubkey)
-    if (!keys?.size) knownOriginKeys.delete(origin)
-}
-
-function rememberOrigin(pubkey: string, origin: string): void {
-    forgetOrigin(pubkey)
-    knownOrigin.set(pubkey, origin)
-    const keys = knownOriginKeys.get(origin) ?? new Set<string>()
-    keys.add(pubkey)
-    knownOriginKeys.set(origin, keys)
-    if (knownOrigin.size > SEQ_LRU_MAX) {
-        forgetOrigin(knownOrigin.keys().next().value)
-    }
-}
 
 // Records whose signature already failed: a replay of one is dropped
 // without another check, whatever its sequence number.
@@ -234,7 +214,7 @@ export async function validateHeightsMessage(
         recordVerdict("heights", "ignore")
         return { result: "ignore" }
     }
-    const known = origin !== "" && knownOrigin.get(record.pubkey) === origin
+    const known = origin !== "" && knownOriginOf(record.pubkey) === origin
     const originBudget = (known ? heightsKnownOriginLimiter : heightsOriginLimiter).admit(
         origin || "unknown",
         data.length,
@@ -274,7 +254,7 @@ export async function validateHeightsMessage(
     }
     rememberSeq(record.pubkey, record.seq)
     // A relay keeps `from`, so a record sent from its own peerId came from its publisher
-    if (origin !== "" && origin === record.peerId) rememberOrigin(record.pubkey, origin)
+    if (origin !== "" && origin === record.peerId) rememberKnownOrigin(record.pubkey, origin)
 
     log.debug(
         `[GOSSIP] heights accept: ${record.pubkey} at height ${record.height} (seq ${record.seq})`,
@@ -330,13 +310,13 @@ export function resetBlockOriginBudgets(): void {
 // An origin keeps its own lane only while one of its keys is still staked:
 // a key that unstaked must not leave its peer an unmetered block lane.
 async function blockOriginLimiter(origin: string): Promise<TxRateLimiter> {
-    const keys = knownOriginKeys.get(origin)
+    const keys = knownKeysOfOrigin(origin)
     if (!keys) return blocksOriginLimiter
     const staked = await getStakedSet()
     for (const key of [...keys]) {
-        if (!staked.has(key.toLowerCase())) forgetOrigin(key)
+        if (!staked.has(key)) forgetKnownOrigin(key)
     }
-    return knownOriginKeys.has(origin) ? blocksKnownOriginLimiter : blocksOriginLimiter
+    return hasKnownOrigin(origin) ? blocksKnownOriginLimiter : blocksOriginLimiter
 }
 
 /**

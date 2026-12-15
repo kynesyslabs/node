@@ -2,7 +2,7 @@ import type { Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import Chain from "src/libs/blockchain/chain"
 import Mempool from "src/libs/blockchain/mempool"
 import {
-    isWithinDeepWindow,
+    isWithinPoolWindow,
     signedReferenceBlock,
 } from "src/libs/blockchain/referenceBlockWindow"
 import GossipManager from "src/libs/gossip/GossipManager"
@@ -114,7 +114,7 @@ async function stillPending(hash: string): Promise<boolean> {
 /**
  * Re-offers held envelopes to the mesh. Called from the gossip heights
  * tick, so a sidecar that was down at submit time gets the tx as soon as
- * it is back. Entries whose reference block left the deep window are
+ * it is back. Entries whose reference block left the pool window are
  * dropped: no committee would admit them any more. So are entries no
  * longer in our mempool: a block included them (we may be the only
  * staked node) or the pool removed them.
@@ -124,7 +124,7 @@ export async function retryUnpublishedTxs(): Promise<void> {
     const head = getSharedState.lastBlockNumber ?? 0
     for (const [hash, validityData] of [...unpublished]) {
         const reference = signedReferenceBlock(validityData.data.transaction)
-        if (reference === null || !isWithinDeepWindow(reference, head)) {
+        if (reference === null || !isWithinPoolWindow(reference, head)) {
             unpublished.delete(hash)
             log.warning(
                 `[TX SUBMIT] ${hash} expired before the mesh took it (reference block ${reference}, head ${head})`,

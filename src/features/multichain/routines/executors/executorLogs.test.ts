@@ -90,9 +90,8 @@ describe("Aptos contract_read logging", () => {
         expectNotLogged(ARG)
     })
 
-    it("the SDK variant logs no params, arguments or error text", async () => {
-        spyOn(multichain.APTOS.prototype, "connect").mockResolvedValue(true)
-        spyOn(multichain.APTOS.prototype, "readFromContractDirect").mockRejectedValue(
+    it("the default export logs no params, arguments or error text", async () => {
+        spyOn(axios, "post").mockRejectedValue(
             new Error(`view function failed for arguments ["${ARG}"]`),
         )
         const res = await handleAptosContractRead(aptos("contract_read", viewParams))
@@ -121,17 +120,15 @@ describe("Aptos contract_read logging", () => {
         expect(logged.join("\n")).toContain("with 0 argument(s) and 0 type argument(s)")
     })
 
-    it("the SDK variant passes args of \"null\" on to the view call instead of failing in the count log line", async () => {
-        spyOn(multichain.APTOS.prototype, "connect").mockResolvedValue(true)
-        const view = spyOn(multichain.APTOS.prototype, "readFromContractDirect").mockResolvedValue(
-            [RESULT] as any,
-        )
+    it("the default export passes args of \"null\" on to the view call instead of failing in the count log line", async () => {
+        const post = spyOn(axios, "post").mockResolvedValue({ data: [RESULT] })
         const res = await handleAptosContractRead(
             aptos("contract_read", { ...viewParams, args: "null", typeArguments: "null" }),
         )
 
         expect(res).toEqual({ result: [RESULT], status: true })
-        expect(view.mock.calls[0].slice(3)).toEqual([null, null])
+        expect(post.mock.calls[0][1]).toMatchObject({ arguments: "null", type_arguments: "null" })
+        expect(logged.join("\n")).toContain("with 0 argument(s) and 0 type argument(s)")
     })
 })
 

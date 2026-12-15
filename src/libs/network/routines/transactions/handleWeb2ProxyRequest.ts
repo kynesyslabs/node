@@ -20,6 +20,7 @@ import {
     type Web2FetchCaller,
 } from "src/features/web2/web2FetchLimiter"
 import type { Web2FetchMeter } from "src/features/web2/proxy/Proxy"
+import { web2HeaderCountProblem } from "src/features/web2/web2RequestLimits"
 import log from "src/utilities/logger"
 
 type IHandleWeb2ProxyRequestStepParams = Pick<
@@ -49,6 +50,9 @@ export async function handleWeb2ProxyRequest(
 ): Promise<RPCResponse> {
     const disabled = featureDisabledMessage("web2")
     if (disabled) return createRPCResponse(403, null, disabled)
+
+    const headerProblem = web2HeaderCountProblem(web2Request?.raw?.headers)
+    if (headerProblem) return createRPCResponse(400, null, headerProblem)
 
     try {
         switch (web2Request.raw.action) {

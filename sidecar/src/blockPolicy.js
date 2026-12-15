@@ -1,6 +1,12 @@
 // Dedup by confirmed block hash only; unverified variants keep their own message IDs.
 export const BLOCKS_TOPIC = "demos/blocks/1"
+export const PRECOMMITS_TOPIC = "demos/precommits/1"
 const MAX_VERIFIED = 2048
+const PRECOMMIT_MAX_DEPTH = 1
+const PRECOMMIT_HASH_MAX_LENGTH = 128
+const PRECOMMIT_SIGNER_MAX_LENGTH = 256
+const PRECOMMIT_SIGNATURE_MAX_LENGTH = 10 * 1024
+const PRECOMMIT_MAX_JSON_OVERHEAD = 64
 
 function objectDepthVerdict(data, maxDepth, onTooDeep) {
     let i = data[0] === 239 && data[1] === 187 && data[2] === 191 ? 3 : 0
@@ -32,6 +38,34 @@ export function txDepthValidator(rawDepth, onTooDeep) {
         throw new Error("Missing or invalid GOSSIP_TX_ENVELOPE_DEPTH")
     }
     return (_peer, msg) => objectDepthVerdict(msg.data, maxDepth, onTooDeep)
+}
+
+/**
+ * Shallow shape check for precommit messages: flat JSON object with the five
+ * precommit fields, bounded field lengths, and bounded JSON overhead.
+ */
+export function validatePrecommitShape(_peer, msg) {
+    const data = msg?.data
+    if (!(data instanceof Uint8Array) || data.length === 0) return "reject"
+    if (objectDepthVerdict(data, PRECOMMIT_MAX_DEPTH) !== "accept") return "reject"
+    let r
+    try {
+        r = JSON.parse(new TextDecoder().decode(data))
+    } catch {
+        return "reject"
+    }
+    if (typeof r !== "object" || r === null || Array.isArray(r) || Object.keys(r).length !== 5) {
+        return "reject"
+    }
+    const valid =
+        Object.hasOwn(r, "height") && Number.isSafeInteger(r.height) && r.height >= 1 &&
+        Object.hasOwn(r, "round") && Number.isSafeInteger(r.round) && r.round >= 1 &&
+        Object.hasOwn(r, "hash") && typeof r.hash === "string" && r.hash.length > 0 && r.hash.length <= PRECOMMIT_HASH_MAX_LENGTH &&
+        Object.hasOwn(r, "signer") && typeof r.signer === "string" && r.signer.length > 0 && r.signer.length <= PRECOMMIT_SIGNER_MAX_LENGTH &&
+        Object.hasOwn(r, "signature") && typeof r.signature === "string" && r.signature.length > 0 && r.signature.length <= PRECOMMIT_SIGNATURE_MAX_LENGTH
+    if (!valid) return "reject"
+    if (data.length > Buffer.byteLength(JSON.stringify(r)) + PRECOMMIT_MAX_JSON_OVERHEAD) return "reject"
+    return "accept"
 }
 
 /**

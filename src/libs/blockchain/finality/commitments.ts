@@ -151,7 +151,11 @@ async function readResultRows(hashes: string[]): Promise<Map<string, ResultRow>>
     const unique = [...new Set(hashes)]
     const rows = new Map<string, ResultRow>()
     if (unique.length === 0) return rows
-    for (const tx of await Chain.getTransactionsFromHashes(unique)) {
+    const fetched =
+        typeof Chain.getTransactionResultsFromHashes === "function"
+            ? await Chain.getTransactionResultsFromHashes(unique)
+            : await Chain.getTransactionsFromHashes(unique)
+    for (const tx of fetched) {
         rows.set(tx.hash, {
             hash: tx.hash,
             status: tx.status,
@@ -172,10 +176,12 @@ interface ParentBlock {
 // hash: the forge, the vote and verification of one height read it in turn.
 const ROOT_CACHE_MAX_ENTRIES = 8
 const rootCache = new Map<string, string>()
+const inFlightRoots = new Map<string, Promise<string>>()
 
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export function __resetCommitmentCache(): void {
     rootCache.clear()
+    inFlightRoots.clear()
 }
 
 /** Result root of an inserted block, read from its stored transaction rows. */
@@ -187,13 +193,29 @@ export async function parentResultsRoot(parent: ParentBlock): Promise<string> {
     const cached = rootCache.get(parent.hash)
     if (cached !== undefined) return cached
 
-    const rows = await readResultRows(hashes)
-    const root = await resultsRoot(hashes, rows, parent.number)
-    rootCache.set(parent.hash, root)
-    if (rootCache.size > ROOT_CACHE_MAX_ENTRIES) {
-        rootCache.delete(rootCache.keys().next().value)
+    const pending = inFlightRoots.get(parent.hash)
+    if (pending !== undefined) return pending
+
+    const compute: Promise<string> = (async () => {
+        const rows = await readResultRows(hashes)
+        const root = await resultsRoot(hashes, rows, parent.number)
+        // A repair of these rows drops this read: its root is not cached then.
+        if (inFlightRoots.get(parent.hash) === compute) {
+            rootCache.set(parent.hash, root)
+            if (rootCache.size > ROOT_CACHE_MAX_ENTRIES) {
+                rootCache.delete(rootCache.keys().next().value)
+            }
+        }
+        return root
+    })()
+    inFlightRoots.set(parent.hash, compute)
+    try {
+        return await compute
+    } finally {
+        if (inFlightRoots.get(parent.hash) === compute) {
+            inFlightRoots.delete(parent.hash)
+        }
     }
-    return root
 }
 
 /**
@@ -410,7 +432,9 @@ export async function repairParentResultCodes(
     if (changed.size === 0) return 0
 
     await Chain.setFailureCodes(parent.number, changed)
+    // A read begun before the rewrite holds the old codes: the next one reads anew.
     rootCache.delete(parent.hash)
+    inFlightRoots.delete(parent.hash)
     return changed.size
 }
 

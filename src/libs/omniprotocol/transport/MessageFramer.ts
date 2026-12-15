@@ -16,6 +16,7 @@ import {
     SMALL_REQUEST_MAX_PAYLOAD_SIZE,
     SMALL_REQUEST_OPCODES,
     PREAUTH_MAX_PAYLOAD_SIZE,
+    OMNI_REQUEST_MIN_CHARGE_BYTES,
     UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
 } from "../constants"
 import { OmniOpcode } from "../protocol/opcodes"
@@ -55,6 +56,12 @@ export class MessageFramer {
 
     /** Minimum header size in bytes */
     private static readonly HEADER_SIZE = 12
+    /** The opcode every answer travels under. */
+    private static readonly ANSWER_OPCODE = 0xff
+    /** Room for an auth block, which the announced frame size leaves out. */
+    private static readonly AUTH_BLOCK_ROOM = 4096
+    /** Storage kept between frames however little is buffered. */
+    private static readonly SPARE_KEEP_BYTES = 64 * 1024
     /** Checksum size in bytes (CRC32) */
     private static readonly CHECKSUM_SIZE = 4
     /** Minimum complete message size */
@@ -103,6 +110,20 @@ export class MessageFramer {
     private largeFrameAllowed: (opcode: number, sequence: number) => boolean =
         () => false
 
+    private unwantedReply: (sequence: number, payloadLength: number) => boolean = () => false
+    /** Bytes of an unwanted answer frame still to drop as they arrive. */
+    private skipping = 0
+
+    /**
+     * Answer frames (0xff) that `unwanted` names, by sequence and announced
+     * payload length, are dropped from their header: their bytes are
+     * discarded as they arrive, never buffered, checksummed or decoded, and
+     * extractMessage reports them as unsolicited.
+     */
+    setUnwantedReply(unwanted: (sequence: number, payloadLength: number) => boolean): void {
+        this.unwantedReply = unwanted
+    }
+
     /**
      * Frames past the lowered cap that `allowed` names (e.g. the answer to a
      * request this side sent) may still use the full MAX_PAYLOAD_SIZE.
@@ -132,6 +153,12 @@ export class MessageFramer {
      * @param chunk Raw data from socket
      */
     addData(chunk: Buffer): void {
+        if (this.skipping > 0) {
+            const dropped = Math.min(this.skipping, chunk.length)
+            this.skipping -= dropped
+            chunk = chunk.subarray(dropped)
+            if (chunk.length === 0) return
+        }
         const live = this.buffer.length
         const needed = live + chunk.length
         // Where the buffered bytes sit in the storage, or -1 when they are not in it.
@@ -140,8 +167,13 @@ export class MessageFramer {
                 ? this.buffer.byteOffset - this.store.byteOffset
                 : -1
         if (start < 0 || start + needed > this.store.length) {
-            // Doubles while a frame is partial, so a frame is copied a bounded number of times.
-            const store = Buffer.allocUnsafeSlow(live > 0 ? needed * 2 : needed)
+            // Doubles while a frame is partial, so a frame is copied a bounded
+            // number of times, but not past the frame the header announces.
+            let size = live > 0 ? needed * 2 : needed
+            if (live >= MessageFramer.HEADER_SIZE) {
+                size = Math.max(needed, Math.min(size, this.announcedFrameBytes() + MessageFramer.AUTH_BLOCK_ROOM))
+            }
+            const store = Buffer.allocUnsafeSlow(size)
             store.set(this.buffer, 0)
             this.store = store
             start = 0
@@ -202,6 +234,13 @@ export class MessageFramer {
         // Calculate total message size including auth block
         const totalSize =
             offset + header.payloadLength + MessageFramer.CHECKSUM_SIZE
+
+        if (header.opcode === 0xff && this.unwantedReply(header.sequence, header.payloadLength)) {
+            const held = Math.min(this.buffer.length, totalSize)
+            this.skipping = totalSize - held
+            this.buffer = this.buffer.subarray(held)
+            return { header, auth: null, payload: Buffer.alloc(0), unsolicited: true }
+        }
 
         // Check if we have the complete message
         if (this.buffer.length < totalSize) {
@@ -376,9 +415,13 @@ export class MessageFramer {
             throw new FrameTooLargeError(payloadLength, limit)
         }
 
-        if (this.smallRequestCaps && opcode === OmniOpcode.NODE_CALL &&
+        // Every request a peer that is not a proven validator sends is
+        // answered on the main thread, so each one is charged, a small one
+        // (a ping) at the least a request costs; answers are not requests.
+        if (this.smallRequestCaps && opcode !== MessageFramer.ANSWER_OPCODE &&
             !this.trustedNodeCalls && !this.nodeCallAdmitted) {
-            if (this.admitNodeCall && !this.admitNodeCall(payloadLength)) {
+            const charge = Math.max(payloadLength, OMNI_REQUEST_MIN_CHARGE_BYTES)
+            if (this.admitNodeCall && !this.admitNodeCall(charge)) {
                 this.nodeCallRejected = true
             }
             this.nodeCallAdmitted = true
@@ -431,12 +474,43 @@ export class MessageFramer {
     }
 
     /**
+     * Bytes of memory the framer holds: its storage, which outlives the
+     * frames read from it, not only the bytes still buffered.
+     */
+    getRetainedBytes(): number {
+        return this.buffer.length > 0 && this.buffer.buffer !== this.store.buffer
+            ? this.store.length + this.buffer.length
+            : this.store.length
+    }
+
+    /**
+     * Gives up storage the buffered bytes no longer need, so a socket that
+     * goes quiet after a large frame does not keep its storage. Storage still
+     * sized for the frame being received is kept.
+     */
+    releaseSpare(): void {
+        const live = this.buffer.length
+        if (this.store.length <= MessageFramer.SPARE_KEEP_BYTES) return
+        if (this.store.length <= 2 * Math.max(live, this.announcedFrameBytes() + MessageFramer.AUTH_BLOCK_ROOM)) return
+        if (live === 0) {
+            this.buffer = Buffer.alloc(0)
+            this.store = this.buffer
+            return
+        }
+        const store = Buffer.allocUnsafeSlow(live)
+        store.set(this.buffer, 0)
+        this.store = store
+        this.buffer = store
+    }
+
+    /**
      * Clear internal buffer (e.g., after connection reset)
      */
     clear(): void {
         this.buffer = Buffer.alloc(0)
         this.store = Buffer.alloc(0)
         this.nodeCallAdmitted = false
+        this.skipping = 0
     }
 
     /**

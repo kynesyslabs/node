@@ -123,7 +123,9 @@ export const handleNodeCall: OmniHandler<Buffer> = async ({
         })
     }
 
-    const request = decodeNodeCallRequest(message.payload as Buffer)
+    const trustedSender =
+        context.isAuthenticated === true && (await context.isProvenValidator?.()) === true
+    const request = decodeNodeCallRequest(message.payload as Buffer, trustedSender)
 
     if (requiresVerifiedSender(request) && !context.isAuthenticated) {
         return encodeNodeCallResponse({
@@ -158,6 +160,7 @@ export const handleNodeCall: OmniHandler<Buffer> = async ({
         const response = await serverHandlers.handleMempool(
             content,
             context.peerIdentity ?? "",
+            { rawBytes: (message.payload as Buffer).length },
         )
 
         return encodeNodeCallResponse({
@@ -254,7 +257,7 @@ export const handleNodeCall: OmniHandler<Buffer> = async ({
             await import("src/libs/network/manageGCRRoutines")
 
         const response = await manageGCRRoutines(
-            context.peerIdentity ?? "",
+            context.isAuthenticated ? (context.peerIdentity ?? "") : "",
             request.params[0],
             context.remoteAddress,
         )

@@ -101,7 +101,21 @@ export const UNSIGNED_NODE_CALL_CONNECTION_BYTES = 8 * 1024 * 1024
 /** Capacity of the per-IP token bucket, refilled over 10 seconds. */
 export const UNSIGNED_NODE_CALL_IP_BYTES = 8 * 1024 * 1024
 export const UNSIGNED_NODE_CALL_IP_WINDOW_MS = 10_000
+/**
+ * Least bytes a request from a peer that is not a proven validator is charged
+ * against those buckets, whatever its size: about 200 small requests a
+ * second per address.
+ */
+export const OMNI_REQUEST_MIN_CHARGE_BYTES = 4 * 1024
 export const UNSIGNED_NODE_CALL_TRACKED_IPS = 10_000
+
+/**
+ * Answers a peer may send on our outbound connection that no request waits
+ * for, past the late answers of our timed-out requests, before we close it.
+ */
+export const UNSOLICITED_REPLIES_PER_MINUTE = 64
+/** Most timed-out requests per connection whose late answers are not counted. */
+export const LATE_ANSWERS_MAX = 256
 
 /** Request opcodes held to SMALL_REQUEST_MAX_PAYLOAD_SIZE. */
 export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
@@ -132,6 +146,7 @@ export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
     OmniOpcode.GCR_GET_ACCOUNT_BY_IDENTITY,
     OmniOpcode.GCR_GET_ADDRESS_INFO,
     OmniOpcode.GCR_GET_ADDRESS_NONCE,
+    OmniOpcode.WEB2_PROXY_REQUEST,
     OmniOpcode.GET_TWEET,
     OmniOpcode.GET_DISCORD_MESSAGE,
     OmniOpcode.GET_DOMAIN_PROOF,

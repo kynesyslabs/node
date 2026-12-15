@@ -78,7 +78,7 @@ export const transactionHandlers: Record<string, NodeCallHandler> = {
         return response
     },
 
-    getTransactionHistory: async (data, response) => {
+    getTransactionHistory: async (data, response, sender, clientIP) => {
         if (!data.address || !data.type) {
             response.result = 400
             response.response = "No address or type specified"
@@ -93,19 +93,20 @@ export const transactionHandlers: Record<string, NodeCallHandler> = {
             return response
         }
         // Unbounded pages let one caller make the node read and serialise
-        // an address's whole history.
-        response.response = await Chain.getTransactionHistory(
-            data.address,
-            data.type,
-            start,
-            Math.min(limit, HISTORY_MAX_LIMIT),
-        )
-        return response
+        // an address's whole history. A page may also end early at its byte
+        // cap; the caller goes on from start plus the rows it got.
+        const pageLimit = Math.min(limit, HISTORY_MAX_LIMIT)
+        return await pageReads.run(await trustedCallerKey(sender, clientIP), async () => {
+            const rows = await Chain.getTransactionHistory(data.address, data.type, start, pageLimit)
+            response.response = rows
+            response.extra = { start, limit: pageLimit, returned: rows.length }
+            return response
+        })
     },
 
     // Validators exchange pools through the consensus routes, which read
     // the pool whole; this public read pages it.
-    getMempool: async (data, response) => {
+    getMempool: async (data, response, sender, clientIP) => {
         const start = toPageInt(data?.start) ?? 0
         const limit = toPageInt(data?.limit) || MEMPOOL_PUBLIC_PAGE_MAX
         if (start < 0 || limit < 0) {
@@ -114,9 +115,11 @@ export const transactionHandlers: Record<string, NodeCallHandler> = {
             return response
         }
         const pageLimit = Math.min(limit, MEMPOOL_PUBLIC_PAGE_MAX)
-        const { txs, total } = await Mempool.getMempoolPage(start, pageLimit)
-        response.response = txs
-        response.extra = { total, start, limit: pageLimit }
-        return response
+        return await pageReads.run(await trustedCallerKey(sender, clientIP), async () => {
+            const { txs, total } = await Mempool.getMempoolPage(start, pageLimit)
+            response.response = txs
+            response.extra = { total, start, limit: pageLimit, returned: txs.length }
+            return response
+        })
     },
 }

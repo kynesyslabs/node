@@ -148,9 +148,10 @@ function challengeTx(hash: string, evidenceTx: string) {
     } as any
 }
 
-const HOLDS_OWNER = {
+const OWNER_HOLDING_ATA = "So11111111111111111111111111111111111111112"
+const LARGEST_OWNER = {
     context: { slot: 300 },
-    value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }],
+    value: [{ address: new PublicKey(OWNER_HOLDING_ATA), amount: "1", decimals: 0, uiAmount: 1 }],
 }
 
 const txReads: string[] = []
@@ -201,10 +202,13 @@ beforeAll(() => {
         pubkey: PublicKey,
     ) {
         const addr = pubkey.toBase58()
+        if (!(addr in acctData) && addr === OWNER_HOLDING_ATA) {
+            return tokenAccountResp(MINT, BUYER, "1") as never
+        }
         return (addr in acctData ? acctData[addr] : { context: { slot: 300 }, value: null }) as never
     } as never)
-    ownerSpy = spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockResolvedValue(
-        HOLDS_OWNER as never,
+    ownerSpy = spyOn(Connection.prototype, "getTokenLargestAccounts").mockResolvedValue(
+        LARGEST_OWNER as never,
     )
     tipSpy = spyOn(Chain, "getLastBlockNumber").mockImplementation(async () => currentTip)
     statusSpy = spyOn(GCR, "getGCRValidatorStatus").mockImplementation(async () => seatedRow() as never)

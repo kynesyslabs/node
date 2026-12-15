@@ -1,6 +1,7 @@
 import { parentPort, workerData } from "worker_threads"
 import { validateTx } from "./txValidator"
 import { verifySystemRelayTx } from "./systemRelayTx"
+import { verifyXmSignature, type XmSignatureVerdict } from "../../identity/xmSignature"
 import type {
     TxValidationResult,
     WorkerInitData,
@@ -90,6 +91,23 @@ port.on("message", async (msg: WorkerRequest) => {
             )
             port.postMessage({
                 type: "verifyRelayTxResult",
+                requestId: msg.requestId,
+                result,
+            } satisfies WorkerResponse)
+            return
+        }
+
+        if (msg.type === "verifyXmSignature") {
+            let result: XmSignatureVerdict
+            try {
+                // Throws for a chain that is not in WORKER_XM_CHAINS
+                result = { verified: await verifyXmSignature(msg.check) }
+            } catch (err) {
+                // A signature the verifier cannot read is a verdict, not a worker fault.
+                result = { error: String(err) }
+            }
+            port.postMessage({
+                type: "verifyXmSignatureResult",
                 requestId: msg.requestId,
                 result,
             } satisfies WorkerResponse)

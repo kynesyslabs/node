@@ -85,6 +85,7 @@ const {
     SEAT_TXS_JUDGED_PER_BATCH,
 } = await import("src/features/staking/seatAdmission")
 const mempoolLimits = await import("src/libs/blockchain/mempoolLimits")
+const { TLSN_PRESENTATION_CHECKS_PER_BLOCK } = await import("src/utilities/constants")
 const { rebuildReleasedSet, takeReleasedSet } = await import("./releasedTxSet")
 const { resetRoundTxs } = await import("./roundTxs")
 
@@ -180,7 +181,7 @@ describe("a released list naming a staking transaction", () => {
         expect(taken.untaken).toEqual([stake.hash])
         expect(judgedHashes()).toEqual([stake.hash])
         expect(handleStakingTx.mock.calls[0][1]).toEqual({ fresh: true, lane: "list" })
-        expect(receiveOptions).toEqual([{ rebuild: true, listChecks: { started: 0 } }])
+        expect(receiveOptions).toEqual([{ rebuild: true, listChecks: { started: 0 }, tlsnListChecks: { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK } }])
         expect(seatAdmittedHere(stake.hash)).toBe(false)
     })
 

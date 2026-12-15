@@ -2,7 +2,12 @@ import type { Transaction } from "@kynesyslabs/demosdk/types"
 import { getSharedState } from "@/utilities/sharedState"
 import { getMempoolLimits, txWireBytes } from "@/libs/blockchain/mempoolLimits"
 import { mergeRowValues, storedRow } from "@/libs/blockchain/mempoolRow"
-import { proofJudgedAtAdmissionOnly } from "@/libs/blockchain/validation/identityProofKind"
+import {
+    proofJudgedAtAdmissionOnly,
+    proofRecheckedAtApply,
+} from "@/libs/blockchain/validation/identityProofKind"
+import { tlsnVerifiedParams } from "@/forks/tlsnVerifiedGate"
+import { TXS_MAX_BYTES } from "@/libs/gossip/topics"
 
 /**
  * The `identityQuorum` rule (see forkConfig.ts): a round forges with an
@@ -100,10 +105,31 @@ export const SPARE_BYTES_PER_SENDER = 1024 * 1024
  */
 export const IDENTITY_TX_MAX_BYTES = 128 * 1024
 
+/** Room in a TLSN identity link for its claim fields, past the presentation and the revealed transcript. */
+export const TLSN_IDENTITY_CLAIM_SLACK_BYTES = 16 * 1024
+
 /**
- * Why no intake takes `tx` under the rule, or null: its proof is judged at
- * admission only and a copy of it (txWireBytes, as keepSpare counts it) is
- * larger than IDENTITY_TX_MAX_BYTES. Two copies are measured: the tx as it
+ * Most bytes of one identity tx of `tx`'s kind. A kind whose proof apply
+ * checks again is not vouched for, but a failed one is still stored in a
+ * block, so it is bounded as well: a TLSN link by the presentation the chain
+ * verifies, the other kinds by IDENTITY_TX_MAX_BYTES. A TLSN link carries the
+ * presentation twice in hex (payload and edit, 4x its bytes) and the
+ * revealed response twice (at most the presentation's bytes each), plus its
+ * claim fields. Without tlsnVerified, by the largest tx gossip carries.
+ */
+export function identityTxMaxBytes(tx: Transaction): number {
+    if (!proofRecheckedAtApply(tx)) return IDENTITY_TX_MAX_BYTES
+    const method = (tx.content?.data?.[1] as { method?: unknown } | undefined)?.method
+    if (method !== "tlsn_identity_assign") return IDENTITY_TX_MAX_BYTES
+    const params = tlsnVerifiedParams((getSharedState.lastBlockNumber ?? 0) + 1)
+    if (!params) return TXS_MAX_BYTES
+    return Math.max(IDENTITY_TX_MAX_BYTES, 6 * params.maxPresentationBytes + TLSN_IDENTITY_CLAIM_SLACK_BYTES)
+}
+
+/**
+ * Why no intake takes `tx` under the rule, or null: it is an identity tx and
+ * a copy of it (txWireBytes, as keepSpare counts it) is larger than its
+ * kind's limit (identityTxMaxBytes). Two copies are measured: the tx as it
  * arrived, and its row as storage returns it (storedRow), which is what
  * later requests carry and can differ from what arrived. `inserts` are the
  * values of each row it is stored as: for a merge, the one the merge inserts.
@@ -115,7 +141,8 @@ export function identitySizeRefusal(
     tx: Transaction,
     inserts?: readonly object[],
 ): string | null {
-    if (!proofJudgedAtAdmissionOnly(tx)) return null
+    if (tx?.content?.type !== "identity") return null
+    const limit = identityTxMaxBytes(tx)
     const sent = txWireBytes(tx)
     let stored: number
     try {
@@ -126,9 +153,9 @@ export function identitySizeRefusal(
         // Cannot be written out: sized as txWireBytes sizes such a tx.
         stored = Number.MAX_SAFE_INTEGER
     }
-    if (Math.max(sent, stored) <= IDENTITY_TX_MAX_BYTES) return null
+    if (Math.max(sent, stored) <= limit) return null
     const [bytes, copy] = stored > sent ? [stored, "as stored"] : [sent, "as sent"]
-    return `Identity transaction is ${bytes} bytes ${copy}, over the limit of ${IDENTITY_TX_MAX_BYTES}`
+    return `Identity transaction is ${bytes} bytes ${copy}, over the limit of ${limit}`
 }
 
 /**

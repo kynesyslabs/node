@@ -50,7 +50,24 @@ export async function producerFeeRefusal(
     readBalances: (edits: readonly GCREditBalance[]) => Promise<FeeBalances> = tipFeeBalances,
 ): Promise<string | null> {
     const edits = await feeEdits(tx)
-    if (edits.length === 0) return null
+    if (edits.length === 0) {
+        const [{ isForkActive }, { getSharedState }, { chargedFromShippedFee }] = await Promise.all([
+            import("@/forks/forkGates"),
+            import("@/utilities/sharedState"),
+            import("@/libs/blockchain/validation/legacyGas"),
+        ])
+        const height = getSharedState.lastBlockNumber ?? 0
+        if (chargedFromShippedFee(tx as never) && isForkActive("gasFeeSeparation", height)) {
+            const { feeBindingRefusal } = await import("@/libs/blockchain/validation/feeBinding")
+            const bound = await feeBindingRefusal(tx as never, isForkActive("osDenomination", height))
+            if (bound) return bound
+            const { calculateFeeBreakdown } = await import("@/libs/blockchain/routines/calculateCurrentGas")
+            if ((await calculateFeeBreakdown(tx)).total > 0) {
+                return "settlement batch carries no chargeable fee"
+            }
+        }
+        return null
+    }
     return feeBalanceRefusal(edits, await readBalances(edits))
 }
 

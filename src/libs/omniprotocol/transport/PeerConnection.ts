@@ -33,6 +33,7 @@ import {
     ConnectionError,
     ConnectionLostError,
     OmniProtocolError,
+    ReplyTooLargeError,
 } from "../types/errors"
 import {
     ERROR_CODE_UNAUTHORIZED,
@@ -45,6 +46,8 @@ import {
     PEER_CLOSE_GRACE_MS,
     PREAUTH_MAX_PAYLOAD_SIZE,
     UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
+    LATE_ANSWERS_MAX,
+    UNSOLICITED_REPLIES_PER_MINUTE,
 } from "../constants"
 import { omniBufferBudget, omniUnsentBudget, partialFrameDeadlineMs } from "./bufferBudget"
 import { omniAuthFailures } from "./authFailures"
@@ -95,6 +98,33 @@ class SequenceManager {
  * Search sibling connections for an in-flight request.
  * Used when response arrives on different connection than request was sent.
  */
+/**
+ * Answers a peer still owes to requests of ours on a connection to it that
+ * was lost: it may send them on another connection to us, where they are
+ * late answers rather than unsolicited ones. Per peer identity, at most
+ * LATE_ANSWERS_MAX each, for at most LOST_ANSWERS_PEERS peers.
+ */
+const lostAnswers = new Map<string, number>()
+const LOST_ANSWERS_PEERS = 1024
+
+function noteLostAnswers(identity: string, count: number): void {
+    if (count <= 0) return
+    const owed = Math.min((lostAnswers.get(identity) ?? 0) + count, LATE_ANSWERS_MAX)
+    lostAnswers.delete(identity)
+    if (lostAnswers.size >= LOST_ANSWERS_PEERS) {
+        lostAnswers.delete(lostAnswers.keys().next().value!)
+    }
+    lostAnswers.set(identity, owed)
+}
+
+function takeLostAnswer(identity: string): boolean {
+    const owed = lostAnswers.get(identity) ?? 0
+    if (owed <= 0) return false
+    if (owed === 1) lostAnswers.delete(identity)
+    else lostAnswers.set(identity, owed - 1)
+    return true
+}
+
 function findInFlightRequestAcrossConnections(
     peerIdentity: string,
     sequence: number,
@@ -162,6 +192,8 @@ export class PeerConnection extends EventEmitter {
     // Public for cross-connection response routing (fallback lookup)
     public readonly inFlightRequests: Map<number, PendingRequest> = new Map()
     private readonly unmatchedReplyTimes: number[] = []
+    /** Requests of ours that timed out, whose answers may still arrive. */
+    private lateAnswersExpected = 0
 
     // Peer requests this node is still answering. Closing the socket loses
     // the answer: the peer's pending request waits on this socket only.
@@ -257,12 +289,28 @@ export class PeerConnection extends EventEmitter {
                 (opcode, sequence) =>
                     opcode === 0xff && this.awaitsResponse(sequence),
             )
+            // A peer may answer our request on a connection it opened; the
+            // answer is held to that request's bound here too.
+            this.framer.setUnwantedReply(
+                (sequence, payloadLength) =>
+                    sequence !== CONNECTION_REPLY_SEQUENCE &&
+                    this.overReplyCap(sequence, payloadLength),
+            )
             this.setupSocketHandlers()
             this.startAuthTimeout()
         } else {
             // OUTBOUND connection - will connect later
             this.origin = "outbound"
             this._state = ConnectionState.UNINITIALIZED
+            // An answer no request of ours waits for, or one larger than its
+            // request allows, is dropped from its header, before its body is
+            // read.
+            this.framer.setUnwantedReply(
+                (sequence, payloadLength) =>
+                    sequence !== CONNECTION_REPLY_SEQUENCE &&
+                    (!this.awaitsResponse(sequence) ||
+                        this.overReplyCap(sequence, payloadLength)),
+            )
         }
     }
 
@@ -392,6 +440,7 @@ export class PeerConnection extends EventEmitter {
         this.receivedReply = false
         this.refusedAtCapacity = false
         this.unmatchedReplyTimes.length = 0
+        this.lateAnswersExpected = 0
         this.setState(ConnectionState.CONNECTING)
 
         return new Promise((resolve, reject) => {
@@ -513,6 +562,7 @@ export class PeerConnection extends EventEmitter {
         return new Promise((resolve, reject) => {
             const timeoutTimer = setTimeout(() => {
                 this.inFlightRequests.delete(sequence)
+                this.lateAnswersExpected = Math.min(this.lateAnswersExpected + 1, LATE_ANSWERS_MAX)
                 reject(
                     new RequestTimeoutError(
                         `Request timeout after ${timeout}ms`,
@@ -526,6 +576,7 @@ export class PeerConnection extends EventEmitter {
                 reject,
                 timer: timeoutTimer,
                 sentAt: Date.now(),
+                maxReplyBytes: options.maxReplyBytes,
             })
 
             // Encode and send message
@@ -634,6 +685,7 @@ export class PeerConnection extends EventEmitter {
         return new Promise((resolve, reject) => {
             const timeoutTimer = setTimeout(() => {
                 this.inFlightRequests.delete(sequence)
+                this.lateAnswersExpected = Math.min(this.lateAnswersExpected + 1, LATE_ANSWERS_MAX)
                 reject(
                     new RequestTimeoutError(
                         `Request timeout after ${timeout}ms`,
@@ -647,6 +699,7 @@ export class PeerConnection extends EventEmitter {
                 reject,
                 timer: timeoutTimer,
                 sentAt: Date.now(),
+                maxReplyBytes: options.maxReplyBytes,
             })
 
             // Encode and send message with auth
@@ -932,6 +985,7 @@ export class PeerConnection extends EventEmitter {
         }
 
         // Reject all pending requests
+        this.noteLostRequests()
         for (const [, pending] of this.inFlightRequests) {
             clearTimeout(pending.timer)
             pending.reject(
@@ -1072,13 +1126,16 @@ export class PeerConnection extends EventEmitter {
      */
     private guardPartialFrame(completed: boolean): void {
         if (ConnectionStateUtils.isTerminal(this._state)) return
+        this.framer.releaseSpare()
         const held = this.framer.getBufferSize()
+        // The budget counts the memory held, which outlives the frames read.
+        const retained = this.framer.getRetainedBytes()
         const over = omniBufferBudget.update(
             this.remoteIp(),
             this.bufferedCounted,
-            held,
+            retained,
         )
-        this.bufferedCounted = held
+        this.bufferedCounted = retained
         if (over && !this.provenValidator) {
             log.warning(
                 `[PeerConnection] ${this._peerIdentity} closed: partial frames past the buffer budget`,
@@ -1163,6 +1220,18 @@ export class PeerConnection extends EventEmitter {
             return
         }
 
+        if (message.unsolicited) {
+            const owner = this.pendingRequest(header.sequence)
+            if (owner && this.overReplyCap(header.sequence, header.payloadLength)) {
+                const { connection, pending } = owner
+                clearTimeout(pending.timer)
+                connection.inFlightRequests.delete(header.sequence)
+                pending.reject(new ReplyTooLargeError(header.payloadLength, pending.maxReplyBytes!))
+                return
+            }
+            return this.noteUnsolicitedReply()
+        }
+
         if (header.opcode === 0xff) {
             const firstReply = !this.receivedReply
             this.receivedReply = true
@@ -1216,6 +1285,45 @@ export class PeerConnection extends EventEmitter {
 
         // Otherwise, it's an incoming REQUEST - dispatch to handler
         await this.handleIncomingRequest(header, payload as Buffer, auth, !!message.largeUntrustedNodeCall)
+    }
+
+    /**
+     * An answer on our outbound connection that no request waits for. A late
+     * answer to a request of ours that timed out is expected; past those, a
+     * peer that keeps sending them (64 a minute) is disconnected.
+     */
+    /** Whether the answer to our request `sequence` is larger than it allows. */
+    private overReplyCap(sequence: number, payloadLength: number): boolean {
+        const max = this.pendingRequest(sequence)?.pending.maxReplyBytes
+        return max !== undefined && payloadLength > max
+    }
+
+    /** Our request `sequence` waiting for its answer, on this or another connection to this peer. */
+    private pendingRequest(
+        sequence: number,
+    ): { connection: PeerConnection; pending: PendingRequest } | undefined {
+        const pending = this.inFlightRequests.get(sequence)
+        if (pending) return { connection: this, pending }
+        return findInFlightRequestAcrossConnections(this._peerIdentity, sequence, this)
+    }
+
+    private noteUnsolicitedReply(): Promise<void> | void {
+        if (this.lateAnswersExpected > 0) {
+            this.lateAnswersExpected--
+            return
+        }
+        if (takeLostAnswer(this._peerIdentity)) return
+        const now = performance.now()
+        const times = this.unmatchedReplyTimes
+        while (times.length && times[0] <= now - 60_000) times.shift()
+        if (times.push(now) >= UNSOLICITED_REPLIES_PER_MINUTE) return this.close()
+    }
+
+    /** Requests of ours this connection loses, whose answers may come on another one. */
+    private noteLostRequests(): void {
+        // Only an identity this connection proved, or the one we dialled
+        if (this._peerIdentity === "pending") return
+        noteLostAnswers(this._peerIdentity, this.inFlightRequests.size)
     }
 
     private discardUnmatchedReply(): Promise<void> | void {
@@ -1320,6 +1428,7 @@ export class PeerConnection extends EventEmitter {
                     connectionId: `${this.socket?.remoteAddress}:${this.socket?.remotePort}`,
                     remoteAddress: this.socket?.remoteAddress || "unknown",
                     isAuthenticated: this.isUsable(),
+                    isProvenValidator: () => this.provenValidatorVerdict(),
                 },
                 fallbackToHttp: async () => {
                     throw new Error(
@@ -1435,6 +1544,7 @@ export class PeerConnection extends EventEmitter {
         }
 
         // Reject all pending requests
+        this.noteLostRequests()
         for (const [, pending] of this.inFlightRequests) {
             clearTimeout(pending.timer)
             pending.reject(new ConnectionLostError("Connection closed", this.refusedAtCapacity))

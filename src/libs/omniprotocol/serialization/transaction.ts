@@ -1,5 +1,5 @@
 import { PrimitiveDecoder, PrimitiveEncoder } from "./primitives"
-import { parseBoundedJson } from "@/libs/network/boundedJson"
+import { CLIENT_JSON_LIMITS, parseBoundedJson } from "@/libs/network/boundedJson"
 
 function toBigInt(value: unknown): bigint {
     if (typeof value === "bigint") return value
@@ -162,7 +162,7 @@ export function decodeTransaction(buffer: Buffer): DecodedTransaction {
 
     let raw: Record<string, unknown> = {}
     try {
-        raw = parseBoundedJson(rawBytes.value.toString("utf8")) as Record<
+        raw = parseBoundedJson(rawBytes.value.toString("utf8"), CLIENT_JSON_LIMITS) as Record<
             string,
             unknown
         >

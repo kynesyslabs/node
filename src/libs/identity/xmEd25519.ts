@@ -20,11 +20,12 @@ function ed25519Parts(
     publicKey: unknown,
     targetAddress: string,
 ): Ed25519Parts | null {
+    if (typeof signature !== "string" || typeof targetAddress !== "string" || (publicKey != null && typeof publicKey !== "string")) return null
     try {
         switch (chain) {
             case "solana":
                 return {
-                    key: bs58.decode(targetAddress),
+                    key: targetAddress.length <= 64 ? bs58.decode(targetAddress) : new Uint8Array(0),
                     signature: Uint8Array.from(Buffer.from(signature, "base64")),
                 }
             case "ton":
@@ -34,7 +35,7 @@ function ed25519Parts(
                 }
             case "near": {
                 const key = nearKeyBytes(String(publicKey))
-                return key ? { key, signature: bs58.decode(signature) } : null
+                return key ? { key, signature: signature.length <= 128 ? bs58.decode(signature) : new Uint8Array(0) } : null
             }
             case "aptos":
                 return { key: hexBytes(String(publicKey)), signature: hexBytes(signature) }

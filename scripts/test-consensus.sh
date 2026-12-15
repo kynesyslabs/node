@@ -52,6 +52,17 @@ SUITE_FILES=(
     src/libs/blockchain/blockCommitOutcome.test.ts
     src/libs/blockchain/blockRowStorable.test.ts
     src/libs/blockchain/chainBlocks.storedHead.test.ts
+    src/libs/blockchain/gappedNonces.test.ts
+    src/libs/network/endpointValidation.confirmGate.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.unsolicited.test.ts
+    src/libs/omniprotocol/transport/PeerConnection.unsolicited.test.ts
+    src/libs/omniprotocol/protocol/handlers/sync.getMempool.test.ts
+    src/libs/peer/peerReplyBound.test.ts
+    src/libs/network/boundedJson.test.ts
+    src/libs/network/clientJsonNames.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.retained.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.requestCharge.test.ts
+    src/libs/omniprotocol/transport/ConnectionPool.capEviction.test.ts
     src/libs/blockchain/chainTransactions.insert.test.ts
     src/libs/blockchain/chainTransactions.status.test.ts
     src/libs/blockchain/droppedTransactions.test.ts
@@ -86,12 +97,15 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/gcr.balanceOrThrow.test.ts
     src/libs/blockchain/mempool.balanceCheck.test.ts
     src/libs/blockchain/mempool.caps.test.ts
+    src/libs/blockchain/mempool.seatGossip.test.ts
     src/libs/blockchain/mempool.nonceIntegrity.test.ts
     src/libs/blockchain/mempool.editBinding.test.ts
     src/libs/blockchain/mempool.identityAdmission.test.ts
+    src/libs/blockchain/mempool.xmSignerWorker.test.ts
     src/libs/blockchain/mempool.nextBlockRef.test.ts
     src/libs/blockchain/mempool.receive.test.ts
     src/libs/blockchain/mempool.rowLimits.test.ts
+    src/libs/blockchain/mempool.tlsnAdmission.test.ts
     src/libs/blockchain/mempool.txTypes.test.ts
     src/libs/blockchain/nodeTxNonce.test.ts
     src/libs/blockchain/referenceBlockWindow.test.ts
@@ -137,11 +151,13 @@ SUITE_FILES=(
     src/libs/identity/signingRecord.test.ts
     src/libs/identity/tools/twitter.request.test.ts
     src/libs/identity/web2Unlink.test.ts
+    src/libs/identity/xmSignature.parity.test.ts
     src/libs/network/broadcastDisposition.test.ts
     src/libs/network/broadcastReferenceWindow.test.ts
     src/libs/network/consensusSenderCase.test.ts
     src/libs/network/demosWorkScript.execute.test.ts
     src/libs/network/endpointValidation.admissionReason.test.ts
+    src/libs/network/handlers/atomicWorkHandlers.test.ts
     src/libs/network/handlers/blockHandlers.test.ts
     src/libs/network/handlers/getAddressInfo.test.ts
     src/libs/network/handlers/getMempool.test.ts
@@ -244,6 +260,8 @@ SUITE_FILES=(
     tests/staking/stakeProofAgreement.test.ts
     tests/web2/proxy.test.ts
     tests/web2/dahrSessionCap.test.ts
+    tests/web2/web2ProxyRequestLimits.test.ts
+    src/libs/network/web2ProxyRequestRpc.test.ts
     src/libs/abstraction/web2/domainLookup.test.ts
     src/libs/abstraction/web2/githubToken.test.ts
     scripts/test-consensus.registration.test.ts
@@ -269,6 +287,7 @@ SUITE_FILES=(
     src/features/storageprogram/readAuth.test.ts
     src/libs/network/manageGCRRoutines.humanPassportClaim.test.ts
     src/libs/network/manageGCRRoutines.readOnly.test.ts
+    src/libs/network/manageGCRRoutines.syncPush.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts
     src/libs/l2ps/innerTxDecrypt.test.ts
     src/libs/network/routines/transactions/handleL2PSChainId.test.ts
@@ -310,6 +329,7 @@ SUITE_FILES=(
     # XM contract reads, XM results and XM/DemosWork request logs
     src/features/multichain/routines/errorKind.test.ts
     src/features/multichain/routines/executors/contract_read.test.ts
+    src/features/multichain/routines/executors/contract_read.bounds.test.ts
     src/features/multichain/routines/executors/executorLogs.test.ts
     src/libs/network/routines/transactions/demosWork/handleDemosWorkRequest.test.ts
     src/features/multichain/routines/executors/unknownOutcome.test.ts

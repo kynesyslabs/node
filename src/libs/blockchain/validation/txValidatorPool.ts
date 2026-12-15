@@ -23,6 +23,7 @@ import type {
 } from "./types"
 import type { signedObject } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto"
 import { PoolBusyError } from "./txValidatorPool.errors"
+import type { XmSignatureCheck, XmSignatureVerdict } from "../../identity/xmSignature"
 
 // Validate batches of every size go through the pool. The point of the pool
 // is to keep crypto work off the main event loop, not to amortize IPC; a
@@ -71,6 +72,9 @@ export const GENERAL_LANE_MAX_PENDING = 4096
  * key's own failure bucket.
  */
 export const GENERAL_LANE_RESERVED = 1024
+
+/** Cap on concurrent general-lane xm signature checks (`verifyXmSignatureUnlessBusy`). */
+export const XM_VERIFY_MAX_PENDING = GENERAL_LANE_MAX_PENDING / 4
 
 interface WorkerHandle {
     worker: Worker
@@ -138,6 +142,7 @@ export default class TxValidatorPool {
     private started = false
     private stopping = false
     private nodeShutdownTriggered = false
+    private xmVerifyPending = 0
 
     static getInstance(): TxValidatorPool {
         if (!this._instance) this._instance = new TxValidatorPool()
@@ -289,7 +294,7 @@ export default class TxValidatorPool {
             pending.resolve(msg.results)
         } else if (msg.type === "signResult") {
             pending.resolve(msg.signedObject)
-        } else if (msg.type === "verifyResult") {
+        } else if (msg.type === "verifyResult" || msg.type === "verifyXmSignatureResult") {
             pending.resolve(msg.result)
         } else if (msg.type === "verifyRelayTxResult") {
             pending.resolve(msg.result)
@@ -502,6 +507,38 @@ export default class TxValidatorPool {
             : GENERAL_LANE_MAX_PENDING
         if (this.generalLanePending() >= cap) throw new PoolBusyError()
         return this.verify(signed)
+    }
+
+    /** Runs an xm signature check in a worker on `lane` without busy caps. */
+    async verifyXmSignature(
+        check: XmSignatureCheck,
+        lane: PoolLane = "general",
+    ): Promise<XmSignatureVerdict> {
+        if (!this.started || this.workers.length === 0) throw new PoolBusyError()
+        const handle = this.pickWorker(lane)
+        if (!handle) throw new Error("no workers available")
+        const requestId = randomUUID()
+        return this.dispatchOne<XmSignatureVerdict>(handle, requestId, {
+            type: "verifyXmSignature",
+            requestId,
+            check,
+        })
+    }
+
+    /** General-lane xm signature check refused with PoolBusyError at XM_VERIFY_MAX_PENDING or GENERAL_LANE_MAX_PENDING. */
+    async verifyXmSignatureUnlessBusy(check: XmSignatureCheck): Promise<XmSignatureVerdict> {
+        if (
+            this.xmVerifyPending >= XM_VERIFY_MAX_PENDING ||
+            this.generalLanePending() >= GENERAL_LANE_MAX_PENDING
+        ) {
+            throw new PoolBusyError()
+        }
+        this.xmVerifyPending++
+        try {
+            return await this.verifyXmSignature(check, "general")
+        } finally {
+            this.xmVerifyPending--
+        }
     }
 
     /**

@@ -26,6 +26,9 @@ import { resetSolanaProofCacheForTesting, verifyChallengeEvidence, verifyCurrent
 const MINT = "7M7TxyCHoX3jmUNh68QxWWnUSbxJwEUTJoN5dHxTctGH"
 const OWNER = "2edqWDWbFkTjkcTb4zzj3PwQBHJeXbFuiAynm4bj46yP"
 const BUYER = "35MxXW1w6WodorZqZxoZVpXaukNo2n6q2T8zwgamPL3e"
+const HOLDER_ATA = "HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH"
+const EMPTY_ATA = "11111111111111111111111111111112"
+const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 const PROOF_SIG = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
 const EVIDENCE_SIG = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM9hxRbmg6uMLCpjxvBuHFTaN8wPBaDJVHxuN6Lw6dZZMCt"
 const recorded = { mint: MINT, owner: OWNER, proofTx: PROOF_SIG }
@@ -74,17 +77,75 @@ function parsedTx(slot: number, pre: Row[], post: Row[], logBytes = 0, extraBala
 }
 
 let replies: Record<string, unknown> = {}
+let statusOverride: number | null = null
 let server: Server
 let port = 0
+
+function parsedTokenAccount(mint: string, owner: string, amount: string, slot = 300) {
+    return {
+        context: { slot },
+        value: {
+            executable: false,
+            lamports: 2_039_280,
+            owner: TOKEN_PROGRAM,
+            rentEpoch: 0,
+            data: {
+                program: "spl-token",
+                parsed: {
+                    type: "account",
+                    info: {
+                        mint,
+                        owner,
+                        tokenAmount: { amount, decimals: 0, uiAmount: Number(amount), uiAmountString: amount },
+                    },
+                },
+                space: 165,
+            },
+        },
+    }
+}
+
+function tokenAccountEntry(pubkey: string, owner: string, amount: string) {
+    return {
+        pubkey,
+        account: {
+            executable: false,
+            lamports: 2_039_280,
+            owner: TOKEN_PROGRAM,
+            rentEpoch: 0,
+            data: {
+                program: "spl-token",
+                parsed: {
+                    type: "account",
+                    info: {
+                        isNative: false,
+                        mint: MINT,
+                        owner,
+                        state: "initialized",
+                        tokenAmount: { amount, decimals: 0, uiAmount: Number(amount), uiAmountString: amount },
+                    },
+                },
+                space: 165,
+            },
+        },
+    }
+}
 
 beforeAll(async () => {
     server = createServer((req, res) => {
         let body = ""
         req.on("data", chunk => (body += chunk))
         req.on("end", () => {
-            const call = JSON.parse(body) as { id: unknown; params: unknown[] }
+            if (statusOverride !== null) {
+                res.writeHead(statusOverride, { "Content-Type": "text/plain" })
+                res.end("upstream error")
+                return
+            }
+            const call = JSON.parse(body) as { id: unknown; method: string; params: unknown[] }
+            const key = `${call.method}:${String(call.params[0])}`
+            const result = key in replies ? replies[key] : replies[String(call.params[0])] ?? null
             res.writeHead(200, { "Content-Type": "application/json" })
-            res.end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result: replies[String(call.params[0])] ?? null }))
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result }))
         })
     })
     await new Promise<void>(r => server.listen(0, "127.0.0.1", r))
@@ -94,6 +155,7 @@ afterAll(() => new Promise<void>(r => server.close(() => r())))
 
 beforeEach(() => {
     // Two host names for one loopback server, so two hosts can agree
+    statusOverride = null
     identity.solanaRpc = ""
     identity.validatorSolanaRpcs = `http://127.0.0.1:${port},http://localhost:${port}`
     resetSolanaConnectionsForTesting()
@@ -129,12 +191,88 @@ describe("a transaction read", () => {
     })
 })
 
-describe("an owner's token accounts read", () => {
-    it("refuses a reply over the account cap: one mint's accounts of one owner are a few hundred bytes", async () => {
+describe("an owner's single-NFT read", () => {
+    it("verifies an owner who has many empty token accounts alongside the holding account", async () => {
+        const ownerAccountsReply = {
+            context: { slot: 300 },
+            value: [
+                tokenAccountEntry(HOLDER_ATA, OWNER, "1"),
+                ...Array.from({ length: 180 }, () => tokenAccountEntry(EMPTY_ATA, OWNER, "0")),
+            ],
+        }
+        expect(JSON.stringify(ownerAccountsReply).length).toBeGreaterThan(SOLANA_ACCOUNT_MAX_BYTES)
         replies = {
-            [OWNER]: {
+            [`getTokenAccountsByOwner:${OWNER}`]: ownerAccountsReply,
+            [`getTokenLargestAccounts:${MINT}`]: {
                 context: { slot: 300 },
-                value: Array.from({ length: 2_000 }, () => ({ pubkey: BUYER, account: { data: { parsed: { info: { padding: "z".repeat(100) } } } } })),
+                value: [
+                    { address: HOLDER_ATA, amount: "1", decimals: 0, uiAmount: 1, uiAmountString: "1" },
+                    ...Array.from({ length: 19 }, () => ({
+                        address: EMPTY_ATA,
+                        amount: "0",
+                        decimals: 0,
+                        uiAmount: 0,
+                        uiAmountString: "0",
+                    })),
+                ],
+            },
+            [`getAccountInfo:${HOLDER_ATA}`]: parsedTokenAccount(MINT, OWNER, "1", 300),
+        }
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 300 })
+    })
+
+    it("rejects a non-owner when the holding account belongs to another wallet", async () => {
+        replies = {
+            [`getTokenLargestAccounts:${MINT}`]: {
+                context: { slot: 300 },
+                value: [
+                    { address: HOLDER_ATA, amount: "1", decimals: 0, uiAmount: 1, uiAmountString: "1" },
+                    ...Array.from({ length: 19 }, () => ({
+                        address: EMPTY_ATA,
+                        amount: "0",
+                        decimals: 0,
+                        uiAmount: 0,
+                        uiAmountString: "0",
+                    })),
+                ],
+            },
+            [`getAccountInfo:${HOLDER_ATA}`]: parsedTokenAccount(MINT, BUYER, "1", 300),
+        }
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("invalid")
+    })
+
+    it("reports unreachable when endpoints fail", async () => {
+        statusOverride = 503
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
+    })
+
+    it("refuses a largest-accounts reply over the account cap", async () => {
+        replies = {
+            [`getTokenLargestAccounts:${MINT}`]: {
+                context: { slot: 300 },
+                value: Array.from({ length: 2_000 }, () => ({
+                    address: EMPTY_ATA,
+                    amount: "0",
+                    decimals: 0,
+                    uiAmount: 0,
+                    padding: "z".repeat(100),
+                })),
+            },
+        }
+        const r = await verifyCurrentOwner(MINT, OWNER)
+        expect(r.status).toBe("unreachable")
+        expect((r as { reason: string }).reason).toContain(`exceeds ${SOLANA_ACCOUNT_MAX_BYTES} bytes`)
+    })
+
+    it("refuses a holding-account reply over the account cap", async () => {
+        replies = {
+            [`getTokenLargestAccounts:${MINT}`]: {
+                context: { slot: 300 },
+                value: [{ address: HOLDER_ATA, amount: "1", decimals: 0, uiAmount: 1, uiAmountString: "1" }],
+            },
+            [`getAccountInfo:${HOLDER_ATA}`]: {
+                context: { slot: 300 },
+                value: { padding: "z".repeat(SOLANA_ACCOUNT_MAX_BYTES + 1024) },
             },
         }
         const r = await verifyCurrentOwner(MINT, OWNER)

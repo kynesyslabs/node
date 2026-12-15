@@ -20,6 +20,16 @@ export interface BodyLimitOptions {
     inFlight: InFlightLimits
     /** Bound on bodies over maxBytes still being served. */
     largeInFlight: InFlightLimits
+    /**
+     * Optional budget check for a body over maxBytes, called with the caller
+     * key and declared length once an in-flight slot is reserved and before
+     * the body is read. Returning false turns the request away with 429.
+     */
+    admitLargeBody?: (
+        caller: string,
+        length: number,
+        req: Request,
+    ) => Promise<boolean> | boolean
 }
 
 const BODYLESS_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
@@ -34,9 +44,9 @@ function reject(status: number, error: string, limit?: number): Response {
     )
 }
 
-function busy(): Response {
+function busy(error = "Too many request bytes in flight"): Response {
     return new Response(
-        JSON.stringify({ error: "Too many request bytes in flight" }),
+        JSON.stringify({ error }),
         {
             status: 429,
             headers: {
@@ -88,6 +98,7 @@ export function bodyLimit(options: BodyLimitOptions): Middleware {
         }
 
         let release: (() => void) | null
+        let largeCaller: string | null = null
         if (length <= options.maxBytes) {
             if (length <= options.trackedMinBytes) {
                 return await next()
@@ -101,6 +112,7 @@ export function bodyLimit(options: BodyLimitOptions): Middleware {
             if (caller === null) {
                 return reject(413, "Request body too large", options.maxBytes)
             }
+            largeCaller = caller
             release = largeInFlight.reserve(caller, length)
         }
 
@@ -108,6 +120,13 @@ export function bodyLimit(options: BodyLimitOptions): Middleware {
             return busy()
         }
         try {
+            if (
+                largeCaller !== null &&
+                options.admitLargeBody &&
+                !(await options.admitLargeBody(largeCaller, length, req))
+            ) {
+                return busy("Mempool exchange over budget")
+            }
             return await next()
         } finally {
             release()

@@ -7,6 +7,7 @@ import {
     MIN_JSON_CONTAINERS,
     jsonShapeProblem,
     parseBoundedJson,
+    topLevelMemberIs,
 } from "./boundedJson"
 
 const FOUR_MIB = 4 * 1024 * 1024
@@ -69,5 +70,42 @@ describe("parseBoundedJson", () => {
     it("still leaves malformed JSON to JSON.parse", () => {
         expect(() => parseBoundedJson('{"a":"unterminated')).toThrow(SyntaxError)
         expect(() => parseBoundedJson("{]")).toThrow(SyntaxError)
+    })
+})
+
+describe("topLevelMemberIs", () => {
+    const M = "web2ProxyRequest"
+    // Each document with whether JSON.parse(doc).method === M.
+    const docs: Array<[string, boolean]> = [
+        [`{"method":"${M}"}`, true],
+        [` {\n "method" :\t"${M}" , "params":[] }`, true],
+        [`{"params":[{"method":"${M}"}],"method":"ping"}`, false],
+        [`{"params":{"method":"${M}"},"method":"${M}"}`, true],
+        [`{"method":"${M}","params":[],"method":"ping"}`, false],
+        [`{"method":"ping","params":[],"method":"${M}"}`, true],
+        [`{"\\u006dethod":"web2\\u0050roxyRequest"}`, true],
+        [`{"me\\thod":"${M}"}`, false],
+        [`{"method":"${M}\\u0000"}`, false],
+        [`{"method":["${M}"]}`, false],
+        [`{"method":{"method":"${M}"}}`, false],
+        [`{"method":5,"x":"${M}"}`, false],
+        [`{"method":"${M}","method":null}`, false],
+        [`{"x":"method","y":"${M}"}`, false],
+        [`{"a":{"b":"}"},"c":"\\"","method":"${M}"}`, true],
+        [`{"a":"\\\\","method":"${M}"}`, true],
+        [`["method","${M}"]`, false],
+    ]
+
+    it("agrees with JSON.parse on the method member", () => {
+        for (const [doc, expected] of docs) {
+            expect((JSON.parse(doc) as { method?: unknown }).method === M).toBe(expected)
+            expect([doc, topLevelMemberIs(doc, "method", M)]).toEqual([doc, expected])
+        }
+    })
+
+    it("finds the member after a large value without parsing it", () => {
+        const doc = JSON.stringify({ params: [{ h: "x".repeat(FOUR_MIB) }], method: M })
+        expect(topLevelMemberIs(doc, "method", M)).toBe(true)
+        expect(topLevelMemberIs(doc.replace(`"${M}"`, '"ping"'), "method", M)).toBe(false)
     })
 })

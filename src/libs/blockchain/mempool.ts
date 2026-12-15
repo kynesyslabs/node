@@ -28,8 +28,16 @@ import {
 import { checkTxAdmissible } from "./validation/txAdmission"
 import { clientTxTypeRefusal, genesisTxRefusal } from "./validation/txTypes"
 import { feePayer } from "./validation/feePayer"
-import { legacyGasRetired, withoutLegacyGas } from "./validation/legacyGas"
+import {
+    chargedFromShippedFee,
+    legacyGasRetired,
+    withoutLegacyGas,
+} from "./validation/legacyGas"
 import { deriveFeeEditsForApply } from "./gcr/gcr_routines/applyFeeEdits"
+import {
+    isTlsnStore, orderTlsnMergeStores, safeTlsnArgumentsRefusal,
+    TLSN_MERGE_REPLY_SOURCE_REFUSED_LIMIT, tlsnGossipRefusal, tlsnMergeRefusal, tlsnVerifiedAtTip,
+} from "./gcr/tlsnTransitions"
 import {
     admissionRefusal,
     transactionRowRefusal,
@@ -41,10 +49,12 @@ import {
 } from "./validation/identityAdmission"
 import { takeIdentityProofCheck } from "./validation/identityProofBudget"
 import { proofJudgedAtAdmissionOnly } from "./validation/identityProofKind"
+import { createMainThreadXmBudgets, withRebuildXmChecks } from "@/libs/identity/xmMainThreadBudget"
 import { mergeRowValues } from "./mempoolRow"
+import { GappedTxs, executableChainEnd, gappedSenderRefusal } from "./gappedNonces"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
 import {
-    isWithinDeepWindow,
+    isWithinPoolWindow,
     poolCutoffAfter,
     referenceBlockRoomAt,
     signedReferenceBlock,
@@ -55,7 +65,11 @@ import { identityQuorumActive } from "@/forks/identityQuorumGate"
 import { l2psGateRefusal, l2psOff } from "@/forks/l2psGate"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
 import { tlsnDisabled, tlsnDisabledRefusal } from "@/forks/tlsnDisabledGate"
-import { nftGatingActive, nftGatingAtTip } from "@/forks/nftValidatorGatingGate"
+import {
+    SEAT_TX_TYPES,
+    nftGatingActive,
+    nftGatingAtTip,
+} from "@/forks/nftValidatorGatingGate"
 import {
     seatHolderChallengeActive,
     seatHolderChallengeAtTip,
@@ -63,7 +77,6 @@ import {
 import {
     SEAT_JUDGE_TIMEOUT_MS,
     SEAT_TXS_JUDGED_PER_BATCH,
-    SOLANA_SEAT_TX_TYPES,
     recordSeatVerdict,
     seatAdmittedHere,
     seatPoolRefusal,
@@ -83,8 +96,11 @@ import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
 import {
     MEMPOOL_MAX_NONCE_AHEAD,
     MERGE_POOL_CEILING_BYTES,
+    READ_PAGE_MAX_BYTES,
+    TLSN_PRESENTATION_CHECKS_PER_BLOCK,
     TRANSACTION_STATUS,
 } from "@/utilities/constants"
+import { pageReplyBytes } from "./readPage"
 import {
     EvictionCandidate,
     MempoolRejectReason,
@@ -125,6 +141,22 @@ const SIGNED_TS_SQL =
     "(CASE WHEN json_typeof(\"content\"->'timestamp') = 'number' " +
     "AND \"content\"->>'timestamp' ~ '^[1-9][0-9]{0,14}$' " +
     "THEN (\"content\"->>'timestamp')::bigint END)"
+
+// Whether a stored row carries a work-attempt replay edit, matching `isWorkReplay`.
+const WORK_REPLAY_SQL =
+    "EXISTS (SELECT 1 FROM json_array_elements(" +
+    "CASE WHEN json_typeof(\"content\"->'gcr_edits') = 'array' " +
+    "THEN \"content\"->'gcr_edits' ELSE '[]'::json END" +
+    ") AS e WHERE json_typeof(e) = 'object' " +
+    "AND e->>'type' = 'work-attempt' AND e->>'attemptClass' = 'replay')"
+
+/**
+ * Effective fee used for eviction ranking, in OS. Transactions that are not
+ * charged their shipped `transaction_fee` (`!chargedFromShippedFee`) rank at 0.
+ */
+export function evictionFee(tx: Pick<Transaction, "content">): bigint {
+    return chargedFromShippedFee(tx) ? txTotalFee(tx.content?.transaction_fee) : 0n
+}
 
 type PoolTx = Transaction & { reference_block: number }
 
@@ -184,6 +216,8 @@ export interface ReceiveOptions {
     lockedCandidate?: boolean
     /** The txs are fetched for the round's released list: their settlement batches' new proof checks count for the list, not their senders. */
     listChecks?: ProofChecks
+    /** The txs are fetched for the round's released list: their TLSNotary stores' fresh verification checks count for the list. */
+    tlsnListChecks?: { remaining: number }
     /** The validator a merge transport authenticated as this merge request's sender. */
     mergePeer?: string
     /**
@@ -404,18 +438,36 @@ export default class Mempool {
     /**
      * One page of the whole pool in getMempool's order, with the pool size.
      */
+    /**
+     * A page of the pool, sizes first so rows past the page's byte cap
+     * (pageReplyBytes) are never loaded; it holds at least one row.
+     */
     public static async getMempoolPage(start: number, limit: number) {
-        const [txs, total] = await this.repo.findAndCount({
-            order: {
-                timestamp: "ASC",
-                reference_block: "ASC",
-                hash: "ASC",
-            },
-            skip: start,
-            take: limit,
-        })
+        const sized: Array<{ hash: string; bytes: string | number }> = await this.repo
+            .createQueryBuilder("m")
+            .select("m.hash", "hash")
+            .addSelect("octet_length(m::text)", "bytes")
+            .orderBy("m.timestamp", "ASC")
+            .addOrderBy("m.reference_block", "ASC")
+            .addOrderBy("m.hash", "ASC")
+            .offset(start)
+            .limit(limit)
+            .getRawMany()
+        const total = await this.repo.count()
+        const maxBytes = pageReplyBytes(READ_PAGE_MAX_BYTES)
+        const hashes: string[] = []
+        let used = 0
+        for (const row of sized) {
+            const bytes = Number(row.bytes) || 0
+            if (hashes.length > 0 && used + bytes > maxBytes) break
+            used += bytes
+            hashes.push(row.hash)
+        }
+        const rows = hashes.length === 0 ? [] : await this.repo.find({ where: { hash: In(hashes) } })
+        const order = new Map(hashes.map((hash, i) => [hash, i]))
+        rows.sort((a, b) => (order.get(a.hash) ?? 0) - (order.get(b.hash) ?? 0))
         return {
-            txs: txs as (Transaction & { reference_block: number })[],
+            txs: rows as (Transaction & { reference_block: number })[],
             total,
         }
     }
@@ -530,13 +582,32 @@ export default class Mempool {
         return Number(rows[0]?.nonce ?? 0)
     }
 
-    /** Whether a `validatorChallenge` naming `validator` waits in the pool. */
+    /**
+     * Whether a `validatorChallenge` naming `validator` waits in the pool and
+     * can execute: inside the pool window, with a nonce on its sender's
+     * executable chain (the confirmed nonce + 1 and on through the sender's
+     * pending nonces). One that waits on a nonce nobody sent never reaches a
+     * block, so it must not keep a watcher from filing its own.
+     */
     public static async hasPendingChallenge(validator: string): Promise<boolean> {
-        const rows = await this.repo.query(
-            `SELECT 1 FROM "mempooltx" WHERE "content"->>'type' = 'validatorChallenge' AND LOWER("content"->'data'->1->>'validator') = $1 LIMIT 1`,
-            [validator.toLowerCase()],
-        )
-        return rows.length > 0
+        const head = getSharedState.lastBlockNumber ?? 0
+        const rows: Array<{ sender: string | null; signer: string | null; nonce: string | null }> =
+            await this.repo.query(
+                `SELECT LOWER(COALESCE(NULLIF("content"->>'from_ed25519_address', ''), "content"->>'from')) AS sender, COALESCE(NULLIF("content"->>'from_ed25519_address', ''), "content"->>'from') AS signer, "content"->>'nonce' AS nonce FROM "mempooltx" WHERE "content"->>'type' = 'validatorChallenge' AND LOWER("content"->'data'->1->>'validator') = $1 AND "reference_block" >= $2 LIMIT 16`,
+                [validator.toLowerCase(), poolCutoffAfter(head)],
+            )
+        for (const row of rows) {
+            const nonce = Number(row.nonce)
+            if (!row.sender || !row.signer || !Number.isSafeInteger(nonce)) continue
+            const account = await this.repo.manager
+                .getRepository(GCRMain)
+                .findOne({ where: { pubkey: row.signer } })
+            const confirmed = account?.nonce ?? 0
+            if (nonce <= confirmed) continue
+            const pending = await this.pendingNoncesOf(this.repo, row.sender, head)
+            if (nonce <= executableChainEnd(confirmed, [...pending, nonce])) return true
+        }
+        return false
     }
 
     /** Hash, sender, signed nonce and type of every pending tx from `addresses`. */
@@ -662,14 +733,30 @@ export default class Mempool {
     /** Every row's eviction ranking inputs. Only read when the pool is full. */
     public static async listEvictionCandidates(): Promise<EvictionCandidate[]> {
         const rows = await this.repo.query(
-            `SELECT "hash", ${SIGNED_TS_SQL} AS ts, "content"->'transaction_fee' AS fee, (${STORED_BYTES_SQL}) AS bytes FROM "mempooltx" WHERE ${notOwnRelaySql()}`,
+            `SELECT "hash", ${SIGNED_TS_SQL} AS ts, "content"->>'type' AS type, "content"->'transaction_fee' AS fee, ${WORK_REPLAY_SQL} AS is_replay, (${STORED_BYTES_SQL}) AS bytes FROM "mempooltx" WHERE ${notOwnRelaySql()}`,
         )
         const locked = this.keptHashes()
         return rows.filter((row: { hash: string }) => !locked.has(row.hash)).map(
-            (row: { hash: string; ts: string | null; fee: unknown; bytes: string }) => ({
+            (row: {
+                hash: string
+                ts: string | null
+                type: string | null
+                fee: unknown
+                is_replay: boolean
+                bytes: string
+            }) => ({
                 hash: row.hash,
                 timestamp: row.ts === null ? 0 : Number(row.ts),
-                fee: txTotalFee(row.fee as Parameters<typeof txTotalFee>[0]),
+                // A tx waiting on an unsent nonce cannot apply, so never pays.
+                fee: this.gapped.has(row.hash) ? 0n : evictionFee({
+                    content: {
+                        type: row.type ?? "",
+                        transaction_fee: row.fee,
+                        ...(row.is_replay
+                            ? { gcr_edits: [{ type: "work-attempt", attemptClass: "replay" }] }
+                            : {}),
+                    } as unknown as Transaction["content"],
+                }),
                 bytes: Number(row.bytes),
             }),
         )
@@ -677,6 +764,9 @@ export default class Mempool {
 
     private static lastAgeSweep = 0
     private static lastGossipEvictAttempt = 0
+
+    /** The txs this node pooled that wait on a nonce nobody has sent (see gappedNonces). */
+    public static readonly gapped = new GappedTxs()
 
     /**
      * Drops txs whose signed timestamp is past the pool lifetime, or is not
@@ -784,6 +874,10 @@ export default class Mempool {
         if (origin === "internal" || sender === null || getSharedState.inConsensusLoop) {
             return refuse(full)
         }
+        const fee = evictionFee(tx)
+        if (fee <= 0n) {
+            return refuse(full)
+        }
         // A try counts from here, refused or failed, timed when it gets here:
         // the queries above can be slow. Gossip only comes in under
         // Mempool.lock (addTransactionWithLock), so no other lock. A clock
@@ -799,7 +893,6 @@ export default class Mempool {
 
         // One balance read, and only at a full pool: the fee payer's, which
         // is `sender` before feePayerBinding.
-        const fee = txTotalFee(tx.content?.transaction_fee)
         try {
             const { default: GCR } = await import("./gcr/gcr")
             const payer = feePayer(tx)
@@ -873,6 +966,42 @@ export default class Mempool {
         return taken > 0
             ? `A transaction with nonce ${nonce} from this sender is already pending`
             : null
+    }
+
+    /** The nonces `account` has pending whose reference block is still in the window. */
+    private static async pendingNoncesOf(
+        repo: Repository<MempoolTx>,
+        account: string,
+        head: number,
+    ): Promise<number[]> {
+        const rows: Array<{ nonce: unknown }> = await repo
+            .createQueryBuilder("tx")
+            .select("tx.nonce", "nonce")
+            .where(
+                "LOWER(COALESCE(NULLIF(tx.content->>'from_ed25519_address', ''), tx.content->>'from')) = :account",
+                { account },
+            )
+            .andWhere("tx.reference_block >= :cutoff", {
+                cutoff: head - referenceBlockRoomAt(head),
+            })
+            .getRawMany()
+        return rows.map(row => Number(row.nonce)).filter(Number.isSafeInteger)
+    }
+
+    /** Which of `hashes` are still pooled. */
+    private static async pooledHashes(
+        repo: Repository<MempoolTx>,
+        hashes: string[],
+    ): Promise<Set<string>> {
+        const pooled = new Set<string>()
+        for (let i = 0; i < hashes.length; i += 500) {
+            const rows = await repo.find({
+                select: { hash: true },
+                where: { hash: In(hashes.slice(i, i + 500)) },
+            })
+            for (const row of rows) pooled.add(row.hash)
+        }
+        return pooled
     }
 
     /** The sender, nonce and account the insert-time nonce rules judge a tx by. */
@@ -1012,6 +1141,20 @@ export default class Mempool {
         if (identity.ok === false) {
             return { accepted: false, reason: identity.reason }
         }
+
+        if (isTlsnStore(tx) && isForkActive("tlsnVerified", head)) {
+            const argRefusal = safeTlsnArgumentsRefusal(tx, head)
+            if (argRefusal !== null) return { accepted: false, reason: argRefusal }
+            try {
+                const balanceRefusal = await this.feePayerBalanceRefusal(tx, head)
+                if (balanceRefusal !== null) return { accepted: false, reason: balanceRefusal }
+            } catch (e) {
+                log.error(`[Mempool.ingestGossiped] fee payer balance read failed for ${tx.hash}: ${e instanceof Error ? e.message : String(e)}`)
+                return { accepted: false, reason: "failed to read fee payer balance" }
+            }
+        }
+        const tlsnRefusal = await tlsnGossipRefusal(tx, head, validityData.rpc_public_key?.data)
+        if (tlsnRefusal !== null) return { accepted: false, reason: tlsnRefusal }
 
         const seatRefusal = await this.gossipSeatRefusal(tx)
         if (seatRefusal !== null) {
@@ -1208,16 +1351,13 @@ export default class Mempool {
     }
 
     /**
-     * Why a gossiped seat transaction may not enter the pool, or null. The
-     * merge judges only txs a member has not pooled yet, so one pooled from
-     * gossip would reach a block on its publisher's word alone; its NFT
-     * proof or challenge evidence is judged on Solana here, as at RPC
-     * intake. One Solana cannot answer for is refused too: its RPC node
-     * still holds it and the merge judges it there.
+     * Why a gossiped seat transaction may not enter the pool, or null. Judges
+     * every seat transaction type (`SEAT_TX_TYPES`) under `nftValidatorGating`
+     * via `judgeSeatTransactions` and records the local verdict.
      */
     public static async gossipSeatRefusal(tx: Transaction): Promise<string | null> {
         const type = tx.content?.type as string | undefined
-        if (!type || !SOLANA_SEAT_TX_TYPES.has(type) || !nftGatingAtTip()) return null
+        if (!type || !SEAT_TX_TYPES.has(type) || !nftGatingAtTip()) return null
         const [verdict] = await this.judgeSeatTransactions([tx], recordSeatVerdict, "intake", true)
         if (verdict === null || verdict === undefined) return "seat transaction not judged"
         return verdict.success ? null : verdict.message
@@ -1262,7 +1402,8 @@ export default class Mempool {
         // feature gates hold here too, not only at RPC and gossip intake.
         const featureOff =
             l2psGateRefusal(transaction, l2psOff()) ??
-            tlsnDisabledRefusal(transaction, tlsnDisabled())
+            tlsnDisabledRefusal(transaction, tlsnDisabled()) ??
+            safeTlsnArgumentsRefusal(transaction)
         if (featureOff !== null) {
             return { confirmationBlock: null, error: featureOff }
         }
@@ -1390,6 +1531,8 @@ export default class Mempool {
         // checks below have passed. `evicted` is what that delete removed.
         const evict = verdict.evict
         let evicted: string[] = []
+        // The bytes of a tx that waits on an unsent nonce, noted once pooled.
+        let waitingBytes = 0
         const noteEvicted = () => {
             for (let i = 0; i < evicted.length; i++) countMempoolRejection("evicted")
             recordDropped(evicted, "evicted_fee")
@@ -1477,6 +1620,31 @@ export default class Mempool {
                                 )
                                 return { confirmationBlock: null, error: refusal }
                             }
+                            const pendingNonces = await this.pendingNoncesOf(
+                                mempoolRepo,
+                                nonceAccount,
+                                blockHeight,
+                            )
+                            waitingBytes =
+                                txNonce > executableChainEnd(accountNonce, pendingNonces) + 1
+                                    ? txStoredBytes(transaction)
+                                    : 0
+                            const gapRefusal =
+                                (waitingBytes > 0 && transaction.content?.type === "validatorChallenge"
+                                    ? `A challenge must take its sender's next nonce (${executableChainEnd(accountNonce, pendingNonces) + 1}), not ${txNonce}`
+                                    : null) ??
+                                gappedSenderRefusal(txNonce, accountNonce, pendingNonces) ??
+                                (waitingBytes > 0
+                                    ? await this.gapped.refusal(waitingBytes, hashes =>
+                                          this.pooledHashes(mempoolRepo, hashes),
+                                      )
+                                    : null)
+                            if (gapRefusal) {
+                                log.warning(
+                                    `[Mempool.addTransaction] Refusing ${transaction.hash}: ${gapRefusal}`,
+                                )
+                                return { confirmationBlock: null, error: gapRefusal }
+                            }
                         }
 
                         if (evict.length > 0) {
@@ -1506,7 +1674,11 @@ export default class Mempool {
                 )
                 // Only once the commit has removed the victims; a refusal
                 // returned from inside the callback evicts nothing.
-                if (result.error === "") noteEvicted()
+                if (result.error === "") {
+                    noteEvicted()
+                    for (const hash of evicted) this.gapped.forget(hash)
+                    if (waitingBytes > 0) this.gapped.note(transaction.hash, waitingBytes)
+                }
                 return result
             } catch (error) {
                 let message = "Error: Failed to add transaction to mempool"
@@ -1623,15 +1795,14 @@ export default class Mempool {
     }
 
     /**
-     * Why `tx`, a gasless seat transaction under `nftValidatorGating`, may
-     * not join the pool beside its sender's others, or null. Each one is
-     * read from Solana again at every merge, so a sender holding many costs
-     * every node that many reads per round. The merge does not apply it:
-     * every committee member must end a merge with the same pool.
+     * Why `tx`, a seat transaction under `nftValidatorGating`, may not join
+     * the pool beside its sender's other pending seat transactions, or null.
+     * The merge does not apply it so committee members end a merge with the
+     * same pool.
      */
     private static async seatPoolCapRefusal(tx: Transaction): Promise<string | null> {
         const type = tx.content?.type as string | undefined
-        if (!type || !SOLANA_SEAT_TX_TYPES.has(type) || !nftGatingAtTip()) return null
+        if (!type || !SEAT_TX_TYPES.has(type) || !nftGatingAtTip()) return null
         const from = tx.content?.from
         if (typeof from !== "string" || from === "") return null
         const pending = await this.listPendingBySenders([from])
@@ -2008,15 +2179,23 @@ export default class Mempool {
         }
 
         // One copy of each hash: a later copy is work for nothing, and for an
-        // identity tx a full proof check
-        const seenHashes = new Set<unknown>()
-        incoming = incoming.filter(tx => {
+        // identity tx a full proof check. Entries without a non-empty string
+        // hash are refused here without stringifying the value.
+        const seenHashes = new Set<string>()
+        const uniqueIncoming: Transaction[] = []
+        for (const tx of incoming) {
             const hash = tx?.hash
-            if (typeof hash !== "string") return true
-            if (seenHashes.has(hash)) return false
+            if (typeof hash !== "string" || hash.length === 0) {
+                log.error(
+                    `[Mempool.receive] Rejecting tx (${hash === "" ? "empty" : typeof hash} hash): missing transaction hash`,
+                )
+                continue
+            }
+            if (seenHashes.has(hash)) continue
             seenHashes.add(hash)
-            return true
-        })
+            uniqueIncoming.push(tx)
+        }
+        incoming = uniqueIncoming
 
         // Under identityQuorum a member's request vouches for the identity
         // txs it carries, whether this node holds, pools or refuses them.
@@ -2106,7 +2285,7 @@ export default class Mempool {
                 )
                 return false
             }
-            if (!isWithinDeepWindow(signedReference, lastBlock)) {
+            if (!isWithinPoolWindow(signedReference, lastBlock)) {
                 log.error(
                     `[Mempool.receive] Rejecting tx ${tx.hash}: reference block ` +
                         `${signedReference} outside the allowed window at block ${lastBlock}`,
@@ -2129,7 +2308,7 @@ export default class Mempool {
         )
 
         if (unseenTransactions.length === 0) {
-            const incomingHashes = new Set(incoming.map(tx => tx.hash))
+            if (!returnDiff) return { success: true, mempool: [] }
             const pool = await this.getMempool(blockNumber)
             const finalPool = capped
                 ? holdSendersToCap(pool.filter(tx => tx.blockNumber <= blockNumber))
@@ -2137,7 +2316,7 @@ export default class Mempool {
             const final = finalPool.filter(
                 tx =>
                     tx.blockNumber <= blockNumber &&
-                    !incomingHashes.has(tx.hash),
+                    !seenHashes.has(tx.hash),
             )
 
             return {
@@ -2256,6 +2435,53 @@ export default class Mempool {
             validTransactions.push(...editVerifiedTransactions)
         }
 
+        if (lockedCandidate !== true) {
+            const tlsnTip = getSharedState.lastBlockNumber ?? 0
+            const kept = validTransactions.filter(tx => {
+                const refusal = safeTlsnArgumentsRefusal(tx, tlsnTip)
+                if (refusal !== null) log.error(`[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`)
+                return refusal === null
+            })
+            validTransactions.length = 0
+            validTransactions.push(...kept)
+
+            let tlsnStores = tlsnVerifiedAtTip() ? orderTlsnMergeStores(validTransactions.filter(isTlsnStore), tlsnTip + 1) : []
+            if (tlsnStores.length > 0) {
+                const rejectedStores = new Set<string>()
+                if (options.rebuild !== true && isForkActive("mempoolBalanceCheck", tlsnTip)) {
+                    const balances = new Map<string, bigint>(), committed = new Map<string, bigint>()
+                    const storeHashes = new Set(tlsnStores.map(tx => tx.hash))
+                    await this.seedPooledDebits(tlsnStores, tlsnTip, committed, storeHashes)
+                    const funded: Transaction[] = []
+                    for (const tx of tlsnStores) {
+                        const refusal = await this.feePayerBalanceRefusal(tx, tlsnTip, balances, committed, storeHashes)
+                        if (refusal !== null) { log.error(`[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`); rejectedStores.add(tx.hash) }
+                        else funded.push(tx)
+                    }
+                    tlsnStores = funded
+                }
+                const freshBudget = (options.rebuild === true ? options.tlsnListChecks : undefined) ?? { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK }
+                const sourceRefused = new Map<string, { remaining: number }>()
+                const tipTime: { value?: number } = {}
+                for (const tx of tlsnStores) {
+                    const source = mergePeer === undefined ? options.replySources?.get(tx.hash)?.toLowerCase().replace(/^0x/, "") : undefined
+                    let replySourceBudget = source ? sourceRefused.get(source) : undefined
+                    if (source && !replySourceBudget) { replySourceBudget = { remaining: TLSN_MERGE_REPLY_SOURCE_REFUSED_LIMIT }; sourceRefused.set(source, replySourceBudget) }
+                    const before = freshBudget.remaining
+                    const refusal = await tlsnMergeRefusal(tx, {
+                        lockedCandidate: false, rebuild: options.rebuild === true, mergePeer, freshBudget, replySourceBudget, tipTime,
+                    })
+                    if (refusal !== null) { log.error(`[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`); rejectedStores.add(tx.hash) }
+                    if (freshBudget.remaining < before) await new Promise<void>(resolve => setImmediate(resolve))
+                }
+                if (rejectedStores.size > 0) {
+                    const remaining = validTransactions.filter(tx => !rejectedStores.has(tx.hash))
+                    validTransactions.length = 0
+                    validTransactions.push(...remaining)
+                }
+            }
+        }
+
         // Staking policy is judged again here by every node that merges the
         // tx, not only by the RPC node that admitted it, so a seat needs a
         // voting quorum to agree the NFT proof holds. A tx no Solana
@@ -2332,11 +2558,25 @@ export default class Mempool {
                 if (offeredBy !== null) keepSpare(options.round, offeredBy, tx)
                 return false
             })
-            const verdicts = await Promise.all(
-                judged.map(tx =>
-                    checkIdentityAdmission(tx, IDENTITY_ADMISSION_TIMEOUT_MS, mode),
-                ),
-            )
+            const budgets = options.rebuild ? null : createMainThreadXmBudgets()
+            const started: Array<ReturnType<typeof checkIdentityAdmission>> = []
+            let identityCount = 0
+            for (const tx of judged) {
+                if (tx.content?.type === "identity") {
+                    if (identityCount > 0 && identityCount % 64 === 0) {
+                        await new Promise(resolve => setImmediate(resolve))
+                    }
+                    identityCount++
+                }
+                const check = () => checkIdentityAdmission(tx, IDENTITY_ADMISSION_TIMEOUT_MS, mode)
+                const source = options.mergePeer ?? options.replySources?.get(tx.hash)
+                started.push(
+                    budgets
+                        ? budgets.run(source, check, performance.now() + IDENTITY_ADMISSION_TIMEOUT_MS)
+                        : withRebuildXmChecks(check),
+                )
+            }
+            const verdicts = await Promise.all(started)
             const proofChecked: Transaction[] = []
             verdicts.forEach((verdict, i) => {
                 const tx = judged[i]
@@ -2498,7 +2738,6 @@ export default class Mempool {
             // Every row through this block, as in the empty-request reply,
             // less what the caller sent: a reply is paged, and pages spent on
             // txs it holds would leave out ones it lacks.
-            const incomingHashes = new Set(incoming.map(tx => tx.hash))
             return {
                 success: true,
                 mempool: holdSendersToCap(
@@ -2506,7 +2745,7 @@ export default class Mempool {
                 ).filter(
                     tx =>
                         !noSendBackTxs.has(tx.hash) &&
-                        !incomingHashes.has(tx.hash),
+                        !seenHashes.has(tx.hash),
                 ),
             }
         }

@@ -93,7 +93,10 @@ describe("getTransactionHistory", () => {
         return transactionHandlers.getTransactionHistory(data as any, response)
     }
 
-    beforeEach(() => getTransactionHistory.mockReset())
+    beforeEach(() => {
+        getTransactionHistory.mockReset()
+        getTransactionHistory.mockResolvedValue([])
+    })
 
     it("caps the page at 100 and defaults to it", async () => {
         await history({ address: "0xa", type: "all", limit: 1_000_000 })

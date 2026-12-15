@@ -1,3 +1,4 @@
+import type { RPCResponse } from "@kynesyslabs/demosdk/types"
 import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 
 import { isForkActive } from "@/forks"
@@ -17,6 +18,7 @@ import { GCRResourceSlot } from "@/model/entities/GCRv2/GCR_ResourceSlot"
 import { Transactions } from "@/model/entities/Transactions"
 import log from "@/utilities/logger"
 import { getSharedState } from "@/utilities/sharedState"
+import { atomicWorkReads, callerKey } from "../routines/nodecalls/inFlightCap"
 import type { NodeCallHandler } from "./types"
 
 /**
@@ -27,6 +29,7 @@ import type { NodeCallHandler } from "./types"
  */
 
 const CAPABILITY_DOMAIN = "demos-atomic-capability:v1:"
+const ATOMIC_WORK_NOT_ACTIVE = "atomicWork is not active on this node"
 
 type WorkState =
     | "included-committed"
@@ -38,6 +41,13 @@ type WorkState =
 
 function active(): boolean {
     return isForkActive("atomicWork", getSharedState.lastBlockNumber ?? 0)
+}
+
+function notActive(response: RPCResponse): RPCResponse {
+    response.result = 503
+    response.response = ATOMIC_WORK_NOT_ACTIVE
+    response.extra = { reason: "not_active" }
+    return response
 }
 
 function parsedContent(row: Transactions): Record<string, any> {
@@ -214,44 +224,52 @@ export const atomicWorkHandlers: Record<string, NodeCallHandler> = {
      * and the slots it moved. The commitment is recomputed on the way out, so
      * the answer carries its own integrity check.
      */
-    getAtomicWorkReceipt: async (data, response) => {
+    getAtomicWorkReceipt: async (data, response, sender, clientIP) => {
+        if (!active()) return notActive(response)
         const workId = data?.workId
         if (typeof workId !== "string" || !workId) {
             response.result = 400
             response.response = "workId is required"
             return response
         }
-        try {
-            const row = await dataSource.getRepository(GCRAtomicWork).findOneBy({ workId })
-            if (!row?.receipt) {
-                response.result = 404
-                response.response = "no committed receipt for this Work on this node"
-                return response
-            }
-            const profile = atomicWorkProfile(row.receipt.profile as string)
-            const recomputed = profile
-                ? computeReceiptCommitment(row.receipt, profile.domains.workReceipt)
-                : null
-            const tx = await dataSource.getRepository(Transactions).findOneBy({ hash: row.txHash })
-            const slots = await dataSource.getRepository(GCRResourceSlot).findBy({ workId })
-
-            response.result = 200
-            response.response = {
-                workId,
-                receipt: row.receipt,
-                receiptCommitment: row.receiptCommitment,
-                operationReceiptRoot: row.operationReceiptRoot,
-                verified: recomputed !== null && recomputed === row.receiptCommitment,
-                txHash: row.txHash,
-                block: await blockOf(tx?.blockNumber),
-                slots: slots.map(s => s.record),
-            }
-        } catch (error) {
-            log.error(`[atomicWork] receipt lookup failed: ${error}`)
-            response.result = 500
-            response.response = "receipt lookup failed"
+        if (workId.length > WORK_ID_MAX_CHARS) {
+            response.result = 400
+            response.response = "malformed workId"
+            return response
         }
-        return response
+        return atomicWorkReads.run(callerKey(sender, clientIP), async () => {
+            try {
+                const row = await dataSource.getRepository(GCRAtomicWork).findOneBy({ workId })
+                if (!row?.receipt) {
+                    response.result = 404
+                    response.response = "no committed receipt for this Work on this node"
+                    return response
+                }
+                const profile = atomicWorkProfile(row.receipt.profile as string)
+                const recomputed = profile
+                    ? computeReceiptCommitment(row.receipt, profile.domains.workReceipt)
+                    : null
+                const tx = await dataSource.getRepository(Transactions).findOneBy({ hash: row.txHash })
+                const slots = await dataSource.getRepository(GCRResourceSlot).findBy({ workId })
+
+                response.result = 200
+                response.response = {
+                    workId,
+                    receipt: row.receipt,
+                    receiptCommitment: row.receiptCommitment,
+                    operationReceiptRoot: row.operationReceiptRoot,
+                    verified: recomputed !== null && recomputed === row.receiptCommitment,
+                    txHash: row.txHash,
+                    block: await blockOf(tx?.blockNumber),
+                    slots: slots.map(s => s.record),
+                }
+            } catch (error) {
+                log.error(`[atomicWork] receipt lookup failed: ${error}`)
+                response.result = 500
+                response.response = "receipt lookup failed"
+            }
+            return response
+        })
     },
 
     /**
@@ -259,7 +277,8 @@ export const atomicWorkHandlers: Record<string, NodeCallHandler> = {
      * included as failed, pending, or unknown to this node. Signed by the
      * node, with the height it answered at.
      */
-    getAtomicWorkStatus: async (data, response) => {
+    getAtomicWorkStatus: async (data, response, sender, clientIP) => {
+        if (!active()) return notActive(response)
         const workId = data?.workId
         const txHash = data?.txHash
         if ((typeof workId !== "string" || !workId) && (typeof txHash !== "string" || !txHash)) {
@@ -275,18 +294,20 @@ export const atomicWorkHandlers: Record<string, NodeCallHandler> = {
             response.response = "malformed workId or txHash"
             return response
         }
-        try {
-            const status = typeof txHash === "string" && txHash ? await stateOfTx(txHash) : await stateOfWork(workId)
-            response.result = 200
-            response.response = await sign({
-                ...status,
-                observedAtHeight: getSharedState.lastBlockNumber ?? 0,
-            })
-        } catch (error) {
-            log.error(`[atomicWork] status lookup failed: ${error}`)
-            response.result = 500
-            response.response = "status lookup failed"
-        }
-        return response
+        return atomicWorkReads.run(callerKey(sender, clientIP), async () => {
+            try {
+                const status = typeof txHash === "string" && txHash ? await stateOfTx(txHash) : await stateOfWork(workId)
+                response.result = 200
+                response.response = await sign({
+                    ...status,
+                    observedAtHeight: getSharedState.lastBlockNumber ?? 0,
+                })
+            } catch (error) {
+                log.error(`[atomicWork] status lookup failed: ${error}`)
+                response.result = 500
+                response.response = "status lookup failed"
+            }
+            return response
+        })
     },
 }

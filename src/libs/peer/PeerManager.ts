@@ -18,6 +18,7 @@ import { isLoopbackHost, parseNodeUrl } from "src/config"
 import { canonicalIpv6 } from "src/config/nodeUrl"
 import { isPublicAddress, resolvePublicAddress } from "src/utilities/outboundAddress"
 import { peerLookupAll } from "./peerLookup"
+import { takeHelloBackSlot } from "./helloBackSlots"
 import net from "node:net"
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
 import type { HelloPeerRequest } from "../network/manageHelloPeer"
@@ -29,7 +30,6 @@ import {
     URL_BOUND_TO_OTHER,
 } from "./helloAuth"
 import { audienceKey, peerIdentityKey } from "../network/peerHttpAuth"
-import { takeHelloBackSlot } from "./helloBackSlots"
 import { isSelfProof, noteCallerKnownAt } from "./identityLiveness"
 import { signingStopState } from "../identity/signingRecord"
 import { corroborateSyncData } from "./syncClaims"
@@ -702,6 +702,8 @@ export default class PeerManager {
      * `listedPeersToGreet` places it. The list in the reply to such a hello
      * is not followed, as for a peer reached through a reply's list: a peer
      * list starts one hello for each key it names, one level deep.
+     * Non-validator entries check peer table room and take a hello-back slot
+     * that is released when the hello finishes.
      */
     async setPeers(peerlist: Peer[]): Promise<void> {
         const listed = await PeerManager.listedPeersToGreet(
@@ -710,9 +712,10 @@ export default class PeerManager {
                 publicKey: peer.identity,
             })),
         )
+        const started = new Set<string>()
         for (const { url, publicKey } of listed) {
-            const peer = new Peer(url, publicKey)
-            if (this.peerList[peer.identity]) {
+            const peer = new Peer(url, peerIdentityKey(publicKey))
+            if (this.peerList[peer.identity] || started.has(peer.identity)) {
                 continue
             }
             if (
@@ -725,13 +728,31 @@ export default class PeerManager {
             if (!acceptable) {
                 continue
             }
-            void PeerManager.sayHelloToPeer(peer, false, false).catch(error =>
-                log.debug(
-                    `[PEERMANAGER] Verification hello to ${peer.identity} failed: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`,
-                ),
+            if (!this.hasRoomFor(peer.identity)) {
+                continue
+            }
+            const parsedUrl = parseNodeUrl(peer.connection.string)
+            if (!parsedUrl) {
+                continue
+            }
+            const release = takeHelloBackSlot(
+                parsedUrl,
+                this.isKnownValidator(peer.identity),
             )
+            if (!release) {
+                continue
+            }
+            started.add(peer.identity)
+            // An async function: a throw arrives as this rejection
+            void PeerManager.sayHelloToPeer(peer, false, false)
+                .catch(error =>
+                    log.debug(
+                        `[PEERMANAGER] Verification hello to ${peer.identity} failed: ${
+                            error instanceof Error ? error.message : String(error)
+                        }`,
+                    ),
+                )
+                .finally(release)
         }
     }
 
@@ -978,6 +999,11 @@ export default class PeerManager {
             if (!release) return "skipped" as HelloVerdict
             try {
                 return await PeerManager.sayHelloToPeer(new Peer(listed.url, listed.publicKey), false, false)
+            } catch (error) {
+                // Not awaited without waitForDiscovery: a throw here must not
+                // reach the process as an unhandled rejection.
+                log.debug(`[PeerManager] Greeting ${listed.url} failed: ${error instanceof Error ? error.message : String(error)}`)
+                return "skipped" as HelloVerdict
             } finally {
                 release()
             }

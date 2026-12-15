@@ -179,8 +179,26 @@ describe("EVM contract_read", () => {
 
         expect(res.read.error).toContain(`execution reverted: "${SECRET}"`)
         expect(quietLog.error.mock.calls).toEqual([
-            ["[XM EXECUTE] Operation 1 failed: Error CALL_EXCEPTION"],
+            ["EVM contract read error: Error CALL_EXCEPTION"],
         ])
+    })
+
+    it("catches a reverting EVM read inside handleContractRead and caps its error text", async () => {
+        const revertData = "0x12345678" + "ef".repeat(300 * 1024)
+        provider.call.mockImplementation(async () => {
+            throw AbiCoder.getBuiltinCallException("call", { data: "0x" }, revertData)
+        })
+        const budget = new ReadAbiBudget()
+
+        const first = await handleContractRead(read("eth", "sepolia"), 11155111, budget)
+        expect(first.result).toBe("error")
+        expect(typeof first.error).toBe("string")
+        expect((first.error as string).length).toBeLessThanOrEqual(512)
+        expect(first.error).not.toContain("efefefef")
+        expect(provider.destroy).toHaveBeenCalledTimes(1)
+        // Reply bytes are charged where the RPC's HTTP reply is received, which
+        // this stub skips: contract_read.bounds.test.ts checks that an oversized
+        // revert over HTTP exhausts the budget and the next read sends nothing.
     })
 
     it("calls a view function of the given ABI and returns its result", async () => {

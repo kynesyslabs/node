@@ -957,6 +957,60 @@ describe("admission under gasFeeSeparation", () => {
             getSharedState.feeDistribution = savedFees
         }
     })
+
+    it("charges fee and nonce for prepareTlsnTransitions refusals only once tlsnRefusalAccounting activates under nonceIntegrity", async () => {
+        getSharedState.forkConfig.nonceIntegrity = {
+            ...getSharedState.forkConfig.nonceIntegrity,
+            activationHeight: 0,
+        }
+        getSharedState.forkConfig.tlsnRefusalAccounting = {
+            ...getSharedState.forkConfig.tlsnRefusalAccounting,
+            activationHeight: 103,
+        }
+        const v = new Validator(0)
+        const req = await request(demos, 8)
+        expect((await v.apply(101, [req])).successfulTxs).toEqual([req.hash])
+        const first = await store(req.hash, facts(req.hash), { nonce: 9 })
+        expect((await v.apply(102, [first])).successfulTxs).toEqual([first.hash])
+        const digestAfterStore = v.digest()
+        const balanceBefore = v.caches.accounts.get(SENDER)!.balance
+        const nonceBefore = v.caches.accounts.get(SENDER)!.nonce
+
+        // Before tlsnRefusalAccounting (tip 102 < 103): prepareTlsnTransitions refusal leaves balance and nonce untouched.
+        const preForkStale = await store(req.hash, facts(req.hash, { id: "a8" + "00".repeat(7), time: BLOCK_TIME - 4000 }), { nonce: 10 })
+        const outPreFork = await v.apply(103, [preForkStale])
+        expect(outPreFork.failedTxs).toEqual([preForkStale.hash])
+        expect(outPreFork.nonceChargedTxs).toEqual([])
+        expect(v.caches.accounts.get(SENDER)!.nonce).toBe(nonceBefore)
+        expect(v.caches.accounts.get(SENDER)!.balance).toBe(balanceBefore)
+
+        // Token-row failure (ALREADY_USED): charged 1 DEM gas fee and nonce, no 2 DEM storage burn.
+        const replay = await store(req.hash, facts(req.hash, { id: "a9" + "00".repeat(7) }), { nonce: 10 })
+        const outToken = await v.apply(103, [replay])
+        expect(outToken.failedTxs).toEqual([replay.hash])
+        expect(outToken.nonceChargedTxs).toEqual([replay.hash])
+        expect(v.caches.accounts.get(SENDER)!.nonce).toBe(nonceBefore + 1)
+        expect(v.caches.accounts.get(SENDER)!.balance).toBe(balanceBefore - OS)
+        expect(v.digest()).toBe(digestAfterStore)
+
+        // At/after tlsnRefusalAccounting (tip 103 >= 103): prepareTlsnTransitions failure (stale) charges 1 DEM gas fee and nonce.
+        const stale = await store(req.hash, facts(req.hash, { id: "aa" + "00".repeat(7), time: BLOCK_TIME - 4000 }), { nonce: 11 })
+        const outStale = await v.apply(104, [stale])
+        expect(outStale.failedTxs).toEqual([stale.hash])
+        expect(outStale.nonceChargedTxs).toEqual([stale.hash])
+        expect(v.caches.accounts.get(SENDER)!.nonce).toBe(nonceBefore + 2)
+        expect(v.caches.accounts.get(SENDER)!.balance).toBe(balanceBefore - 2n * OS)
+        expect(v.digest()).toBe(digestAfterStore)
+
+        // prepareTlsnTransitions failure on invalid tlsn_request URL: also charged 1 DEM gas fee and nonce.
+        const badReq = await request(demos, 12, "http://api.github.com/user")
+        const outReq = await v.apply(105, [badReq])
+        expect(outReq.failedTxs).toEqual([badReq.hash])
+        expect(outReq.nonceChargedTxs).toEqual([badReq.hash])
+        expect(v.caches.accounts.get(SENDER)!.nonce).toBe(nonceBefore + 3)
+        expect(v.caches.accounts.get(SENDER)!.balance).toBe(balanceBefore - 3n * OS)
+        expect(v.digest()).toBe(digestAfterStore)
+    })
 })
 
 describe("before tlsnVerified", () => {

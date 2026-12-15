@@ -1,12 +1,16 @@
-import { MAX_READ_ABI_FRAGMENTS, ReadAbiBudget, ReadAbiBudgetError } from "../readAbiBudget"
+import axios, { AxiosError } from "axios"
+import { MAX_READ_ABI_FRAGMENTS, READ_HTTP_OPTIONS, ReadAbiBudget, ReadAbiBudgetError, XM_CONTRACT_READ_TIMEOUT_MS, plainReplyBytes, withTimeout } from "../readAbiBudget"
 import type { IOperation } from "@kynesyslabs/demosdk/types"
-import { Interface, FunctionFragment, type ParamType } from "ethers"
+import { FetchRequest, FunctionFragment, Interface, JsonRpcProvider, Network, type FetchCancelSignal, type FetchGetUrlFunc, type ParamType } from "ethers"
 import { EVM } from "@kynesyslabs/demosdk/xm-localsdk"
 import { configuredEvmUrl } from "./rpcUrl"
 import { handleAptosContractReadRest } from "./aptos_contract_read"
 import log from "@/utilities/logger"
-import { logField } from "../errorKind"
+import errorKind, { boundErrorMessage, logField } from "../errorKind"
 import { readReplyRefusal } from "./abiDecodeCost"
+import { isReplyTooLarge } from "src/libs/peer/peerReplyLimit"
+
+export const EVM_READ_MAX_HTTP_BYTES = 256 * 1024
 
 type EvmReadCall =
     | { ok: true; fragment: FunctionFragment; args: unknown[] }
@@ -242,6 +246,66 @@ export function evmReadCall(params: unknown, budget = new ReadAbiBudget()): EvmR
 }
 
 /**
+ * The only fetcher of an EVM read's provider. It follows no redirect; every reply
+ * it receives, whatever its HTTP status, is charged to the transaction's reply
+ * budget before ethers parses it; every request still open when the read ends is aborted.
+ */
+function boundedGetUrl(maxBytes: number, timeoutMs: number, budget: ReadAbiBudget, done: AbortSignal): FetchGetUrlFunc {
+    return async (req: FetchRequest, signal?: FetchCancelSignal) => {
+        if (signal?.cancelled || done.aborted) throw Object.assign(new Error("request cancelled"), { code: "CANCELLED" })
+        const { protocol } = new URL(req.url)
+        if (protocol !== "http:" && protocol !== "https:") {
+            throw Object.assign(new Error(`Unsupported EVM RPC protocol: ${protocol}`), { code: "UNSUPPORTED_OPERATION" })
+        }
+        const limitMs = Math.min(req.timeout || timeoutMs, timeoutMs)
+        const ac = new AbortController()
+        let timedOut = false
+        const timer = setTimeout(() => { timedOut = true; ac.abort() }, limitMs)
+        signal?.addListener(() => ac.abort())
+        done.addEventListener("abort", () => ac.abort(), { once: true })
+        try {
+            const res = await axios.request({
+                url: req.url, method: req.method,
+                headers: { ...req.headers, "accept-encoding": "identity" },
+                data: req.body ? Buffer.from(req.body) : undefined,
+                timeout: limitMs, signal: ac.signal,
+                maxContentLength: maxBytes, maxBodyLength: EVM_READ_MAX_HTTP_BYTES,
+                ...READ_HTTP_OPTIONS, validateStatus: () => true,
+            })
+            const body = plainReplyBytes(new Uint8Array(res.data), res.headers as Record<string, unknown>, maxBytes, "EVM RPC", budget)
+            const headers: Record<string, string> = {}
+            for (const [k, v] of Object.entries(res.headers)) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v ?? "")
+            return { statusCode: res.status, statusMessage: res.statusText, headers, body }
+        } catch (err) {
+            if (timedOut || (err instanceof AxiosError && err.code === "ECONNABORTED")) {
+                throw Object.assign(new Error("EVM contract read timed out"), { code: "TIMEOUT" })
+            }
+            if (isReplyTooLarge(err) || (err as { code?: unknown } | null)?.code === "REPLY_TOO_LARGE") {
+                budget.deductReplyBytes(Infinity)
+                throw Object.assign(new Error(`EVM RPC reply exceeds ${maxBytes} bytes`), { code: "REPLY_TOO_LARGE" })
+            }
+            throw err
+        } finally {
+            clearTimeout(timer)
+        }
+    }
+}
+
+export function createBoundedEvmProvider(url: string, chainID: number, maxHttpBytes: number, timeoutMs: number, budget: ReadAbiBudget, done: AbortSignal): JsonRpcProvider {
+    const fetchReq = new FetchRequest(url)
+    fetchReq.timeout = timeoutMs
+    fetchReq.allowGzip = false
+    fetchReq.retryFunc = async () => false
+    fetchReq.getUrlFunc = boundedGetUrl(maxHttpBytes, timeoutMs, budget, done)
+    // A fixed network with no plugins, so no ENS name resolves through it, and
+    // no CCIP-read (EIP-3668), whose fetches would not use the fetcher above
+    const network = new Network(`xm-read-${chainID}`, chainID)
+    const provider = new JsonRpcProvider(fetchReq, network, { staticNetwork: network })
+    provider.disableCcipRead = true
+    return provider
+}
+
+/**
  * An EVM read uses only the node's configured RPC for the chain, on a
  * connection of its own: the SDK's per-chain instance, which pay and
  * contract_write broadcast through, is never created or replaced here.
@@ -250,6 +314,7 @@ async function handleEvmContractRead(
     operation: IOperation,
     chainID: number,
     budget: ReadAbiBudget,
+    timeoutMs = XM_CONTRACT_READ_TIMEOUT_MS,
 ) {
     const providerUrl = configuredEvmUrl(operation.chain, operation.subchain)
     if (!providerUrl) {
@@ -261,11 +326,22 @@ async function handleEvmContractRead(
 
     const call = evmReadCall(operation.task?.params, budget)
     if (call.ok === false) return { result: "error", error: call.error }
+    // One value per input: an extra one would reach ethers as call overrides
+    if (call.args.length !== call.fragment.inputs.length) return { result: "error", error: `Expected ${call.fragment.inputs.length} contract method params` }
+    if (budget.replyBytes <= 0) {
+        return { result: "error", error: "XM transaction ABI budget exhausted: No reply budget left in transaction" }
+    }
 
     const params = operation.task.params
-    const evmInstance = new EVM(providerUrl, chainID)
+    const maxHttpBytes = Math.min(EVM_READ_MAX_HTTP_BYTES, budget.replyBytes)
+    const evmInstance = new EVM("", chainID)
+    evmInstance.rpc_url = providerUrl
+    const done = new AbortController()
+    const boundedProvider = createBoundedEvmProvider(providerUrl, chainID, maxHttpBytes, timeoutMs, budget, done.signal)
+    evmInstance.provider = boundedProvider
     try {
-        await evmInstance.connect()
+        const connected = await withTimeout(evmInstance.connect(), timeoutMs, "EVM contract read timed out")
+        if (connected === false) return { result: "error", error: "Failed to connect to EVM RPC" }
         const contractInstance = await evmInstance.getContractInstance(
             params.address,
             typeof call.fragment.gas === "bigint"
@@ -273,8 +349,10 @@ async function handleEvmContractRead(
                 : `[${call.fragment.format("json")}]`,
         )
         const method = contractInstance.getFunction(call.fragment.format())
-        const raw: string = await evmInstance.provider.call(
-            await method.populateTransaction(...call.args),
+        const raw: string = await withTimeout(
+            method.populateTransaction(...call.args).then(tx => evmInstance.provider.call(tx)),
+            timeoutMs,
+            "EVM contract read timed out",
         )
         // An address with no code answers 0x; nothing is there to decode
         if (raw === "0x" && call.fragment.outputs.length > 0) {
@@ -298,8 +376,14 @@ async function handleEvmContractRead(
             result: result,
             status: true,
         }
+    } catch (e) {
+        if (e instanceof ReadAbiBudgetError) return { result: "error", error: e.message }
+        log.error(`EVM contract read error: ${errorKind(e)}`)
+        return { result: "error", error: boundErrorMessage(e) }
     } finally {
+        done.abort()
         evmInstance.provider?.destroy?.()
+        if (evmInstance.provider !== boundedProvider) boundedProvider.destroy()
     }
 }
 
@@ -308,15 +392,16 @@ export default async function handleContractRead(
     operation: IOperation,
     chainID: number,
     budget = new ReadAbiBudget(),
+    timeoutMs = XM_CONTRACT_READ_TIMEOUT_MS,
 ) {
     log.debug(
         `[XM Method] Read contract on ${logField(operation.chain)}.${logField(operation.subchain)}`,
     )
     if (operation.is_evm) {
-        return await handleEvmContractRead(operation, chainID, budget)
+        return await handleEvmContractRead(operation, chainID, budget, timeoutMs)
     }
     if (operation.chain === "aptos") {
-        return await handleAptosContractReadRest(operation)
+        return await handleAptosContractReadRest(operation, budget, timeoutMs)
     }
     return {
         result: "error",

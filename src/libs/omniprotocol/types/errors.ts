@@ -61,6 +61,15 @@ export class RequestTimeoutError extends ConnectionTimeoutError {
     }
 }
 
+// The answer's header announced more bytes than the request allows; its
+// body was dropped unread. The peer answered, so the request is not resent.
+export class ReplyTooLargeError extends OmniProtocolError {
+    constructor(public readonly announcedBytes: number, public readonly maxBytes: number) {
+        super(`Answer of ${announcedBytes} bytes exceeds the ${maxBytes} bytes allowed`, 0xf413)
+        this.name = "ReplyTooLargeError"
+    }
+}
+
 // An established connection went away with the request on it. The peer may
 // already have acted on the request, so it must not be resent elsewhere.
 export class ConnectionLostError extends ConnectionError {

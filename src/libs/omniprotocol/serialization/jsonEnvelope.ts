@@ -1,7 +1,7 @@
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
 
 import { PrimitiveDecoder, PrimitiveEncoder } from "./primitives"
-import { parseBoundedJson } from "@/libs/network/boundedJson"
+import { CLIENT_JSON_LIMITS, parseBoundedJson } from "@/libs/network/boundedJson"
 
 interface EnvelopeBody {
     response: unknown
@@ -54,5 +54,5 @@ export function decodeJsonRequest<T = unknown>(buffer: Buffer): T {
         length.bytesRead,
         length.bytesRead + length.value,
     )
-    return parseBoundedJson(json.toString("utf8")) as T
+    return parseBoundedJson(json.toString("utf8"), CLIENT_JSON_LIMITS) as T
 }

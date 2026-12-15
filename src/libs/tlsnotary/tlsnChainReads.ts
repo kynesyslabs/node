@@ -34,6 +34,16 @@ export async function findTlsnRequest(
     return tlsnRequestOf(row) ? row : null
 }
 
+/** A committed TLSN row already storing `attestationId`, or null. */
+export async function findTlsnAttestation(
+    attestationId: string,
+): Promise<GCRTLSNotary | null> {
+    const { dataSource } = await import("@/model/datasource")
+    return await readState("tlsn attestation", () =>
+        dataSource.getRepository(GCRTLSNotary).findOneBy({ attestationId }),
+    )
+}
+
 /**
  * The token row an identity link of transaction `txhash` used, for its
  * undo: held by the block when it holds it, else as committed.

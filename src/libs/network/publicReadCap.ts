@@ -30,7 +30,7 @@ async function rateLimiter() {
  * set the limiter shares across requests, so a validator is recognised on
  * a cold cache too.
  */
-async function isTrustedSender(sender: string): Promise<boolean> {
+export async function isTrustedSender(sender: string): Promise<boolean> {
     if (!sender) return false
     const limiter = await rateLimiter()
     try {

@@ -116,6 +116,19 @@ export const MEMPOOL_MAX_PENDING_PER_SENDER = 64
  * sender's own future nonces never lock out the tx that fills the gap.
  */
 export const MEMPOOL_MAX_NONCE_AHEAD = 16
+/**
+ * Most pending txs one sender may hold past the end of its executable chain
+ * (the confirmed nonce + 1 and on through its pending nonces): txs that wait
+ * on a nonce nobody has sent yet. Enough for a batch sent through several
+ * RPCs to arrive out of order.
+ */
+export const MEMPOOL_MAX_GAPPED_PER_SENDER = 4
+/**
+ * Most bytes of such waiting txs the pool holds from all senders together.
+ * They cannot apply, so they never pay; past this the next one is refused,
+ * and they are the first a paying tx evicts.
+ */
+export const MEMPOOL_MAX_GAPPED_BYTES = MEMPOOL_MAX_BYTES / 8
 /** A tx stays valid for this long after its signed timestamp. */
 export const MEMPOOL_TX_TTL_MS = 10 * 60 * 1000
 /** How far ahead of the node's clock a signed timestamp may be. */
@@ -134,6 +147,11 @@ export const BLOCK_MAX_TXS = 1_000
  * 16 MiB Omni frame.
  */
 export const BLOCK_MAX_CONTENT_BYTES = 4 * 1024 * 1024
+/**
+ * Most bytes of one block's transactions, as served with their signatures:
+ * one Omni frame. A sync source serving more for a block is not honest.
+ */
+export const BLOCK_TXS_MAX_BYTES = 16 * 1024 * 1024
 
 // --- ZK proof budget (`zkProofBudget` fork) ---
 /**
@@ -180,6 +198,23 @@ export const BATCH_SYNC_BLOCK_LIMIT = 100
  * the rest. Under the 16 MiB Omni frame with room for the envelope.
  */
 export const TX_REPLY_MAX_BYTES = 12 * 1024 * 1024
+/**
+ * Most bytes read of one peer's reply, by call type (`peerReplyBound`). Bulk
+ * reads (blocks, transactions, pool merge, L2PS history) carry pages of at
+ * most READ_PAGE_MAX_BYTES / TX_REPLY_MAX_BYTES / MERGE_PAYLOAD_MAX_BYTES of
+ * rows plus one row past it, with room for JSON over HTTP. Any other call
+ * fits one Omni frame. Health and identity calls answer with a few fields.
+ */
+export const PEER_REPLY_BULK_MAX_BYTES = 32 * 1024 * 1024
+export const PEER_REPLY_DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+export const PEER_REPLY_SMALL_MAX_BYTES = 1024 * 1024
+/**
+ * Distinct member names a small-call reply may use. These replies have a
+ * fixed shape (the fork schedule is the largest, with one name per fork),
+ * so this is far above an honest one and keeps a parse of the cap near the
+ * cost of a flat document.
+ */
+export const PEER_REPLY_SMALL_MAX_KEY_NAMES = 1024
 /** Bytes counted per row on top of its content and signatures. */
 export const TX_REPLY_ROW_OVERHEAD_BYTES = 1024
 /**
@@ -188,6 +223,12 @@ export const TX_REPLY_ROW_OVERHEAD_BYTES = 1024
  * does at TX_REPLY_MAX_BYTES; the caller asks again from where it ended.
  */
 export const READ_PAGE_MAX_BYTES = 12 * 1024 * 1024
+/**
+ * The page byte cap for a caller other than a validator or this node, on
+ * every page read (blocks, transactions, history, pool, L2PS history), on
+ * RPC and OmniProtocol alike. A page still holds one row past it.
+ */
+export const PUBLIC_READ_PAGE_MAX_BYTES = 2 * 1024 * 1024
 
 // --- Rate limiting defaults ---
 export const RATE_LIMIT_DEFAULT_MAX_REQUESTS = 2000
@@ -244,6 +285,16 @@ export const RATE_LIMIT_EXEMPT_VERIFIES_IN_FLIGHT = 64
 export const STORAGE_READS_MAX_CONCURRENT = 4
 export const STORAGE_READS_MAX_QUEUE = 32
 export const STORAGE_READS_ACQUIRE_TIMEOUT_MS = 2000
+
+/**
+ * Outside confirmTx validations (HTTP and OmniProtocol) running at once
+ * across all callers. Each parses, hashes and simulates a body of up to the
+ * tx request limit; past the queue a caller is told the node is busy. The
+ * node's own confirms do not wait here.
+ */
+export const TX_CONFIRMS_MAX_CONCURRENT = 8
+export const TX_CONFIRMS_MAX_QUEUE = 64
+export const TX_CONFIRMS_ACQUIRE_TIMEOUT_MS = 3000
 
 // /identities is an expensive full-table read; throttle it far below the
 // default GET allowance (per-IP) and cap how many can run at once (global).

@@ -29,8 +29,11 @@ import {
     humanPassportRecord,
     sortedStamps,
 } from "@/libs/identity/humanPassportClaim"
-import { verifyMessage as verifyEvmMessage } from "ethers"
 import TxValidatorPool from "../../validation/txValidatorPool"
+import { PoolBusyError } from "../../validation/txValidatorPool.errors"
+import { IDENTITY_ADMISSION_TIMEOUT_MS } from "../../validation/identityAdmission"
+import { pqcAssignPayloadsRefusal } from "@/libs/identity/pqcBounds"
+import type { IdentityResponse } from "@/libs/network/routines/transactions/identityReply"
 import { NomisApiClient } from "@/libs/identity/tools/nomis"
 import { EthosApiClient } from "@/libs/identity/tools/ethos"
 import {
@@ -63,9 +66,40 @@ import {
 } from "@/libs/identity/xmProof"
 import { verifyNearNamedAccountKey } from "@/libs/identity/nearAccessKey"
 import { xmEd25519Refusal } from "@/libs/identity/xmEd25519"
+import {
+    WORKER_XM_CHAINS,
+    verifyXmSignature,
+    type XmChainSdk,
+} from "@/libs/identity/xmSignature"
+import { isXmRebuild, verifyWithinMainThreadBudget } from "@/libs/identity/xmMainThreadBudget"
 
-function normalizeComparableAddress(address: string | undefined | null): string {
-    return (address || "").trim().toLowerCase()
+type PqcVerifyOutcome = "verified" | "invalid" | "busy" | "timeout"
+
+async function verifyPqcSignatureBefore(
+    pool: Pick<TxValidatorPool, "verifyUnlessBusy">,
+    signed: {
+        algorithm: "ed25519"
+        signature: Uint8Array
+        publicKey: Uint8Array
+        message: Uint8Array
+    },
+    timeoutMs: number,
+): Promise<PqcVerifyOutcome> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const verifyPromise: Promise<PqcVerifyOutcome> = Promise.resolve()
+        .then(() => pool.verifyUnlessBusy(signed))
+        .then(
+            (ok): PqcVerifyOutcome => (ok ? "verified" : "invalid"),
+            (err): PqcVerifyOutcome => (err instanceof PoolBusyError ? "busy" : "invalid"),
+        )
+    const timeoutPromise = new Promise<PqcVerifyOutcome>(resolve => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs)
+    })
+    try {
+        return await Promise.race([verifyPromise, timeoutPromise])
+    } finally {
+        clearTimeout(timer)
+    }
 }
 
 /*
@@ -235,6 +269,11 @@ export default class IdentityManager {
     ): Promise<{ success: boolean; message: string }> {
         const lengthRefusal = xmFieldLengthRefusal(payload?.target_identity)
         if (lengthRefusal) return { success: false, message: lengthRefusal }
+        const target = payload.target_identity as unknown as Record<string, unknown>
+        for (const f of ["chain", "targetAddress", "signature", "signedData"] as const)
+            if (typeof target[f] !== "string") return { success: false, message: `${f} must be a string` }
+        for (const f of ["publicKey", "displayAddress", "subchain"] as const)
+            if (target[f] != null && typeof target[f] !== "string") return { success: false, message: `${f} must be a string` }
 
         const { success, message, twitterAccountConnected } =
             await this.filterConnections(sender, payload)
@@ -346,37 +385,25 @@ export default class IdentityManager {
             return { success: false, message: refusal }
         }
 
-        // @ts-expect-error - This is a workaround to avoid type errors
-        const sdk = await chains[chainId].create(null)
-
+        const check = { chainId, signedData, signature, publicKey, targetAddress }
         let messageVerified = false
         try {
-            if (
-                chainId === "xrpl" ||
-                chainId === "ton" ||
-                chainId === "ibc" ||
-                chainId === "atom" ||
-                chainId === "near" ||
-                chainId === "aptos"
-            ) {
-                messageVerified = await sdk.verifyMessage(
-                    signedData,
-                    signature,
-                    publicKey,
-                )
-            } else if (chainId === "evm") {
-                const recoveredAddress = verifyEvmMessage(
-                    signedData,
-                    signature,
-                )
-                messageVerified =
-                    normalizeComparableAddress(recoveredAddress) ===
-                    normalizeComparableAddress(targetAddress)
+            if (Object.hasOwn(WORKER_XM_CHAINS, chainId)) {
+                // In a validator worker, not on the main thread
+                const pool = TxValidatorPool.getInstance()
+                const verdict = isXmRebuild()
+                    ? await pool.verifyXmSignature(check, "consensus")
+                    : await pool.verifyXmSignatureUnlessBusy(check)
+                if ("error" in verdict) {
+                    // What the catch below returns for an error the verifier throws
+                    log.error("Error: " + verdict.error)
+                    return { success: false, message: verdict.error }
+                }
+                messageVerified = verdict.verified
             } else {
-                messageVerified = await sdk.verifyMessage(
-                    signedData,
-                    signature,
-                    targetAddress,
+                // On this thread (see WORKER_XM_CHAINS), within a merge's budget
+                messageVerified = await verifyWithinMainThreadBudget(() =>
+                    verifyXmSignature(check, chains[chainId] as unknown as XmChainSdk),
                 )
             }
 
@@ -396,6 +423,9 @@ export default class IdentityManager {
                         : ""),
             }
         } catch (error) {
+            if (error instanceof PoolBusyError) {
+                return { success: false, message: "identity proof could not be verified in time" }
+            }
             log.error("Error: " + error)
             return {
                 success: false,
@@ -408,23 +438,83 @@ export default class IdentityManager {
      * Verify the payload signature for a pqc identity assign payload
      *
      * @param payloads - An array of payloads to verify
-     * @param message - The message to verify. Should be the same for all payloads (the ed25519 public key of the sender)
+     * @param senderEd25519 - The ed25519 public key of the sender
+     * @param deadlineAt - Admission deadline timestamp (performance.now())
      *
-     * @returns {success: boolean, message: string}
+     * @returns {IdentityResponse}
      */
     static async verifyPqcPayload(
         payloads: PqcIdentityAssignPayload["payload"],
         senderEd25519: string,
-    ): Promise<{ success: boolean; message: string }> {
-        for (const payload of payloads) {
-            const verified = await TxValidatorPool.getInstance().verify({
-                algorithm: "ed25519",
-                signature: hexToUint8Array(payload.signature),
-                publicKey: hexToUint8Array(senderEd25519),
-                message: new TextEncoder().encode(payload.address),
-            })
+        deadlineAt: number = performance.now() + IDENTITY_ADMISSION_TIMEOUT_MS,
+    ): Promise<IdentityResponse> {
+        const refusal = pqcAssignPayloadsRefusal(payloads)
+        if (refusal) {
+            return { success: false, message: refusal }
+        }
 
-            if (!verified) {
+        let publicKey: Uint8Array
+        try {
+            publicKey = hexToUint8Array(senderEd25519)
+        } catch {
+            return { success: false, message: "Invalid sender public key" }
+        }
+        if (publicKey.length !== 32) {
+            return { success: false, message: "Invalid sender public key" }
+        }
+
+        const pool = TxValidatorPool.getInstance()
+        for (const payload of payloads) {
+            let signature: Uint8Array
+            try {
+                signature = hexToUint8Array(payload.signature)
+            } catch {
+                return {
+                    success: false,
+                    message: `${payload.algorithm} payload has invalid signature encoding`,
+                }
+            }
+            if (signature.length !== 64) {
+                return {
+                    success: false,
+                    message: `${payload.algorithm} payload could not be verified`,
+                }
+            }
+
+            const remainingMs = deadlineAt - performance.now()
+            if (remainingMs <= 0) {
+                return {
+                    success: false,
+                    retryable: true,
+                    message: "PQC identity verification timed out",
+                }
+            }
+
+            const outcome = await verifyPqcSignatureBefore(
+                pool,
+                {
+                    algorithm: "ed25519",
+                    signature,
+                    publicKey,
+                    message: new TextEncoder().encode(payload.address),
+                },
+                remainingMs,
+            )
+            if (outcome === "busy") {
+                return {
+                    success: false,
+                    retryable: true,
+                    message: "Node busy, retry later",
+                }
+            }
+            if (outcome === "timeout") {
+                return {
+                    success: false,
+                    retryable: true,
+                    message: "PQC identity verification timed out",
+                }
+            }
+            if (outcome !== "verified") {
                 return {
                     success: false,
                     message: `${payload.algorithm} payload could not be verified`,
@@ -434,10 +524,11 @@ export default class IdentityManager {
 
         return {
             success: true,
-            message: `Signature proof${payloads.length > 1 ? "s" : ""
-                } verified. ${JSON.stringify(
-                    payloads.map(p => p.algorithm),
-                )} identities assigned`,
+            message: `Signature proof${
+                payloads.length > 1 ? "s" : ""
+            } verified. ${JSON.stringify(
+                payloads.map(p => p.algorithm),
+            )} identities assigned`,
         }
     }
 

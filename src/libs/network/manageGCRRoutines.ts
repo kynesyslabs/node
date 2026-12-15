@@ -21,10 +21,9 @@ import { GCRStorageProgramRoutines } from "../blockchain/gcr/gcr_routines/GCRSto
 import Datasource from "@/model/datasource"
 import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
 import { toStorageProgramListItem } from "./routines/nodecalls/storageProgramShared"
-import { getSharedState } from "@/utilities/sharedState"
-import { syncLock } from "../blockchain/routines/Sync"
 import { rateLimitSubject } from "./middleware/rateLimitSubject"
 import { runPublicRead } from "./publicReadCap"
+import { handleSyncNewBlockPush, isValidatorSyncCaller } from "./syncBlockPush"
 
 /** An account's identities for a read: nothing is created for an unknown address. */
 async function readIdentities(
@@ -150,8 +149,14 @@ async function routeGCRRoutine(
 ): Promise<RPCResponse> {
     let response = _.cloneDeep(emptyResponse)
     response.result = 200
+    if (!payload || typeof payload !== "object" || typeof payload.method !== "string") {
+        response.result = 400
+        response.response = "Invalid gcr_routine payload"
+        return response
+    }
     // Handle the payload
-    const { method, params } = payload
+    const method = payload.method
+    const params = Array.isArray(payload.params) ? payload.params : []
 
     switch (method) {
         // SECTION XM Identity Management
@@ -359,26 +364,15 @@ async function routeGCRRoutine(
             break
         }
 
-        case "syncNewBlock": {
-            const block = params[0]
-
-            if (block.number <= getSharedState.lastBlockNumber) {
-                void BroadcastManager.checkBlockAtKnownHeight(sender, block)
-                response.result = 200
-                response.response = "Block is already processed"
-                break
-            }
-
-            await syncLock.runExclusive(async () => {
-                response.response = await BroadcastManager.handleNewBlock(
-                    sender,
-                    params[0],
-                )
-            })
-            break
-        }
+        case "syncNewBlock":
+            return await handleSyncNewBlockPush(sender, params[0])
 
         case "updateSyncData": {
+            if (!(await isValidatorSyncCaller(sender))) {
+                response.result = 401
+                response.response = "updateSyncData is limited to validators"
+                break
+            }
             response.response = await BroadcastManager.handleUpdatePeerSyncData(
                 sender,
                 params[0],

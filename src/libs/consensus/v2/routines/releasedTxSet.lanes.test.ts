@@ -119,11 +119,6 @@ function parsedTx(mint: string, validator: string, slot = 100) {
     }
 }
 
-const HOLDS = {
-    context: { slot: 7 },
-    value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }],
-}
-
 function stakeTx(idx: number) {
     const from = account(idx)
     const mint = keyOf(1 + idx)
@@ -223,18 +218,36 @@ beforeAll(() => {
         const value = signature in known ? known[signature] : null
         return (typeof value === "function" ? await value() : value) as never
     } as never)
-    spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockImplementation(async function (
+    spyOn(Connection.prototype, "getTokenLargestAccounts").mockImplementation(async function (
         this: Connection,
-        _owner: PublicKey,
-        filter?: { mint?: PublicKey },
+        mint: PublicKey,
     ) {
         ownerCalls++
         const hook = ownerHooks[new URL(this.rpcEndpoint).host]
         if (hook) await hook()
         if (txLatencyMs > 0) await new Promise<void>(r => setTimeout(r, txLatencyMs))
-        const mint = filter?.mint?.toBase58()
-        if (mint && ownerHolds[mint] === false) return { context: { slot: 7 }, value: [] } as never
-        return HOLDS as never
+        if (ownerHolds[mint.toBase58()] === false) return { context: { slot: 7 }, value: [] } as never
+        return {
+            context: { slot: 7 },
+            value: [{ address: mint, amount: "1", decimals: 0, uiAmount: 1 }],
+        } as never
+    } as never)
+    spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(async function (
+        this: Connection,
+        address: PublicKey,
+    ) {
+        return {
+            context: { slot: 7 },
+            value: {
+                data: {
+                    program: "spl-token",
+                    parsed: {
+                        type: "account",
+                        info: { mint: address.toBase58(), owner: OWNER, tokenAmount: { amount: "1" } },
+                    },
+                },
+            },
+        } as never
     } as never)
 })
 

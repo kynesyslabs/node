@@ -14,7 +14,7 @@ import { getTLSNotaryService } from "./TLSNotaryService"
 import type { BunServer } from "@/libs/network/bunServer"
 import { jsonResponse } from "@/libs/network/bunServer"
 import log from "@/utilities/logger"
-import { parseBoundedJson } from "@/libs/network/boundedJson"
+import { CLIENT_JSON_LIMITS, parseBoundedJson } from "@/libs/network/boundedJson"
 
 // ============================================================================
 // Request/Response Types
@@ -150,7 +150,7 @@ async function verifyHandler(req: Request): Promise<Response> {
 
     let body: VerifyRequestBody
     try {
-        body = parseBoundedJson(await req.text())
+        body = parseBoundedJson(await req.text(), CLIENT_JSON_LIMITS)
     } catch {
         const response: VerifyResponse = {
             success: false,

@@ -12,18 +12,21 @@ KyneSys Labs: https://www.kynesys.xyz/
 import type { GCREdit, Transaction } from "@kynesyslabs/demosdk/types"
 
 import { isForkActive } from "@/forks/forkGates"
-import { TLSN_REQUEST_TTL_BLOCKS, TLSN_TOKEN_ID } from "@/libs/tlsnotary/onchainRequests"
-import { canonicallyOrderable } from "@/libs/consensus/v2/routines/deterministicOrder"
-import { takeTurns } from "@/libs/consensus/v2/routines/blockCaps"
+import { tlsnVerifiedParams } from "@/forks/tlsnVerifiedGate"
+import { TLSN_REQUEST_TTL_BLOCKS, TLSN_TOKEN_ID, tlsnRequestOf, tlsnRequestRefusal } from "@/libs/tlsnotary/onchainRequests"
+import { canonicallyOrderable, compareTxDeterministic } from "@/libs/consensus/v2/routines/deterministicOrder"
+import { senderOf as turnSenderOf, takeTurns } from "@/libs/consensus/v2/routines/blockCaps"
 import { grantedChecks, type PresentationGrant } from "@/libs/tlsnotary/presentationGate"
-import { TLSN_PRESENTATION_CHECKS_PER_BLOCK } from "@/utilities/constants"
+import { TLSN_PRESENTATION_CHECKS_PER_BLOCK, TLSN_REFUSED_BROADCASTS_KEPT } from "@/utilities/constants"
 import { keptRefusal, startBroadcastCheck, type KeptRefusal, type StorePass } from "@/libs/tlsnotary/broadcastChecks"
-import { verifyStoredPresentation } from "@/libs/tlsnotary/storedPresentation"
+import * as tlsnChainReads from "@/libs/tlsnotary/tlsnChainReads"
+import { decodeStoredProof, verifyStoredPresentation } from "@/libs/tlsnotary/storedPresentation"
 import { TlsnVerifierUnavailableAtApplyError } from "@/libs/tlsnotary/verifiedIdentity"
 import { TlsnVerifierUnavailableError } from "@/libs/tlsnotary/wasmVerifier"
 import { getSharedState } from "@/utilities/sharedState"
 import { applyTime } from "./applyTime"
 import { normalizePubkey } from "./normalizePubkey"
+import { StateReadError } from "./stateReadError"
 
 /**
  * The state a native `tlsn_request` or `tlsn_store` changes under
@@ -159,6 +162,11 @@ function mark<T extends GCREditTlsnDerived>(edit: T): T {
     return edit
 }
 
+/** Whether `tx` is a native `tlsn_store` transaction. */
+export function isTlsnStore(tx: Transaction): boolean {
+    return nativeOf(tx)?.operation === "tlsn_store"
+}
+
 export interface TlsnTransitionContext {
     /** Height of the block the transactions apply in. */
     height: number
@@ -168,6 +176,12 @@ export interface TlsnTransitionContext {
     passed?: StorePass // admission only: the pass the one store admitted holds at the tip (broadcastChecks)
     /** The checks the block granted its transactions (`tlsnProofBudget`); none at admission. */
     grant?: PresentationGrant
+    /** Block time in unix seconds; defaults to `applyTime()`. */
+    blockTimeSec?: number
+    /** Admission only: upper-bound clock for future-skew checks; defaults to `blockTimeSec`. */
+    futureTimeSec?: number
+    /** Rebuild only: defer freshness checks to block apply's consensus timestamp. */
+    deferFreshness?: boolean
 }
 
 /**
@@ -180,10 +194,32 @@ export function appliesAsTlsnLink(edit: unknown): boolean {
     return type === "identity" && String(context) + String(operation) === "tlsnadd"
 }
 
+/** Pure argument check for native `tlsn_request`/`tlsn_store` under `tlsnVerified` at `tip`. */
+export function tlsnArgumentsRefusal(tx: Transaction, tip = getSharedState.lastBlockNumber ?? 0): string | null {
+    if (!isForkActive("tlsnVerified", tip)) return null
+    const native = nativeOf(tx)
+    if (!native) return null
+    if (native.operation === "tlsn_request") {
+        return tlsnRequestDomain(native.args[0]) === null ? "tlsn_request needs an https URL with a host" : null
+    }
+    const [tokenId, proof, storageType] = native.args
+    if (typeof tokenId !== "string" || !TLSN_TOKEN_ID.test(tokenId)) return "tlsn_store must name a tlsn_request tx hash"
+    if (storageType !== "onchain") return `tlsn_store storage "${String(storageType)}" is refused; only onchain is stored`
+    if (typeof proof !== "string") return "tlsn_store carries no proof"
+    const params = tlsnVerifiedParams(tip)
+    if (!params) return null
+    const decoded = decodeStoredProof(proof, params.maxPresentationBytes)
+    return decoded.ok === false ? decoded.reason : null
+}
+
 /** How many presentations a block's apply can judge for `tx`: its store's and its TLSN links'. */
-function presentationsOf(tx: Transaction): number {
+export function presentationsOf(tx: Transaction, tip: number): number {
     const edits: unknown[] = Array.isArray(tx.content?.gcr_edits) ? tx.content.gcr_edits : []
-    return (nativeOf(tx)?.operation === "tlsn_store" ? 1 : 0) + edits.filter(appliesAsTlsnLink).length
+    const store =
+        nativeOf(tx)?.operation === "tlsn_store" &&
+        (!isForkActive("tlsnRefusalAccounting", tip) || tlsnArgumentsRefusal(tx, tip) === null)
+            ? 1 : 0
+    return store + edits.filter(appliesAsTlsnLink).length
 }
 
 /**
@@ -192,20 +228,63 @@ function presentationsOf(tx: Transaction): number {
  * turn in block order, in an order drawn per block from the height
  * (takeTurns). A transaction gets all the checks it can use or none, a
  * sender whose next transaction does not fit what is left gets no more, and
- * the block grants at most TLSN_PRESENTATION_CHECKS_PER_BLOCK. Depends only
- * on `txs`, their order and the height, so every node grants the same.
+ * the block grants at most TLSN_PRESENTATION_CHECKS_PER_BLOCK; under
+ * tlsnRefusalAccounting each sender's stores before its first identity link take
+ * their turns before the links. Depends only on `txs`, their order and the height, so every node
+ * grants the same.
  */
 export function grantPresentationChecks(txs: readonly Transaction[], height: number): PresentationGrant {
+    const tip = height - 1
     const need = new Map<Transaction, number>()
     for (const tx of txs) {
-        const count = presentationsOf(tx)
+        const count = presentationsOf(tx, tip)
         // A sender the canonical order cannot place gets no turn.
         if (count > 0 && canonicallyOrderable(tx)) need.set(tx, count)
     }
     const grant: PresentationGrant = new Map()
-    const granted = takeTurns([...need.keys()], height, tx => need.get(tx), TLSN_PRESENTATION_CHECKS_PER_BLOCK)
-    for (const tx of granted) grant.set(tx.hash, { used: 0, limit: need.get(tx) })
+    const needing = [...need.keys()]
+    // Under tlsnRefusalAccounting the stores, which pay, take their turns
+    // first and the identity links, which are free, share what is left: a
+    // free link with a bad proof never makes a paying store fail. A sender's
+    // stores after its first link wait with that link, in nonce order: a
+    // store granted ahead of its sender's earlier link could never run.
+    const phases = isForkActive("tlsnRefusalAccounting", tip)
+        ? storesBeforeLinks(needing)
+        : [needing]
+    let left = TLSN_PRESENTATION_CHECKS_PER_BLOCK
+    // A sender stopped in one phase takes no turn in the next, as takeTurns
+    // stops it within a phase.
+    const stopped = new Set<string>()
+    for (const phase of phases) {
+        const open = phase.filter(tx => !stopped.has(turnSenderOf(tx)))
+        const taken = takeTurns(open, height, tx => need.get(tx), left)
+        for (const tx of open) {
+            if (!taken.has(tx)) { stopped.add(turnSenderOf(tx)); continue }
+            grant.set(tx.hash, { used: 0, limit: need.get(tx) })
+            left -= need.get(tx)
+        }
+    }
     return grant
+}
+
+/**
+ * `needing` (block order) split in two phases: each sender's stores before
+ * its first other transaction, then the rest.
+ */
+function storesBeforeLinks(needing: readonly Transaction[]): [Transaction[], Transaction[]] {
+    const first: Transaction[] = []
+    const rest: Transaction[] = []
+    const linked = new Set<string>()
+    for (const tx of needing) {
+        const sender = turnSenderOf(tx)
+        if (nativeOf(tx)?.operation === "tlsn_store" && !linked.has(sender)) {
+            first.push(tx)
+        } else {
+            linked.add(sender)
+            rest.push(tx)
+        }
+    }
+    return [first, rest]
 }
 
 /**
@@ -229,7 +308,7 @@ export function prepareTlsnTransitions(
     const tip = getSharedState.lastBlockNumber ?? 0
     // The block's time at apply; at admission the wall clock stands in for
     // the time of the block the transaction will land in.
-    const blockTimeSec = Math.floor(applyTime().getTime() / 1000)
+    const blockTimeSec = ctx.blockTimeSec ?? Math.floor(applyTime().getTime() / 1000)
 
     for (const tx of txs) {
         const native = nativeOf(tx)
@@ -279,6 +358,8 @@ export function prepareTlsnTransitions(
                 requestTxHash: tokenId,
                 tip,
                 blockTimeSec,
+                futureTimeSec: ctx.futureTimeSec,
+                deferFreshness: ctx.deferFreshness,
                 checks: grantedChecks(ctx.grant, tx.hash),
                 passed: ctx.passed,
             })
@@ -382,4 +463,187 @@ export function tlsnAdmissionCopy(
     check?.end(refusal.reason === undefined ? "passed" : refusal.kept, d && { attestationId: d.attestationId, serverName: d.serverName, attestedTimeSec: d.attestedTimeSec })
     if (refusal.reason !== undefined) return { ok: false, reason: refusal.reason }
     return { ok: true, tx: withTlsnEdit(onto, prepared.get(tx.hash)) }
+}
+
+/** Like `tlsnArgumentsRefusal`, converting a missing `tlsnVerified` payload throw into a refusal string. */
+export function safeTlsnArgumentsRefusal(
+    tx: Transaction,
+    tip = getSharedState.lastBlockNumber ?? 0,
+): string | null {
+    try {
+        return tlsnArgumentsRefusal(tx, tip)
+    } catch (error) {
+        return `the tlsnVerified payload is unavailable at this height: ${error instanceof Error ? error.message : String(error)}`
+    }
+}
+
+export const TLSN_MERGE_PEER_CHECKS_PER_SECOND = TLSN_PRESENTATION_CHECKS_PER_BLOCK
+export const TLSN_MERGE_PEER_SHARE = 4
+export const TLSN_MERGE_REPLY_SOURCE_REFUSED_LIMIT = 2
+type PeerLimiter = { peers: Map<string, { tokens: number; at: number }>; all?: { tokens: number; at: number } }
+const mergePermanentRefused = new Map<string, string>()
+const mergeTipRefused = new Map<string, string>()
+const mergeTipPassed = new Map<string, StorePass>()
+const mergeLimiter: PeerLimiter = { peers: new Map() }
+const gossipLimiter: PeerLimiter = { peers: new Map() }
+let mergeRecordTip = -1
+
+function keepBounded<V>(map: Map<string, V>, key: string, value: V): void {
+    map.set(key, value)
+    if (map.size > TLSN_REFUSED_BROADCASTS_KEPT) map.delete(map.keys().next().value as string)
+}
+
+function takeTlsnCheck(state: PeerLimiter, peer?: string, now = performance.now()): boolean {
+    const burst = TLSN_MERGE_PEER_CHECKS_PER_SECOND
+    const level = ({ tokens, at } = { tokens: burst, at: now }) =>
+        Math.min(burst, tokens + ((now - at) * burst) / 1000)
+    const all = level(state.all)
+    const key = peer?.toLowerCase().replace(/^0x/, "")
+    const own = key ? level(state.peers.get(key)) : burst
+    const take = own >= TLSN_MERGE_PEER_SHARE && all >= 1
+    if (key) keepBounded(state.peers, key, { tokens: take ? own - TLSN_MERGE_PEER_SHARE : own, at: now })
+    state.all = { tokens: take ? all - 1 : all, at: now }
+    return take
+}
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export function __resetTlsnMergeChecks(): void {
+    mergePermanentRefused.clear(); mergeTipRefused.clear(); mergeTipPassed.clear()
+    mergeLimiter.peers.clear(); mergeLimiter.all = undefined
+    gossipLimiter.peers.clear(); gossipLimiter.all = undefined
+    mergeRecordTip = -1
+}
+
+/** Deterministic sender-fair order for checking `tlsn_store` transactions in a merge batch. */
+export function orderTlsnMergeStores(txs: readonly Transaction[], nextHeight: number): Transaction[] {
+    const orderable = txs.filter(canonicallyOrderable).sort(compareTxDeterministic)
+    return [...takeTurns(orderable, nextHeight, () => 1, orderable.length), ...txs.filter(tx => !canonicallyOrderable(tx))]
+}
+
+async function tlsnStoreTokenPreRefusal(tx: Transaction, nextHeight: number): Promise<{ ok: true; domain: string } | { ok: false; reason: string }> {
+    const request = tlsnRequestOf(await tlsnChainReads.findTlsnRequest(nativeOf(tx)!.args[0] as string))
+    const refusal = tlsnRequestRefusal(request, { sender: senderOf(tx), height: nextHeight, pendingOnly: true })
+    return refusal !== null ? { ok: false, reason: `tlsn_store token refused: ${refusal}` } : { ok: true, domain: request!.domain }
+}
+
+async function tlsnStorePostVerifyRefusal(facts: Pick<StorePass, "serverName" | "attestationId">, expectedDomain: string): Promise<string | null> {
+    if (facts.serverName.toLowerCase() !== expectedDomain) return "tlsn_store token refused: DOMAIN_MISMATCH"
+    return (await tlsnChainReads.findTlsnAttestation(facts.attestationId)) ? `tlsn_store attestation ${facts.attestationId} is already stored` : null
+}
+
+async function resolveTipTimeSec(tipTime?: { value?: number }): Promise<number> {
+    if (tipTime?.value !== undefined) return tipTime.value
+    const tipSec = await tlsnChainReads.tipBlockTimestampSec()
+    if (tipTime) tipTime.value = tipSec
+    return tipSec
+}
+
+function runStorePrepare(
+    tx: Transaction,
+    ctx: Omit<TlsnTransitionContext, "isRollback" | "refuse">,
+): { ok: true; facts?: StorePass } | { ok: false; reason: string; kept?: KeptRefusal } {
+    const refusal: { reason?: string; kept?: KeptRefusal } = {}
+    let prepared: Map<string, GCREditTlsnDerived>
+    try {
+        prepared = prepareTlsnTransitions([tx], {
+            ...ctx, isRollback: false,
+            refuse: (_, why, kept) => { refusal.reason = why; refusal.kept = kept },
+        })
+    } catch (error) {
+        return { ok: false, reason: `the TLSNotary verifier cannot run on this node: ${error instanceof Error ? error.message : String(error)}` }
+    }
+    if (refusal.reason !== undefined) return { ok: false, reason: refusal.reason, kept: refusal.kept }
+    const d = (prepared.get(tx.hash) as GCREditTlsnVerifiedStore | undefined)?.data
+    return { ok: true, facts: ctx.passed ?? (d && { attestationId: d.attestationId, serverName: d.serverName, attestedTimeSec: d.attestedTimeSec }) }
+}
+
+/** Why a gossiped native `tlsn_request` or `tlsn_store` is refused under `tlsnVerified` at `tip`, or null. */
+export async function tlsnGossipRefusal(tx: Transaction, tip = getSharedState.lastBlockNumber ?? 0, publisher?: string): Promise<string | null> {
+    if (!isForkActive("tlsnVerified", tip)) return null
+    const argRefusal = safeTlsnArgumentsRefusal(tx, tip)
+    if (argRefusal !== null || !isTlsnStore(tx)) return argRefusal
+    const check = startBroadcastCheck(tx)
+    if (check.ok === false) return check.reason
+    let endRefusal: KeptRefusal | "passed" | undefined
+    let endFacts: StorePass | undefined
+    try {
+        let token: Awaited<ReturnType<typeof tlsnStoreTokenPreRefusal>>
+        try { token = await tlsnStoreTokenPreRefusal(tx, tip + 1) } catch (error) {
+            if (error instanceof StateReadError) return "failed to read TLSNotary request state"
+            throw error
+        }
+        if (token.ok === false) return token.reason
+        if (!check.passed && !takeTlsnCheck(gossipLimiter, publisher)) {
+            return "tlsn_store presentation was not checked: gossip verification rate limit reached"
+        }
+        const prepared = runStorePrepare(tx, { height: tip + 1, passed: check.passed?.facts })
+        if (prepared.ok === false) { endRefusal = prepared.kept; return prepared.reason }
+        if (!prepared.facts) { endRefusal = "passed"; return null }
+        let postRefusal: string | null
+        try { postRefusal = await tlsnStorePostVerifyRefusal(prepared.facts, token.domain) } catch (error) {
+            if (error instanceof StateReadError) return "failed to read TLSNotary attestation state"
+            throw error
+        }
+        if (postRefusal !== null) { endRefusal = "afterVerify"; return postRefusal }
+        endRefusal = "passed"; endFacts = prepared.facts
+        return null
+    } finally { check.end(endRefusal, endFacts) }
+}
+
+export interface TlsnMergeRefusalOptions {
+    lockedCandidate?: boolean; rebuild?: boolean; blockTimeSec?: number; mergePeer?: string
+    freshBudget?: { remaining: number }; replySourceBudget?: { remaining: number }; tipTime?: { value?: number }
+}
+
+/** Why a native `tlsn_request` or `tlsn_store` entering through merge or pool rebuild is refused under `tlsnVerified`, or null. */
+export async function tlsnMergeRefusal(tx: Transaction, options: TlsnMergeRefusalOptions = {}): Promise<string | null> {
+    if (options.lockedCandidate) return null
+    const tip = getSharedState.lastBlockNumber ?? 0
+    const argRefusal = safeTlsnArgumentsRefusal(tx, tip)
+    if (argRefusal !== null || !tlsnVerifiedAtTip() || !isTlsnStore(tx)) return argRefusal
+    const permanent = mergePermanentRefused.get(tx.hash)
+    if (permanent !== undefined) return permanent
+    let expectedDomain: string | null = null
+    if (!options.rebuild) {
+        const token = await tlsnStoreTokenPreRefusal(tx, tip + 1)
+        if (token.ok === false) return token.reason
+        expectedDomain = token.domain
+    }
+    const deferFreshness = options.rebuild === true && options.blockTimeSec === undefined
+    const blockTimeSec = deferFreshness ? 0 : (options.blockTimeSec ?? (await resolveTipTimeSec(options.tipTime)))
+    const futureTimeSec = deferFreshness ? undefined : (options.blockTimeSec ?? Math.max(blockTimeSec, Math.floor(applyTime().getTime() / 1000)))
+    if (tip !== mergeRecordTip) { mergeTipRefused.clear(); mergeTipPassed.clear(); mergeRecordTip = tip }
+    const tipKey = deferFreshness ? `${tx.hash}:rebuild` : `${tx.hash}:${blockTimeSec}`
+    const cachedTipRefusal = mergeTipRefused.get(tipKey)
+    if (cachedTipRefusal !== undefined) return cachedTipRefusal
+    const cachedPass = mergeTipPassed.get(tx.hash)
+    if (cachedPass === undefined) {
+        if (options.freshBudget && options.freshBudget.remaining <= 0) {
+            return `tlsn_store presentation was not checked: ${options.rebuild ? "rebuild" : "merge"} verification cap reached`
+        }
+        if (!options.rebuild && options.replySourceBudget && options.replySourceBudget.remaining <= 0) {
+            return "tlsn_store presentation was not checked: merge reply source refused check cap reached"
+        }
+        if (options.mergePeer !== undefined && !options.rebuild && !takeTlsnCheck(mergeLimiter, options.mergePeer)) {
+            return "tlsn_store presentation was not checked: merge peer verification rate limit reached"
+        }
+        if (options.freshBudget) options.freshBudget.remaining--
+    }
+    const prepared = runStorePrepare(tx, { height: tip + 1, blockTimeSec, futureTimeSec, deferFreshness, passed: cachedPass })
+    if (prepared.ok === false) {
+        if (cachedPass === undefined && options.replySourceBudget) options.replySourceBudget.remaining--
+        if (prepared.kept === "permanent") keepBounded(mergePermanentRefused, tx.hash, prepared.reason)
+        else if (prepared.kept !== undefined) keepBounded(mergeTipRefused, tipKey, prepared.reason)
+        return prepared.reason
+    }
+    if (prepared.facts && cachedPass === undefined) keepBounded(mergeTipPassed, tx.hash, prepared.facts)
+    if (prepared.facts && expectedDomain !== null) {
+        const postRefusal = await tlsnStorePostVerifyRefusal(prepared.facts, expectedDomain)
+        if (postRefusal !== null) {
+            if (cachedPass === undefined && options.replySourceBudget) options.replySourceBudget.remaining--
+            keepBounded(mergeTipRefused, tipKey, postRefusal)
+            return postRefusal
+        }
+    }
+    return null
 }

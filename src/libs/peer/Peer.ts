@@ -7,8 +7,9 @@ import Cryptography from "../crypto/cryptography"
 import { NodeCall } from "../network/manageNodeCall"
 import { ucrypto, uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import PeerManager from "./PeerManager"
-import { isReplyTooLarge, peerReplyLimits } from "./peerReplyLimit"
+import { isReplyTooLarge, peerReplyBound, peerReplyLimits } from "./peerReplyLimit"
 import { parseBoundedJson } from "../network/boundedJson"
+import { PEER_REPLY_SMALL_MAX_BYTES, PEER_REPLY_SMALL_MAX_KEY_NAMES } from "src/utilities/constants"
 import { peerTransport } from "./peerTransport"
 import { sleep } from "@kynesyslabs/demosdk/utils"
 import TxValidatorPool from "../blockchain/validation/txValidatorPool"
@@ -329,10 +330,8 @@ export default class Peer {
         timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
         { offlineOnTimeout = true, maxResponseBytes }: { offlineOnTimeout?: boolean; maxResponseBytes?: number } = {},
     ): Promise<RPCResponse> {
-        const replyLimit = Math.min(
-            maxResponseBytes ?? peerReplyLimits().maxContentLength,
-            peerReplyLimits().maxContentLength,
-        )
+        const bound = peerReplyBound(request, maxResponseBytes)
+        const replyLimit = bound.maxBytes
         const timestamp = nextAuthTimestamp()
         const timestampReadable = new Date(timestamp).toISOString()
         log.info(
@@ -447,6 +446,7 @@ export default class Peer {
             }
             const reply = parseBoundedJson<RPCResponse>(
                 new TextDecoder().decode(response.data),
+                bound.json,
             )
             log.info(
                 `[RPC Call] [${method}] [${timestampReadable}] Response received`,
@@ -574,7 +574,7 @@ export default class Peer {
         log.info("[Fetch] Making fetch call to: " + url)
         try {
             const response = await axios.get<ArrayBuffer>(url, {
-                ...peerReplyLimits(1024 * 1024),
+                ...peerReplyLimits(PEER_REPLY_SMALL_MAX_BYTES),
                 ...peerTransport(),
                 headers: { "Accept-Encoding": "identity" },
                 decompress: false,
@@ -584,10 +584,12 @@ export default class Peer {
             if (encoding && String(encoding).trim().toLowerCase() !== "identity") {
                 throw new Error("Unsupported peer reply encoding")
             }
-            if (response.data.byteLength > 1024 * 1024) {
+            if (response.data.byteLength > PEER_REPLY_SMALL_MAX_BYTES) {
                 throw new Error("Peer reply too large")
             }
-            return parseBoundedJson(new TextDecoder().decode(response.data))
+            return parseBoundedJson(new TextDecoder().decode(response.data), {
+                maxKeyNames: PEER_REPLY_SMALL_MAX_KEY_NAMES,
+            })
         } catch (e) {
             return {
                 status: 0,

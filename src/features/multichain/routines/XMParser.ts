@@ -11,7 +11,7 @@ import handleContractRead from "./executors/contract_read"
 import handleContractWrite from "./executors/contract_write"
 import handleBalanceQuery from "./executors/balance_query"
 import { xmScriptRefusal } from "../xmScriptShape"
-import errorKind, { logField } from "./errorKind"
+import errorKind, { boundErrorMessage, boundResultError, logField } from "./errorKind"
 
 // NOTE We define multichain into global so that we can use it later
 global.multichain = multichain
@@ -89,6 +89,7 @@ class XMParser {
                     )
                 }
                 const result = await XMParser.executeOperation(operation, readBudget)
+                boundResultError(result) // NOTE Every op's returned error is capped here; a thrown one below
                 results[name] = result
                 // NOTE A read's result is its data: only the outcome is logged
                 if (listed) {
@@ -100,7 +101,7 @@ class XMParser {
                 log.error(
                     `[XM EXECUTE] Operation ${id + 1} failed: ${errorKind(e)}`,
                 )
-                results[name] = { result: "error", error: e.toString() }
+                results[name] = { result: "error", error: boundErrorMessage(e) }
             }
         }
         const unlisted = Object.keys(fullscript.operations).length - 10

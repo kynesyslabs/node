@@ -5,7 +5,10 @@ import {
     type FailedTranscation,
     type MempoolTransaction,
 } from "./mempoolFilters"
-import { DEFAULT_BLOCK_CAPS, selectBlockTransactions, type BlockCaps } from "./blockCaps"
+import { DEFAULT_BLOCK_CAPS, selectBlockTransactions, senderOf, type BlockCaps } from "./blockCaps"
+import { isForkActive } from "@/forks/forkGates"
+import { tlsnProofBudgetActiveAt } from "@/forks/tlsnProofBudgetGate"
+import { grantPresentationChecks, presentationsOf } from "@/libs/blockchain/gcr/tlsnTransitions"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
 import { settlementBatchesOverCap } from "@/libs/l2ps/settlement/blockCap"
 import { unseatableBatches } from "@/libs/l2ps/settlement/batchSeats"
@@ -102,7 +105,56 @@ async function batchSeats(batches: MempoolTransaction[], seatsOnly: boolean): Pr
     }
 }
 
+/**
+ * The txs of `txs` block `height` leaves pooled under `tlsnRefusalAccounting`:
+ * each TLSN tx the block's presentation grant (grantPresentationChecks) does
+ * not cover, which would only fail and pay, and every later tx of its sender,
+ * whose nonces would no longer run on. A block then never names more stores
+ * than it can check, so a member rebuilding the released list never meets
+ * more unseen stores than its list budget checks. `txs` are in sender, then
+ * nonce order.
+ */
+function ungrantedPresentations(txs: readonly MempoolTransaction[], height: number): Set<string> {
+    const tip = height - 1
+    const out = new Set<string>()
+    if (!isForkActive("tlsnRefusalAccounting", tip) || !tlsnProofBudgetActiveAt(tip)) return out
+    const asTxs = txs as unknown as Parameters<typeof grantPresentationChecks>[0]
+    if (!asTxs.some(tx => presentationsOf(tx, tip) > 0)) return out
+    const grant = grantPresentationChecks(asTxs, height)
+    const stopped = new Set<string>()
+    for (const tx of asTxs) {
+        // The grant gives a sender the canonical order cannot place no turn.
+        const sender = canonicallyOrderable(tx) ? senderOf(tx) : null
+        const ungranted = presentationsOf(tx, tip) > 0 && !grant.has(tx.hash)
+        if (ungranted || (sender !== null && stopped.has(sender))) {
+            if (sender !== null) stopped.add(sender)
+            out.add(tx.hash)
+        }
+    }
+    return out
+}
+
 async function judgeWithinCaps(
+    merged: MempoolTransaction[],
+    height: number,
+    options: BlockCapsOptions,
+    seatBatches = false,
+): Promise<BlockTransactions> {
+    const judged = await judgeWithinByteCaps(merged, height, options, seatBatches)
+    if (!options.capped) return judged
+    const out = ungrantedPresentations(judged.txs, height)
+    if (out.size === 0) return judged
+    // Each sender keeps a prefix of its txs, so none changes verdict.
+    const ref = filterMempoolByRefBlock(judged.txs.filter(tx => !out.has(tx.hash)), true)
+    const nonce = await filterMempoolByNonce(ref.validTxs)
+    return {
+        txs: nonce.validTxs,
+        failedTxs: [...judged.failedTxs, ...ref.failedTxs, ...nonce.failedTxs],
+        nonce,
+    }
+}
+
+async function judgeWithinByteCaps(
     merged: MempoolTransaction[],
     height: number,
     options: BlockCapsOptions,

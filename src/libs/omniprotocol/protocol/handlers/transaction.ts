@@ -108,6 +108,9 @@ export const handleExecute: OmniHandler<Buffer> = async ({
     ) {
         return encodeResponse(errorResponse(400, "Missing payload for execute"))
     }
+    // A confirmTx or broadcastTx over the tx limit is refused before decoding.
+    const oversize = broadcastSizeRefusal(message.payload.length)
+    if (oversize) return encodeResponse(errorResponse(413, oversize))
 
     try {
         const request = decodeJsonRequest<ExecuteRequest>(message.payload)
@@ -374,6 +377,9 @@ export const handleConfirm: OmniHandler<Buffer> = async ({
     ) {
         return encodeResponse(errorResponse(400, "Missing payload for confirm"))
     }
+    // A confirmTx or broadcastTx over the tx limit is refused before decoding.
+    const oversize = broadcastSizeRefusal(message.payload.length)
+    if (oversize) return encodeResponse(errorResponse(413, oversize))
 
     try {
         const request = decodeJsonRequest<ConfirmRequest>(message.payload)
