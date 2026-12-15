@@ -30,7 +30,10 @@ mock.module("src/libs/blockchain/chain", () => ({
 mock.module("src/libs/blockchain/gcr/gcr", () => ({
     __esModule: true,
     default: {
-        getAccountNonce: async () => confirmedNonce,
+        getAccountNonce: async (account: string) => {
+            nonceKey = account
+            return confirmedNonce
+        },
         getAccountBalance: async () => 1_000_000n * 1_000_000_000n,
     },
 }))
@@ -63,6 +66,7 @@ import { PEER, SENDER, chainIs, demos, onTheWire, sdkSignsAt } from "src/libs/bl
 
 const { confirmTransaction } = await import("./validateTransaction")
 
+let nonceKey: string
 const TOO_FAR = "Transaction nonce too far ahead"
 const originalNonce = demos.getAddressNonce
 let savedForks: ForkConfigByName
@@ -140,6 +144,14 @@ describe("confirmTransaction and the signed reference block", () => {
 
 describe("confirmTransaction behind nonceIntegrity", () => {
     beforeEach(() => nonceIntegrity(0))
+
+    it("reads the canonical nonce key for an unprefixed signer", async () => {
+        const tx = await pay(confirmedNonce + 1)
+        tx.content.from_ed25519_address = SENDER.slice(2)
+        nonceKey = ""
+        await confirm(tx)
+        expect(nonceKey).toBe(SENDER.toLowerCase())
+    })
 
     it("accepts the last nonce inside the window", async () => {
         const message = await confirm(await pay(confirmedNonce + MEMPOOL_MAX_NONCE_AHEAD))

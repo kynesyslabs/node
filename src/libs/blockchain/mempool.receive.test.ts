@@ -59,7 +59,8 @@ let smallOrderFork = true
 let canonicalFork = true
 let balanceCheckFork = true
 jest.mock("@/forks", () => ({
-    isForkActive: jest.fn((name: string) =>
+    isForkActive: jest.fn((name: string, height: number) =>
+        name === "nonceIntegrity" ? height >= 101 :
         name === "mempoolBalanceCheck"
             ? balanceCheckFork
             : name === "identityQuorum"
@@ -129,6 +130,7 @@ const editsVerdict: { ok: boolean; reason?: string } = { ok: true }
 /** The options of each admissionReads the merge made. */
 const admissionReadsOptions: unknown[] = []
 jest.mock("src/libs/blockchain/validation/editBinding", () => ({
+    expectsNonceEdit: (t: any) => ["native", "storage", "validatorChallenge"].includes(t.content.type),
     verifyAdmissionEdits: jest.fn(async () => editsVerdict),
     // The reads feed verifyAdmissionEdits, mocked above, and tell the merge whether the tip it judged at
     // settles batches: as isForkActive above, every fork is active there.
@@ -245,6 +247,7 @@ function resetReceiveState() {
     getExistingTransactionHashes.mockClear()
     blockCapsOn = false
     releasedListOn = true
+    Mempool.gapped.clear()
     roomFork = false
     identityQuorumOff = false
     balanceCheckFork = true
@@ -1084,6 +1087,136 @@ describe("Mempool.receive per-sender cap", () => {
         t.content = { ...t.content, from: SENDER, nonce }
         return t
     }
+    function installNonceRows(confirmed = 0, queued: ReturnType<typeof tx>[] = []) {
+        blockCapsOn = true
+        const repo = Mempool.repo as any
+        repo.manager = { getRepository: () => ({ find: async () => [{ pubkey: SENDER, nonce: confirmed }] }) }
+        const query = repo.query
+        repo.query = (sql: string, ...args: unknown[]) => sql.includes("AS nonce_content")
+            ? [...insertedRows, ...queued].map(row => ({ hash: row.hash, nonce_content: row.content }))
+            : query(sql, ...args)
+    }
+
+    function transfer(nonce: number) {
+        const t = fromSender("0xrun" + nonce, nonce)
+        t.content.type = "native"
+        return t
+    }
+
+    it("uses the pending height and canonical signing key at activation", async () => {
+        installNonceRows(3)
+        const row = transfer(4)
+        row.content.from = "0xother"
+        row.content.from_ed25519_address = SENDER.slice(2)
+        await Mempool.receive([row], false)
+        expect(insertedRows).toHaveLength(1)
+        expect(Mempool.gapped.bytes).toBe(0)
+    })
+
+    it("moves an identical queued hash into the round while keeping its reservation", async () => {
+        const row = transfer(2)
+        installNonceRows(0, [{ ...row, blockNumber: 101 }])
+        const { MEMPOOL_MAX_GAPPED_BYTES } = await import("@/utilities/constants")
+        Mempool.gapped.note(row.hash, MEMPOOL_MAX_GAPPED_BYTES)
+        await Mempool.receive([row], false)
+        expect(insertedRows).toMatchObject([{ hash: row.hash, blockNumber: 100 }])
+        expect(Mempool.gapped.bytes).toBe(MEMPOOL_MAX_GAPPED_BYTES)
+    })
+
+    for (const reverse of [false, true]) {
+        it("checks a challenge against the retained merge prefix, reversed " + reverse, async () => {
+            installNonceRows()
+            const first = transfer(1)
+            const second = transfer(2)
+            second.content.type = "validatorChallenge"
+            await Mempool.receive(reverse ? [second, first] : [first, second], false)
+            expect(insertedRows.map(row => row.hash)).toEqual([first.hash, second.hash])
+        })
+
+        it("keeps a contiguous run inside the signing account window, reversed " + reverse, async () => {
+            installNonceRows(3)
+            const rows = Array.from({ length: 21 }, (_, i) => transfer(i + 1))
+            for (const row of rows) {
+                row.content.from_ed25519_address = SENDER
+                row.content.from = "0xother"
+            }
+            await Mempool.receive(reverse ? rows.reverse() : rows, false)
+            expect(insertedRows.map(r => Number(r.nonce))).toEqual(Array.from({ length: 16 }, (_, i) => i + 4))
+            expect(Mempool.gapped.bytes).toBe(0)
+        })
+    }
+
+    it("refuses duplicate executable nonces within and across merges", async () => {
+        installNonceRows()
+        const duplicate = { ...transfer(1), hash: "0xsecond" }
+        await Mempool.receive([duplicate, transfer(1)], false)
+        expect(insertedRows).toHaveLength(1)
+        await Mempool.receive([{ ...transfer(1), hash: "0xthird" }], false)
+        expect(insertedRows).toHaveLength(1)
+    })
+
+    it("shares the waiting count across merges and accounts for pooled bytes", async () => {
+        installNonceRows()
+        await Mempool.receive([transfer(4), transfer(3), transfer(2)], false)
+        await Mempool.receive([transfer(6), transfer(5)], false)
+        expect(insertedRows.map(r => r.nonce)).toEqual([2, 3, 4, 5])
+        expect(Mempool.gapped.hashes).toEqual(insertedRows.map(r => String(r.hash)))
+        await Mempool.receive([transfer(1), transfer(6)], false)
+        expect(insertedRows.slice(-2).map(r => r.nonce)).toEqual([1, 6])
+    })
+
+    it("applies the shared byte budget to the entire merge", async () => {
+        installNonceRows()
+        const { MEMPOOL_MAX_GAPPED_BYTES } = await import("@/utilities/constants")
+        Mempool.gapped.note("held", MEMPOOL_MAX_GAPPED_BYTES)
+        ;(Mempool.repo as any).find = async () => [{ hash: "held" }]
+        const other = transfer(2)
+        other.content.from = "0x" + "cd".repeat(32)
+        other.hash = "0xother"
+        await Mempool.receive([other, transfer(1), transfer(2)], false)
+        expect(insertedRows.map(r => r.nonce)).toEqual([1, 2])
+    })
+
+    it("does not charge a failed insert to the shared budget", async () => {
+        installNonceRows()
+        const { chunkedInsert } = await import("./chainDb")
+        ;(chunkedInsert as any).mockRejectedValueOnce(new Error("insert failed"))
+        const errors = spyOn(console, "error").mockImplementation(() => {})
+        try {
+            await Mempool.receive([transfer(2)], false)
+            expect(insertedRows).toEqual([])
+            expect(Mempool.gapped.bytes).toBe(0)
+            await Mempool.receive([transfer(2)], false)
+            expect(Mempool.gapped.bytes).toBeGreaterThan(0)
+        } finally {
+            errors.mockRestore()
+        }
+    })
+
+    it("applies the challenge nonce restriction only to ordinary merges", async () => {
+        blockCapsOn = true
+        const repo = Mempool.repo as any
+        repo.manager = { getRepository: () => ({ find: async () => [] }) }
+        for (const rebuild of [false, true]) {
+            const t = fromSender("0xchallenge" + rebuild, 2)
+            t.content.type = "validatorChallenge"
+            await Mempool.receive([t], false, { rebuild })
+        }
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xchallengetrue"])
+    })
+
+    for (const lockedCandidate of [false, true]) {
+        it("restores the requested nonce run with lockedCandidate=" + lockedCandidate, async () => {
+            blockCapsOn = true
+            const repo = Mempool.repo as any
+            repo.manager = { getRepository: () => ({ find: async () => [] }) }
+            const rows = Array.from({ length: 18 }, (_, i) => fromSender("0xrestore" + i, i + 1))
+            for (const row of rows) row.content.type = "native"
+            await Mempool.receive(rows, false, { rebuild: true, lockedCandidate })
+            expect(insertedRows.map(r => r.hash)).toEqual(rows.map(r => r.hash))
+        })
+    }
+
     // The sender already holds the admission cap (64) in this pool.
     const fullHold = () =>
         Array.from({ length: 64 }, (_, i) => ({

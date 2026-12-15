@@ -1017,20 +1017,21 @@ async function mergeAndOrderMempools(
     const vouching = identityQuorumActive(blockRef)
     const uncapped = vouching ? proofJudgedAtAdmissionOnly : () => false
     const waiting = Mempool.sittingOut
-    const preMempool = await withLockMutex(() =>
-        Mempool.lock.runExclusive(async () => {
-            const prevote = latestPrevote()
-            const inFlight = new Set(prevote?.open ? prevote.inputs.orderedTransactions : [])
+    const preMempool = await withLockMutex(async () => {
+        const prevote = latestPrevote()
+        const inFlight = new Set(prevote?.open ? prevote.inputs.orderedTransactions : [])
+        // Batch deletion takes syncLock before the pool lock, as block apply does.
+        await dropUnproven(inFlight)
+        return Mempool.lock.runExclusive(async () => {
             await Mempool.applySeatRefusals(blockRef, inFlight)
             await Mempool.dropGenesisRows(blockRef)
-            await dropUnproven(inFlight)
             if (capped) await Mempool.capPoolSenders(blockRef)
             const pool = await Mempool.getMempool(blockRef)
             if (!capped) return offerOrder(blockRef, pool, waiting)
             const rest = new Set(holdSendersToCap(pool.filter(tx => !uncapped(tx))).map(tx => tx.hash))
             return offerOrder(blockRef, pool.filter(tx => rest.has(tx.hash) || uncapped(tx)), waiting)
-        }),
-    )
+        })
+    })
 
     log.only(`[mergeAndOrderMempools] Pre mempool: ${preMempool.length} txs`)
     const preHashes = preMempool.map(tx => tx.hash)

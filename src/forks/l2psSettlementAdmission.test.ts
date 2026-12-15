@@ -2012,8 +2012,19 @@ describe("the check of pooled settlement batches", () => {
             releaseChecks()
             const deletes = await judging
             expect(stored.rows).toEqual([failing])
-            // As the round does: the deletes under the commit-lock mutex and the pool lock.
-            expect(await roundState.withLockMutex(() => Mempool.lock.runExclusive(() => deletes(new Set())))).toBe(1)
+            // The round holds the commit-lock mutex. Deletion takes syncLock before the pool lock.
+            const remove = Mempool.repo.delete.bind(Mempool.repo)
+            const deletion = spyOn(Mempool.repo, "delete").mockImplementation(async criteria => {
+                expect(syncLock.isLocked()).toBe(true)
+                expect(Mempool.lock.isLocked()).toBe(true)
+                return remove(criteria)
+            })
+            try {
+                expect(await roundState.withLockMutex(() => deletes(new Set()))).toBe(1)
+                expect(deletion).toHaveBeenCalled()
+            } finally {
+                deletion.mockRestore()
+            }
             expect(stored.rows).toEqual([])
             expect(sweep.pooledBatchesChecked).toBe(true)
             expect(verifier.calls).toBe(1)
@@ -2188,11 +2199,11 @@ describe("the check of pooled settlement batches", () => {
             // A rollback to tip 100, and no round starts there. A peer's merge reads tip 100, so it admits the
             // batch without its proof check; block 101 is applied again before the merge stores it.
             tipAt(100)
-            const pool = Mempool as unknown as { enforceSenderCap: (txs: unknown[]) => Promise<unknown[]> }
+            const pool = Mempool as unknown as { enforceSenderCap: (txs: unknown[]) => Promise<{ kept: unknown[]; changed: boolean }> }
             const cap = pool.enforceSenderCap
             pool.enforceSenderCap = async txs => {
                 tipAt(101)
-                return [...txs]
+                return { kept: [...txs], changed: false }
             }
             const failing = relayed(batch({ proof: JUNK }))
             try {

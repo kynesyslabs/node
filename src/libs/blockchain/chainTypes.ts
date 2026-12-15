@@ -49,5 +49,6 @@ export type DropReason =
     | "evicted_sender_cap"
     /** Seat transaction refused by the staking re-judge. */
     | "seat_refused"
+    | "nonce_stranded"
     /** Failed by the filters of the block this node forged, and not kept. */
     | "refused_for_block"

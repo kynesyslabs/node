@@ -236,7 +236,7 @@ beforeEach(() => {
         },
     }
     // A gossiped transaction that enters the pool is one the next check reads
-    ;(Mempool as any).addTransaction = async (tx: Transaction) => {
+    ;(Mempool as any).storeTransaction = async (tx: Transaction) => {
         await Promise.resolve()
         pooled.push(tx)
         return { confirmationBlock: 101, error: null }
