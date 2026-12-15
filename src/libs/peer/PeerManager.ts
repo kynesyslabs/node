@@ -30,7 +30,6 @@ import {
     URL_BOUND_TO_OTHER,
 } from "./helloAuth"
 import { audienceKey, peerIdentityKey } from "../network/peerHttpAuth"
-import { takeHelloBackSlot } from "./helloBackSlots"
 import { isSelfProof, noteCallerKnownAt } from "./identityLiveness"
 import { signingStopState } from "../identity/signingRecord"
 import { corroborateSyncData } from "./syncClaims"

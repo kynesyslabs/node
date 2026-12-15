@@ -4,7 +4,7 @@
  * and node-wide once the fork is active.
  */
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 import { mockLogger, mockXmLocalSdk } from "@/utilities/testSupport/coreMocks"
 
 mockXmLocalSdk()
@@ -13,7 +13,13 @@ mockLogger("src/utilities/logger")
 const { mainnetForks, restoreForkConfigAfterEach } = await import(
     "@/libs/blockchain/testSupport/forkGates"
 )
+// The per-client cap on every public read is covered in publicReadCap tests;
+// these tests hold the Work read cap under it.
+mock.module("@/libs/network/publicReadCap", () => ({
+    runPublicRead: (_sender: string, _ip: unknown, read: () => unknown) => read(),
+}))
 const { dataSource } = await import("@/model/datasource")
+const { MempoolTx } = await import("@/model/entities/Mempool")
 const { GCRAtomicWork } = await import("@/model/entities/GCRv2/GCR_AtomicWork")
 const { GCRResourceSlot } = await import("@/model/entities/GCRv2/GCR_ResourceSlot")
 const { Transactions } = await import("@/model/entities/Transactions")
@@ -87,9 +93,11 @@ describe("atomicWorkHandlers", () => {
         onFindWork = null
 
         const qb = {
+            select: () => qb,
             where: () => qb,
             andWhere: () => qb,
             orderBy: () => qb,
+            addOrderBy: () => qb,
             getOne: async () => null,
         }
         spies.push(
@@ -107,6 +115,15 @@ describe("atomicWorkHandlers", () => {
                     return {
                         findOneBy: async () => txRow,
                         createQueryBuilder: () => qb,
+                    } as any
+                }
+                if (entity === MempoolTx) {
+                    // The pending lookup is one query on the pool
+                    return {
+                        createQueryBuilder: () => {
+                            mempoolCalls++
+                            return qb
+                        },
                     } as any
                 }
                 if (entity === GCRResourceSlot) {

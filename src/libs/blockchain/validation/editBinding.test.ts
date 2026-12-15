@@ -659,6 +659,15 @@ describe("a Work while atomicWork is dormant", () => {
         expect((await verifyAdmissionEdits(await wire("native"))).ok).toBe(true)
     })
 
+    it("is kept in a locked candidate's rebuild, where apply judges it", async () => {
+        chainIs(true)
+        getSharedState.forkConfig.atomicWork.activationHeight = null
+        const { admissionReads } = await import("./editBinding")
+        expect(await verifyAdmissionEdits(await work(), admissionReads({ lockedCandidate: true }))).not.toMatchObject({
+            reason: "Work edits are not active at this height",
+        })
+    })
+
     it("is judged on its edits once the fork is active", async () => {
         chainIs(true)
         getSharedState.forkConfig.atomicWork.activationHeight = 0

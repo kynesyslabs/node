@@ -90,6 +90,7 @@ mock.module("@/libs/l2ps/settlement/tipState", () => ({
     },
 }))
 
+const { WORK_DORMANT_REFUSAL } = await import("@/libs/atomic-work/atomicApply")
 const { admissionReads, loadAdmissionReads, settlementBatchRefusal, verifyAdmissionEdits } = await import(
     "@/libs/blockchain/validation/editBinding"
 )
@@ -523,13 +524,15 @@ describe("a peer's settlement batch in the merge", () => {
 
             it("refuses it before its fee or proof is read, at intake, in a peer's merge, at the producer's insert and in the re-judge of pooled batches", async () => {
                 const replay = [{ type: "work-attempt", attemptClass: "replay" }]
+                // Pool admission refuses a Work edit while atomicWork is dormant, before the batch rules
+                const DORMANT = { ok: false, reason: WORK_DORMANT_REFUSAL }
                 for (const fee of [undefined, ZERO]) {
-                    expect(await verifyAdmissionEdits(carrying(1n, replay, fee))).toEqual({ ok: false, reason: NO_EDITS })
+                    expect(await verifyAdmissionEdits(carrying(1n, replay, fee))).toEqual(DORMANT)
                     const merged = [carrying(2n, replay, fee), carrying(3n, replay, fee)]
                     const reads = admissionReads({ merge: true, mergePeer: peerA })
                     await loadAdmissionReads(merged, reads)
                     for (const tx of merged) {
-                        expect(await verifyAdmissionEdits(tx, reads)).toEqual({ ok: false, reason: NO_EDITS })
+                        expect(await verifyAdmissionEdits(tx, reads)).toEqual(DORMANT)
                     }
                     expect(await settlementBatchRefusal(carrying(4n, replay, fee))).toBe(NO_EDITS)
                     expect(

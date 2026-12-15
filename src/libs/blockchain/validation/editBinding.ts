@@ -826,15 +826,19 @@ export async function verifyAdmissionEdits(
         if (featureRefusal) return refuse(featureRefusal)
         // Apply refuses a Work while the fork is dormant, and the refused
         // transaction is still stored in the block, its fee unpaid: the pool
-        // takes none in, by whichever path it comes.
-        if (state.workActive !== true && carriesWorkEdits(tx)) {
-            return refuse(WORK_DORMANT_REFUSAL)
+        // takes none in, by whichever path it comes. Likewise a TLSNotary
+        // request or store apply refuses for its arguments alone; its proof is
+        // judged where broadcasts are and at apply, under the block's
+        // presentation budget. Both are pool rules, not block rules: a locked
+        // candidate's rebuild keeps such a transaction, since a node that did
+        // not have the rule may have put it in the block, and apply judges it.
+        if (!reads.lockedCandidate) {
+            if (state.workActive !== true && carriesWorkEdits(tx)) {
+                return refuse(WORK_DORMANT_REFUSAL)
+            }
+            const tlsnRefusal = tlsnVerifiedAtTip() ? tlsnArgsRefusal(tx) : null
+            if (tlsnRefusal) return refuse(tlsnRefusal)
         }
-        // Likewise a TLSNotary request or store apply refuses for its
-        // arguments alone. Its proof is judged where broadcasts are and at
-        // apply, under the block's presentation budget.
-        const tlsnRefusal = tlsnVerifiedAtTip() ? tlsnArgsRefusal(tx) : null
-        if (tlsnRefusal) return refuse(tlsnRefusal)
         if (messageBinding && isNodeMessage(tx)) {
             const messageRefusal = nodeMessageRefusal(tx, await reads.validators())
             if (messageRefusal) return refuse(messageRefusal)

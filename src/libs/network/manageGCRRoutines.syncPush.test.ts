@@ -131,6 +131,10 @@ mock.module("src/libs/consensus/v2/commitLock/domain", () => ({
     certificateMessageOf: (b: any) => b.hash,
 }))
 
+// The per-client cap on public reads is covered in publicReadCap tests.
+mock.module("./publicReadCap", () => ({
+    runPublicRead: (_sender: string, _ip: unknown, read: () => unknown) => read(),
+}))
 const { BroadcastManager } = await import("../communications/broadcastManager")
 const { default: manageGCRRoutines } = await import("./manageGCRRoutines")
 
