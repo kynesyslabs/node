@@ -289,6 +289,13 @@ export class PeerConnection extends EventEmitter {
                 (opcode, sequence) =>
                     opcode === 0xff && this.awaitsResponse(sequence),
             )
+            // A peer may answer our request on a connection it opened; the
+            // answer is held to that request's bound here too.
+            this.framer.setUnwantedReply(
+                (sequence, payloadLength) =>
+                    sequence !== CONNECTION_REPLY_SEQUENCE &&
+                    this.overReplyCap(sequence, payloadLength),
+            )
             this.setupSocketHandlers()
             this.startAuthTimeout()
         } else {
@@ -1214,10 +1221,11 @@ export class PeerConnection extends EventEmitter {
         }
 
         if (message.unsolicited) {
-            const pending = this.inFlightRequests.get(header.sequence)
-            if (pending && this.overReplyCap(header.sequence, header.payloadLength)) {
+            const owner = this.pendingRequest(header.sequence)
+            if (owner && this.overReplyCap(header.sequence, header.payloadLength)) {
+                const { connection, pending } = owner
                 clearTimeout(pending.timer)
-                this.inFlightRequests.delete(header.sequence)
+                connection.inFlightRequests.delete(header.sequence)
                 pending.reject(new ReplyTooLargeError(header.payloadLength, pending.maxReplyBytes!))
                 return
             }
@@ -1286,8 +1294,17 @@ export class PeerConnection extends EventEmitter {
      */
     /** Whether the answer to our request `sequence` is larger than it allows. */
     private overReplyCap(sequence: number, payloadLength: number): boolean {
-        const max = this.inFlightRequests.get(sequence)?.maxReplyBytes
+        const max = this.pendingRequest(sequence)?.pending.maxReplyBytes
         return max !== undefined && payloadLength > max
+    }
+
+    /** Our request `sequence` waiting for its answer, on this or another connection to this peer. */
+    private pendingRequest(
+        sequence: number,
+    ): { connection: PeerConnection; pending: PendingRequest } | undefined {
+        const pending = this.inFlightRequests.get(sequence)
+        if (pending) return { connection: this, pending }
+        return findInFlightRequestAcrossConnections(this._peerIdentity, sequence, this)
     }
 
     private noteUnsolicitedReply(): Promise<void> | void {

@@ -124,3 +124,33 @@ describe("storage after a large answer", () => {
         expect(omniBufferBudget.heldBy(socket.remoteAddress)).toBe(0)
     })
 })
+
+describe("an answer sent on another connection of the same peer", () => {
+    it("is held to its request's bound from its header, on a connection the peer opened", async () => {
+        const { ReplyTooLargeError } = await import("../types/errors")
+        const { ConnectionPool } = await import("./ConnectionPool")
+        const { conn: ours } = outbound()
+        const socket = new FakeSocket()
+        const theirs = new PeerConnection(ours.peerIdentity, "tcp://203.0.113.80:53552", socket as any)
+        ;(theirs as any)._state = ConnectionState.READY
+        const pool = spyOn(ConnectionPool, "getInstance").mockReturnValue({
+            getConnections: () => [ours, theirs],
+        } as any)
+        try {
+            const big = ours.send(0x00, Buffer.from("{}"), { timeout: 5_000, maxReplyBytes: 1024 })
+            const small = ours.send(0x00, Buffer.from("{}"), { timeout: 5_000, maxReplyBytes: 1024 })
+            await new Promise(resolve => setTimeout(resolve, 0))
+            const [first, second] = [...(ours as any).inFlightRequests.keys()] as number[]
+            const frame = answer(first, 4 * 1024 * 1024)
+            socket.emit("data", frame.subarray(0, 64))
+            expect(await big.catch(e => e)).toBeInstanceOf(ReplyTooLargeError)
+            expect((ours as any).inFlightRequests.has(first)).toBe(false)
+            socket.emit("data", frame.subarray(64))
+            expect((theirs as any).framer.getBufferSize()).toBe(0)
+            socket.emit("data", answer(second, 1024))
+            expect((await small).length).toBe(1024)
+        } finally {
+            pool.mockRestore()
+        }
+    })
+})
