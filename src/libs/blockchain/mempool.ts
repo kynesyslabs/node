@@ -13,7 +13,7 @@ import { MempoolTx } from "@/model/entities/Mempool"
 import { GCREditBalance, Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import { getSharedState } from "@/utilities/sharedState"
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
-import TxValidatorPool from "./validation/txValidatorPool"
+import TxValidatorPool, { type PoolLane } from "./validation/txValidatorPool"
 import { isSystemRelayTx } from "./validation/systemRelayTx"
 import { verifyRelayTxInPool } from "./validation/relayVerifyPool"
 import type { TxValidationResult } from "./validation/types"
@@ -99,6 +99,7 @@ import {
     READ_PAGE_MAX_BYTES,
     TLSN_PRESENTATION_CHECKS_PER_BLOCK,
     TRANSACTION_STATUS,
+    MERGE_FEE_FREE_TXS_MAX,
 } from "@/utilities/constants"
 import { pageReplyBytes } from "./readPage"
 import {
@@ -1330,6 +1331,39 @@ export default class Mempool {
     }
 
     /**
+     * `txs` with at most MERGE_FEE_FREE_TXS_MAX of those that debit their fee
+     * payer nothing at `tip` (or a debit that cannot be judged), in their
+     * order; the others are left out for now.
+     */
+    private static withinFeeFreeMergeCap(txs: Transaction[], tip: number): Transaction[] {
+        let feeFree = 0
+        let leftOut = 0
+        const kept = txs.filter(tx => {
+            // A debit that cannot be judged is no fee either
+            let paying = false
+            try {
+                const debit = this.feePayerDebit(tx, tip)
+                paying = debit !== null && typeof debit === "object"
+            } catch {
+                paying = false
+            }
+            if (paying) return true
+            if (feeFree < MERGE_FEE_FREE_TXS_MAX) {
+                feeFree++
+                return true
+            }
+            leftOut++
+            return false
+        })
+        if (leftOut > 0) {
+            log.warning(
+                `[Mempool.receive] Leaving out ${leftOut} txs with no fee debit for now: over ${MERGE_FEE_FREE_TXS_MAX} in one merge`,
+            )
+        }
+        return kept
+    }
+
+    /**
      * Seeds `committed` with what the pool already debits each fee payer of
      * `txs`, in one read, so judging the batch reads the pool once.
      */
@@ -2307,6 +2341,23 @@ export default class Mempool {
             `[Mempool.receive] Unseen transactions: ${unseenTransactions.length}`,
         )
 
+        // A peer's merge (its request, or its reply to ours) chooses how many
+        // txs we verify. Those with no fee debit cost it nothing, so only
+        // MERGE_FEE_FREE_TXS_MAX of them are verified per call; the rest wait
+        // for a later exchange. They are verified on the merge lane, which
+        // leaves the worker consensus signs and verifies on to it.
+        const peerSupplied =
+            options.mergePeer !== undefined || options.replySources !== undefined
+        const verifyLane: PoolLane = peerSupplied ? "merge" : "consensus"
+        if (peerSupplied) {
+            const kept = this.withinFeeFreeMergeCap(
+                unseenTransactions,
+                getSharedState.lastBlockNumber ?? 0,
+            )
+            unseenTransactions.length = 0
+            unseenTransactions.push(...kept)
+        }
+
         if (unseenTransactions.length === 0) {
             if (!returnDiff) return { success: true, mempool: [] }
             const pool = await this.getMempool(blockNumber)
@@ -2363,7 +2414,7 @@ export default class Mempool {
             standardTxs,
             coherenceIsPostFork,
             signatureDomain,
-            "consensus",
+            verifyLane,
         )
         const verdictByTx = new Map<Transaction, TxValidationResult>()
         standardTxs.forEach((tx, i) => verdictByTx.set(tx, standardResults[i]))
@@ -2377,6 +2428,7 @@ export default class Mempool {
                     await verifyRelayTxInPool(
                         tx,
                         signatureDomain.ed25519SmallOrderRefusal,
+                        verifyLane,
                     ),
                 ] as const),
         )

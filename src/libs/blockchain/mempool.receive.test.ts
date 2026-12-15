@@ -488,6 +488,43 @@ describe("Mempool.receive admission", () => {
         }
     })
 
+    it("verifies at most MERGE_FEE_FREE_TXS_MAX txs with no fee debit per peer merge, on the merge lane", async () => {
+        const { MERGE_FEE_FREE_TXS_MAX } = await import("@/utilities/constants")
+        // The cap is judged before signatures; balances are another test's
+        balanceCheckFork = false
+        const paying = new Set(["0xpay1", "0xpay2"])
+        const debit = spyOn(Mempool as any, "feePayerDebit").mockImplementation(((t: { hash: string }) =>
+            paying.has(t.hash) ? { payer: "0xp", payerKey: "0xp", requiredDebit: 1n } : null) as any)
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({ count: 0, bytes: 0 })
+        try {
+            const free = Array.from({ length: MERGE_FEE_FREE_TXS_MAX + 40 }, (_, i) => tx(`0xf${i.toString(16)}`, 100))
+            const batch = [...free.slice(0, 10), tx("0xpay1", 100), ...free.slice(10), tx("0xpay2", 100)]
+
+            for (const options of [{ mergePeer: "0xpeer" }, { replySources: new Map<string, string>() }]) {
+                poolValidate.mockClear()
+                await Mempool.receive(structuredClone(batch), true, options)
+                const verified = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+                expect(verified).toHaveLength(MERGE_FEE_FREE_TXS_MAX + 2)
+                expect(verified).toContain("0xpay1")
+                expect(verified).toContain("0xpay2")
+                // The first ones in the order sent are kept
+                expect(verified.slice(0, 10)).toEqual(free.slice(0, 10).map(t => t.hash))
+                expect(verified).not.toContain(free[free.length - 1].hash)
+                expect(poolValidate.mock.calls.every(call => call[3] === "merge")).toBe(true)
+            }
+
+            // Consensus work (a rebuild) is not held to it and keeps its lane
+            poolValidate.mockClear()
+            await Mempool.receive(structuredClone(batch), false, { rebuild: true })
+            const rebuilt = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+            expect(rebuilt).toHaveLength(batch.length)
+            expect(poolValidate.mock.calls.every(call => call[3] === "consensus")).toBe(true)
+        } finally {
+            debit.mockRestore()
+            usage.mockRestore()
+        }
+    })
+
     it("holds no merge to the ceiling where each member forges its own pool", async () => {
         releasedListOn = false
         const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")

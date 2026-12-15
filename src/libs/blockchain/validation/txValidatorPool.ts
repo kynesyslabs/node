@@ -53,9 +53,11 @@ interface PendingRequest {
  * Which workers a sign or verify may use. Consensus signs and verifies on
  * the least-loaded worker of the whole pool; everything else (gossip, RPC,
  * peers) round-robins over the workers after slot 0, so a burst of their
- * requests never queues in front of consensus work on slot 0.
+ * requests never queues in front of consensus work on slot 0. Transactions
+ * a peer's merge hands us take the least-loaded worker after slot 0: they
+ * are consensus input, but their sender chooses how many there are.
  */
-export type PoolLane = "consensus" | "general"
+export type PoolLane = "consensus" | "merge" | "general"
 
 /**
  * Requests the general lane may hold waiting before verifyUnlessBusy
@@ -671,6 +673,7 @@ export default class TxValidatorPool {
         if (lane === "consensus") return this.leastLoadedWorker()
         // With one worker there is nothing to reserve.
         const first = this.workers.length > 1 ? 1 : 0
+        if (lane === "merge") return this.leastLoadedWorker(first) ?? this.workers[0] ?? null
         const span = this.workers.length - first
         // Walk up to N slots in case some are temporarily empty (between
         // crash + respawn). Returns the first non-empty handle.
@@ -693,10 +696,11 @@ export default class TxValidatorPool {
         return pending
     }
 
-    /** Fewest pending requests wins; ties go to the lower slot, so slot 0. */
-    private leastLoadedWorker(): WorkerHandle | null {
+    /** Fewest pending requests from `fromSlot` on wins; ties go to the lower slot. */
+    private leastLoadedWorker(fromSlot = 0): WorkerHandle | null {
         let best: WorkerHandle | null = null
-        for (const handle of this.workers) {
+        for (let slot = fromSlot; slot < this.workers.length; slot++) {
+            const handle = this.workers[slot]
             if (handle && (!best || handle.pending.size < best.pending.size)) best = handle
         }
         return best
