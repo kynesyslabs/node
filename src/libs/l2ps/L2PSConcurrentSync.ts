@@ -242,7 +242,13 @@ async function runSync(peer: Peer, l2psUid: string, selfScheduled: boolean): Pro
 
             if (txs.length > 0) {
                 log.info(`[L2PS-SYNC] Received ${txs.length} transactions from ${peer.identity} for ${l2psUid}`)
-                await processReceivedTransactions(l2psUid, txs, peer.identity)
+                const judged = await processReceivedTransactions(l2psUid, txs, peer.identity)
+                if (!judged) {
+                    // Rows that could not be judged now are asked for again
+                    // on the next trigger, from the start of this page.
+                    syncCursors.set(cursorKey, cursor)
+                    return
+                }
             }
 
             // Keep pulling while the peer says there is more, so a backlog
@@ -287,7 +293,7 @@ export async function exchangeL2PSParticipation(peers: Peer[]): Promise<void> {
 /**
  * Helper to process a batch of received L2PS transactions
  */
-async function processReceivedTransactions(l2psUid: string, txs: any[], peerIdentity: string): Promise<void> {
+async function processReceivedTransactions(l2psUid: string, txs: any[], peerIdentity: string): Promise<boolean> {
     // One line per batch: a peer chooses how many bad hashes it sends, so a
     // line each would let it fill the log.
     let malformedHashes = 0
@@ -312,7 +318,13 @@ async function processReceivedTransactions(l2psUid: string, txs: any[], peerIden
             const validL2PSTx = l2psTx as L2PSTransaction
 
             // Stored as processed, so it is checked as a submission is first
-            const refusal = await syncedL2PSRowRefusal(l2psUid, validL2PSTx, originalHash)
+            let refusal: string | null
+            try {
+                refusal = await syncedL2PSRowRefusal(l2psUid, validL2PSTx, originalHash)
+            } catch (err) {
+                log.warning(`[L2PS-SYNC] Could not judge synced rows from ${peerIdentity} now: ${err instanceof Error ? err.message : String(err)}`)
+                return false
+            }
             if (refusal !== null) {
                 refused++
                 continue
@@ -334,4 +346,5 @@ async function processReceivedTransactions(l2psUid: string, txs: any[], peerIden
     if (malformedHashes > 0) {
         log.warning(`[L2PS-SYNC] Dropped ${malformedHashes} synced transaction(s) with a malformed hash from ${peerIdentity}`)
     }
+    return true
 }

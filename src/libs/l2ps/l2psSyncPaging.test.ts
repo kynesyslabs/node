@@ -387,6 +387,18 @@ describe("sync sources and rows", () => {
         expect(addTransaction).toHaveBeenCalledTimes(1)
     })
 
+    it("asks for a page again when its rows cannot be judged now", async () => {
+        rowRefusal = () => {
+            throw new Error("state read failed")
+        }
+        const { peer, cursors } = peerServing(() => ({ transactions: [tx(1)], nextCursor: 5, hasMore: true }))
+        await syncL2PSWithPeer(peer, "subnet-1")
+        rowRefusal = () => null
+        await syncL2PSWithPeer(peer, "subnet-1")
+        expect(cursors.slice(0, 2)).toEqual([0, 0])
+        expect(addTransaction).toHaveBeenCalled()
+    })
+
     it("does not take an unstaked peer that claims participation as a participant", async () => {
         staked = false
         const peer = {

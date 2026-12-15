@@ -104,6 +104,8 @@ describe("sidecar precommit shape validator", () => {
         const enc = text => new TextEncoder().encode(text)
         assert.equal(topLevelHash(enc(JSON.stringify({ number: 1, hash }))), hash)
         assert.equal(topLevelHash(enc(JSON.stringify({ content: { hash }, hash: "x" }))), null)
+        // JSON.parse keeps the later, escaped "hash": no hash is read.
+        assert.equal(topLevelHash(enc(`{"hash":"${hash}","ha\\u0073h":"${"b".repeat(64)}"}`)), null)
         assert.equal(topLevelHash(enc(JSON.stringify({ content: { hash } }))), null)
         assert.equal(topLevelHash(enc(`{"hash":"${"ef".repeat(32)}","hash":"${hash}"}`)), hash)
         assert.equal(topLevelHash(enc(`{"hash":"${hash}","hash":{"a":1}}`)), null)

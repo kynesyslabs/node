@@ -5,6 +5,9 @@ import { decryptInnerTx, innerTxSignatureDomain } from "@/libs/l2ps/innerTxDecry
 import { isValidL2PSTxHash } from "@/libs/l2ps/txHash"
 
 /**
+ * Throws when a row cannot be judged now (a state read failed); the caller
+ * asks for it again rather than drop it.
+ *
  * Why a row a peer sent in L2PS sync is not a transaction of subnet
  * `l2psUid`, or null. Synced rows are stored as processed, so each is held
  * to what a submission is (handleL2PS): it names the subnet, decrypts with
@@ -31,8 +34,12 @@ export async function syncedL2PSRowRefusal(
         return `does not decrypt: ${e instanceof Error ? e.message : String(e)}`
     }
     if (!inner?.content?.from) return "decrypted transaction has no sender"
-    const signed = await Transaction.confirmTx(inner, inner.content.from, innerTxSignatureDomain(inner))
-    if (!signed?.success) return signed?.message || "inner signature does not verify"
+    // The checks confirmTx makes, without the confirmation it signs.
+    const structured = Transaction.structured(inner)
+    if (!structured.valid) return structured.message
+    const signed = await Transaction.validateSignature(inner, inner.content.from, innerTxSignatureDomain(inner))
+    if (!signed.success) return signed.message || "inner signature does not verify"
+    if (!Transaction.isCoherent(inner)) return "inner transaction hash mismatch"
     if (inner.hash !== originalHash) return "decrypted hash differs from the original hash"
     return null
 }

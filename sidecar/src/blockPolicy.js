@@ -59,6 +59,8 @@ export function topLevelHash(data) {
             if (depth === 1) {
                 const text = escaped ? null : new TextDecoder().decode(data.subarray(i + 1, end))
                 if (expectKey) {
+                    // An escaped name may spell "hash": no hash can be told.
+                    if (text === null) return null
                     pendingKey = text
                     expectKey = false
                 } else if (pendingKey === "hash") {
