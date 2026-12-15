@@ -1091,13 +1091,16 @@ export class PeerConnection extends EventEmitter {
      */
     private guardPartialFrame(completed: boolean): void {
         if (ConnectionStateUtils.isTerminal(this._state)) return
+        this.framer.releaseSpare()
         const held = this.framer.getBufferSize()
+        // The budget counts the memory held, which outlives the frames read.
+        const retained = this.framer.getRetainedBytes()
         const over = omniBufferBudget.update(
             this.remoteIp(),
             this.bufferedCounted,
-            held,
+            retained,
         )
-        this.bufferedCounted = held
+        this.bufferedCounted = retained
         if (over && !this.provenValidator) {
             log.warning(
                 `[PeerConnection] ${this._peerIdentity} closed: partial frames past the buffer budget`,
@@ -1372,6 +1375,7 @@ export class PeerConnection extends EventEmitter {
                     connectionId: `${this.socket?.remoteAddress}:${this.socket?.remotePort}`,
                     remoteAddress: this.socket?.remoteAddress || "unknown",
                     isAuthenticated: this.isUsable(),
+                    isProvenValidator: () => this.provenValidatorVerdict(),
                 },
                 fallbackToHttp: async () => {
                     throw new Error(

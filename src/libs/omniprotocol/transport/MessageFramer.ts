@@ -55,6 +55,10 @@ export class MessageFramer {
 
     /** Minimum header size in bytes */
     private static readonly HEADER_SIZE = 12
+    /** Room for an auth block, which the announced frame size leaves out. */
+    private static readonly AUTH_BLOCK_ROOM = 4096
+    /** Storage kept between frames however little is buffered. */
+    private static readonly SPARE_KEEP_BYTES = 64 * 1024
     /** Checksum size in bytes (CRC32) */
     private static readonly CHECKSUM_SIZE = 4
     /** Minimum complete message size */
@@ -160,8 +164,13 @@ export class MessageFramer {
                 ? this.buffer.byteOffset - this.store.byteOffset
                 : -1
         if (start < 0 || start + needed > this.store.length) {
-            // Doubles while a frame is partial, so a frame is copied a bounded number of times.
-            const store = Buffer.allocUnsafeSlow(live > 0 ? needed * 2 : needed)
+            // Doubles while a frame is partial, so a frame is copied a bounded
+            // number of times, but not past the frame the header announces.
+            let size = live > 0 ? needed * 2 : needed
+            if (live >= MessageFramer.HEADER_SIZE) {
+                size = Math.max(needed, Math.min(size, this.announcedFrameBytes() + MessageFramer.AUTH_BLOCK_ROOM))
+            }
+            const store = Buffer.allocUnsafeSlow(size)
             store.set(this.buffer, 0)
             this.store = store
             start = 0
@@ -455,6 +464,36 @@ export class MessageFramer {
      */
     getBufferSize(): number {
         return this.buffer.length
+    }
+
+    /**
+     * Bytes of memory the framer holds: its storage, which outlives the
+     * frames read from it, not only the bytes still buffered.
+     */
+    getRetainedBytes(): number {
+        return this.buffer.length > 0 && this.buffer.buffer !== this.store.buffer
+            ? this.store.length + this.buffer.length
+            : this.store.length
+    }
+
+    /**
+     * Gives up storage the buffered bytes no longer need, so a socket that
+     * goes quiet after a large frame does not keep its storage. Storage still
+     * sized for the frame being received is kept.
+     */
+    releaseSpare(): void {
+        const live = this.buffer.length
+        if (this.store.length <= MessageFramer.SPARE_KEEP_BYTES) return
+        if (this.store.length <= 2 * Math.max(live, this.announcedFrameBytes() + MessageFramer.AUTH_BLOCK_ROOM)) return
+        if (live === 0) {
+            this.buffer = Buffer.alloc(0)
+            this.store = this.buffer
+            return
+        }
+        const store = Buffer.allocUnsafeSlow(live)
+        store.set(this.buffer, 0)
+        this.store = store
+        this.buffer = store
     }
 
     /**

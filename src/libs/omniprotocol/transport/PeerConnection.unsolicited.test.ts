@@ -104,3 +104,23 @@ describe("answers larger than their request allows", () => {
         expect(close).not.toHaveBeenCalled()
     })
 })
+
+describe("storage after a large answer", () => {
+    it("is given up and leaves the buffer budget when the socket goes quiet", async () => {
+        const { omniBufferBudget } = await import("./bufferBudget")
+        const { conn, socket } = outbound()
+        socket.remoteAddress = "203.0.113.81"
+        const reply = conn.send(0x00, Buffer.from("{}"), { timeout: 5_000 })
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const [sequence] = [...(conn as any).inFlightRequests.keys()] as number[]
+        const frame = answer(sequence, 4 * 1024 * 1024)
+        for (let at = 0; at < frame.length; at += 256 * 1024) socket.emit("data", frame.subarray(at, at + 256 * 1024))
+        expect((await reply).length).toBe(4 * 1024 * 1024)
+        // A few bytes of a next frame, then nothing more.
+        socket.emit("data", answer(sequence + 1, 10).subarray(0, 20))
+        expect((conn as any).framer.getRetainedBytes()).toBe(20)
+        expect(omniBufferBudget.heldBy(socket.remoteAddress)).toBe(20)
+        await conn.close()
+        expect(omniBufferBudget.heldBy(socket.remoteAddress)).toBe(0)
+    })
+})
