@@ -16,6 +16,7 @@ import {
     SMALL_REQUEST_MAX_PAYLOAD_SIZE,
     SMALL_REQUEST_OPCODES,
     PREAUTH_MAX_PAYLOAD_SIZE,
+    OMNI_REQUEST_MIN_CHARGE_BYTES,
     UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
 } from "../constants"
 import { OmniOpcode } from "../protocol/opcodes"
@@ -55,6 +56,8 @@ export class MessageFramer {
 
     /** Minimum header size in bytes */
     private static readonly HEADER_SIZE = 12
+    /** The opcode every answer travels under. */
+    private static readonly ANSWER_OPCODE = 0xff
     /** Room for an auth block, which the announced frame size leaves out. */
     private static readonly AUTH_BLOCK_ROOM = 4096
     /** Storage kept between frames however little is buffered. */
@@ -412,9 +415,13 @@ export class MessageFramer {
             throw new FrameTooLargeError(payloadLength, limit)
         }
 
-        if (this.smallRequestCaps && opcode === OmniOpcode.NODE_CALL &&
+        // Every request a peer that is not a proven validator sends is
+        // answered on the main thread, so each one is charged, a small one
+        // (a ping) at the least a request costs; answers are not requests.
+        if (this.smallRequestCaps && opcode !== MessageFramer.ANSWER_OPCODE &&
             !this.trustedNodeCalls && !this.nodeCallAdmitted) {
-            if (this.admitNodeCall && !this.admitNodeCall(payloadLength)) {
+            const charge = Math.max(payloadLength, OMNI_REQUEST_MIN_CHARGE_BYTES)
+            if (this.admitNodeCall && !this.admitNodeCall(charge)) {
                 this.nodeCallRejected = true
             }
             this.nodeCallAdmitted = true

@@ -101,6 +101,12 @@ export const UNSIGNED_NODE_CALL_CONNECTION_BYTES = 8 * 1024 * 1024
 /** Capacity of the per-IP token bucket, refilled over 10 seconds. */
 export const UNSIGNED_NODE_CALL_IP_BYTES = 8 * 1024 * 1024
 export const UNSIGNED_NODE_CALL_IP_WINDOW_MS = 10_000
+/**
+ * Least bytes a request from a peer that is not a proven validator is charged
+ * against those buckets, whatever its size: about 200 small requests a
+ * second per address.
+ */
+export const OMNI_REQUEST_MIN_CHARGE_BYTES = 4 * 1024
 export const UNSIGNED_NODE_CALL_TRACKED_IPS = 10_000
 
 /**
