@@ -318,6 +318,7 @@ SUITE_FILES=(
     # XM contract reads, XM results and XM/DemosWork request logs
     src/features/multichain/routines/errorKind.test.ts
     src/features/multichain/routines/executors/contract_read.test.ts
+    src/features/multichain/routines/executors/contract_read.bounds.test.ts
     src/features/multichain/routines/executors/executorLogs.test.ts
     src/libs/network/routines/transactions/demosWork/handleDemosWorkRequest.test.ts
     src/features/multichain/routines/executors/unknownOutcome.test.ts
