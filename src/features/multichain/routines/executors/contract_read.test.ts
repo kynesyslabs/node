@@ -256,6 +256,11 @@ describe("EVM contract_read", () => {
     })
 })
 
+function paddedReadAbi(abi: string[]) {
+    const argumentBytes = Buffer.byteLength(read("eth", "sepolia").task.params.params)
+    return JSON.stringify(abi).padEnd(32 * 1024 - argumentBytes)
+}
+
 describe("contract_read ABI limits", () => {
     const full = [
         ...ABI,
@@ -264,7 +269,7 @@ describe("contract_read ABI limits", () => {
             (_, i) => `function f${i}() view returns (uint256)`,
         ),
     ]
-    const json = JSON.stringify(full).padEnd(32 * 1024)
+    const json = paddedReadAbi(full)
     const overCount = [...full, "function extra() view"]
 
     const event = { type: "event", name: "E", inputs: [], note: "é".repeat(16384) }
@@ -287,7 +292,7 @@ describe("contract_read ABI limits", () => {
     it.each([
         ["array fragment count", overCount],
         ["JSON fragment count", JSON.stringify(overCount)],
-        ["JSON bytes", json + " "],
+        ["JSON bytes", json.padEnd(32 * 1024 + 1)],
         ["array UTF-8 bytes", [...ABI, event]],
         ["non-array JSON", "{}"],
     ] as const)("checks %s before parsing fragments", async (_, abi) => {
@@ -542,8 +547,9 @@ describe("contract_read run budget", () => {
     })
 
     it("shares bytes across input formats and resets them for each run", async () => {
-        const padded = JSON.stringify(ABI).padEnd(32768)
+        const padded = paddedReadAbi(ABI)
         const results = await run([padded, ABI])
+        expect(results[0]).toEqual({ result: 7n, status: true })
         expect(results[1].error).toContain("bytes")
         const small = await run(Array(32).fill(ABI))
         expect(Object.values(small)).toEqual(Array(32).fill({ result: 7n, status: true }))
@@ -907,5 +913,36 @@ describe("contract_read reply size and decode cost", () => {
 
         expect(res.status).toBe(true)
         expect([...res.result]).toEqual(values)
+    })
+})
+
+describe("EVM read argument budget", () => {
+    const call = (params: unknown, budget = new ReadAbiBudget()) =>
+        evmReadCall({ address: "0x1", abi: ["function f(uint256[][]) view"], method: "f", params }, budget)
+
+    it("bounds argument bytes, nesting, array length and total elements in both forms", () => {
+        let deep: unknown = []
+        for (let i = 0; i < 12; i++) deep = [deep]
+        for (const value of [
+            ["é".repeat(9000)],
+            deep,
+            [Array(257).fill(1)],
+            [Array.from({ length: 8 }, () => Array(140).fill(1))],
+        ]) {
+            expect(call(value).ok).toBe(false)
+            expect(call(JSON.stringify(value)).ok).toBe(false)
+        }
+    })
+
+    it("charges malformed JSON before parsing and shares encoding work across reads", () => {
+        const budget = new ReadAbiBudget()
+        budget.bytes = 100
+        expect(call(" ".repeat(110), budget).ok).toBe(false)
+        expect(budget.bytes).toBe(0)
+
+        const shared = new ReadAbiBudget()
+        const values = [Array.from({ length: 3 }, () => Array(180).fill(1))]
+        expect(call(values, shared).ok).toBe(true)
+        expect(call(JSON.stringify(values), shared).ok).toBe(false)
     })
 })

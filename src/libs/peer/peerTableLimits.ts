@@ -1,3 +1,5 @@
+import { canonicalIpv6 } from "src/config/nodeUrl"
+
 /**
  * Bounds on the peer tables. Any key with a reachable URL can join through a
  * hello, and every peer table lookup scans the tables, so without bounds one
@@ -26,6 +28,24 @@ export const OFFLINE_PEER_TTL_MS = 30 * 60_000
 export const OFFLINE_RECHECK_CONCURRENCY = 8
 
 export const PEER_TABLE_FULL = "Peer table full: only staked validators are added"
+/** Non-validator peer entries sharing one destination host across peer tables. */
+export const PEERS_PER_HOST_MAX = 4
+export const PEER_HOST_FULL = "Too many peers on this host: only staked validators are added"
+/** Bounded address changes per key within the address-change window. */
+export const MAX_ADDRESS_HISTORY_ENTRIES = 2048
+export const ADDRESS_CHANGE_MAX_PER_WINDOW = 2
+export const ADDRESS_CHANGE_WINDOW_MS = 10 * 60_000
+export const ADDRESS_CHANGE_RATE_LIMITED = "Too many address changes for this key; retry later"
+export const ADDRESS_CHANGE_UNVERIFIED = "Address change requires verification at the new URL"
+
+/** Canonical destination host for a parsed peer URL. */
+export function peerDestinationHost(url: URL): string {
+    const canonical = canonicalIpv6(url.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase().replace(/\.+$/, ""))
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical)
+    if (!mapped) return canonical
+    const [hi, lo] = [Number.parseInt(mapped[1], 16), Number.parseInt(mapped[2], 16)]
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`
+}
 
 /** The keys to drop so `offlineSince` keeps `max` entries, oldest first, never a kept key. */
 export function offlineOverflow(

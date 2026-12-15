@@ -50,6 +50,7 @@ import { Config } from "@/config"
 import { ImPeer } from "./ImPeers"
 import { CHAIN_WRITE_BUSY, ChainWriteBudget } from "./chainWriteBudget"
 import { rateLimitSubject } from "@/libs/network/middleware/rateLimitSubject"
+import { CLIENT_JSON_LIMITS, parseBoundedJson } from "@/libs/network/boundedJson"
 import { ImErrorType } from "./types/Errors"
 import {
     ImBaseMessage,
@@ -247,7 +248,7 @@ export class SignalingServer {
     private async handleMessage(ws: WebSocket, message: string) {
         let data: ImBaseMessage
         try {
-            data = JSON.parse(message)
+            data = parseBoundedJson<ImBaseMessage>(message, CLIENT_JSON_LIMITS)
         } catch (error) {
             log.error("Error handling message:", error)
             this.sendError(

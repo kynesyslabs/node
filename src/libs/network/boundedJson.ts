@@ -32,6 +32,17 @@ export const JSON_BYTES_PER_CONTAINER = 6
 export const MIN_JSON_CONTAINERS = 4096
 
 /**
+ * Bytes of document per object member it may hold when no tighter bound is
+ * given. JSON.parse allocates for every member, so a flat body of short
+ * members costs many times a body of long strings. The shortest member with
+ * a name, `"a":0,`, takes six bytes; honest documents spend more per member.
+ */
+export const JSON_BYTES_PER_MEMBER = 6
+
+/** Object members any document may hold, however short. */
+export const MIN_JSON_MEMBERS = 4096
+
+/**
  * Distinct member names one client request (a transaction, a call) may use.
  * Storage data, the largest free-form part of a transaction, is at most
  * 1 MiB and could carry about 150k names; a request past this one is refused
@@ -41,9 +52,25 @@ export const MIN_JSON_CONTAINERS = 4096
  */
 export const CLIENT_JSON_MAX_KEY_NAMES = 65536
 
+/**
+ * Members one object of a client request may hold. JSON.parse builds each
+ * object member by member, and repeated names cost it as much as new ones
+ * past the name bound; storage data maps stay far below this.
+ */
+export const CLIENT_JSON_MAX_MEMBERS_PER_OBJECT = 65536
+
+/**
+ * Members all the objects of one client request may hold together. The
+ * largest request, 1 MiB of storage data, holds at most about 175k even at
+ * six bytes per member.
+ */
+export const CLIENT_JSON_MAX_MEMBERS = 4 * CLIENT_JSON_MAX_MEMBERS_PER_OBJECT
+
 /** The bounds a client's request body is parsed under. */
 export const CLIENT_JSON_LIMITS: Readonly<JsonLimits> = Object.freeze({
     maxKeyNames: CLIENT_JSON_MAX_KEY_NAMES,
+    maxMembers: CLIENT_JSON_MAX_MEMBERS,
+    maxMembersPerObject: CLIENT_JSON_MAX_MEMBERS_PER_OBJECT,
 })
 
 /** JSON whose shape the bounds refuse; a SyntaxError, as malformed JSON is. */
@@ -72,6 +99,18 @@ export interface JsonLimits {
      * several JSON documents that share one bound.
      */
     seenNames?: Set<string>
+    /**
+     * Object members the document may hold, repeated names included. When
+     * absent, one per JSON_BYTES_PER_MEMBER bytes (at least MIN_JSON_MEMBERS).
+     */
+    maxMembers?: number
+    /**
+     * Members already counted against maxMembers, for a message made of
+     * several JSON documents that share one bound.
+     */
+    seenMembers?: { count: number }
+    /** Members any one object may hold, repeated names included. */
+    maxMembersPerObject?: number
 }
 
 const INDEX_NAME = /^(?:0|[1-9][0-9]{0,9})$/
@@ -100,6 +139,14 @@ export function jsonShapeProblem(text: string, limits?: JsonLimits): string | nu
     )
     const maxKeyNames = limits?.maxKeyNames
     const names = maxKeyNames === undefined ? null : (limits?.seenNames ?? new Set<string>())
+    const maxMembers = limits?.maxMembers ?? Math.max(
+        MIN_JSON_MEMBERS,
+        Math.floor(text.length / JSON_BYTES_PER_MEMBER),
+    )
+    const maxPerObject = limits?.maxMembersPerObject
+    const seen = limits?.seenMembers ?? { count: 0 }
+    // Members of each open object, innermost last; arrays hold -1.
+    const open: number[] = []
     let depth = 0
     let containers = 0
     for (let i = 0; i < text.length; i++) {
@@ -108,12 +155,21 @@ export function jsonShapeProblem(text: string, limits?: JsonLimits): string | nu
             const end = closingQuote(text, i)
             // JSON.parse reports the unterminated string
             if (end < 0) return null
-            if (names !== null && isMemberName(text, end)) {
-                // Raw spelling: two escapes of one name count twice, which
-                // only refuses sooner.
-                const name = text.slice(i + 1, end)
-                if (!INDEX_NAME.test(name) && names.add(name).size > maxKeyNames!) {
-                    return `more than ${maxKeyNames} distinct member names`
+            if (isMemberName(text, end)) {
+                if (++seen.count > maxMembers) {
+                    return `more than ${maxMembers} object members`
+                }
+                const top = open.length - 1
+                if (maxPerObject !== undefined && top >= 0 && open[top] >= 0 && ++open[top] > maxPerObject) {
+                    return `an object with more than ${maxPerObject} members`
+                }
+                if (names !== null) {
+                    // Raw spelling: two escapes of one name count twice,
+                    // which only refuses sooner.
+                    const name = text.slice(i + 1, end)
+                    if (!INDEX_NAME.test(name) && names.add(name).size > maxKeyNames!) {
+                        return `more than ${maxKeyNames} distinct member names`
+                    }
                 }
             }
             i = end
@@ -124,8 +180,10 @@ export function jsonShapeProblem(text: string, limits?: JsonLimits): string | nu
             if (++containers > maxContainers) {
                 return `more than ${maxContainers} arrays and objects`
             }
+            open.push(c === OPEN_OBJECT ? 0 : -1)
         } else if (c === CLOSE_ARRAY || c === CLOSE_OBJECT) {
             depth--
+            open.pop()
         }
     }
     return null

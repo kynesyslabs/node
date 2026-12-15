@@ -2669,7 +2669,7 @@ export default class Mempool {
         // quorum of the committee vouched for (identityQuorum) are not
         // judged again here.
         if (!options.vouched) {
-            const mode = capped ? "merge" : "ingest"
+            const mode = !capped ? "ingest" : options.rebuild === true ? "rebuild" : "merge"
             // A merge sender's full proof checks come out of its budget; a tx
             // over it is left for a later round, not refused
             const judged = validTransactions.filter(tx => {

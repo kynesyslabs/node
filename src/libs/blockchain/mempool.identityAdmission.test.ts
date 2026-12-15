@@ -574,19 +574,34 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
             expect(insertedRows).toEqual([])
         })
 
-        it("under blockCaps, keeps every proof apply checks again, whatever its check would say in time", async () => {
-            // Whether the check finishes before the deadline differs between
-            // members; inclusion must not.
+        it("under blockCaps, keeps every proof apply checks again but a ZK attestation's, whose pairing it runs", async () => {
+            // Whether a provider check finishes before the deadline differs
+            // between members; inclusion must not. A ZK pairing is local and
+            // decides alike everywhere, and one admitted unchecked would take
+            // a block's ZK check for free.
             getSharedState.forkConfig.blockCaps.activationHeight = 0
             ;(Mempool as any).repo.query = jest.fn(async () => [])
             await Mempool.receive([
                 zkAttestationTx("0xzkunchecked"),
                 identityTx("0xzkempty", "zk_commitmentadd", []),
             ])
-            expect(insertedRows.map(r => r.hash).sort()).toEqual([
-                "0xzkempty",
-                "0xzkunchecked",
-            ])
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xzkempty"])
+            expect(
+                logError.mock.calls.some(c => String(c[0]).startsWith("[Mempool.receive] Rejecting tx 0xzkunchecked")),
+            ).toBe(true)
+        })
+
+        it("under blockCaps, a rebuild keeps every proof apply checks again, the ZK attestation's too", async () => {
+            // The committee chose the txs; a member dropping one would hold
+            // another block.
+            getSharedState.forkConfig.blockCaps.activationHeight = 0
+            ;(Mempool as any).repo.query = jest.fn(async () => [])
+            await Mempool.receive(
+                [zkAttestationTx("0xzkunchecked"), identityTx("0xzkempty", "zk_commitmentadd", [])],
+                true,
+                { rebuild: true },
+            )
+            expect(insertedRows.map(r => r.hash).sort()).toEqual(["0xzkempty", "0xzkunchecked"])
         })
 
         it("before blockCaps, refuses a proof it could not check, as entry nodes do", async () => {
@@ -1521,7 +1536,7 @@ describe("checkIdentityAdmission", () => {
         }
     })
 
-    it("in the merge, admits kinds apply checks again without checking them, and no other kind", async () => {
+    it("in the merge, admits kinds apply checks again without checking them but a ZK attestation, and no other kind", async () => {
         const { checkIdentityAdmission } = await import("./validation/identityAdmission")
         const ethos = spyOn(EthosApiClient.getInstance(), "getScore").mockImplementation(
             () => new Promise(() => {}),
@@ -1538,8 +1553,13 @@ describe("checkIdentityAdmission", () => {
             const { default: Datasource } = await import("@/model/datasource")
             const proofStore = Datasource.getInstance as unknown as ReturnType<typeof jest.fn>
             proofStore.mockClear()
+            // A ZK attestation's pairing is checked in a merge, not in a rebuild.
+            expect(await checkIdentityAdmission(zkAttestationTx("0xzk"), 50, "merge")).toEqual({
+                ok: false,
+                reason: "Invalid ZK attestation: proof is not a Groth16 proof",
+            })
             expect(
-                await checkIdentityAdmission(zkAttestationTx("0xzk"), 50, "merge"),
+                await checkIdentityAdmission(zkAttestationTx("0xzk"), 50, "rebuild"),
             ).toEqual({ ok: true })
             expect(proofStore).not.toHaveBeenCalled()
             // A definite bad proof is admitted too: apply refuses it everywhere.
@@ -1549,6 +1569,9 @@ describe("checkIdentityAdmission", () => {
                     50,
                     "merge",
                 ),
+            ).toEqual({ ok: true })
+            expect(
+                await checkIdentityAdmission(identityTx("0xzkempty", "zk_commitmentadd", []), 50, "rebuild"),
             ).toEqual({ ok: true })
             // Entry nodes still refuse what they could not check.
             const ingest = await checkIdentityAdmission(zkAttestationTx("0xzk"), 50)

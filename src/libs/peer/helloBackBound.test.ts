@@ -59,6 +59,7 @@ beforeEach(() => {
     started = []
     const manager = PeerManager.getInstance() as any
     for (const peer of manager.getPeers()) manager.removeOnlinePeer(peer.identity)
+    manager.resetAddressChanges()
     manager.validatorKeys = null
     const us = new Peer(sharedState.exposedUrl as string, OUR_KEY)
     us.sync = { status: true, block: 100, block_hash: "h100" }
@@ -121,7 +122,7 @@ describe("hello-backs to strangers", () => {
         await settle()
         const manager = PeerManager.getInstance()
         for (let i = 0; i < ONLINE_UNKNOWN_SET_MAX; i++) {
-            manager.addPeer(new Peer(`http://192.0.2.1:${10_000 + i}`, freshKey()))
+            manager.addPeer(new Peer(`http://10.${(i >> 8) & 255}.${i & 255}.1:53550`, freshKey()))
         }
 
         const reply = await hello("http://198.51.100.7:53550")

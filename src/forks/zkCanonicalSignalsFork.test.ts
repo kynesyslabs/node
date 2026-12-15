@@ -150,7 +150,7 @@ describe("zkCanonicalSignals", () => {
                         const signals = respelled(position, spell)
                         const rpc = await handleIdentityRequest(request(signals), SENDER)
                         expect(rpc).toEqual({ success: false, message: NON_CANONICAL_SIGNAL })
-                        for (const mode of ["ingest", "merge"] as const) {
+                        for (const mode of ["ingest", "merge", "rebuild"] as const) {
                             const admitted = await checkIdentityAdmission(request(signals), 5_000, mode)
                             expect(admitted).toEqual({ ok: false, reason: NON_CANONICAL_SIGNAL })
                         }
@@ -164,6 +164,21 @@ describe("zkCanonicalSignals", () => {
             const rpc = await handleIdentityRequest(request(CANONICAL), SENDER)
             expect(rpc.success).toBe(true)
             expect(await checkIdentityAdmission(request(CANONICAL), 5_000, "merge")).toEqual({ ok: true })
+            // The merge runs the pairing too; a rebuild leaves it to apply.
+            expect(paired).toEqual([CANONICAL, CANONICAL])
+            expect(await checkIdentityAdmission(request(CANONICAL), 5_000, "rebuild")).toEqual({ ok: true })
+            expect(paired).toEqual([CANONICAL, CANONICAL])
+        })
+
+        it("refuses in the merge an attestation whose pairing fails; a rebuild admits it for apply to judge", async () => {
+            verifierClass.verifyCryptographically = async (_proof: unknown, signals: string[]) => {
+                paired.push(signals)
+                return false
+            }
+            const merged = await checkIdentityAdmission(request(CANONICAL), 5_000, "merge")
+            expect(merged.ok).toBe(false)
+            expect(paired).toEqual([CANONICAL])
+            expect(await checkIdentityAdmission(request(CANONICAL), 5_000, "rebuild")).toEqual({ ok: true })
             expect(paired).toEqual([CANONICAL])
         })
     })

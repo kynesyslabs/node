@@ -51,6 +51,7 @@ mock.module("src/libs/blockchain/mempool", () => ({
     default: {
         nextBlockRef: () => HEAD + 1,
         checkTransactionByHash: async (hash: string) => (pooled.has(hash) ? { hash } : null),
+        pendingNonceRefusal: async () => null,
     },
 }))
 mock.module("@/libs/blockchain/validation/validityData", () => ({

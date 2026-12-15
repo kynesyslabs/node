@@ -1,5 +1,6 @@
 import net from "node:net"
 import { pendingPeerLookups } from "./peerLookup"
+import { peerDestinationHost } from "./peerTableLimits"
 
 /**
  * Hello-backs to keys that are not validators this node may have in flight at
@@ -23,7 +24,7 @@ const perHost = new Map<string, number>()
  */
 export function takeHelloBackSlot(url: URL, isValidator: boolean): (() => void) | null {
     if (isValidator) return () => undefined
-    const host = url.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase()
+    const host = peerDestinationHost(url)
     if (pending >= MAX_PENDING_STRANGER_HELLOS) return null
     if ((perHost.get(host) ?? 0) >= MAX_PENDING_HELLOS_PER_HOST) return null
     if (net.isIP(host) === 0 && pendingPeerLookups() >= MAX_PENDING_PEER_LOOKUPS) return null

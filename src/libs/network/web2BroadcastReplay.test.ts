@@ -3,6 +3,10 @@
  * signed into the tx only the allow-listed ones are forwarded on it. Runs the
  * real execute path and web2 handler; only the DAHR session (the outbound
  * fetch) is replaced.
+ *
+ * Broadcasting an identity tx that is already confirmed, pending, or holding a
+ * taken nonce is refused before its identity proofs are verified: a free
+ * replay must not buy that work. The identity handler is replaced.
  */
 
 import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
@@ -25,7 +29,21 @@ mock.module("src/utilities/sharedState", () => ({
     default: { getInstance: () => sharedState },
     getSharedState: sharedState,
 }))
-mock.module("src/libs/blockchain/chain", () => ({ __esModule: true, default: { getLastBlockNumber: async () => 100 } }))
+let onChain = false
+let inPool = false
+let nonceTaken: string | null = null
+mock.module("src/libs/blockchain/chain", () => ({
+    __esModule: true,
+    default: { getLastBlockNumber: async () => 100, checkTxExists: async () => onChain },
+}))
+mock.module("src/libs/blockchain/mempool", () => ({
+    __esModule: true,
+    default: {
+        checkTransactionByHash: async () => inPool,
+        pendingNonceRefusal: async () => nonceTaken,
+        nextBlockRef: () => 101,
+    },
+}))
 const encryption = await import("@kynesyslabs/demosdk/encryption")
 mock.module("@kynesyslabs/demosdk/encryption", () => ({
     ...encryption,
@@ -61,7 +79,8 @@ mock.module("src/libs/consensus/stakedSet", () => ({
     invalidateStakedSet: () => undefined,
 }))
 mock.module("src/features/multichain/XMDispatcher", () => ({ __esModule: true, default: { digest: jest.fn() } }))
-mock.module("./routines/transactions/handleIdentityRequest", () => ({ __esModule: true, default: jest.fn() }))
+const handleIdentityRequest = jest.fn(async () => ({ success: true, message: "verified" }))
+mock.module("./routines/transactions/handleIdentityRequest", () => ({ __esModule: true, default: handleIdentityRequest }))
 mock.module("./routines/transactions/handleNativeBridgeTx", () => ({ __esModule: true, default: jest.fn() }))
 mock.module("./routines/transactions/handleL2PS", () => ({ __esModule: true, default: jest.fn() }))
 
@@ -133,7 +152,18 @@ function web2Tx(
     }
 }
 
+function identityTx(): any {
+    const assign = { method: "pqc_identity_assign", payload: [{ algorithm: "falcon", address: "ab", signature: "cd" }] }
+    const tx = web2Tx("cc".repeat(32), {})
+    tx.data.transaction.content = { type: "identity", from: "cc".repeat(32), reference_block: 100, data: ["identity", assign] }
+    return tx
+}
+
 beforeEach(() => {
+    onChain = false
+    inPool = false
+    nonceTaken = null
+    handleIdentityRequest.mockClear()
     originRequests.length = 0
     fetched = { ...FETCHED }
     createdSessions = 0
@@ -249,5 +279,27 @@ describe("a web2Request broadcast with no attested response behind it", () => {
         fetched = { status: 200, statusText: "OK", headers: {}, data: "ok" }
         const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result: invented }), "rpc")
         expect(reply.success).toBe(false)
+    })
+})
+
+describe("identity broadcast replay", () => {
+    const cases: [string, () => void, string][] = [
+        ["on chain", () => { onChain = true }, "Transaction already executed"],
+        ["in the pool", () => { inPool = true }, "Transaction already in mempool"],
+        ["holding a taken nonce", () => { nonceTaken = "Invalid nonce for transaction" }, "Invalid nonce for transaction"],
+    ]
+    for (const [name, set, error] of cases) {
+        it(`refuses a tx ${name} without verifying its identity proofs`, async () => {
+            set()
+            const result = await handleExecuteTransaction(identityTx(), "cc".repeat(32))
+            expect(result.success).toBe(false)
+            expect(result.extra).toMatchObject({ error })
+            expect(handleIdentityRequest).not.toHaveBeenCalled()
+        })
+    }
+
+    it("verifies the proofs of a tx not yet admitted", async () => {
+        await handleExecuteTransaction(identityTx(), "cc".repeat(32))
+        expect(handleIdentityRequest).toHaveBeenCalledTimes(1)
     })
 })

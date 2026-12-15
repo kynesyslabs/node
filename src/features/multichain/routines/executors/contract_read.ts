@@ -1,3 +1,4 @@
+import { parseBoundedJson } from "src/libs/network/boundedJson"
 import axios, { AxiosError } from "axios"
 import { MAX_READ_ABI_FRAGMENTS, READ_HTTP_OPTIONS, ReadAbiBudget, ReadAbiBudgetError, XM_CONTRACT_READ_TIMEOUT_MS, plainReplyBytes, withTimeout } from "../readAbiBudget"
 import type { IOperation } from "@kynesyslabs/demosdk/types"
@@ -16,19 +17,36 @@ type EvmReadCall =
     | { ok: true; fragment: FunctionFragment; args: unknown[] }
     | { ok: false; error: string }
 
-function readArgs(raw: unknown): unknown[] | null {
+const MAX_ARGUMENT_BYTES = 16 * 1024
+const MAX_ARGUMENT_WIDTH = 256
+
+function readArgs(raw: unknown, budget: ReadAbiBudget): unknown[] | null {
     if (raw === undefined || raw === null || raw === "") return []
-    let value = raw
-    if (typeof raw === "string") {
-        try {
-            value = JSON.parse(raw)
-        } catch {
-            return null
-        }
+    const maxDepth = MAX_READ_ABI_DEPTH + 2
+    const charge = (text: string) => {
+        budget.chargeBytes(text)
+        if (Buffer.byteLength(text) > MAX_ARGUMENT_BYTES) budget.exhaust("Read arguments too large")
+        return text
     }
-    if (Array.isArray(value)) return value
-    if (value !== null && typeof value === "object") return Object.values(value)
-    return null
+    const value = typeof raw === "string"
+        ? parseBoundedJson(charge(raw), { maxDepth, maxContainers: 256 })
+        : raw
+    if (value === null || typeof value !== "object") return null
+
+    let containers = 0
+    function visit(item: unknown, depth: number): void {
+        if (item === null || typeof item !== "object") return
+        if (depth > maxDepth || ++containers > 256) budget.exhaust("Read arguments too complex")
+        const children = Array.isArray(item) ? item : Object.values(item)
+        if (children.length > MAX_ARGUMENT_WIDTH || children.length > budget.argumentElements) {
+            budget.exhaust("Too many read arguments")
+        }
+        budget.argumentElements -= children.length
+        for (const child of children) visit(child, depth + 1)
+    }
+    visit(value, 1)
+    if (typeof raw !== "string") charge(JSON.stringify(value))
+    return Array.isArray(value) ? value : Object.values(value)
 }
 
 /**
@@ -235,7 +253,13 @@ export function evmReadCall(params: unknown, budget = new ReadAbiBudget()): EvmR
         }
     }
 
-    const args = readArgs(p.params)
+    let args: unknown[] | null
+    try {
+        args = readArgs(p.params, budget)
+    } catch (e) {
+        if (e instanceof ReadAbiBudgetError) return { ok: false, error: e.message }
+        args = null
+    }
     if (!args) {
         return {
             ok: false,
@@ -363,7 +387,7 @@ async function handleEvmContractRead(
         }
         // The reply comes from a contract the caller chose, and is decoded on
         // this thread: its size and its decode cost are bounded first.
-        const refusal = readReplyRefusal(call.fragment.outputs, raw)
+        const refusal = readReplyRefusal(call.fragment.outputs, raw, budget)
         if (refusal) return { result: "error", error: refusal }
         const decoded = contractInstance.interface.decodeFunctionResult(
             call.fragment,

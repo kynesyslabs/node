@@ -84,3 +84,23 @@ describe("readReplyRefusal", () => {
         expect(readReplyRefusal(types("uint256"), raw)).toContain("not hex data")
     })
 })
+
+it("charges each repeated array element and adds address checksum work", () => {
+    const n = 45
+    const reply = bytesOf("0x" + word(32) + word(n) + word(n * 32).repeat(n) + word(n) + word(7).repeat(n))
+    expect(replyDecodeCost(types("uint256[][]"), reply)).toBeNull()
+
+    const scalar = bytesOf("0x" + word(1))
+    expect(replyDecodeCost(types("address"), scalar)!).toBeGreaterThan(replyDecodeCost(types("uint256"), scalar)!)
+    const addresses = bytesOf("0x" + word(32) + word(512) + word(1).repeat(512))
+    expect(replyDecodeCost(types("address[]"), addresses)).toBeNull()
+})
+
+it("deducts decoding from the remaining transaction budget", () => {
+    const reply = "0x" + word(1)
+    const outputs = types("uint256")
+    const budget = { decodeCost: replyDecodeCost(outputs, bytesOf(reply))! }
+    expect(readReplyRefusal(outputs, reply, budget)).toBeNull()
+    expect(budget.decodeCost).toBe(0)
+    expect(readReplyRefusal(outputs, reply, budget)).toContain("too costly")
+})

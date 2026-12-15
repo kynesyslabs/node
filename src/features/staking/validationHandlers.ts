@@ -2,6 +2,7 @@
 // relay and the proof submission. Everything the handlers need from the node
 // comes in through `deps`, so the decisions are testable without a server.
 import { readCapped } from "src/libs/abstraction/web2/readCapped"
+import { CLIENT_JSON_LIMITS, parseBoundedJson } from "src/libs/network/boundedJson"
 import { decodeProofTransaction } from "./proofBytes"
 import {
     HourlyBudget,
@@ -134,7 +135,7 @@ export function createValidationHandlers(deps: ValidationDeps): ValidationHandle
             if (body.ok === false) return body.response
             let parsed: unknown
             try {
-                parsed = JSON.parse(body.text)
+                parsed = parseBoundedJson<unknown>(body.text, CLIENT_JSON_LIMITS)
             } catch {
                 return json({ error: "body is not JSON" }, 400)
             }
@@ -185,7 +186,7 @@ export function createValidationHandlers(deps: ValidationDeps): ValidationHandle
             if (body.ok === false) return body.response
             let transaction: unknown
             try {
-                transaction = (JSON.parse(body.text) as { transaction?: unknown })?.transaction
+                transaction = parseBoundedJson<{ transaction?: unknown }>(body.text, CLIENT_JSON_LIMITS)?.transaction
             } catch {
                 return json({ error: "body is not JSON" }, 400)
             }

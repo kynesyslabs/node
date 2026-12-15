@@ -15,6 +15,7 @@ import { Mutex } from "async-mutex"
 import { getSharedState } from "src/utilities/sharedState"
 import Peer from "../../peer/Peer"
 import PeerManager from "../../peer/PeerManager"
+import { peerIdentityKey } from "../../network/peerHttpAuth"
 import Block from "../block"
 import Chain from "../chain"
 import log from "src/utilities/logger"
@@ -37,7 +38,7 @@ import {
     verifyBlockTransactions,
     verifyNativeTablesHashes,
 } from "./syncVerification"
-import { isForkActive } from "@/forks"
+import { isForkActive, serializeTransactionContent } from "@/forks"
 import { FINALITY_FORK, repairParentResultCodes } from "../finality/commitments"
 import { recordSyncedBlock } from "src/libs/consensus/v2/routines/stallDetection"
 import {
@@ -2410,7 +2411,7 @@ async function fetchAllBlockTxs(
                 if (!servedSet.has(tx.hash)) {
                     servedSet.add(tx.hash)
                     served.push(tx.hash)
-                    usefulBytes += Buffer.byteLength(JSON.stringify(tx))
+                    usefulBytes += canonicalTxBytes(tx, block.number)
                 }
             }
             if (served.length > 0 && served.length < batch.length) {
@@ -2431,6 +2432,20 @@ async function fetchAllBlockTxs(
         { deadline, stop },
     )
     return [...byHash.values()]
+}
+
+/**
+ * Bytes `tx` holds as its hash covers it: its content as signed, or 0 when
+ * the content does not hash to `tx.hash`. A partial reply's progress is
+ * measured in these, so fields the peer adds, signed or not, count nothing.
+ */
+function canonicalTxBytes(tx: Transaction, blockNumber: number): number {
+    try {
+        const serialized = serializeTransactionContent(tx.content, blockNumber)
+        return Hashing.sha256(serialized) === tx.hash ? Buffer.byteLength(serialized) : 0
+    } catch {
+        return 0
+    }
 }
 
 /**
@@ -2492,7 +2507,9 @@ export async function mergePeerlist(block: Block): Promise<string[]> {
     const ourPeerlist = PeerManager.getInstance().getPeers()
     const mergedPeers: string[] = []
 
-    const ourPeerIdentities = new Set(ourPeerlist.map(peer => peer.identity))
+    const ourPeerIdentities = new Set(
+        ourPeerlist.map(peer => peerIdentityKey(peer.identity)),
+    )
 
     for (const peer of blockPeerlist) {
         if (typeof peer === "string") {
@@ -2500,7 +2517,7 @@ export async function mergePeerlist(block: Block): Promise<string[]> {
         }
         const peerObject = Peer.fromIPeer(peer)
 
-        if (ourPeerIdentities.has(peerObject.identity)) {
+        if (ourPeerIdentities.has(peerIdentityKey(peerObject.identity))) {
             continue
         }
 
