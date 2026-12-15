@@ -297,6 +297,9 @@ SUITE_FILES=(
     src/libs/network/manageGCRRoutines.syncPush.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts
     src/libs/l2ps/innerTxDecrypt.test.ts
+    src/libs/l2ps/syncedRowRefusal.test.ts
+    src/libs/l2ps/l2psSyncPaging.test.ts
+    src/libs/network/handlers/l2psSyncAdversarial.test.ts
     src/libs/network/routines/transactions/handleL2PSChainId.test.ts
     src/libs/l2ps/l2psAggregatorSettlement.test.ts
     src/libs/l2ps/l2psAggregatorTeardown.test.ts

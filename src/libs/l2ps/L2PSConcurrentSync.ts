@@ -7,6 +7,8 @@ import log from "@/utilities/logger"
 import L2PSMempool from "@/libs/blockchain/l2ps_mempool"
 import type { L2PSTransaction } from "@kynesyslabs/demosdk/types"
 import { isValidL2PSTxHash } from "@/libs/l2ps/txHash"
+import { isStaked } from "@/libs/consensus/stakedSet"
+import { syncedL2PSRowRefusal } from "@/libs/l2ps/syncedRowRefusal"
 
 /**
  * L2PS Concurrent Sync Utilities
@@ -55,8 +57,14 @@ export async function discoverL2PSParticipants(peers: Peer[], l2psUids?: string[
                         data: { l2psUid: uid },
                         muid: `l2ps_discovery_${Date.now()}`, // Unique ID
                     }],
-                }).then(response => {
-                    if (response?.result === 200 && response?.response?.participating) {
+                }).then(async response => {
+                    // Only a staked validator is taken as a source: a free
+                    // key could claim any subnet and feed us its rows.
+                    if (
+                        response?.result === 200 &&
+                        response?.response?.participating &&
+                        (await isStaked(peer.identity))
+                    ) {
                         addL2PSParticipant(uid, peer.identity)
                         result.get(uid)!.push(peer.identity)
                         log.debug(`[L2PS-SYNC] Discovered participant for ${uid}: ${peer.identity}`)
@@ -177,6 +185,8 @@ async function runSync(peer: Peer, l2psUid: string, selfScheduled: boolean): Pro
     if (!selfScheduled) continuations.delete(cursorKey)
     let more = false
     try {
+        // Rows are stored as processed: only a staked validator is asked for them.
+        if (!(await isStaked(peer.identity))) return
         for (let page = 0; page < MAX_SYNC_PAGES_PER_RUN; page++) {
             more = false
             const cursor = syncCursors.get(cursorKey) ?? 0
@@ -281,6 +291,7 @@ async function processReceivedTransactions(l2psUid: string, txs: any[], peerIden
     // One line per batch: a peer chooses how many bad hashes it sends, so a
     // line each would let it fill the log.
     let malformedHashes = 0
+    let refused = 0
     for (const txData of txs) {
         try {
             // Extract and validate L2PS transaction object
@@ -300,6 +311,13 @@ async function processReceivedTransactions(l2psUid: string, txs: any[], peerIden
             // Cast to typed object after structural check
             const validL2PSTx = l2psTx as L2PSTransaction
 
+            // Stored as processed, so it is checked as a submission is first
+            const refusal = await syncedL2PSRowRefusal(l2psUid, validL2PSTx, originalHash)
+            if (refusal !== null) {
+                refused++
+                continue
+            }
+
             // Add to mempool (handles duplication checks and internal storage)
             const result = await L2PSMempool.addTransaction(l2psUid, validL2PSTx, originalHash, "processed")
 
@@ -309,6 +327,9 @@ async function processReceivedTransactions(l2psUid: string, txs: any[], peerIden
         } catch (err) {
             log.warning(`[L2PS-SYNC] Exception processing synced tx: ${err instanceof Error ? err.message : String(err)}`)
         }
+    }
+    if (refused > 0) {
+        log.warning(`[L2PS-SYNC] Dropped ${refused} synced transaction(s) from ${peerIdentity} that are not valid transactions of ${l2psUid}`)
     }
     if (malformedHashes > 0) {
         log.warning(`[L2PS-SYNC] Dropped ${malformedHashes} synced transaction(s) with a malformed hash from ${peerIdentity}`)
