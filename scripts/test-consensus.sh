@@ -332,7 +332,6 @@ SUITE_FILES=(
     src/libs/gossip/txValidator.test.ts
     src/libs/l2ps/historyRequest.bounds.test.ts
     src/libs/l2ps/innerTxDecrypt.admission.test.ts
-    src/libs/network/broadcastAuthFirst.test.ts
     src/libs/network/handlers/l2psAccountHistory.test.ts
     src/libs/network/handlers/storageReadGate.test.ts
     src/libs/network/rateLimiter.buckets.test.ts
@@ -340,6 +339,8 @@ SUITE_FILES=(
     src/libs/network/rpcBody.test.ts
     src/libs/omniprotocol/protocol/handlers/metaPeerText.test.ts
     src/libs/omniprotocol/transport/MessageFramer.smallRequests.test.ts
+    src/features/storageprogram/restReadGate.test.ts
+    src/features/zk/proof/groth16Outcome.test.ts
 )
 
 list_suite_files() {

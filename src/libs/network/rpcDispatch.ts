@@ -276,7 +276,7 @@ export async function processPayload(
 
                 const admitted = await verifyProofGate().run(
                     `ip:${rateLimitSubject(clientIP || "unknown")}`,
-                    () => ProofVerifier.verifyProofOnly(checked.proof, checked.publicSignals),
+                    () => ProofVerifier.verifyProofJudged(checked.proof, checked.publicSignals),
                     attestationKey(checked.proof, checked.publicSignals),
                 )
                 if ("status" in admitted) {

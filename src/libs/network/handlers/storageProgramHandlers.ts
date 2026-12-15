@@ -12,47 +12,23 @@ import searchStoragePrograms from "../routines/nodecalls/searchStoragePrograms"
 import type { NodeCallHandler } from "./types"
 import type { RPCResponse } from "@kynesyslabs/demosdk/types"
 import {
-    ConcurrencyGate,
-    GateRejectedError,
-    GateTimeoutError,
-} from "../utils/concurrencyGate"
-import {
-    STORAGE_READS_ACQUIRE_TIMEOUT_MS,
-    STORAGE_READS_MAX_CONCURRENT,
-    STORAGE_READS_MAX_QUEUE,
-} from "src/utilities/constants"
+    runStorageRead,
+    resetStorageReadGate,
+    STORAGE_READS_BUSY,
+} from "../utils/storageReadGate"
+import { STORAGE_READS_ACQUIRE_TIMEOUT_MS } from "src/utilities/constants"
 
-export const STORAGE_READS_BUSY = "This node is busy serving storage reads; retry shortly"
+export { resetStorageReadGate, STORAGE_READS_BUSY }
 
-let readGate: ConcurrencyGate | null = null
-
-/** Drops the read gate; tests start each case from an empty one. */
-export function resetStorageReadGate(): void {
-    readGate = null
-}
-
-/**
- * Runs a storage read in the node-wide read gate (STORAGE_READS_*): a
- * caller past the queue, or one that waited too long, gets a 503.
- */
+/** Runs a storage read in the node-wide read gate; past it, a 503. */
 async function gated(read: () => Promise<RPCResponse>): Promise<RPCResponse> {
-    readGate ??= new ConcurrencyGate({
-        maxConcurrent: STORAGE_READS_MAX_CONCURRENT,
-        maxQueue: STORAGE_READS_MAX_QUEUE,
-        acquireTimeoutMs: STORAGE_READS_ACQUIRE_TIMEOUT_MS,
-    })
-    try {
-        return await readGate.run(read)
-    } catch (error) {
-        if (error instanceof GateRejectedError || error instanceof GateTimeoutError) {
-            return {
-                result: 503,
-                response: STORAGE_READS_BUSY,
-                require_reply: false,
-                extra: { retryAfterMs: STORAGE_READS_ACQUIRE_TIMEOUT_MS },
-            }
-        }
-        throw error
+    const outcome = await runStorageRead(read)
+    if ("value" in outcome) return outcome.value
+    return {
+        result: 503,
+        response: STORAGE_READS_BUSY,
+        require_reply: false,
+        extra: { retryAfterMs: STORAGE_READS_ACQUIRE_TIMEOUT_MS },
     }
 }
 

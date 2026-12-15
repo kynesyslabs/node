@@ -78,6 +78,14 @@ describe("verifyProof node-wide budget", () => {
         let valid = 0
         for (let i = 0; i < 3; i++) await gate.run("ip:b", async () => ++valid > 0, "proof-2")
         expect(valid).toBe(3)
+        // Nor is one the verifier failed to judge: the error reaches the caller
+        let broken = 0
+        const failing = async (): Promise<boolean> => {
+            broken++
+            throw new Error("Cryptographic verification system error")
+        }
+        for (let i = 0; i < 2; i++) await expect(gate.run(`ip:c${i}`, failing, "proof-3")).rejects.toThrow("system error")
+        expect(broken).toBe(2)
     })
 
     it("lets timers and I/O run between queued pairings", async () => {

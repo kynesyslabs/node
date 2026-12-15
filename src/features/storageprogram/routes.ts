@@ -21,6 +21,8 @@ import Datasource from "@/model/datasource"
 import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
 import { GCRStorageProgramRoutines } from "@/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
 import { toStorageProgramListItem } from "@/libs/network/routines/nodecalls/storageProgramShared"
+import { runStorageRead, STORAGE_READS_BUSY } from "@/libs/network/utils/storageReadGate"
+import { STORAGE_READS_ACQUIRE_TIMEOUT_MS } from "@/utilities/constants"
 
 // ============================================================================
 // Response Types
@@ -774,18 +776,34 @@ async function searchByNameHandler(req: Request): Promise<Response> {
  *
  * @param server - BunServer instance
  */
+/**
+ * Every REST read touches the database, so it runs in the same read gate as
+ * the RPC storage reads; past it the caller gets a 503 to retry.
+ */
+function gatedRoute(handler: (req: Request) => Promise<Response>): (req: Request) => Promise<Response> {
+    return async req => {
+        const outcome = await runStorageRead(() => handler(req))
+        if ("value" in outcome) return outcome.value
+        return jsonResponse(
+            { error: STORAGE_READS_BUSY, retryAfterMs: STORAGE_READS_ACQUIRE_TIMEOUT_MS },
+            503,
+            { "Retry-After": String(Math.ceil(STORAGE_READS_ACQUIRE_TIMEOUT_MS / 1000)) },
+        )
+    }
+}
+
 export function registerStorageProgramRoutes(server: BunServer): void {
     // Register specific routes first (more specific paths before wildcards)
-    server.get("/storage-program/search/*", searchByNameHandler)
-    server.get("/storage-program/search", searchByNameHandler)
-    server.get("/storage-program/*/field/*/item/*", getStorageProgramArrayItemHandler)
-    server.get("/storage-program/*/field/*", getStorageProgramFieldValueHandler)
-    server.get("/storage-program/*/fields", getStorageProgramFieldsHandler)
-    server.get("/storage-program/*/has/*", hasStorageProgramFieldHandler)
-    server.get("/storage-program/*/type/*", getStorageProgramFieldTypeHandler)
-    server.get("/storage-program/*/all", getStorageProgramAllDataHandler)
-    server.get("/storage-program/owner/*", listByOwnerHandler)
-    server.get("/storage-program/*", getStorageProgramHandler)
+    server.get("/storage-program/search/*", gatedRoute(searchByNameHandler))
+    server.get("/storage-program/search", gatedRoute(searchByNameHandler))
+    server.get("/storage-program/*/field/*/item/*", gatedRoute(getStorageProgramArrayItemHandler))
+    server.get("/storage-program/*/field/*", gatedRoute(getStorageProgramFieldValueHandler))
+    server.get("/storage-program/*/fields", gatedRoute(getStorageProgramFieldsHandler))
+    server.get("/storage-program/*/has/*", gatedRoute(hasStorageProgramFieldHandler))
+    server.get("/storage-program/*/type/*", gatedRoute(getStorageProgramFieldTypeHandler))
+    server.get("/storage-program/*/all", gatedRoute(getStorageProgramAllDataHandler))
+    server.get("/storage-program/owner/*", gatedRoute(listByOwnerHandler))
+    server.get("/storage-program/*", gatedRoute(getStorageProgramHandler))
 
     log.info(
         "[StorageProgram] Routes registered: /storage-program/:address, /storage-program/owner/:owner, /storage-program/search, granular read endpoints",
