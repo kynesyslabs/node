@@ -212,12 +212,13 @@ describe("timestamp window", () => {
         expect(response.result).toBeLessThan(500)
     })
 
-    it("a leading-zero timestamp is a different string and needs its own signature", async () => {
+    it("refuses a leading-zero timestamp", async () => {
         const padded = "0" + String(NOW)
         const replay = await call(signedV2(padded, {}, v2(NODE_KEY, String(NOW))))
-        expect(replay.result).toBe(403)
+        expect(replay.result).toBe(400)
         const own = await call(signedV2(padded, {}, v2(NODE_KEY, padded)))
-        expect(own.result).toBe(200)
+        expect(own.result).toBe(400)
+        expect(getAccountTransactions).not.toHaveBeenCalled()
     })
 })
 

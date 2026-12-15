@@ -3,6 +3,9 @@ import { isLoopbackHost, parseNodeUrl } from "@/config/nodeUrl"
 
 export const HISTORY_AUTH_V2_PREFIX = "getL2PSHistory/2"
 
+/** Maximum UTF-8 byte length of a signed history request message. */
+export const MAX_HISTORY_AUTH_MESSAGE_BYTES = 1024
+
 export interface HistoryPageParams {
     limit: number
     offset: number
