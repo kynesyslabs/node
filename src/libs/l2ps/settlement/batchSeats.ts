@@ -71,10 +71,59 @@ export async function producerFeeRefusal(
     return feeBalanceRefusal(edits, await readBalances(edits))
 }
 
+export type TipAccounts = (accounts: string[]) => Promise<Map<string, { balance: bigint; l2psNonces: Record<string, unknown> }>>
+
+export async function tipAccounts(accounts: string[]): Promise<Map<string, { balance: bigint; l2psNonces: Record<string, unknown> }>> {
+    const { readTipAccounts } = await import("./tipState")
+    return readTipAccounts(accounts, "")
+}
+
+/** Every account a settlement debits or whose subnet count it may grow, in one order. */
+function stateAccounts(settlement: ParsedSettlement): string[] {
+    return [...new Set([...settlement.changes.map(c => c.account), ...settlement.transfers.map(t => t.signer)])].sort(byCodeUnits)
+}
+
+/**
+ * Why a settlement would fail apply's coverage or subnet-limit check on
+ * `balances` and `subnets` (each account's subnets), or null. A batch apply
+ * would fail must not take a seat a payable batch could have.
+ */
+async function stateSeatRefusal(
+    settlement: ParsedSettlement,
+    balances: Map<string, bigint>,
+    subnets: Map<string, Record<string, unknown>>,
+): Promise<string | null> {
+    const [{ settlementCoverageRefusal, settlementNonceSpend }, { subnetCapRefusal }, { l2psSubnetCapActive }] =
+        await Promise.all([import("./validation"), import("./l2psNonce"), import("@/forks/l2psSubnetCapGate")])
+    if (l2psSubnetCapActive()) {
+        for (const signer of [...settlementNonceSpend(settlement).keys()].sort(byCodeUnits)) {
+            const capped = subnetCapRefusal({ l2psNonces: subnets.get(signer) ?? {} }, settlement.l2psUid)
+            if (capped) return `account ${signer}: ${capped}`
+        }
+    }
+    return settlementCoverageRefusal(settlement, account => balances.get(account) ?? 0n)
+}
+
+/**
+ * Why a settlement batch fails coverage or the subnet limit on the tip's
+ * accounts alone, or null: admission refuses such a batch before it is pooled.
+ */
+export async function tipStateRefusal(
+    settlement: ParsedSettlement,
+    readAccounts: TipAccounts = tipAccounts,
+): Promise<string | null> {
+    const accounts = await readAccounts(stateAccounts(settlement))
+    return stateSeatRefusal(
+        settlement,
+        new Map([...accounts].map(([k, v]) => [k, v.balance])),
+        new Map([...accounts].map(([k, v]) => [k, v.l2psNonces])),
+    )
+}
+
 export interface UnseatableBatches {
     /** Batches a transfer of which the tip already settled, with the reason: they can never apply. */
     settled: Map<string, string>
-    /** Batches waiting on nonce or fee coverage, or repeating a transfer. */
+    /** Batches waiting on nonce, fee or balance coverage or the subnet limit, or repeating a transfer. */
     repeated: Set<string>
 }
 
@@ -86,12 +135,16 @@ export async function tipL2PSNonces(signers: string[], l2psUid: string): Promise
 
 /**
  * The settlement batches of `ordered` (canonical order) that a block must not
- * seat: settled transfers, nonce gaps, uncovered fees, and repeated transfers.
- * A batch that does not parse is left to apply, which refuses it.
+ * seat: settled transfers, nonce gaps, uncovered fees, balances that do not
+ * cover a batch's net debits, signers past the subnet limit, and repeated
+ * transfers. Balances and subnets are projected over the batches seated
+ * before, from the tip. A batch that does not parse is left to apply, which
+ * refuses it.
  */
 export async function unseatableBatches(
     ordered: readonly { hash: string; content?: unknown }[],
     readNonces: TipL2PSNonces = tipL2PSNonces,
+    readAccounts: TipAccounts = tipAccounts,
 ): Promise<UnseatableBatches> {
     const { parseSettlement, settlementNonceRefusal } = await import("./validation")
     const parsed = ordered.flatMap(tx => {
@@ -116,6 +169,11 @@ export async function unseatableBatches(
     const fees = await Promise.all(parsed.map(({ tx }) => feeEdits(tx)))
     const allFeeEdits = fees.flat()
     const feeBalances = allFeeEdits.length > 0 ? await tipFeeBalances(allFeeEdits) : new Map<string, bigint>()
+    const accounts = parsed.length > 0
+        ? await readAccounts([...new Set(parsed.flatMap(({ settlement }) => stateAccounts(settlement)))].sort(byCodeUnits))
+        : new Map<string, { balance: bigint; l2psNonces: Record<string, unknown> }>()
+    const balances = new Map([...accounts].map(([k, v]) => [k, v.balance]))
+    const subnets = new Map([...accounts].map(([k, v]) => [k, { ...v.l2psNonces }]))
     for (const [index, { hash, settlement }] of parsed.entries()) {
         const nonces = tipNonces.get(settlement.l2psUid) ?? new Map<string, bigint>()
         const already = settlement.transfers.find(t => t.nonce <= (nonces.get(t.signer) ?? 0n))
@@ -134,9 +192,19 @@ export async function unseatableBatches(
             repeated.add(hash)
             continue
         }
+        if (await stateSeatRefusal(settlement, balances, subnets)) {
+            repeated.add(hash)
+            continue
+        }
         if (feeBalanceRefusal(fees[index], feeBalances)) {
             repeated.add(hash)
             continue
+        }
+        for (const c of settlement.changes) balances.set(c.account, (balances.get(c.account) ?? 0n) + c.delta)
+        for (const t of settlement.transfers) {
+            const held = subnets.get(t.signer) ?? {}
+            held[settlement.l2psUid] = true
+            subnets.set(t.signer, held)
         }
         for (const key of keys) seen.add(key)
         for (const t of settlement.transfers) next.set(t.signer, t.nonce)

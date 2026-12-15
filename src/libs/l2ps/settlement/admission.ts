@@ -5,7 +5,7 @@ import { canonicallyOrderable } from "@/libs/consensus/v2/routines/deterministic
 import { chooseSenderOverflow } from "@/libs/blockchain/mempoolLimits"
 import log from "@/utilities/logger"
 import { MAX_SETTLEMENT_BATCHES_PER_BLOCK } from "./blockCap"
-import { producerFeeRefusal, settledTransferRefusal, tipL2PSNonces, type TipL2PSNonces } from "./batchSeats"
+import { producerFeeRefusal, settledTransferRefusal, tipL2PSNonces, tipStateRefusal, type TipAccounts, type TipL2PSNonces } from "./batchSeats"
 import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
 import { isForkActive } from "@/forks/forkGates"
 import {
@@ -28,6 +28,8 @@ export interface SettlementAdmissionContext {
     pendingProjection?: (settlement: ParsedSettlement, hash: string, readNonces: TipL2PSNonces) => Promise<string | null>
     producerFeeRefusal?: typeof producerFeeRefusal
     tipNonces?: TipL2PSNonces
+    /** The tip accounts the coverage and subnet-limit checks read (tests inject them). */
+    tipAccounts?: TipAccounts
     /** Cached cheap-refusal verdict for this admission batch. */
     cheapRefusal?: (
         tx: { hash?: unknown; content?: unknown },
@@ -87,6 +89,9 @@ export async function settlementAdmissionRefusal(
             ? await (context.producerFeeRefusal ?? producerFeeRefusal)(tx as never) : null) ??
         (l2psBatchSeatsActive(context.tip + 1) && !context.lockedCandidate && !context.listChecks
             ? await pendingTransferRefusal(parsed!, String(tx.hash), context.pendingBatches, context.tipNonces, context.pendingProjection)
+            : null) ??
+        (l2psBatchSeatsActive(context.tip + 1) && !context.lockedCandidate && !context.listChecks
+            ? await tipStateRefusal(parsed!, context.tipAccounts)
             : null) ??
         (context.lockedCandidate ? null : await proofAdmission(sender!, String(tx.hash), parsed!, context))
     )

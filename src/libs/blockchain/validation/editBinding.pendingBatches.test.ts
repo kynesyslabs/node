@@ -102,7 +102,9 @@ describe("settlement pending reads", () => {
             expect(await projection.refusal(next.value, "next", nonces)).toBe(await legacy(pending, next.value))
             expect(await projection.refusal(gap.value, "gap", nonces)).toBe(await legacy(pending, gap.value))
             const context = { tip: 100, pendingProjection: projection.refusal, tipNonces: nonces,
-                producerFeeRefusal: async () => null }
+                producerFeeRefusal: async () => null,
+                tipAccounts: async (accounts: string[]) =>
+                    new Map(accounts.map(a => [a, { balance: 1_000_000n * 1_000_000_000n, l2psNonces: {} }])) }
             const validators = new Set([key(4).account])
             expect(await settlementAdmissionRefusal(nextTx, validators, context)).toBe("settlement proof does not verify")
             expect(await settlementAdmissionRefusal(gapTx, validators, context)).toContain("next L2PS nonce")

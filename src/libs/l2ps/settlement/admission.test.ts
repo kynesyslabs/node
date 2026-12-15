@@ -19,11 +19,13 @@ mockLogger()
 mock.module("@/libs/l2ps/settlement/ed25519", () => ({ verifyEd25519: () => true }))
 let tipNonces = new Map<string, bigint>()
 let tipBalances = new Map<string, bigint>()
+// The signers hold, at the tip, the balances their batch was planned on.
+const plannedBalances = fixtureBatch().balances as Map<string, bigint>
 const tipState = await import("./tipState")
 mock.module("./tipState", () => ({
     ...tipState,
     readTipAccounts: async (accounts: Iterable<string>) => new Map([...accounts].map(account =>
-        [account, { balance: tipBalances.get(account) ?? 0n, nonce: tipNonces.get(account) ?? 0n, l2psNonces: {} }],
+        [account, { balance: tipBalances.get(account) ?? plannedBalances.get(account) ?? 0n, nonce: tipNonces.get(account) ?? 0n, l2psNonces: {} }],
     )),
 }))
 

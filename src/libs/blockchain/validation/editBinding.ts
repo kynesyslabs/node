@@ -254,6 +254,8 @@ export interface AdmissionReads {
     ): Promise<import("@/libs/l2ps/settlement/admission").SettlementCheapResult>
     producerFeeRefusal(tx: { hash: string; content?: unknown }): Promise<string | null>
     tipL2PSNonces(signers: string[], uid: string): Promise<Map<string, bigint>>
+    /** Balances and L2PS subnets at the tip, for settlement coverage and the subnet limit. */
+    tipAccounts(accounts: string[]): ReturnType<import("@/libs/l2ps/settlement/batchSeats").TipAccounts>
     acceptedBatch?(tx: { hash: string; content?: unknown }): void
     /** The txs restore a locked candidate (`ReceiveOptions.lockedCandidate`). */
     readonly lockedCandidate: boolean
@@ -286,6 +288,7 @@ export function admissionReads(
         }
     >()
     const nonceCache = new Map<string, Map<string, bigint>>()
+    const accountCache = new Map<string, { balance: bigint; l2psNonces: Record<string, unknown> }>()
     const acceptedBatches: { hash: string; content?: unknown }[] = []
     let projection: ReturnType<typeof import("@/libs/l2ps/settlement/admission").createPendingProjection> | undefined
     const reads: AdmissionReads = {
@@ -349,6 +352,15 @@ export function admissionReads(
                 nonceCache.set(uid, cached)
             }
             return new Map(signers.map(signer => [signer, cached.get(signer) ?? 0n]))
+        },
+        tipAccounts: async accounts => {
+            const missing = [...new Set(accounts)].filter(account => !accountCache.has(account))
+            if (missing.length) {
+                const { tipAccounts } = await import("@/libs/l2ps/settlement/batchSeats")
+                for (const [account, held] of await readState("settlement account balances", () => tipAccounts(missing)))
+                    accountCache.set(account, held)
+            }
+            return new Map(accounts.map(account => [account, accountCache.get(account) ?? { balance: 0n, l2psNonces: {} }]))
         },
         acceptedBatch: tx => {
             if ((tx.content as { type?: unknown } | undefined)?.type !== "l2psBatch") return
@@ -906,6 +918,7 @@ export async function settlementBatchRefusal(
         cheapRefusal: reads.cheapRefusal,
         producerFeeRefusal: candidate => reads.producerFeeRefusal(candidate),
         tipNonces: (signers, uid) => reads.tipL2PSNonces(signers, uid),
+        tipAccounts: accounts => reads.tipAccounts(accounts),
     })
 }
 

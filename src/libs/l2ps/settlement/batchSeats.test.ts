@@ -14,11 +14,12 @@ mock.module("src/utilities/logger", () => ({
 
 let tipNonces: Record<string, number> = {}
 let tipBalances: Record<string, bigint> = {}
+let tipSubnets: Record<string, Record<string, number>> = {}
 const realTipState = await import("./tipState")
 mock.module("./tipState", () => ({
     ...realTipState,
     readTipAccounts: async (accounts: Iterable<string>) =>
-        new Map([...accounts].map(k => [k, { balance: tipBalances[k] ?? 0n, nonce: BigInt(tipNonces[k] ?? 0), l2psNonces: {} }])),
+        new Map([...accounts].map(k => [k, { balance: tipBalances[k] ?? 0n, nonce: BigInt(tipNonces[k] ?? 0), l2psNonces: tipSubnets[k] ?? {} }])),
 }))
 const realGcr = await import("src/libs/blockchain/gcr/gcr")
 mock.module("src/libs/blockchain/gcr/gcr", () => ({
@@ -31,7 +32,8 @@ const { getSharedState } = await import("src/utilities/sharedState")
 const { cloneDefaultForkConfig } = await import("@/forks/forkConfig")
 const { batchTx, key, recordOf, signedTransfer } = await import("./__fixtures__/settlementKit")
 const { unseatableBatches } = await import("./batchSeats")
-const { MAX_SETTLEMENT_BATCHES_PER_BLOCK } = await import("./blockCap")
+const { MAX_SETTLEMENT_BATCHES_PER_BLOCK, settlementBatchesOverShare } = await import("./blockCap")
+const { L2PS_SUBNETS_PER_ACCOUNT } = await import("./l2psNonce")
 const { judgeBlockTransactions } = await import("@/libs/consensus/v2/routines/blockTransactions")
 const { orderDeterministically } = await import("@/libs/consensus/v2/routines/deterministicOrder")
 const { senderRank } = await import("@/libs/consensus/v2/routines/blockCaps")
@@ -51,9 +53,13 @@ function seatsAt(height: number | null) {
     getSharedState.lastBlockNumber = 100
 }
 
+/** The transfer signers hold enough to cover their batches; producers hold nothing unless a test funds them. */
+const funded = (): Record<string, bigint> => Object.fromEntries([1, 2, 3, 4, 5].map(i => [key(i).account, 1_000n * OS]))
+
 beforeEach(() => {
     tipNonces = {}
-    tipBalances = {}
+    tipBalances = funded()
+    tipSubnets = {}
     seatsAt(0)
 })
 
@@ -159,6 +165,50 @@ describe("unseatableBatches", () => {
         const broken = batchTx({ version: 999 }, { from: submitters[0] })
         const { settled, repeated } = await unseatableBatches([broken] as any, fixedTip({}))
         expect(settled.size + repeated.size).toBe(0)
+    })
+
+    it("leaves out a batch its signers cannot cover, judged over the batches seated before it", async () => {
+        // Each payment debits its signer 2 OS: 1 OS sent, 1 OS fee.
+        tipBalances[ALICE.account] = 3n * OS
+        const first = batchTx(record(pay(ALICE, 1n)), { from: submitters[0] })
+        const second = batchTx(record(pay(ALICE, 2n)), { from: submitters[1] })
+        const unfunded = batchTx(record(pay(key(7), 1n)), { from: submitters[2] })
+
+        const { settled, repeated } = await unseatableBatches([first, second, unfunded] as any, fixedTip({}))
+
+        expect(settled.size).toBe(0)
+        expect([...repeated].sort()).toEqual([second.hash, unfunded.hash].sort())
+    })
+
+    it("leaves out a batch that would take a signer past the subnet limit", async () => {
+        ;(getSharedState.forkConfig as any).l2psSubnetCap = { activationHeight: 0 }
+        tipSubnets[ALICE.account] = Object.fromEntries(
+            Array.from({ length: L2PS_SUBNETS_PER_ACCOUNT }, (_, i) => [`other-${i}`, 1]),
+        )
+        const capped = batchTx(record(pay(ALICE, 1n)), { from: submitters[0] })
+        const free = batchTx(record(pay(BOB, 1n)), { from: submitters[1] })
+
+        const { repeated } = await unseatableBatches([capped, free] as any, fixedTip({}))
+
+        expect([...repeated]).toEqual([capped.hash])
+    })
+})
+
+describe("settlementBatchesOverShare", () => {
+    const batchOf = (from: string, i: number) => ({ hash: `${from}-${i}`, content: { type: "l2psBatch", from } })
+
+    it("gives each producer an even share of the seats before the rest go in order", () => {
+        const flood = Array.from({ length: 25 }, (_, i) => batchOf("0xaa", i))
+        const honest = [batchOf("0xcc", 0), batchOf("0xcc", 1)]
+
+        const over = settlementBatchesOverShare([...flood, ...honest])
+
+        expect([...over]).toEqual(flood.slice(MAX_SETTLEMENT_BATCHES_PER_BLOCK - honest.length).map(tx => tx.hash))
+    })
+
+    it("fills every seat from one producer when no other is waiting", () => {
+        const only = Array.from({ length: 25 }, (_, i) => batchOf("0xaa", i))
+        expect([...settlementBatchesOverShare(only)]).toEqual(only.slice(MAX_SETTLEMENT_BATCHES_PER_BLOCK).map(tx => tx.hash))
     })
 })
 

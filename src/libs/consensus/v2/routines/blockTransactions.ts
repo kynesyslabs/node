@@ -10,7 +10,7 @@ import { isForkActive } from "@/forks/forkGates"
 import { tlsnProofBudgetActiveAt } from "@/forks/tlsnProofBudgetGate"
 import { grantPresentationChecks, presentationsOf } from "@/libs/blockchain/gcr/tlsnTransitions"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
-import { settlementBatchesOverCap } from "@/libs/l2ps/settlement/blockCap"
+import { settlementBatchesOverCap, settlementBatchesOverShare } from "@/libs/l2ps/settlement/blockCap"
 import { unseatableBatches } from "@/libs/l2ps/settlement/batchSeats"
 import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
 import { canonicallyOrderable, orderDeterministically } from "./deterministicOrder"
@@ -90,9 +90,8 @@ async function batchSeats(batches: MempoolTransaction[], seatsOnly: boolean): Pr
         seatsOnly && ordered.length > 0
             ? await unseatableBatches(ordered)
             : { settled: new Map<string, string>(), repeated: new Set<string>() }
-    const over = settlementBatchesOverCap(
-        ordered.filter(tx => !settled.has(tx.hash) && !repeated.has(tx.hash)),
-    )
+    const seatable = ordered.filter(tx => !settled.has(tx.hash) && !repeated.has(tx.hash))
+    const over = seatsOnly ? settlementBatchesOverShare(seatable) : settlementBatchesOverCap(seatable)
     return {
         leftOut: hash =>
             over.has(hash) || unorderable.has(hash) || settled.has(hash) || repeated.has(hash),
