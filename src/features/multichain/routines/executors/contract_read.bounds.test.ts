@@ -654,23 +654,29 @@ describe("Aptos balance reads", () => {
             bodies.push([req.url, JSON.parse(body)])
             res.end('["123"]')
         }
-        for (const coin of ["0x1::aptos_coin::AptosCoin", "0xabc::other_coin::Coin"]) {
+        for (const coin of ["0x1::aptos_coin::AptosCoin", "0xabc::other_coin::Coin",
+            "0xabc::lp_coin::LP<0x1::aptos_coin::AptosCoin, 0xdef::usdc::USDC, 0xabc::curves::Uncorrelated>"]) {
             expect(await xmParser.executeOperation(balance(coin), budget)).toEqual({ result: "123", status: true })
             expect(bodies.at(-1)).toEqual(["/view", {
                 function: "0x1::coin::balance", type_arguments: [coin], arguments: ["0x1"],
             }])
         }
         expect(budget.bytes).toBeLessThan(initial.bytes)
-        expect(budget.fragments).toBe(initial.fragments - 2)
+        expect(budget.fragments).toBe(initial.fragments - 3)
         expect(budget.replyBytes).toBeLessThan(initial.replyBytes)
         budget.replyBytes = 0
         expect((await xmParser.executeOperation(balance(), budget)).result).toBe("error")
-        expect(requestCount).toBe(2)
+        expect(requestCount).toBe(3)
     })
 
     it("checks input and configured networks before requesting", async () => {
         handler = (_, res) => res.end("[]")
+        const nested = (depth: number) =>
+            "0xa::m::W<".repeat(depth) + "0x1::aptos_coin::AptosCoin" + ">".repeat(depth)
         for (const op of [balance("invalid"), balance(undefined, "not-an-address"),
+            balance("0x1::coin::C<"), balance("0x1::coin::C<0x1::a::B>x"), balance("0x1::coin::C<u64"),
+            balance(nested(5)), balance(`0xa::m::W<${Array(9).fill("u8").join(",")}>`),
+            balance("0xa::m::" + "W".repeat(1100)),
             { ...balance(), subchain: "constructor" }]) {
             expect((await xmParser.executeOperation(op)).result).toBe("error")
         }
