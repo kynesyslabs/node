@@ -103,6 +103,19 @@ export class MessageFramer {
     private largeFrameAllowed: (opcode: number, sequence: number) => boolean =
         () => false
 
+    private unwantedReply: (sequence: number) => boolean = () => false
+    /** Bytes of an unwanted answer frame still to drop as they arrive. */
+    private skipping = 0
+
+    /**
+     * Answer frames (0xff) whose sequence `unwanted` names are dropped from
+     * their header: their bytes are discarded as they arrive, never buffered,
+     * checksummed or decoded, and extractMessage reports them as unsolicited.
+     */
+    setUnwantedReply(unwanted: (sequence: number) => boolean): void {
+        this.unwantedReply = unwanted
+    }
+
     /**
      * Frames past the lowered cap that `allowed` names (e.g. the answer to a
      * request this side sent) may still use the full MAX_PAYLOAD_SIZE.
@@ -132,6 +145,12 @@ export class MessageFramer {
      * @param chunk Raw data from socket
      */
     addData(chunk: Buffer): void {
+        if (this.skipping > 0) {
+            const dropped = Math.min(this.skipping, chunk.length)
+            this.skipping -= dropped
+            chunk = chunk.subarray(dropped)
+            if (chunk.length === 0) return
+        }
         const live = this.buffer.length
         const needed = live + chunk.length
         // Where the buffered bytes sit in the storage, or -1 when they are not in it.
@@ -202,6 +221,13 @@ export class MessageFramer {
         // Calculate total message size including auth block
         const totalSize =
             offset + header.payloadLength + MessageFramer.CHECKSUM_SIZE
+
+        if (header.opcode === 0xff && this.unwantedReply(header.sequence)) {
+            const held = Math.min(this.buffer.length, totalSize)
+            this.skipping = totalSize - held
+            this.buffer = this.buffer.subarray(held)
+            return { header, auth: null, payload: Buffer.alloc(0), unsolicited: true }
+        }
 
         // Check if we have the complete message
         if (this.buffer.length < totalSize) {
@@ -437,6 +463,7 @@ export class MessageFramer {
         this.buffer = Buffer.alloc(0)
         this.store = Buffer.alloc(0)
         this.nodeCallAdmitted = false
+        this.skipping = 0
     }
 
     /**

@@ -45,6 +45,8 @@ import {
     PEER_CLOSE_GRACE_MS,
     PREAUTH_MAX_PAYLOAD_SIZE,
     UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
+    LATE_ANSWERS_MAX,
+    UNSOLICITED_REPLIES_PER_MINUTE,
 } from "../constants"
 import { omniBufferBudget, omniUnsentBudget, partialFrameDeadlineMs } from "./bufferBudget"
 import { omniAuthFailures } from "./authFailures"
@@ -162,6 +164,8 @@ export class PeerConnection extends EventEmitter {
     // Public for cross-connection response routing (fallback lookup)
     public readonly inFlightRequests: Map<number, PendingRequest> = new Map()
     private readonly unmatchedReplyTimes: number[] = []
+    /** Requests of ours that timed out, whose answers may still arrive. */
+    private lateAnswersExpected = 0
 
     // Peer requests this node is still answering. Closing the socket loses
     // the answer: the peer's pending request waits on this socket only.
@@ -263,6 +267,13 @@ export class PeerConnection extends EventEmitter {
             // OUTBOUND connection - will connect later
             this.origin = "outbound"
             this._state = ConnectionState.UNINITIALIZED
+            // An answer no request of ours waits for is dropped from its
+            // header, before its body is read.
+            this.framer.setUnwantedReply(
+                sequence =>
+                    sequence !== CONNECTION_REPLY_SEQUENCE &&
+                    !this.awaitsResponse(sequence),
+            )
         }
     }
 
@@ -392,6 +403,7 @@ export class PeerConnection extends EventEmitter {
         this.receivedReply = false
         this.refusedAtCapacity = false
         this.unmatchedReplyTimes.length = 0
+        this.lateAnswersExpected = 0
         this.setState(ConnectionState.CONNECTING)
 
         return new Promise((resolve, reject) => {
@@ -513,6 +525,7 @@ export class PeerConnection extends EventEmitter {
         return new Promise((resolve, reject) => {
             const timeoutTimer = setTimeout(() => {
                 this.inFlightRequests.delete(sequence)
+                this.lateAnswersExpected = Math.min(this.lateAnswersExpected + 1, LATE_ANSWERS_MAX)
                 reject(
                     new RequestTimeoutError(
                         `Request timeout after ${timeout}ms`,
@@ -634,6 +647,7 @@ export class PeerConnection extends EventEmitter {
         return new Promise((resolve, reject) => {
             const timeoutTimer = setTimeout(() => {
                 this.inFlightRequests.delete(sequence)
+                this.lateAnswersExpected = Math.min(this.lateAnswersExpected + 1, LATE_ANSWERS_MAX)
                 reject(
                     new RequestTimeoutError(
                         `Request timeout after ${timeout}ms`,
@@ -1163,6 +1177,8 @@ export class PeerConnection extends EventEmitter {
             return
         }
 
+        if (message.unsolicited) return this.noteUnsolicitedReply()
+
         if (header.opcode === 0xff) {
             const firstReply = !this.receivedReply
             this.receivedReply = true
@@ -1216,6 +1232,22 @@ export class PeerConnection extends EventEmitter {
 
         // Otherwise, it's an incoming REQUEST - dispatch to handler
         await this.handleIncomingRequest(header, payload as Buffer, auth, !!message.largeUntrustedNodeCall)
+    }
+
+    /**
+     * An answer on our outbound connection that no request waits for. A late
+     * answer to a request of ours that timed out is expected; past those, a
+     * peer that keeps sending them (64 a minute) is disconnected.
+     */
+    private noteUnsolicitedReply(): Promise<void> | void {
+        if (this.lateAnswersExpected > 0) {
+            this.lateAnswersExpected--
+            return
+        }
+        const now = performance.now()
+        const times = this.unmatchedReplyTimes
+        while (times.length && times[0] <= now - 60_000) times.shift()
+        if (times.push(now) >= UNSOLICITED_REPLIES_PER_MINUTE) return this.close()
     }
 
     private discardUnmatchedReply(): Promise<void> | void {

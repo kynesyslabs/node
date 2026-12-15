@@ -103,6 +103,14 @@ export const UNSIGNED_NODE_CALL_IP_BYTES = 8 * 1024 * 1024
 export const UNSIGNED_NODE_CALL_IP_WINDOW_MS = 10_000
 export const UNSIGNED_NODE_CALL_TRACKED_IPS = 10_000
 
+/**
+ * Answers a peer may send on our outbound connection that no request waits
+ * for, past the late answers of our timed-out requests, before we close it.
+ */
+export const UNSOLICITED_REPLIES_PER_MINUTE = 64
+/** Most timed-out requests per connection whose late answers are not counted. */
+export const LATE_ANSWERS_MAX = 256
+
 /** Request opcodes held to SMALL_REQUEST_MAX_PAYLOAD_SIZE. */
 export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
     OmniOpcode.PING,

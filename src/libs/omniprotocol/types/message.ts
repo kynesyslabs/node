@@ -20,6 +20,8 @@ export interface ParsedOmniMessage<TPayload = unknown> {
     payload: TPayload
     budgetRejected?: boolean
     largeUntrustedNodeCall?: boolean
+    /** An answer frame no request of ours waits for, dropped from its header with no payload read. */
+    unsolicited?: boolean
 }
 
 export interface SendOptions {

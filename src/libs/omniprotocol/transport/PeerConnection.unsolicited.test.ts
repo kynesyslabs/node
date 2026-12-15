@@ -1,0 +1,85 @@
+/**
+ * An outbound connection drops answers no request of ours waits for from
+ * their header, lets the late answers of its timed-out requests pass, and
+ * closes once the peer keeps sending others.
+ */
+
+import { describe, expect, it, spyOn } from "bun:test"
+import { EventEmitter } from "events"
+
+import "./__fixtures__/omniTestMocks"
+
+const { PeerConnection } = await import("./PeerConnection")
+const { ConnectionState } = await import("./types")
+const { MessageFramer } = await import("./MessageFramer")
+const { UNSOLICITED_REPLIES_PER_MINUTE } = await import("../constants")
+
+class FakeSocket extends EventEmitter {
+    remoteAddress = "203.0.113.80"
+    remotePort = 41000
+    writable = true
+    destroyed = false
+    written: Buffer[] = []
+    writableLength = 0
+    setNoDelay() {}
+    setKeepAlive() {}
+    write(buf: Buffer, cb?: (e?: Error) => void) {
+        this.written.push(buf)
+        cb?.()
+        return true
+    }
+    end() {}
+    pause() {}
+    resume() {}
+    destroy() {
+        this.destroyed = true
+    }
+}
+
+const answer = (sequence: number, size = 64) =>
+    MessageFramer.encodeMessage({ version: 1, opcode: 0xff, sequence, payloadLength: size }, Buffer.alloc(size, 0x5b))
+
+function outbound() {
+    const conn = new PeerConnection("0x" + "ab".repeat(32), "tcp://203.0.113.80:53551")
+    const socket = new FakeSocket()
+    const c = conn as any
+    c.socket = socket
+    c._state = ConnectionState.READY
+    c.setupSocketHandlers()
+    const close = spyOn(conn, "close")
+    return { conn, socket, close }
+}
+
+describe("unsolicited answers on an outbound connection", () => {
+    it("drops them without reading their bodies and closes once the peer keeps sending them", async () => {
+        const { socket, close } = outbound()
+        for (let i = 0; i < UNSOLICITED_REPLIES_PER_MINUTE - 1; i++) socket.emit("data", answer(10_000 + i, 4096))
+        expect(close).not.toHaveBeenCalled()
+        socket.emit("data", answer(20_000))
+        expect(close).toHaveBeenCalledTimes(1)
+    })
+
+    it("still resolves the answer a request waits for", async () => {
+        const { conn, socket, close } = outbound()
+        const reply = conn.send(0x00, Buffer.from("{}"), { timeout: 5_000 })
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const sequence = (conn as any).inFlightRequests.keys().next().value as number
+        socket.emit("data", answer(sequence, 8))
+        expect((await reply).equals(Buffer.alloc(8, 0x5b))).toBe(true)
+        expect(close).not.toHaveBeenCalled()
+    })
+
+    it("lets the late answers of its timed-out requests pass uncounted", async () => {
+        const { conn, socket, close } = outbound()
+        const late = Array.from({ length: 8 }, () => conn.send(0x00, Buffer.from("{}"), { timeout: 50 }).catch(() => null))
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const sequences = [...(conn as any).inFlightRequests.keys()] as number[]
+        expect(sequences).toHaveLength(8)
+        await Promise.all(late)
+        for (const sequence of sequences) socket.emit("data", answer(sequence))
+        for (let i = 0; i < UNSOLICITED_REPLIES_PER_MINUTE - 1; i++) socket.emit("data", answer(30_000 + i))
+        expect(close).not.toHaveBeenCalled()
+        socket.emit("data", answer(40_000))
+        expect(close).toHaveBeenCalledTimes(1)
+    })
+})
