@@ -629,7 +629,11 @@ function ownerVerdict(key: string, poll: SolanaPoll<Holding>): OwnerVerdict {
         if (heldBack !== undefined && heldBack <= majorFloor) return false
         return h.slot > majorSlot && h.slot - majorSlot <= OWNER_SLOT_MAX_LEAD
     })
-    if (newer.length > 0) {
+    // One host alone, lagging, pruned or hostile, never holds back what the
+    // others agree on: members asking other endpoints would judge the seat
+    // differently, and the host could hold it again each time it rejoins.
+    // A seat taken on a stale majority is still open to the holder challenge.
+    if (newer.length >= needed && newer.length > 1) {
         for (const h of newer) {
             if (!heldBackAt.has(`${key}:${h.host}`)) remember(heldBackAt, `${key}:${h.host}`, h.slot)
         }
