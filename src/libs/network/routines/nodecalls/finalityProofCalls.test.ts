@@ -507,13 +507,19 @@ describe("getStorageProof", () => {
             await work({
                 leaves: async () => [...table.values()].map(r => ({ storageAddress: r.storageAddress, smtLeaf: r.smtLeaf, version: "1" })),
                 rows: async addresses => addresses.flatMap(a => (table.has(a) ? [structuredClone(table.get(a)!)] : [])),
+                // The row's content stands in for its Postgres row version.
+                versions: async (addresses: string[]) =>
+                    addresses.flatMap(a => {
+                        const row = table.get(a)
+                        return row ? [{ storageAddress: a, version: JSON.stringify(row), sizeBytes: row.sizeBytes, aclBytes: 0, metadataBytes: null }] : []
+                    }),
                 history: async (from, to) =>
                     structuredClone(history.filter(h => h.block >= from && h.block <= to).sort((a, b) => b.block - a.block)),
             }),
         fillLeaves: async () => {},
     }
     // Uncapped here: the cap has its own tests.
-    const root = new realStorageRoot.StorageProgramsRoot(reader, () => false, { trees: 4, buildsPerWindow: 1_000, windowMs: 1 })
+    const root = new realStorageRoot.StorageProgramsRoot(reader, () => false, { trees: 4, buildsPerWindow: 1_000, windowMs: 1, recordBytesPerWindow: 1 << 30, records: 4_096 })
 
     /**
      * Stores block `number`, committing the root of the state after the
@@ -716,7 +722,7 @@ describe("getStorageProof", () => {
     it("answers 503 busy when the tree rebuild cap is spent", async () => {
         withStorage()
         storeBlock(7)
-        const capped = new realStorageRoot.StorageProgramsRoot(reader, () => false, { trees: 4, buildsPerWindow: 1, windowMs: 60_000 })
+        const capped = new realStorageRoot.StorageProgramsRoot(reader, () => false, { trees: 4, buildsPerWindow: 1, windowMs: 60_000, recordBytesPerWindow: 1 << 30, records: 4_096 })
         proveStoragePrograms.mockImplementation((addresses, undo, expectedRoot) => capped.prove(addresses, undo, expectedRoot))
         expect((await getStorageProof({ storageAddresses: ["stor-1"], blockNumber: 6 })).result).toBe(200)
         // The tree of 6..7 is kept; another range needs a rebuild.
