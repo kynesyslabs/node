@@ -389,6 +389,108 @@ describe("fast sync after a rejected block", () => {
             call: jest.fn(async () => ({ result: 200, response: clone(txs) })),
         }) as any
 
+    it("selects a live validator with a partial batch before another full source", async () => {
+        const other = batchPeer("full-source", makeBlock([]), [])
+        other.sync.block += getSharedState.batchSyncBlockSize
+        const validator = batchPeer("partial-validator", makeBlock([]), [])
+        for (const peer of [other, validator]) {
+            peer.longCall.mockImplementation(async () => {
+                getSharedState.fastSyncAborted = true
+                return { result: 200, response: [] }
+            })
+        }
+        const manager = PeerManager.getInstance()
+        spyOn(manager, "getAll").mockReturnValue([other, validator])
+        spyOn(manager, "isKnownValidator").mockImplementation(id => id === validator.identity)
+        spyOn(Math, "random").mockReturnValue(0)
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        getSharedState.fastSyncCount = 1
+        await fastSync([], "test")
+        expect(validator.longCall).toHaveBeenCalledTimes(1)
+        expect(other.longCall).not.toHaveBeenCalled()
+    })
+
+    it("uses the available source when a live validator cannot serve the next block", async () => {
+        const tx = makeTx(alice)
+        const block = makeBlock([tx])
+        const validator = batchPeer("missing-validator", block, [])
+        const other = batchPeer("available-source", block, [tx])
+        validator.longCall.mockResolvedValue({ result: 404, response: [] })
+        const manager = PeerManager.getInstance()
+        spyOn(manager, "getAll").mockReturnValue([other, validator])
+        spyOn(manager, "isKnownValidator").mockImplementation(id => id === validator.identity)
+        spyOn(Math, "random").mockReturnValue(0)
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        applyResult({ successfulTxs: [tx.hash] })
+        insertBlock.mockImplementation((async () => {
+            getSharedState.lastBlockNumber = HEIGHT
+            return {}
+        }) as any)
+        getSharedState.fastSyncCount = 1
+        await fastSync([], "test")
+        expect(validator.longCall).toHaveBeenCalledTimes(1)
+        expect(other.call).toHaveBeenCalledTimes(1)
+        expect(insertBlock).toHaveBeenCalledTimes(1)
+    })
+
+    it("releases the sync lock on abort during the second block's pending read", async () => {
+        const tx = makeTx(alice)
+        const first = makeBlock([])
+        const base = makeBlock([tx])
+        const second = {
+            ...base,
+            number: HEIGHT + 1,
+            content: { ...base.content, previousHash: first.hash },
+        }
+        const peer = batchPeer("pending-source", first, [])
+        peer.sync.block = second.number
+        peer.longCall.mockResolvedValue({ result: 200, response: [first, second] })
+        peer.call.mockImplementation(async () => {
+            await Promise.resolve()
+            getSharedState.fastSyncAborted = true
+            return new Promise(() => {})
+        })
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        applyResult({})
+        insertBlock.mockImplementation((async (block: any) => {
+            getSharedState.lastBlockNumber = block.number
+            return {}
+        }) as any)
+        getSharedState.fastSyncCount = 1
+        await fastSync([], "test")
+        expect(peer.call).toHaveBeenCalledTimes(1)
+        expect(insertBlock).toHaveBeenCalledTimes(1)
+        expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
+        expect(syncLock.isLocked()).toBe(false)
+        expect(getSharedState.fastSyncAborted).toBe(false)
+    })
+
+    it("stops at a transaction reply after abort and prefers a warm source next round", async () => {
+        const tx = makeTx(alice)
+        const block = makeBlock([tx])
+        const slow = batchPeer("late-source", block, [tx])
+        const warm = batchPeer("warm-source", block, [tx])
+        slow.call.mockImplementation(async () => {
+            getSharedState.fastSyncAborted = true
+            return { result: 200, response: [clone(tx)] }
+        })
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([slow, warm])
+        spyOn(Math, "random").mockReturnValue(0)
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        applyResult({ successfulTxs: [tx.hash] })
+        insertBlock.mockImplementation((async () => {
+            getSharedState.lastBlockNumber = HEIGHT
+            return {}
+        }) as any)
+        getSharedState.fastSyncCount = 1
+        await fastSync([], "test")
+        expect(insertBlock).not.toHaveBeenCalled()
+        await fastSync([], "test")
+        expect(warm.call).toHaveBeenCalledTimes(1)
+        expect(insertBlock).toHaveBeenCalledTimes(1)
+    })
+
     it("drops the peer that served a bad body and syncs the block from the next one", async () => {
         const honest = makeTx(alice)
         const block = makeBlock([honest])
@@ -504,8 +606,11 @@ describe("fast sync under finalityProofs", () => {
             sync: { block: HEIGHT + 1 },
             longCall: jest.fn(async () => ({ result: 200, response: clone(blocks) })),
             call: jest.fn(async () => {
-                // Every round serves the same pair; one round shows the outcome
-                getSharedState.fastSyncAborted = true
+                // This fixture serves one batch, including any tail child.
+                spyOn(PeerManager.getInstance(), "getAll").mockImplementation(() => {
+                    getSharedState.fastSyncAborted = true
+                    return []
+                })
                 return { result: 200, response: clone(txs) }
             }),
         }) as any
@@ -983,7 +1088,7 @@ describe("a block whose parent was stored with a wrong failure code", () => {
                 expect(parentRequests).toBe(1)
                 expect(credibleHeight(peer)).toBe(HEIGHT)
                 expect(log.warning).toHaveBeenCalledWith(expect.stringContaining(
-                    `cooling down peer ${identity} for 60s: parent repair unfinished at the fast sync timeout`,
+                    `cooling down peer ${identity} for 60s: batch budget reached`,
                 ))
                 expect(log.error).not.toHaveBeenCalledWith(expect.stringContaining("[batchDownloadBlocks] Rejecting block"))
                 expect(insertBlock).not.toHaveBeenCalled()
@@ -2089,7 +2194,7 @@ describe("a batch over the peer reply cap", () => {
                         : { result: 400, response: "Max retries reached" }
                 }
                 // One batch shows the outcome
-                if (start === HEIGHT + 1) getSharedState.fastSyncAborted = true
+                if (limit === 1 && start === HEIGHT + 1) getSharedState.fastSyncAborted = true
                 return { result: 200, response: [clone(start === HEIGHT ? block : following)] }
             }),
             call: jest.fn(async () => ({ result: 200, response: [clone(tx)] })),
@@ -2127,7 +2232,7 @@ describe("a batch page the peer's byte cap shortened", () => {
             longCall: jest.fn(async (request: any) => {
                 const { start, limit } = request.params[0].data
                 asked.push(limit)
-                if (start === HEIGHT + 1) getSharedState.fastSyncAborted = true
+                if (limit === 1 && start === HEIGHT + 1) getSharedState.fastSyncAborted = true
                 // Two blocks over the byte cap: the page keeps the newest
                 if (limit > 1) return { result: 200, response: [clone(following)] }
                 return { result: 200, response: [clone(start === HEIGHT ? block : following)] }
@@ -2181,7 +2286,7 @@ describe("a fast sync that timed out", () => {
         expect(level.longCall).not.toHaveBeenCalled()
     })
 
-    it("stops between batches once aborted, keeping the batch it applied", async () => {
+    it("stops before applying a batch received after abort", async () => {
         const tx = makeTx(alice)
         const block = makeBlock([tx])
         const following = { ...makeBlock([]), number: HEIGHT + 1, hash: "following-hash" }
@@ -2216,8 +2321,8 @@ describe("a fast sync that timed out", () => {
         }
 
         expect(peer.longCall).toHaveBeenCalledTimes(1)
-        expect(insertBlock).toHaveBeenCalledTimes(1)
-        expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
+        expect(insertBlock).not.toHaveBeenCalled()
+        expect(getSharedState.lastBlockNumber).toBe(HEIGHT - 1)
     })
 })
 
@@ -2244,8 +2349,6 @@ describe("fast sync from a peer whose catch-up is live", () => {
             longCall: jest.fn(async (request: any) => {
                 const { start, limit } = request.params[0].data
                 peer.asked.push({ start, limit })
-                // One batch shows its size
-                getSharedState.fastSyncAborted = true
                 return serve(start)
             }),
             call: jest.fn(async () => ({ result: 200, response: [] })),
@@ -2323,8 +2426,10 @@ describe("fast sync from a peer whose catch-up is live", () => {
             longCall: jest.fn(async (request: any) => {
                 const { start, limit } = request.params[0].data
                 peer.asked.push({ start, limit })
-                // One batch shows the outcome
-                getSharedState.fastSyncAborted = true
+                spyOn(PeerManager.getInstance(), "getAll").mockImplementation(() => {
+                    getSharedState.fastSyncAborted = true
+                    return []
+                })
                 return { result: 200, response: clone(batch) }
             }),
             call: jest.fn(async () => ({ result: 200, response: [] })),
@@ -2421,16 +2526,15 @@ describe("a sync source that serves one transaction per reply", () => {
         expect(peer.call).toHaveBeenCalledTimes(2)
     })
 
-    it("is no longer asked once the fast sync it serves was aborted and the grace is over", async () => {
+    it("is no longer asked once the fast sync it serves was aborted", async () => {
         const clock = { now: 1_000_000 }
         const now = spyOn(Date, "now").mockImplementation(() => clock.now)
         const { peer, replies } = trickling(clock)
         getSharedState.fastSyncAborted = true
         try {
             const txs = await askTxsForBlocksBatch(blocks as any, peer)
-            // 10 s of grace at 3 s a reply
-            expect(replies()).toBe(4)
-            expect(Object.keys(txs).length).toBe(4)
+            expect(replies()).toBe(0)
+            expect(Object.keys(txs).length).toBe(0)
         } finally {
             getSharedState.fastSyncAborted = false
             now.mockRestore()
