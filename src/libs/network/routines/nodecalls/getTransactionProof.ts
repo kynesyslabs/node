@@ -4,6 +4,7 @@ import { isForkActive } from "@/forks/forkGates"
 import {
     FINALITY_FORK,
     blockResultLeaves,
+    forgetBlockResultLeaves,
 } from "src/libs/blockchain/finality/commitments"
 import { auditPath, root, toHex } from "src/libs/crypto/merkle/rfc6962"
 import { getSharedState } from "src/utilities/sharedState"
@@ -83,6 +84,7 @@ export default async function getTransactionProof(data: {
         const committedRoot = (commit.content as { parent_results_root?: unknown })
             .parent_results_root
         if (toHex(root(leaves)) !== committedRoot) {
+            forgetBlockResultLeaves(inclusion.hash)
             throw new Error(
                 `the stored results of block ${m} do not rebuild the parent_results_root of block ${m + 1}`,
             )

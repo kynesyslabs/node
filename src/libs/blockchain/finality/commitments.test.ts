@@ -57,6 +57,7 @@ const { EMPTY_ROOT, leafHash, nodeHash, root, toHex } = await import(
 )
 const {
     EMPTY_RESULTS_ROOT,
+    blockResultLeaves,
     buildCommitments,
     parentResultsRoot,
     projectedResultsRoot,
@@ -469,6 +470,14 @@ describe("repairParentResultCodes", () => {
         expect(await repairParentResultCodes(p, committed, served)).toBe(1)
         expect(setFailureCodes).toHaveBeenCalledWith(4, new Map([[H(2), honest.attrs!.code]]))
         expect(await parentResultsRoot(p)).toBe(committed)
+    })
+
+    it("drops the held proof leaves of the block it repairs", async () => {
+        const { p, committed } = await setup(failed(H(2), 4, "TX_NONCE_INVALID_LOW"))
+        expect(toHex(root(await blockResultLeaves(p)))).not.toBe(committed)
+
+        expect(await repairParentResultCodes(p, committed, [a, honest])).toBe(1)
+        expect(toHex(root(await blockResultLeaves(p)))).toBe(committed)
     })
 
     it("writes nothing when the served codes do not give the committed root", async () => {
