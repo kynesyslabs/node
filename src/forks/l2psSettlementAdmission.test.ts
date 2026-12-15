@@ -64,9 +64,10 @@ mock.module("@/libs/l2ps/settlement/prover", () => ({
     },
 }))
 
-// The L2PS nonces at the tip, when a test sets them; else the real read
+// The L2PS nonces and balances at the tip, when a test sets them; else the real read
 let tipL2psNonces: Record<string, number> | null = null
 let tipAccountBalance = 0n
+let tipBalances: Record<string, bigint> | null = null
 let tipAccountReads: { accounts: string[]; uid: string }[] = []
 const tipState = await import("@/libs/l2ps/settlement/tipState")
 mock.module("@/libs/l2ps/settlement/tipState", () => ({
@@ -74,15 +75,22 @@ mock.module("@/libs/l2ps/settlement/tipState", () => ({
     readTipAccounts: async (accounts: Iterable<string>, uid: string) => {
         const list = [...accounts]
         tipAccountReads.push({ accounts: list, uid })
-        return tipL2psNonces === null
+        return tipL2psNonces === null && tipBalances === null
             ? tipState.readTipAccounts(list, uid)
             : new Map(
-                  list.map(k => [k, { balance: tipAccountBalance, nonce: BigInt(tipL2psNonces![k] ?? 0), l2psNonces: {} }]),
+                  list.map(k => [
+                      k,
+                      {
+                          balance: tipBalances?.[k] ?? tipAccountBalance,
+                          nonce: BigInt(tipL2psNonces?.[k] ?? 0),
+                          l2psNonces: {},
+                      },
+                  ]),
               )
     },
 }))
 
-const { admissionReads, loadAdmissionReads, verifyAdmissionEdits } = await import(
+const { admissionReads, loadAdmissionReads, settlementBatchRefusal, verifyAdmissionEdits } = await import(
     "@/libs/blockchain/validation/editBinding"
 )
 const { default: GCR } = await import("@/libs/blockchain/gcr/gcr")
@@ -295,6 +303,7 @@ describe("a peer's settlement batch in the merge", () => {
     describe("under l2psBatchSeats", () => {
         afterEach(() => {
             tipL2psNonces = null
+            tipBalances = null
         })
 
         it("is refused when the tip already settled one of its transfers", async () => {
@@ -385,6 +394,188 @@ describe("a peer's settlement batch in the merge", () => {
                 cheapSpy.mockRestore()
                 Mempool.listPendingSettlementBatches = listPending
             }
+        })
+
+        it("refuses a missing or zero batch fee before proof verification under fee forks and admits a paying batch", async () => {
+            mainnetForks({
+                l2psSettlement: 0,
+                l2psBatchSeats: 0,
+                gasFeeSeparation: 0,
+                feeBinding: 0,
+                uniformTxFee: 0,
+            })
+            tipL2psNonces = {}
+            tipBalances = { [NODE.account]: 10n * OS }
+
+            const omitted = batch({ nonce: 1n, proof: JUNK })
+            delete omitted.content.transaction_fee
+            const omittedVerdict = await verifyAdmissionEdits(omitted)
+            expect(omittedVerdict.ok).toBe(false)
+            expect(omittedVerdict.reason).toContain("transaction_fee")
+            expect(verifier.calls).toBe(0)
+
+            const zero = batch({ nonce: 2n, proof: JUNK })
+            zero.content.transaction_fee = {
+                network_fee: "0",
+                rpc_fee: "0",
+                additional_fee: "0",
+                rpc_address: null,
+            }
+            const zeroVerdict = await verifyAdmissionEdits(zero)
+            expect(zeroVerdict.ok).toBe(false)
+            expect(zeroVerdict.reason).toContain("transaction_fee")
+            expect(verifier.calls).toBe(0)
+
+            const paying = batch({ nonce: 1n })
+            paying.content.transaction_fee = {
+                network_fee: String(1n * OS),
+                rpc_fee: String(1n * OS),
+                additional_fee: String(1n * OS),
+                rpc_address: null,
+            }
+            expect(await verifyAdmissionEdits(paying)).toEqual({ ok: true })
+            expect(verifier.calls).toBe(1)
+        })
+
+        it("charges nothing to merge peer buckets for zero-fee batches", async () => {
+            mainnetForks({
+                l2psSettlement: 0,
+                l2psBatchSeats: 0,
+                releasedTxSet: 0,
+                blockCaps: 0,
+                gasFeeSeparation: 0,
+                feeBinding: 0,
+                uniformTxFee: 0,
+            })
+            tipL2psNonces = {}
+            tipBalances = { [NODE.account]: 100n * OS }
+            const peerA = "0x" + "a1".repeat(32)
+            const freeBatches = Array.from({ length: MAX }, (_, i) => {
+                const tx = batch({ nonce: BigInt(i + 1), proof: JUNK })
+                delete tx.content.transaction_fee
+                return tx
+            })
+            const readsA = admissionReads({ merge: true, mergePeer: peerA })
+            await loadAdmissionReads(freeBatches, readsA)
+            for (const tx of freeBatches) {
+                const verdict = await verifyAdmissionEdits(tx, readsA)
+                expect(verdict.ok).toBe(false)
+                expect(verdict.reason).toContain("transaction_fee")
+            }
+            expect(verifier.calls).toBe(0)
+
+            const paying = batch({ nonce: 1n })
+            paying.content.transaction_fee = {
+                network_fee: String(1n * OS),
+                rpc_fee: String(1n * OS),
+                additional_fee: String(1n * OS),
+                rpc_address: null,
+            }
+            const listPendingBatches = Mempool.listPendingSettlementBatches
+            Mempool.listPendingSettlementBatches = async () => []
+            try {
+                const readsPay = admissionReads({ merge: true, mergePeer: peerA })
+                await loadAdmissionReads([paying], readsPay)
+                expect(await verifyAdmissionEdits(paying, readsPay)).toEqual({ ok: true })
+                expect(verifier.calls).toBe(1)
+            } finally {
+                Mempool.listPendingSettlementBatches = listPendingBatches
+            }
+        })
+
+        describe("with a batch that carries gcr_edits, under the fee forks", () => {
+            const NO_EDITS = "l2psBatch transactions carry no gcr_edits"
+            const PAID = {
+                network_fee: String(1n * OS),
+                rpc_fee: String(1n * OS),
+                additional_fee: String(1n * OS),
+                rpc_address: null,
+            }
+            const ZERO = { network_fee: "0", rpc_fee: "0", additional_fee: "0", rpc_address: null }
+            const peerA = "0x" + "a1".repeat(32)
+            /** A batch whose proof does not verify, with `edits` and `fee` (none when undefined). */
+            const carrying = (nonce: bigint, edits: unknown, fee?: object) => {
+                const tx = batch({ nonce, proof: JUNK })
+                if (fee) tx.content.transaction_fee = fee
+                else delete tx.content.transaction_fee
+                tx.content.gcr_edits = edits
+                return tx
+            }
+            let listPendingBatches: typeof Mempool.listPendingSettlementBatches
+            beforeEach(() => {
+                mainnetForks({
+                    l2psSettlement: 0,
+                    l2psBatchSeats: 0,
+                    releasedTxSet: 0,
+                    blockCaps: 0,
+                    gasFeeSeparation: 0,
+                    feeBinding: 0,
+                    uniformTxFee: 0,
+                })
+                tipL2psNonces = {}
+                tipBalances = { [NODE.account]: 10n * OS }
+                listPendingBatches = Mempool.listPendingSettlementBatches
+                Mempool.listPendingSettlementBatches = async () => []
+            })
+            afterEach(() => {
+                Mempool.listPendingSettlementBatches = listPendingBatches
+            })
+
+            it("refuses it before its fee or proof is read, at intake, in a peer's merge, at the producer's insert and in the re-judge of pooled batches", async () => {
+                const replay = [{ type: "work-attempt", attemptClass: "replay" }]
+                for (const fee of [undefined, ZERO]) {
+                    expect(await verifyAdmissionEdits(carrying(1n, replay, fee))).toEqual({ ok: false, reason: NO_EDITS })
+                    const merged = [carrying(2n, replay, fee), carrying(3n, replay, fee)]
+                    const reads = admissionReads({ merge: true, mergePeer: peerA })
+                    await loadAdmissionReads(merged, reads)
+                    for (const tx of merged) {
+                        expect(await verifyAdmissionEdits(tx, reads)).toEqual({ ok: false, reason: NO_EDITS })
+                    }
+                    expect(await settlementBatchRefusal(carrying(4n, replay, fee))).toBe(NO_EDITS)
+                    expect(
+                        await settlementBatchRefusal(carrying(5n, replay, fee), admissionReads({ lockedCandidate: true })),
+                    ).toBe(NO_EDITS)
+                }
+                expect(verifier.calls).toBe(0)
+            })
+
+            it("refuses it alone, without ending the merge, when its gcr_edits are not a list of edits", async () => {
+                const paying = batch({ nonce: 1n })
+                paying.content.transaction_fee = PAID
+                const malformed = [{}, "x", 5, [null]].map((edits, i) => carrying(BigInt(2 + i), edits, PAID))
+                const reads = admissionReads({ merge: true, mergePeer: peerA })
+                await loadAdmissionReads([paying, ...malformed], reads)
+                expect(await verifyAdmissionEdits(paying, reads)).toEqual({ ok: true })
+                for (const tx of malformed) {
+                    expect((await verifyAdmissionEdits(tx, reads)).ok).toBe(false)
+                    expect(await settlementBatchRefusal(tx, admissionReads({ lockedCandidate: true }))).toBe(NO_EDITS)
+                }
+                expect(verifier.calls).toBe(1)
+            })
+
+            it("is refused before any proof check by settlement admission and the check of a pooled batch called directly, with l2psBatchSeats dormant", async () => {
+                mainnetForks({ l2psSettlement: 0, releasedTxSet: 0, blockCaps: 0, gasFeeSeparation: 0, feeBinding: 0, uniformTxFee: 0 })
+                const replay = [{ type: "work-attempt", attemptClass: "replay" }]
+                const staked = new Set([NODE.account])
+                const cases: [ReturnType<typeof carrying>, string][] = [
+                    [carrying(1n, undefined), "l2psBatch transaction carries no transaction_fee"],
+                    [carrying(2n, undefined, ZERO), "transaction_fee.network_fee mismatch"],
+                    [carrying(3n, replay), NO_EDITS],
+                    [carrying(4n, replay, ZERO), NO_EDITS],
+                ]
+                for (const [tx, reason] of cases) {
+                    for (const context of [{ tip: 100 }, { tip: 100, mergeUnchecked: new Set<string>(), mergePeer: peerA }]) {
+                        expect(await admission.settlementAdmissionRefusal(tx, staked, context)).toContain(reason)
+                    }
+                    expect(await admission.pooledProofRefusal(tx, 100)).toContain(reason)
+                }
+                expect(verifier.calls).toBe(0)
+                // A batch that pays the network's fee goes on to its proof check.
+                const paying = carrying(5n, undefined, PAID)
+                expect(await admission.settlementAdmissionRefusal(paying, staked, { tip: 100 })).toBe("settlement proof does not verify")
+                expect(await admission.pooledProofRefusal(carrying(6n, undefined, PAID), 100)).toBe("settlement proof does not verify")
+                expect(verifier.calls).toBe(2)
+            })
         })
     })
 
@@ -522,7 +713,8 @@ describe("the proof check of a settlement batch", () => {
         const second = await merge([...txs].reverse(), ownMerge())
         expect(first).toEqual([txs[MAX + 5].hash])
         expect(second).toEqual(first)
-        expect(verifier.calls).toBe(2 * (MAX + 1))
+        // Each merge checks one of the failing sender's batches: the rest are refused unchecked once it fails.
+        expect(verifier.calls).toBe(2 * 2)
     })
 
     it(`checks in a peer's merge request the first ${MAX} batches of a sender by nonce and hash, whatever the sender's checks or verdicts at this height`, async () => {
@@ -530,7 +722,7 @@ describe("the proof check of a settlement batch", () => {
         const txs = distinct(MAX + 1, 1n)
         // At intake the sender's checks are spent, and the last batch is judged valid.
         expect(await verifyAdmissionEdits(txs[MAX])).toEqual({ ok: true })
-        for (const tx of distinct(MAX - 1, 100n, { proof: JUNK })) await verifyAdmissionEdits(tx)
+        for (const tx of distinct(MAX - 1, 100n)) await verifyAdmissionEdits(tx)
         expect(await verifyAdmissionEdits(batch({ nonce: 500n }))).toEqual(SENDER_SPENT)
         const reads = peerRequest()
         const merged = [...txs].reverse()
@@ -565,14 +757,14 @@ describe("the proof check of a settlement batch", () => {
 
     it(`starts at most ${MAX} proof checks for one sender's batches at a height, and keeps no verdict past them`, async () => {
         forks(0)
-        const txs = distinct(MAX + 5, 1n, { proof: JUNK })
+        const txs = distinct(MAX + 5, 1n)
         const verdicts = []
         for (const tx of txs) verdicts.push(await verifyAdmissionEdits(tx))
         expect(verifier.calls).toBe(MAX)
-        expect(verdicts.slice(0, MAX)).toEqual(Array(MAX).fill(UNVERIFIED))
+        expect(verdicts.slice(0, MAX)).toEqual(Array(MAX).fill({ ok: true }))
         expect(verdicts.slice(MAX)).toEqual(Array(5).fill(SENDER_SPENT))
         chainTip.height = 101
-        for (const tx of txs.slice(MAX)) expect(await verifyAdmissionEdits(tx)).toEqual(UNVERIFIED)
+        for (const tx of txs.slice(MAX)) expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
         expect(verifier.calls).toBe(MAX + 5)
     })
 
@@ -588,7 +780,7 @@ describe("the proof check of a settlement batch", () => {
 
     it(`checks a released list's batches whatever their sender's checks, up to ${MAX} new checks per list`, async () => {
         forks(0)
-        for (const tx of distinct(MAX, 1n, { proof: JUNK })) await verifyAdmissionEdits(tx)
+        for (const tx of distinct(MAX, 1n)) await verifyAdmissionEdits(tx)
         const listed = distinct(MAX + 1, 100n)
         expect(await verifyAdmissionEdits(listed[0])).toEqual(SENDER_SPENT)
         const reads = admissionReads({ listChecks: { started: 0 } })
@@ -631,7 +823,7 @@ describe("the proof check of a settlement batch", () => {
     it(`checks a sender's new batch at the tip a rollback returns to, whatever its ${MAX} checks at the higher tip`, async () => {
         forks(0)
         chainTip.height = 101
-        for (const tx of distinct(MAX, 1n, { proof: JUNK })) expect(await verifyAdmissionEdits(tx)).toEqual(UNVERIFIED)
+        for (const tx of distinct(MAX, 1n)) expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
         expect(await verifyAdmissionEdits(batch({ nonce: 500n }))).toEqual(SENDER_SPENT)
         chainTip.height = 100
         expect(await verifyAdmissionEdits(batch({ nonce: 501n }))).toEqual({ ok: true })
@@ -655,18 +847,18 @@ describe("the proof check of a settlement batch", () => {
 
         it(`(a) refuses unchecked a batch judged at a tip below the live one, and leaves the sender's ${MAX} checks and the verdicts at the live tip as they were`, async () => {
             forks(0)
-            const judged = distinct(MAX, 1n, { proof: JUNK })
-            for (const tx of judged) expect(await verifyAdmissionEdits(tx)).toEqual(UNVERIFIED)
+            const judged = distinct(MAX, 1n)
+            for (const tx of judged) expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
             expect(await verifyAdmissionEdits(batch({ nonce: 500n }), await readsAt(99))).toEqual(STALE)
             expect(verifier.calls).toBe(MAX)
             expect(await verifyAdmissionEdits(batch({ nonce: 501n }))).toEqual(SENDER_SPENT)
-            expect(await verifyAdmissionEdits(judged[0])).toEqual(UNVERIFIED)
+            expect(await verifyAdmissionEdits(judged[0])).toEqual({ ok: true })
             expect(verifier.calls).toBe(MAX)
         })
 
         it("(b) starts a new table for the tip a rollback lowers the live tip to: the sender's checks start from 0", async () => {
             forks(0)
-            for (const tx of distinct(MAX, 1n, { proof: JUNK })) await verifyAdmissionEdits(tx)
+            for (const tx of distinct(MAX, 1n)) await verifyAdmissionEdits(tx)
             expect(await verifyAdmissionEdits(batch({ nonce: 500n }))).toEqual(SENDER_SPENT)
             chainTip.height = 99
             const verdicts = []
@@ -680,22 +872,22 @@ describe("the proof check of a settlement batch", () => {
             forks(0)
             const stale = await readsAt(100)
             chainTip.height = 99
-            const judged = distinct(MAX, 1n, { proof: JUNK })
-            for (const tx of judged) expect(await verifyAdmissionEdits(tx)).toEqual(UNVERIFIED)
+            const judged = distinct(MAX, 1n)
+            for (const tx of judged) expect(await verifyAdmissionEdits(tx)).toEqual({ ok: true })
             expect(await verifyAdmissionEdits(batch({ nonce: 500n }), stale)).toEqual(STALE)
             expect(verifier.calls).toBe(MAX)
             expect(await verifyAdmissionEdits(batch({ nonce: 501n }))).toEqual(SENDER_SPENT)
-            expect(await verifyAdmissionEdits(judged[0])).toEqual(UNVERIFIED)
+            expect(await verifyAdmissionEdits(judged[0])).toEqual({ ok: true })
             expect(verifier.calls).toBe(MAX)
         })
 
         it("(d) starts a new table when the live tip moves to a new height", async () => {
             forks(0)
-            const judged = distinct(MAX, 1n, { proof: JUNK })
+            const judged = distinct(MAX, 1n)
             for (const tx of judged) await verifyAdmissionEdits(tx)
             chainTip.height = 101
             expect(await verifyAdmissionEdits(batch({ nonce: 500n }))).toEqual({ ok: true })
-            expect(await verifyAdmissionEdits(judged[0])).toEqual(UNVERIFIED)
+            expect(await verifyAdmissionEdits(judged[0])).toEqual({ ok: true })
             expect(verifier.calls).toBe(MAX + 2)
         })
 
@@ -704,7 +896,7 @@ describe("the proof check of a settlement batch", () => {
 
             it("(f) applies a valid batch of block 51 on its own proof check while the live tip is 100, and leaves admission's table as it was", async () => {
                 forks(0)
-                const judged = distinct(MAX, 100n, { proof: JUNK })
+                const judged = distinct(MAX, 100n)
                 for (const tx of judged) await verifyAdmissionEdits(tx)
                 // The batch's accounts, and the burn and treasury accounts its fees are shared to.
                 for (const account of [ALICE.account, BOB.account, NODE.account, "0x" + "00".repeat(32), "0x" + "f7".repeat(32)]) {
@@ -717,7 +909,7 @@ describe("the proof check of a settlement batch", () => {
                 expect(out.successfulTxs).toEqual([tx.hash])
                 expect(verifier.calls).toBe(MAX + 1)
                 expect(await verifyAdmissionEdits(batch({ nonce: 500n }))).toEqual(SENDER_SPENT)
-                expect(await verifyAdmissionEdits(judged[0])).toEqual(UNVERIFIED)
+                expect(await verifyAdmissionEdits(judged[0])).toEqual({ ok: true })
                 expect(verifier.calls).toBe(MAX + 1)
             })
         })
@@ -739,6 +931,12 @@ describe("the proof check of a settlement batch", () => {
         const C = "0x" + "c3".repeat(32)
         const D = "0x" + "d4".repeat(32)
         const E = "0x" + "e5".repeat(32)
+        const F = "0x" + "f6".repeat(32)
+        const G = "0x" + "17".repeat(32)
+        const H = "0x" + "28".repeat(32)
+        const I = "0x" + "39".repeat(32)
+        const RESERVED = admission.MERGE_PEER_RESERVED
+        const SHARED = BURST - RESERVED
         /**
          * The schedule settlement admission runs on: `releasedTxSet` active with
          * it, so members forge from the secretary's released list.
@@ -767,9 +965,9 @@ describe("the proof check of a settlement batch", () => {
             for (let i = 0; i < txs.length; i += MAX) verdicts.push(...(await request(peer, txs.slice(i, i + MAX))))
             return verdicts
         }
-        /** `peer`'s requests start `count` checks of new batches whose proofs fail, from Alice's nonce `first` on. */
+        /** `peer`'s requests start `count` checks of new batches whose proofs verify, from Alice's nonce `first` on. */
         const spend = async (peer: string, count: number, first: bigint) =>
-            expect(await requests(peer, distinct(count, first, { proof: JUNK }))).toEqual(Array(count).fill(UNVERIFIED))
+            expect(await requests(peer, distinct(count, first))).toEqual(Array(count).fill({ ok: true }))
 
         it(`holds ${MAX} checks in the bucket of all peers, refilled at ${MAX} a second, and a quarter of that in a peer's`, () => {
             expect(PER_SECOND).toBe(MAX)
@@ -807,39 +1005,69 @@ describe("the proof check of a settlement batch", () => {
             expect(verifier.calls).toBe(2 * PEER_BURST + 1)
         })
 
-        it("refuses a peer within its own bucket once the bucket of all peers is spent, and shares the refill among peers", async () => {
+        it("keeps a reserved per-peer share of the all-peers bucket when other peers spend the shared slice", async () => {
             released()
-            // Four peers spend their own buckets, and so the bucket of all peers.
-            for (const [p, peer] of [A, B, C, D].entries()) await spend(peer, PEER_BURST, BigInt(1 + 100 * p))
-            expect(verifier.calls).toBe(BURST)
-            expect(await request(E, distinct(1, 1000n))).toEqual([PEER_SPENT])
-            expect(verifier.calls).toBe(BURST)
-            // A second later the bucket of all peers holds PER_SECOND checks, which the four take within their own.
-            now += 1_000
-            const refilled = distinct(PER_SECOND + 1, 2000n)
-            for (const [i, tx] of refilled.slice(0, PER_SECOND).entries()) {
-                expect(await request([A, B, C, D][i % 4], [tx])).toEqual([{ ok: true }])
+            // Three peers spend the shared slice (15 checks), leaving RESERVED (5) for peers with an unused reserved check.
+            for (const [p, peer] of [A, B, C].entries()) await spend(peer, PEER_BURST, BigInt(1 + 100 * p))
+            expect(verifier.calls).toBe(SHARED)
+            // D gets its reserved check, then is refused past it while the remaining reserved tokens stay for other peers.
+            expect(await request(D, distinct(2, 1000n))).toEqual([{ ok: true }, PEER_SPENT])
+            // Fresh peers E, F, G, H each get their reserved check from the remaining reserved tokens.
+            for (const [p, peer] of [E, F, G, H].entries()) {
+                expect(await request(peer, distinct(1, BigInt(2000 + 100 * p)))).toEqual([{ ok: true }])
             }
-            expect(await request(E, [refilled[PER_SECOND]])).toEqual([PEER_SPENT])
+            expect(verifier.calls).toBe(BURST)
+            // Once all BURST checks are spent, a further peer is refused.
+            expect(await request(I, distinct(1, 3000n))).toEqual([PEER_SPENT])
+            expect(verifier.calls).toBe(BURST)
+            // A second later the bucket of all peers holds PER_SECOND checks, which peers take within their own.
+            now += 1_000
+            const refilled = distinct(SHARED + RESERVED + 1, 4000n)
+            for (const [i, tx] of refilled.slice(0, SHARED).entries()) {
+                expect(await request([A, B, C][i % 3], [tx])).toEqual([{ ok: true }])
+            }
+            for (const [i, tx] of refilled.slice(SHARED, BURST).entries()) {
+                expect(await request([D, E, F, G, H][i], [tx])).toEqual([{ ok: true }])
+            }
+            expect(await request(I, [refilled[BURST]])).toEqual([PEER_SPENT])
             expect(verifier.calls).toBe(BURST + PER_SECOND)
+        })
+
+        it("keeps a peer's reserved check only while fewer than the all-peers rate over the per-peer reserved rate of peers spend theirs every second", async () => {
+            released()
+            const LIMIT = PER_SECOND / admission.MERGE_PEER_RESERVED_PER_PEER
+            const peers = Array.from({ length: LIMIT }, (_, i) => "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32))
+            const other = "0x" + "ee".repeat(32)
+            let nonce = 1n
+            for (const spending of [LIMIT - 1, LIMIT]) {
+                admission.__resetSettlementProofChecks()
+                const verdicts = []
+                for (let second = 0; second < 3; second++) {
+                    for (const peer of peers.slice(0, spending)) expect(await request(peer, distinct(1, nonce++))).toEqual([{ ok: true }])
+                    verdicts.push(...(await request(other, distinct(1, nonce++))))
+                    now += 1_000
+                }
+                expect(verdicts).toEqual(Array(3).fill(spending < LIMIT ? { ok: true } : PEER_SPENT))
+            }
         })
 
         it("takes nothing from a peer's own bucket for a check refused because the bucket of all peers is spent", async () => {
             released()
-            // Four peers spend their own buckets, and so the bucket of all peers.
-            for (const [p, peer] of [A, B, C, D].entries()) await spend(peer, PEER_BURST, BigInt(1 + 100 * p))
+            // Three peers spend the shared slice and five peers spend the reserved tokens.
+            for (const [p, peer] of [A, B, C].entries()) await spend(peer, PEER_BURST, BigInt(1 + 100 * p))
+            for (const [p, peer] of [D, E, F, G, H].entries()) await spend(peer, 1, BigInt(500 + 100 * p))
             // A fresh peer's request of 13 new valid batches starts no check.
-            expect(await request(E, distinct(13, 1000n))).toEqual(Array(13).fill(PEER_SPENT))
+            expect(await request(I, distinct(13, 1000n))).toEqual(Array(13).fill(PEER_SPENT))
             expect(verifier.calls).toBe(BURST)
-            // Once the bucket of all peers holds one check, the peer's next new batch is checked.
+            // Once the bucket of all peers holds one check, the peer's next new batch is checked on its reserved check.
             now += 1_000 / PER_SECOND
-            expect(await request(E, distinct(1, 2000n))).toEqual([{ ok: true }])
+            expect(await request(I, distinct(1, 2000n))).toEqual([{ ok: true }])
             expect(verifier.calls).toBe(BURST + 1)
-            // Its own bucket is still full: once the bucket of all peers holds a peer's bucket of
-            // checks, the peer starts that many, and is refused past them.
-            now += (1_000 * PEER_BURST) / PER_SECOND
+            // Its own bucket is still full once refilled: when the shared slice holds a peer's bucket of
+            // checks above the reserve, the peer starts that many, and is refused past them.
+            now += (1_000 * (RESERVED + PEER_BURST)) / PER_SECOND
             const later = distinct(PEER_BURST + 1, 3000n)
-            expect(await requests(E, later)).toEqual([...Array(PEER_BURST).fill({ ok: true }), PEER_SPENT])
+            expect(await requests(I, later)).toEqual([...Array(PEER_BURST).fill({ ok: true }), PEER_SPENT])
             expect(verifier.calls).toBe(BURST + 1 + PEER_BURST)
         })
 
@@ -853,9 +1081,10 @@ describe("the proof check of a settlement batch", () => {
             }
             expect(verifier.calls).toBe(PEER_BURST)
             // The other peers take every check the bucket of all peers still holds, and no more.
-            for (const [p, peer] of [B, C, D].entries()) await spend(peer, PEER_BURST, BigInt(2000 + 100 * p))
+            for (const [p, peer] of [B, C].entries()) await spend(peer, PEER_BURST, BigInt(2000 + 100 * p))
+            for (const [p, peer] of [D, E, F, G, H].entries()) await spend(peer, 1, BigInt(2500 + 100 * p))
             expect(verifier.calls).toBe(BURST)
-            expect(await request(E, distinct(1, 3000n))).toEqual([PEER_SPENT])
+            expect(await request(I, distinct(1, 3500n))).toEqual([PEER_SPENT])
         })
 
         it("refuses a peer past its own bucket while the bucket of all peers holds checks, whichever case its key is written in", async () => {
@@ -878,8 +1107,10 @@ describe("the proof check of a settlement batch", () => {
 
         it("costs the bucket nothing for a batch already judged at this tip, or left unchecked as not ranked", async () => {
             released()
-            const judged = [...distinct(MAX / 2, 1n), ...distinct(MAX / 2, 100n, { proof: JUNK })]
-            // Judged at intake, on the sender's checks at this tip.
+            // The failing proof is another sender's: a sender's failed proof fences its own new batches.
+            validators.keys = [NODE.account, PEER.account]
+            const judged = [...distinct(MAX - 1, 1n), batch({ from: PEER.account, nonce: 100n, proof: JUNK })]
+            // Judged at intake, on the senders' checks at this tip.
             const verdicts = []
             for (const tx of judged) verdicts.push(await verifyAdmissionEdits(tx))
             expect(verifier.calls).toBe(MAX)
@@ -895,6 +1126,35 @@ describe("the proof check of a settlement batch", () => {
                 },
             ])
             expect(verifier.calls).toBe(MAX + PEER_BURST)
+        })
+
+        it("starts one failing proof check of a sender at a height, however many requests carry its batches at once, and takes nothing from the buckets past it", async () => {
+            released()
+            const SENDER_FAILED = {
+                ok: false,
+                reason: "settlement proof was not checked: a proof of this sender's failed at this height",
+            }
+            const held: (() => void)[] = []
+            verifier.held = held
+            const failing = (first: bigint) => distinct(PEER_BURST, first, { proof: JUNK })
+            const first = request(A, failing(100n))
+            while (held.length === 0) await new Promise(resolve => setTimeout(resolve, 1))
+            // While that check runs, three more peers send new batches of the same sender at once.
+            const more = [B, C, D].map((peer, p) => request(peer, failing(BigInt(200 + 100 * p))))
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(held).toHaveLength(1)
+            held[0]()
+            const verdicts = [...(await first), ...(await Promise.all(more)).flat()]
+            expect(verdicts[0]).toEqual(UNVERIFIED)
+            expect(verdicts.slice(1)).toEqual(Array(4 * PEER_BURST - 1).fill(SENDER_FAILED))
+            expect(verifier.calls).toBe(1)
+            // At the next height the sender's new batches are checked again: A's bucket gave one check, B's none.
+            verifier.held = null
+            chainTip.height = 101
+            const next = distinct(PEER_BURST, 1000n)
+            expect(await request(A, next)).toEqual([...Array(PEER_BURST - 1).fill({ ok: true }), PEER_SPENT])
+            await spend(B, PEER_BURST, 2000n)
+            expect(verifier.calls).toBe(1 + (PEER_BURST - 1) + PEER_BURST)
         })
 
         it("never refuses a peer within its own rate: the same batches over quick failed attempts at a tip, then its bucket's worth of new ones every second", async () => {
@@ -937,9 +1197,15 @@ describe("the proof check of a settlement batch", () => {
                 // No check finishes until the test releases it.
                 const held: (() => void)[] = []
                 verifier.held = held
-                // Five peers each send twice their bucket of requests at once, one new batch in each.
-                const sent = [A, B, C, D, E].flatMap((peer, p) =>
-                    distinct(2 * PEER_BURST, BigInt(100 + 100 * p)).map(tx => request(peer, [tx])),
+                // Eight peers each send twice their bucket of requests at once, one new batch in each, each
+                // batch another sender's: one sender's new checks start in turn.
+                const senders = Array.from({ length: 8 * 2 * PEER_BURST }, (_, n) => key(300 + n).account)
+                validators.keys = [NODE.account, ...senders]
+                const sent = [A, B, C, D, E, F, G, H].flatMap((peer, p) =>
+                    Array.from({ length: 2 * PEER_BURST }, (_, i) => {
+                        const n = 2 * PEER_BURST * p + i
+                        return request(peer, [batch({ from: senders[n], nonce: BigInt(100 + n) })])
+                    }),
                 )
                 const refused: unknown[] = []
                 for (const reply of sent) void reply.then(verdicts => refused.push(...verdicts))

@@ -390,14 +390,20 @@ export async function loadAdmissionReads(
     if ((feeBound || checkedBatches.length > 0) && txs.length > 0) await reads.parameters()
     if ((messageBinding && txs.some(isNodeMessage)) || checkedBatches.length > 0) await reads.validators()
     if (checkedBatches.length > 0 && !reads.lockedCandidate && l2psBatchSeatsActive(tip + 1)) {
-        const { settlementCheapRefusal } = await import("@/libs/l2ps/settlement/admission")
+        const { settlementBatchFeeRefusal, settlementCheapRefusal } = await import("@/libs/l2ps/settlement/admission")
         const validators = await reads.validators()
         const eligible = [] as { tx: Transaction; parsed: import("@/libs/l2ps/settlement/validation").ParsedSettlement }[]
         for (const tx of checkedBatches) {
-            const checked = await (reads.cheapRefusal
-                ? reads.cheapRefusal(tx, validators)
-                : settlementCheapRefusal(tx, validators))
-            if (!checked.refusal && checked.parsed) eligible.push({ tx, parsed: checked.parsed })
+            // A batch a check throws on is refused alone, by its own verification later.
+            try {
+                if (await settlementBatchFeeRefusal(tx, tip)) continue
+                const checked = await (reads.cheapRefusal
+                    ? reads.cheapRefusal(tx, validators)
+                    : settlementCheapRefusal(tx, validators))
+                if (!checked.refusal && checked.parsed) eligible.push({ tx, parsed: checked.parsed })
+            } catch (error) {
+                if (error instanceof StateReadError) throw error
+            }
         }
         if (eligible.length && !reads.listChecks) await reads.pendingBatches()
         if (!reads.listChecks) for (const { parsed } of eligible) {
@@ -833,10 +839,6 @@ export async function verifyAdmissionEdits(
             const messageRefusal = nodeMessageRefusal(tx, await reads.validators())
             if (messageRefusal) return refuse(messageRefusal)
         }
-        if (state.settling && isSettlementBatch(tx)) {
-            const batchRefusal = await settlementBatchRefusal(tx, reads)
-            if (batchRefusal) return refuse(batchRefusal)
-        }
         const governanceRefusal = governanceGateRefusal(tx, governance)
         if (governanceRefusal) return refuse(governanceRefusal)
         const stakingRefusal = tokenStakingRefusal(tx, state.stakingOpen)
@@ -849,6 +851,10 @@ export async function verifyAdmissionEdits(
         if (state.feeBound) await reads.parameters()
         const valueRefusal = await valueRulesRefusal(tx, state)
         if (valueRefusal) return refuse(valueRefusal)
+        if (state.settling && isSettlementBatch(tx)) {
+            const batchRefusal = await settlementBatchRefusal(tx, reads)
+            if (batchRefusal) return refuse(batchRefusal)
+        }
         const verdict = active
             ? await verifyEditsAtApply(tx, { postFork, nftGating: state.nftGating })
             : await verifyAdmissionEditsBeforeBinding(tx)

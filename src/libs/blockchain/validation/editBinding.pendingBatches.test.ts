@@ -118,17 +118,19 @@ describe("settlement pending reads", () => {
 
     it("fails a merge when its producer balance read fails", async () => {
         getSharedState.forkConfig = cloneDefaultForkConfig()
-        for (const name of ["l2psBatchSeats", "uniformTxFee", "gasFeeSeparation", "feeBinding"]) {
+        for (const name of ["l2psBatchSeats", "uniformTxFee", "gasFeeSeparation", "feeBinding", "osDenomination"]) {
             ;(getSharedState.forkConfig as any)[name].activationHeight = 0
         }
+        // The batch ships the network's fee, and its transfer pays the native transfer fee, so its producer's balance is read.
+        getSharedState.networkFee = 3
         const reads = admissionReads({ merge: true })
-        reads.state = async () => ({ settling: true, feeBound: false, messageBinding: false, tip: 100 } as any)
+        reads.state = async () => ({ settling: true, feeBound: true, messageBinding: false, tip: 100 } as any)
         reads.parameters = async () => {}
         reads.validators = async () => new Set([key(3).account])
         reads.pendingBatches = async () => []
         reads.tipL2PSNonces = async () => new Map()
         const from = key(1)
-        const transfer = signedTransfer({ from, to: key(2).account, amount: 1n, fee: 1n, nonce: 1n })
+        const transfer = signedTransfer({ from, to: key(2).account, amount: 1n, fee: 3_000_000_000n, nonce: 1n })
         const batch = batchTx(recordOf([transfer]), { from: key(3).account })
         batch.content.transaction_fee = { network_fee: 3_000_000_000, rpc_fee: 0, additional_fee: 0, rpc_address: null }
         const oldDistribution = getSharedState.feeDistribution
