@@ -891,3 +891,60 @@ describe("storage reads checked against their sender", () => {
         expect(dispatched).toEqual([{ method: "nodeCall", sender: SENDER, params: call.params }])
     })
 })
+
+describe("gcr_routine sync methods require body-bound and audience-bound auth", () => {
+    const sign = async (message: Uint8Array) =>
+        new Uint8Array(forge.pki.ed25519.sign({ message: Buffer.from(message), privateKey: pair.privateKey }))
+    const timestampHeaders = () => {
+        const timestamp = String(Date.now())
+        const signature = Buffer.from(
+            forge.pki.ed25519.sign({
+                message: Buffer.from(Hashing.sha256(`${IDENTITY}:${timestamp}`)),
+                privateKey: pair.privateKey,
+            }),
+        ).toString("hex")
+        return { identity: IDENTITY, signature, timestamp }
+    }
+
+    for (const subMethod of ["syncNewBlock", "updateSyncData"]) {
+        const call = { method: "gcr_routine", params: [{ method: subMethod, params: [] }] }
+        const body = JSON.stringify(call)
+
+        it(`${subMethod}: refuses unsigned and timestamp-only requests`, async () => {
+            expect((await deliver(body, {})).status).toBe(401)
+            expect((await deliver(body, timestampHeaders())).status).toBe(401)
+            expect(dispatched).toEqual([])
+        })
+
+        it(`${subMethod}: refuses body-bound headers without this node as audience`, async () => {
+            const noAudience = await bodyBoundAuthHeaders({
+                genesisHash: OUR_GENESIS,
+                identity: IDENTITY,
+                body,
+                sign,
+                timestamp: Date.now(),
+            })
+            expect((await deliver(body, noAudience)).status).toBe(401)
+            expect(dispatched).toEqual([])
+        })
+
+        it(`${subMethod}: accepts a body-bound signature naming this node`, async () => {
+            const headers = await bodyBoundAuthHeaders({
+                genesisHash: OUR_GENESIS,
+                identity: IDENTITY,
+                body,
+                sign,
+                audience: OUR_NODE,
+                timestamp: Date.now(),
+            })
+            expect((await deliver(body, headers)).status).toBe(200)
+            expect(dispatched).toEqual([{ method: "gcr_routine", sender: SENDER, params: call.params }])
+        })
+    }
+
+    it("refuses a non-string gcr_routine method", async () => {
+        const body = JSON.stringify({ method: "gcr_routine", params: [{ method: ["syncNewBlock"], params: [] }] })
+        expect((await deliver(body, {})).status).toBe(400)
+        expect(dispatched).toEqual([])
+    })
+})

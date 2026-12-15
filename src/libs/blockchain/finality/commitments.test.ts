@@ -494,9 +494,58 @@ describe("repairParentResultCodes", () => {
         expect(await repairParentResultCodes(p, committed, [a, honest])).toBe(0)
         expect(setFailureCodes).not.toHaveBeenCalled()
     })
+
+    it("does not serve or cache a root read before the repair once it is done", async () => {
+        const { p, committed } = await setup(failed(H(2), 4, "TX_NONCE_INVALID_LOW"))
+        let release!: () => void
+        const gate = new Promise<void>(r => {
+            release = r
+        })
+        // This read sees the rows as stored before the repair, and ends after it.
+        getTransactionsFromHashes.mockImplementationOnce(async (hashes: string[]) => {
+            const before = hashes.filter(h => rows.has(h)).map(h => ({ ...rows.get(h) }))
+            await gate
+            return before
+        })
+        const early = parentResultsRoot(p)
+
+        expect(await repairParentResultCodes(p, committed, [a, honest, old])).toBe(1)
+        const timer = setTimeout(release, 50)
+        try {
+            expect(await parentResultsRoot(p)).toBe(committed)
+        } finally {
+            clearTimeout(timer)
+            release()
+        }
+        expect(await early).not.toBe(committed)
+        expect(await parentResultsRoot(p)).toBe(committed)
+    })
 })
 
 it("uses the hashing of the shared primitives", () => {
     // Guards the literal against a drift of the tree module.
     expect(EMPTY_RESULTS_ROOT).toBe(createHash("sha256").update("").digest("hex"))
+})
+
+it("coalesces concurrent parentResultsRoot calls for the same uncached parent", async () => {
+    const p = storeParent(4, [H(1), H(2)], [confirmed(H(1), 4), confirmed(H(2), 4)])
+    let release!: () => void
+    const gate = new Promise<void>(r => {
+        release = r
+    })
+    getTransactionsFromHashes.mockImplementationOnce(async (hashes: string[]) => {
+        await gate
+        return hashes.filter(h => rows.has(h)).map(h => ({ ...rows.get(h) }))
+    })
+
+    const concurrent = Promise.all([
+        parentResultsRoot(p),
+        parentResultsRoot(p),
+        parentResultsRoot(p),
+    ])
+    release()
+    const [r1, r2, r3] = await concurrent
+    expect(r1).toBe(r2)
+    expect(r2).toBe(r3)
+    expect(getTransactionsFromHashes).toHaveBeenCalledTimes(1)
 })

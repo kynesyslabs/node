@@ -269,6 +269,7 @@ SUITE_FILES=(
     src/features/storageprogram/readAuth.test.ts
     src/libs/network/manageGCRRoutines.humanPassportClaim.test.ts
     src/libs/network/manageGCRRoutines.readOnly.test.ts
+    src/libs/network/manageGCRRoutines.syncPush.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts
     src/libs/l2ps/innerTxDecrypt.test.ts
     src/libs/network/routines/transactions/handleL2PSChainId.test.ts

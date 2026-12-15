@@ -319,6 +319,37 @@ export async function getTransactionsFromHashes(
     )
 }
 
+export interface TransactionResultRow {
+    hash: string
+    status: string
+    attrs: Record<string, unknown> | null
+    blockNumber: number
+}
+
+/**
+ * Result columns of each known tx among `hashes`, read without loading
+ * `content` or signatures.
+ */
+export async function getTransactionResultsFromHashes(
+    hashes: string[],
+): Promise<TransactionResultRow[]> {
+    if (hashes.length === 0) return []
+    const rows = await getTransactionsRepo()
+        .createQueryBuilder("tx")
+        .select("tx.hash", "hash")
+        .addSelect("tx.status", "status")
+        .addSelect("tx.attrs", "attrs")
+        .addSelect("tx.blockNumber", "blockNumber")
+        .where("tx.hash IN (:...hashes)", { hashes })
+        .getRawMany()
+    return rows.map(row => ({
+        hash: row.hash,
+        status: row.status,
+        attrs: (row.attrs ?? null) as Record<string, unknown> | null,
+        blockNumber: Number(row.blockNumber),
+    }))
+}
+
 /**
  * Stored size in bytes of each known tx among `hashes` (content text and
  * signatures), read without loading the rows into this process.

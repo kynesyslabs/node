@@ -16,6 +16,7 @@ import { isMergePeerEligible } from "../consensus/mergePeerEligibility"
 import { Config } from "src/config"
 import { getAuthContext } from "./authContext"
 import {
+    BODY_BOUND_GCR_ROUTINES,
     BODY_BOUND_METHODS,
     BODY_BOUND_NODE_CALLS,
     LARGE_BODY_METHOD,
@@ -610,6 +611,35 @@ export async function serverRpcBun() {
                     {
                         result: 401,
                         response: `${nodeCallMessage} requires a body-bound signature naming this node as the audience`,
+                        require_reply: false,
+                        extra: null,
+                    },
+                    401,
+                )
+            }
+
+            const gcrMethod =
+                payload.method === "gcr_routine" ? (payload.params?.[0] as any)?.method : undefined
+            if (gcrMethod !== undefined && typeof gcrMethod !== "string") {
+                return jsonResponse(
+                    {
+                        result: 400,
+                        response: "gcr_routine method must be a string",
+                        require_reply: false,
+                        extra: null,
+                    },
+                    400,
+                )
+            }
+            if (
+                typeof gcrMethod === "string" &&
+                BODY_BOUND_GCR_ROUTINES.has(gcrMethod) &&
+                !(authCtx.verified && authCtx.bodyHash && authCtx.audienceBound)
+            ) {
+                return jsonResponse(
+                    {
+                        result: 401,
+                        response: `${gcrMethod} requires a body-bound signature naming this node as the audience`,
                         require_reply: false,
                         extra: null,
                     },

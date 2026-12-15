@@ -521,6 +521,7 @@ describe("fast sync under finalityProofs", () => {
         spyOn(Math, "random").mockReturnValue(0)
         spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
         spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([])
+        spyOn(Chain, "getTransactionResultsFromHashes").mockResolvedValue([])
         applyResult({ successfulTxs: [tx.hash] })
         insertBlock.mockImplementation((async (inserted: any) => {
             getSharedState.lastBlockNumber = inserted.number
@@ -596,6 +597,7 @@ describe("fast sync under finalityProofs", () => {
             spyOn(Math, "random").mockReturnValue(0)
             spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
             spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([])
+        spyOn(Chain, "getTransactionResultsFromHashes").mockResolvedValue([])
             applyResult({ successfulTxs: [tx.hash] })
             if (stopDuringApply) applyTransactions.mockImplementationOnce((async () => {
                 getSharedState.runMainLoop = false
@@ -675,6 +677,7 @@ describe("fast sync under finalityProofs", () => {
             spyOn(Math, "random").mockReturnValue(0)
             spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
             spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([])
+        spyOn(Chain, "getTransactionResultsFromHashes").mockResolvedValue([])
             applyResult({ successfulTxs: [tx.hash] })
             getSharedState.fastSyncCount = 1
             getSharedState.syncStatus = true
@@ -715,6 +718,7 @@ describe("fast sync under finalityProofs", () => {
             spyOn(Math, "random").mockReturnValue(0)
             spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
             spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([])
+        spyOn(Chain, "getTransactionResultsFromHashes").mockResolvedValue([])
             applyResult({ successfulTxs: [tx.hash] })
             insertBlock.mockImplementation((async (inserted: any) => {
                 getSharedState.lastBlockNumber = inserted.number
@@ -792,6 +796,7 @@ describe("fast sync under finalityProofs", () => {
                 spyOn(Math, "random").mockReturnValue(0)
                 spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
                 spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([])
+        spyOn(Chain, "getTransactionResultsFromHashes").mockResolvedValue([])
                 applyResult({ successfulTxs: [tx.hash] })
                 insertBlock.mockImplementation((async (inserted: any) => {
                     getSharedState.lastBlockNumber = inserted.number
@@ -960,6 +965,7 @@ describe("a block whose parent was stored with a wrong failure code", () => {
         spyOn(Chain, "getBlockByNumber").mockImplementation((async (n: number) =>
             n === HEIGHT - 1 ? parent : null) as any)
         spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([clone(storedRow)] as any)
+        spyOn(Chain, "getTransactionResultsFromHashes").mockResolvedValue([clone(storedRow)] as any)
         const setFailureCodes = spyOn(Chain, "setFailureCodes").mockResolvedValue(undefined)
         setFailureCodes.mockClear()
         // The block verifies on everything but the parent's stored results
@@ -1096,6 +1102,7 @@ describe("a block whose parent was stored with a wrong failure code", () => {
         spyOn(Chain, "getBlockByNumber").mockImplementation((async (n: number) =>
             n === HEIGHT - 1 ? parentWithTwo : null) as any)
         spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([clone(storedRow), clone(other)] as any)
+        spyOn(Chain, "getTransactionResultsFromHashes").mockResolvedValue([clone(storedRow), clone(other)] as any)
         const setFailureCodes = spyOn(Chain, "setFailureCodes").mockResolvedValue(undefined)
         setFailureCodes.mockClear()
         verifyBlock

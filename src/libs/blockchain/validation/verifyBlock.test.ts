@@ -317,6 +317,16 @@ describe("verifyBlock", () => {
         expect(result.reason).toContain("before finalityProofs")
     })
 
+    it("checks signature quorum before verifying finality commitments", async () => {
+        const block = makeBlock({
+            content: { number: 10 },
+            validation_data: { signatures: {} },
+        })
+        const result = await verifyBlock(block)
+        expect(result.valid).toBe(false)
+        expect(result.reason).toContain("insufficient verified pool")
+    })
+
     it("accepts genesis without signatures when no genesis is stored yet", async () => {
         const result = await verifyBlock(makeBlock({ number: 0 }))
         expect(result.valid).toBe(true)

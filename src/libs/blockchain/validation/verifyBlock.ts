@@ -608,11 +608,6 @@ export async function verifyBlock(
         }
     }
 
-    const commitments = await verifyCommitments(block, prevBlock, options)
-    if (!commitments.valid) {
-        return commitments
-    }
-
     const blockTimestamp = block.content.timestamp
     const prevTimestamp = prevBlock.content?.timestamp
     const parentVerdict = checkTimestampAgainstParent(
@@ -632,6 +627,11 @@ export async function verifyBlock(
     const quorum = tallyQuorum(tally)
     if (quorum.valid === false || tally.valid === false) {
         return quorum
+    }
+
+    const commitments = await verifyCommitments(block, prevBlock, options)
+    if (!commitments.valid) {
+        return commitments
     }
 
     // After the quorum so a peer replaying one stray signature of ours on an

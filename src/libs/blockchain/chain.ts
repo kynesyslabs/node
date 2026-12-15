@@ -146,6 +146,12 @@ export default class Chain {
         return txOps.getTransactionsFromHashes(hashes)
     }
 
+    static async getTransactionResultsFromHashes(
+        hashes: string[],
+    ): Promise<txOps.TransactionResultRow[]> {
+        return txOps.getTransactionResultsFromHashes(hashes)
+    }
+
     static async getTransactionSizes(hashes: string[]): Promise<Map<string, number>> {
         return txOps.getTransactionSizes(hashes)
     }

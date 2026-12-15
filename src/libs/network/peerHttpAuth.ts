@@ -62,6 +62,15 @@ export const BODY_BOUND_NODE_CALLS: ReadonlySet<string> = new Set([
     "requestTLSNproxy",
 ])
 
+/**
+ * gcr_routine sub-methods exchanged between validators that require a
+ * body-bound signature naming this node as the audience.
+ */
+export const BODY_BOUND_GCR_ROUTINES: ReadonlySet<string> = new Set([
+    "syncNewBlock",
+    "updateSyncData",
+])
+
 let lastAuthTimestamp = 0
 
 /**
