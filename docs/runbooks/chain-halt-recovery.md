@@ -32,6 +32,9 @@ and every retry at the same height draws the same committee. So:
   it is drawn. Up to 3 offline members of one committee: the block is made.
   4 or more: the chain stops at that height until enough of those named
   members come back. Online validators outside that committee cannot help.
+- The members are not redrawn while they stay offline, whatever keeps them
+  offline: tier 1 below, bringing them back, is the recovery. Redrawing the
+  committee when a height keeps failing is planned after the beta.
 - Below the quorum nothing is forged and nothing splits. The rehearsals
   (rc.8 to rc.10 release images) halted with quorum lost and resumed on the
   same head, with the same hashes and the same supply.
