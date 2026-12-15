@@ -20,31 +20,34 @@ export function settlementBatchesOverCap<T extends { hash: string; content: { ty
 }
 
 /**
- * The batches forging leaves out of a block's seats: first each producer
- * (the batch's `from`) gets up to an even share of the seats, in canonical
- * order, then the seats left go in canonical order. One producer whose
- * batches sort first cannot hold every seat while others wait. `ordered`
- * is in canonical order and holds only batches that can be seated.
+ * The batches forging leaves out of a block's seats. Producers (the batch's
+ * `from`) take turns, one seat per turn, each seating its batches in
+ * canonical order, until the seats run out. The first turn rotates with
+ * `height`, so with more producers than seats the ones whose keys sort last
+ * are not the ones left out at every block. `ordered` is in canonical order
+ * and holds only batches that can be seated.
  */
 export function settlementBatchesOverShare<T extends { hash: string; content: { type?: unknown; from?: unknown } }>(
     ordered: readonly T[],
+    height: number,
 ): Set<string> {
     const batches = ordered.filter(tx => tx.content?.type === "l2psBatch")
-    const producerOf = (tx: T) => String(tx.content.from ?? "").toLowerCase()
-    const producers = new Set(batches.map(producerOf)).size
-    const share = Math.ceil(MAX_SETTLEMENT_BATCHES_PER_BLOCK / Math.max(1, producers))
-    const seated = new Set<string>()
-    const taken = new Map<string, number>()
+    const queues = new Map<string, T[]>()
     for (const tx of batches) {
-        if (seated.size >= MAX_SETTLEMENT_BATCHES_PER_BLOCK) break
-        const n = taken.get(producerOf(tx)) ?? 0
-        if (n >= share) continue
-        taken.set(producerOf(tx), n + 1)
-        seated.add(tx.hash)
+        const producer = String(tx.content.from ?? "").toLowerCase()
+        queues.set(producer, [...(queues.get(producer) ?? []), tx])
     }
-    for (const tx of batches) {
-        if (seated.size >= MAX_SETTLEMENT_BATCHES_PER_BLOCK) break
-        seated.add(tx.hash)
+    const turns = [...queues.values()]
+    const start = turns.length > 0 ? Math.abs(Math.trunc(height)) % turns.length : 0
+    const rotated = [...turns.slice(start), ...turns.slice(0, start)]
+    const seated = new Set<string>()
+    for (let round = 0; seated.size < MAX_SETTLEMENT_BATCHES_PER_BLOCK; round++) {
+        const turn = rotated.filter(queue => round < queue.length)
+        if (turn.length === 0) break
+        for (const queue of turn) {
+            if (seated.size >= MAX_SETTLEMENT_BATCHES_PER_BLOCK) break
+            seated.add(queue[round].hash)
+        }
     }
     return new Set(batches.filter(tx => !seated.has(tx.hash)).map(tx => tx.hash))
 }

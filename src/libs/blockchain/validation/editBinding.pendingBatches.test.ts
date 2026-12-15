@@ -167,4 +167,19 @@ describe("settlement pending reads", () => {
         const batch = batchTx(recordOf([transfer]), { from: key(3).account })
         await expect(loadAdmissionReads([batch as any], reads)).rejects.toBeInstanceOf(StateReadError)
     })
+
+    it("fails a merge when its signer balance read fails, before any batch is checked", async () => {
+        getSharedState.forkConfig = cloneDefaultForkConfig()
+        getSharedState.forkConfig.l2psBatchSeats.activationHeight = 0
+        const reads = admissionReads({ merge: true })
+        reads.state = async () => ({ settling: true, feeBound: false, messageBinding: false, tip: 100 } as any)
+        reads.parameters = async () => {}
+        reads.validators = async () => new Set([key(3).account])
+        reads.pendingBatches = async () => []
+        reads.tipL2PSNonces = async signers => new Map(signers.map(signer => [signer, 0n]))
+        reads.tipAccounts = async () => { throw new StateReadError("settlement account balances", "connection reset") }
+        const transfer = signedTransfer({ from: key(1), to: key(2).account, amount: 1n, fee: 1n, nonce: 1n })
+        const batch = batchTx(recordOf([transfer]), { from: key(3).account })
+        await expect(loadAdmissionReads([batch as any], reads)).rejects.toBeInstanceOf(StateReadError)
+    })
 })

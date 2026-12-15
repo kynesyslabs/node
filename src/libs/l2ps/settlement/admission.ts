@@ -91,7 +91,7 @@ export async function settlementAdmissionRefusal(
             ? await pendingTransferRefusal(parsed!, String(tx.hash), context.pendingBatches, context.tipNonces, context.pendingProjection)
             : null) ??
         (l2psBatchSeatsActive(context.tip + 1) && !context.lockedCandidate && !context.listChecks
-            ? await tipStateRefusal(parsed!, context.tipAccounts)
+            ? await tipStateRefusal(tx as never, parsed!, context.tipAccounts)
             : null) ??
         (context.lockedCandidate ? null : await proofAdmission(sender!, String(tx.hash), parsed!, context))
     )

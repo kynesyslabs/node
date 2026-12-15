@@ -31,7 +31,7 @@ mock.module("src/libs/blockchain/gcr/gcr", () => ({
 const { getSharedState } = await import("src/utilities/sharedState")
 const { cloneDefaultForkConfig } = await import("@/forks/forkConfig")
 const { batchTx, key, recordOf, signedTransfer } = await import("./__fixtures__/settlementKit")
-const { unseatableBatches } = await import("./batchSeats")
+const { tipStateRefusal, unseatableBatches } = await import("./batchSeats")
 const { MAX_SETTLEMENT_BATCHES_PER_BLOCK, settlementBatchesOverShare } = await import("./blockCap")
 const { L2PS_SUBNETS_PER_ACCOUNT } = await import("./l2psNonce")
 const { judgeBlockTransactions } = await import("@/libs/consensus/v2/routines/blockTransactions")
@@ -84,7 +84,7 @@ describe("unseatableBatches", () => {
         expect([...repeated]).toEqual([later.hash])
     })
 
-    it("seats only the batches whose producer fees the tip covers", async () => {
+    const chargeFees = () => {
         for (const name of ["gasFeeSeparation", "feeBinding", "uniformTxFee"]) {
             ;(getSharedState.forkConfig as any)[name].activationHeight = 0
         }
@@ -95,6 +95,14 @@ describe("unseatableBatches", () => {
             additionalFee: { burnPct: 50, treasuryPct: 50 },
             specialOps: { burnPct: 50, rpcPct: 25, treasuryPct: 25 },
         }
+    }
+    const feeOf = (tx: ReturnType<typeof batchTx>, fee: bigint) => {
+        tx.content.transaction_fee = { network_fee: fee, rpc_fee: 0, additional_fee: 0, rpc_address: null } as never
+        return tx
+    }
+
+    it("seats only the batches whose producer fees the tip covers", async () => {
+        chargeFees()
         tipBalances[submitters[0]] = 5n * OS
         const first = batchTx(record(pay(ALICE, 1n)), { from: submitters[0] })
         const second = batchTx(record(pay(BOB, 1n)), { from: submitters[0] })
@@ -192,6 +200,45 @@ describe("unseatableBatches", () => {
 
         expect([...repeated]).toEqual([capped.hash])
     })
+
+    it("charges a producer's fee and its own transfer to one balance", async () => {
+        chargeFees()
+        // A 2 OS fee and a 2 OS debit: 3 OS covers either alone, not both.
+        tipBalances[ALICE.account] = 3n * OS
+        const own = feeOf(batchTx(record(pay(ALICE, 1n)), { from: ALICE.account }), 2n * OS)
+        expect([...(await unseatableBatches([own] as any, fixedTip({}))).repeated]).toEqual([own.hash])
+
+        tipBalances[ALICE.account] = 4n * OS
+        expect((await unseatableBatches([own] as any, fixedTip({}))).repeated.size).toBe(0)
+    })
+
+    it("refuses at admission a batch whose producer cannot cover its fee and its own transfer", async () => {
+        chargeFees()
+        const { parseSettlement } = await import("./validation")
+        tipBalances[ALICE.account] = 3n * OS
+        const own = feeOf(batchTx(record(pay(ALICE, 1n)), { from: ALICE.account }), 2n * OS)
+        const parsed = parseSettlement(own as never)
+        if (!parsed.ok) throw new Error("fixture does not parse")
+        expect(await tipStateRefusal(own, parsed.value)).toContain("does not cover")
+
+        tipBalances[ALICE.account] = 4n * OS
+        expect(await tipStateRefusal(own, parsed.value)).toBeNull()
+    })
+
+    it("leaves out a fee that apply would charge ahead of a settlement seated before it", async () => {
+        chargeFees()
+        // Apply charges every batch fee before any settlement: ALICE's 2 OS fee
+        // for the later batch would leave 1 OS for her earlier 2 OS debit.
+        tipBalances[ALICE.account] = 3n * OS
+        const debit = batchTx(record(pay(ALICE, 1n)), { from: submitters[0] })
+        const fee = feeOf(batchTx(record(pay(BOB, 1n)), { from: ALICE.account }), 2n * OS)
+        tipBalances[submitters[0]] = 0n
+        feeOf(debit, 0n)
+
+        const { repeated } = await unseatableBatches([debit, fee] as any, fixedTip({}))
+
+        expect([...repeated]).toEqual([fee.hash])
+    })
 })
 
 describe("settlementBatchesOverShare", () => {
@@ -201,14 +248,33 @@ describe("settlementBatchesOverShare", () => {
         const flood = Array.from({ length: 25 }, (_, i) => batchOf("0xaa", i))
         const honest = [batchOf("0xcc", 0), batchOf("0xcc", 1)]
 
-        const over = settlementBatchesOverShare([...flood, ...honest])
+        const over = settlementBatchesOverShare([...flood, ...honest], 0)
 
         expect([...over]).toEqual(flood.slice(MAX_SETTLEMENT_BATCHES_PER_BLOCK - honest.length).map(tx => tx.hash))
     })
 
     it("fills every seat from one producer when no other is waiting", () => {
         const only = Array.from({ length: 25 }, (_, i) => batchOf("0xaa", i))
-        expect([...settlementBatchesOverShare(only)]).toEqual(only.slice(MAX_SETTLEMENT_BATCHES_PER_BLOCK).map(tx => tx.hash))
+        expect([...settlementBatchesOverShare(only, 0)]).toEqual(only.slice(MAX_SETTLEMENT_BATCHES_PER_BLOCK).map(tx => tx.hash))
+    })
+
+    it("gives every waiting producer a seat before any producer takes a second", () => {
+        const ten = Array.from({ length: 10 }, (_, p) => [batchOf(`0x${p}`, 0), batchOf(`0x${p}`, 1)]).flat()
+        const last = batchOf("0xff", 0)
+
+        const over = settlementBatchesOverShare([...ten, last], 0)
+
+        expect(over.has(last.hash)).toBe(false)
+        expect([...over]).toEqual([batchOf("0x9", 1).hash])
+    })
+
+    it("rotates the first turn with the height, so the same producers are not left out every block", () => {
+        const one = Array.from({ length: 25 }, (_, p) => batchOf(`0x${String(p).padStart(2, "0")}`, 0))
+        const hashes = (from: number, to: number) => one.slice(from, to).map(tx => tx.hash)
+
+        expect([...settlementBatchesOverShare(one, 0)]).toEqual(hashes(20, 25))
+        expect([...settlementBatchesOverShare(one, 5)]).toEqual(hashes(0, 5))
+        expect([...settlementBatchesOverShare(one, 26)]).toEqual([...hashes(0, 1), ...hashes(21, 25)])
     })
 })
 
@@ -284,6 +350,36 @@ describe("block judgement under l2psBatchSeats", () => {
         expect(taken).toHaveLength(2)
         expect(taken).toContain(honest.hash)
         expect(taken.filter(h => copies.some(c => c.hash === h))).toHaveLength(1)
+    })
+
+    it("leaves out a successor whose predecessor the seat share left out", async () => {
+        const height = 101
+        const count = MAX_SETTLEMENT_BATCHES_PER_BLOCK + 1
+        const from = submitters.slice(0, count)
+        // Producers take turns in canonical order, rotated by the height: the
+        // one before the first turn is the one left out.
+        const turns = orderDeterministically(from.map(f => batchTx(record(pay(key(400), 1n)), { from: f })) as any[])
+            .map(tx => (tx.content as any).from as string)
+        const start = height % count
+        const outProducer = turns[(start + count - 1) % count]
+        const nextProducer = turns[start]
+        const merged = from.map((f, i) => {
+            if (f === outProducer) return batchTx(record(pay(ALICE, 1n)), { from: f })
+            if (f === nextProducer) return batchTx(record(pay(ALICE, 2n)), { from: f })
+            const signer = key(300 + i)
+            tipBalances[signer.account] = 1_000n * OS
+            return batchTx(record(pay(signer, 1n)), { from: f })
+        })
+        const successor = merged[from.indexOf(nextProducer)]
+
+        const judged = await judgeBlockTransactions(merged as any[], height, { capped: false, osDenominationActive: true })
+
+        // The freed seat goes to the predecessor; its successor waits a block.
+        const taken = judged.txs.map(tx => tx.hash)
+        expect(taken).toHaveLength(MAX_SETTLEMENT_BATCHES_PER_BLOCK)
+        expect(taken).toContain(merged[from.indexOf(outProducer)].hash)
+        expect(taken).not.toContain(successor.hash)
+        expect(judged.failedTxs).toEqual([])
     })
 
     it("seats a fresh copy when copies ahead of it in the order have expired", async () => {
