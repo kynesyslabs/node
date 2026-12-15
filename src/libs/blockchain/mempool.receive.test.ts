@@ -725,6 +725,38 @@ describe("the round's seat transactions", () => {
         expect(await bound(full)).toContain("0xpay")
     })
 
+    it("give no slot to a seat tx whose nonce cannot run this round", async () => {
+        const { default: GCR } = await import("./gcr/gcr")
+        const confirmed: Record<string, number> = { ["0x" + "aa".repeat(32)]: 5, ["0x" + "bb".repeat(32)]: 9 }
+        const nonces = spyOn(GCR, "getAccountNonces").mockImplementation((async (keys: string[]) =>
+            Object.fromEntries(keys.map(k => [k, confirmed[k] ?? 0]))) as any)
+        const withNonce = (t: any, account: string, nonce: number) => {
+            t.content = { ...t.content, nonce, gcr_edits: [{ type: "nonce", operation: "add", account, amount: 1 }] }
+            return t
+        }
+        try {
+            const attacker = "0x" + "aa".repeat(32)
+            const honest = "0x" + "bb".repeat(32)
+            // Lower hashes than the honest tx, nonces far past the confirmed 5
+            const gapped = Array.from({ length: SEAT_TXS_JUDGED_PER_BATCH + 4 }, (_, i) =>
+                withNonce({ ...seatTx(`0x0${i.toString(16).padStart(4, "0")}`), content: { ...seatTx("0x").content, type: "validatorUnstake" } }, attacker, 100 + i))
+            const ready = withNonce(seatTx("0xf0"), honest, 10)
+            // Runnable after the sender's other pooled tx takes nonce 10
+            const chained = withNonce(seatTx("0xf1"), honest, 11)
+            const behind = withNonce(seatTx("0xf2"), honest, 9)
+            for (const t of [...gapped, ready, chained, behind]) recordSeatVerdict(t.hash, { success: true })
+
+            const kept = (await Mempool.boundSeatTransactions([...gapped, ready, chained, behind])).map(t => t.hash)
+            expect(kept).toEqual([ready.hash, chained.hash])
+
+            // Without the tx before it, the chained one waits too
+            const alone = (await Mempool.boundSeatTransactions([...gapped, chained])).map(t => t.hash)
+            expect(alone).toEqual([])
+        } finally {
+            nonces.mockRestore()
+        }
+    })
+
     it("keep the locked block's txs and every tx before nftValidatorGating", async () => {
         const seats = hashes(SEAT_TXS_JUDGED_PER_BATCH + 2)
         locked = new Set([seats[SEAT_TXS_JUDGED_PER_BATCH + 1]])

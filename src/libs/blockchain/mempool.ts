@@ -102,6 +102,7 @@ import {
     MERGE_FEE_FREE_TXS_MAX,
 } from "@/utilities/constants"
 import { pageReplyBytes } from "./readPage"
+import { normalizeAccount } from "@/libs/l2ps/editConservation"
 import {
     EvictionCandidate,
     MempoolRejectReason,
@@ -1954,14 +1955,63 @@ export default class Mempool {
         const { isStakingTxType } = await import("src/features/staking/types")
         const locked = this.lockedHashes()
         const counted = (tx: T) => isStakingTxType(tx.content?.type ?? "") && !locked.has(tx.hash)
+        // A seat tx whose nonce cannot run this round would hold a slot
+        // until it expires, and keep runnable ones out
+        const runnable = await this.seatNonceRunnable(txs, counted)
         const kept = new Set(
             txs
-                .filter(tx => counted(tx) && seatAdmittedHere(tx.hash))
+                .filter(tx => counted(tx) && seatAdmittedHere(tx.hash) && runnable(tx))
                 .map(tx => tx.hash)
                 .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
                 .slice(0, SEAT_TXS_JUDGED_PER_BATCH),
         )
         return txs.filter(tx => !counted(tx) || kept.has(tx.hash))
+    }
+
+    /**
+     * Whether a seat tx of `txs` can run in the round: each nonce it edits
+     * follows its account's confirmed nonce through nonces other txs of
+     * `txs` take for that account, with no gap. Judged on the list and the
+     * tip alone, so every member holding the list judges it alike.
+     */
+    private static async seatNonceRunnable<T extends Transaction>(
+        txs: T[],
+        isSeat: (tx: T) => boolean,
+    ): Promise<(tx: T) => boolean> {
+        const nonceAccounts = (tx: T): string[] =>
+            (Array.isArray(tx.content?.gcr_edits) ? tx.content.gcr_edits : [])
+                .filter(edit => edit?.type === "nonce")
+                .map(edit => normalizeAccount((edit as { account: string }).account))
+        const seatAccounts = new Set<string>()
+        for (const tx of txs) {
+            if (isSeat(tx)) for (const account of nonceAccounts(tx)) seatAccounts.add(account)
+        }
+        if (seatAccounts.size === 0) return () => true
+        const taken = new Map<string, Set<number>>()
+        for (const tx of txs) {
+            const nonce = tx.content?.nonce
+            if (!Number.isSafeInteger(nonce)) continue
+            for (const account of nonceAccounts(tx)) {
+                if (!seatAccounts.has(account)) continue
+                let nonces = taken.get(account)
+                if (!nonces) taken.set(account, (nonces = new Set()))
+                nonces.add(nonce)
+            }
+        }
+        const { default: GCR } = await import("./gcr/gcr")
+        const confirmed = await GCR.getAccountNonces([...seatAccounts])
+        return tx =>
+            nonceAccounts(tx).every(account => {
+                const nonce = tx.content?.nonce
+                const base = confirmed[account] ?? 0
+                if (!Number.isSafeInteger(nonce) || nonce <= base) return false
+                const nonces = taken.get(account)
+                if (!nonces || nonce - base > nonces.size) return false
+                for (let next = base + 1; next < nonce; next++) {
+                    if (!nonces.has(next)) return false
+                }
+                return true
+            })
     }
 
     /**
