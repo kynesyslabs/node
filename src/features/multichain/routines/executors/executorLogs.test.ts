@@ -134,20 +134,20 @@ describe("Aptos contract_read logging", () => {
 
 describe("Aptos balance_query logging", () => {
     it("logs no address, balance or error text", async () => {
-        spyOn(multichain.APTOS.prototype, "connect").mockResolvedValue(true)
-        spyOn(multichain.APTOS.prototype, "getAPTBalanceDirect").mockRejectedValue(
+        const post = spyOn(axios, "post").mockRejectedValue(
             new Error(`account ${ARG} not found`),
         )
         const res = await xmParser.execute({
             operations: {
                 balance: aptos("balance_query", {
-                    address: ARG,
+                    address: "0xa11ce",
                     coinType: "0x1::aptos_coin::AptosCoin",
                 }),
             },
         } as any, new ReadAbiBudget())
 
-        expect(res.balance.error).toContain(ARG)
+        expect(post).toHaveBeenCalled()
+        expect(res.balance.error).not.toContain(ARG)
         expectNotLogged(ARG)
     })
 })

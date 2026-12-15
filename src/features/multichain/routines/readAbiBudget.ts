@@ -1,3 +1,4 @@
+import { MAX_READ_DECODE_COST } from "./executors/abiDecodeCost"
 import { gunzipSync } from "node:zlib"
 
 const MAX_READ_ABI_BYTES = 32 * 1024
@@ -13,12 +14,16 @@ export class ReadAbiBudgetError extends Error {
 }
 
 export class ReadAbiBudget {
+    argumentElements = 1024
+    decodeCost = MAX_READ_DECODE_COST
     bytes = MAX_READ_ABI_BYTES
     fragments = MAX_READ_ABI_FRAGMENTS
     structure = MAX_ABI_STRUCTURE
     replyBytes = MAX_READ_TX_REPLY_BYTES
 
     exhaust(reason: string): never {
+        this.argumentElements = 0
+        this.decodeCost = 0
         this.bytes = 0
         this.fragments = 0
         this.structure = 0

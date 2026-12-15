@@ -639,3 +639,68 @@ describe("The default Aptos contract read export uses the bounded read", () => {
         expect(openSockets.size).toBe(0)
     })
 })
+
+describe("Aptos balance reads", () => {
+    const balance = (coinType = "0x1::aptos_coin::AptosCoin", address = "0x1") => ({
+        ...aptosOp(),
+        task: { type: "balance_query", params: { address, coinType } },
+    })
+
+    it("uses the coin balance view and shares the parser's request and reply budget", async () => {
+        const budget = new ReadAbiBudget()
+        const initial = { ...budget }
+        const bodies: unknown[] = []
+        handler = (req, res, body) => {
+            bodies.push([req.url, JSON.parse(body)])
+            res.end('["123"]')
+        }
+        for (const coin of ["0x1::aptos_coin::AptosCoin", "0xabc::other_coin::Coin"]) {
+            expect(await xmParser.executeOperation(balance(coin), budget)).toEqual({ result: "123", status: true })
+            expect(bodies.at(-1)).toEqual(["/view", {
+                function: "0x1::coin::balance", type_arguments: [coin], arguments: ["0x1"],
+            }])
+        }
+        expect(budget.bytes).toBeLessThan(initial.bytes)
+        expect(budget.fragments).toBe(initial.fragments - 2)
+        expect(budget.replyBytes).toBeLessThan(initial.replyBytes)
+        budget.replyBytes = 0
+        expect((await xmParser.executeOperation(balance(), budget)).result).toBe("error")
+        expect(requestCount).toBe(2)
+    })
+
+    it("checks input and configured networks before requesting", async () => {
+        handler = (_, res) => res.end("[]")
+        for (const op of [balance("invalid"), balance(undefined, "not-an-address"),
+            { ...balance(), subchain: "constructor" }]) {
+            expect((await xmParser.executeOperation(op)).result).toBe("error")
+        }
+        expect(requestCount).toBe(0)
+    })
+
+    it("bounds replies, refuses redirects and keeps errors private", async () => {
+        const budget = new ReadAbiBudget()
+        budget.replyBytes = 32
+        handler = (_, res) => res.end(JSON.stringify(["1".repeat(80)]))
+        expect((await xmParser.executeOperation(balance(), budget)).result).toBe("error")
+        expect(budget.replyBytes).toBe(0)
+        handler = (_, res) => {
+            res.writeHead(302, { Location: baseUrl + "/other" })
+            res.end("private")
+        }
+        const failure = await xmParser.executeOperation(balance())
+        expect(failure.result).toBe("error")
+        expect(failure.error).not.toContain("private")
+        expect(failure.error).not.toContain(baseUrl)
+        expect(requestCount).toBe(2)
+        handler = (_, res) => res.end('["invalid"]')
+        expect((await xmParser.executeOperation(balance())).result).toBe("error")
+    })
+
+    it("aborts a pending balance request", async () => {
+        const { default: query } = await import("./aptos_balance_query")
+        handler = () => {}
+        expect((await query(balance(), new ReadAbiBudget(), 100)).result).toBe("error")
+        expect(requestCount).toBe(1)
+        await waitForNoOpenRequest()
+    })
+})

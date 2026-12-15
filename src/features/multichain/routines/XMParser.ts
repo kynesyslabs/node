@@ -177,7 +177,7 @@ class XMParser {
                 return await handleContractWrite(operation, chainID)
             }
             case "balance_query":
-                return await handleBalanceQuery(operation, chainID)
+                return await handleBalanceQuery(operation, chainID, readBudget)
 
             default:
                 return {
