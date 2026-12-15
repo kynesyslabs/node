@@ -119,6 +119,7 @@ beforeEach(() => {
     for (const identity of Object.keys(manager.getOfflinePeers())) {
         manager.removeOfflinePeer(identity)
     }
+    manager.resetAddressChanges()
     validators.length = 0
     validatorRows = async () => validators
     ;(peerManager as any).sayHelloToPeer = async () => "unreachable"

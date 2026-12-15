@@ -15,6 +15,7 @@ import { Mutex } from "async-mutex"
 import { getSharedState } from "src/utilities/sharedState"
 import Peer from "../../peer/Peer"
 import PeerManager from "../../peer/PeerManager"
+import { peerIdentityKey } from "../../network/peerHttpAuth"
 import Block from "../block"
 import Chain from "../chain"
 import log from "src/utilities/logger"
@@ -2492,7 +2493,9 @@ export async function mergePeerlist(block: Block): Promise<string[]> {
     const ourPeerlist = PeerManager.getInstance().getPeers()
     const mergedPeers: string[] = []
 
-    const ourPeerIdentities = new Set(ourPeerlist.map(peer => peer.identity))
+    const ourPeerIdentities = new Set(
+        ourPeerlist.map(peer => peerIdentityKey(peer.identity)),
+    )
 
     for (const peer of blockPeerlist) {
         if (typeof peer === "string") {
@@ -2500,7 +2503,7 @@ export async function mergePeerlist(block: Block): Promise<string[]> {
         }
         const peerObject = Peer.fromIPeer(peer)
 
-        if (ourPeerIdentities.has(peerObject.identity)) {
+        if (ourPeerIdentities.has(peerIdentityKey(peerObject.identity))) {
             continue
         }
 

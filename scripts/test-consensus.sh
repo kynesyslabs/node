@@ -177,6 +177,7 @@ SUITE_FILES=(
     src/features/multichain/XMDispatcher.test.ts
     src/features/multichain/XMDispatcher.logs.test.ts
     src/libs/network/peerlistAnonymous.test.ts
+    src/libs/network/peerlistDialSlots.test.ts
     src/libs/network/proposeBlockHashSender.test.ts
     src/libs/network/rateLimiter.loopback.test.ts
     src/libs/network/rpcGossipSize.test.ts
@@ -207,6 +208,7 @@ SUITE_FILES=(
     src/libs/omniprotocol/transport/ConnectionPool.perPeerCap.test.ts
     src/libs/omniprotocol/transport/preauthBuffering.test.ts
     src/libs/peer/helloIdentityCase.test.ts
+    src/libs/peer/peerAddressVerification.test.ts
     src/libs/peer/helloReplyPeerlist.test.ts
     src/libs/peer/routines/checkOfflinePeers.test.ts
     src/libs/peer/routines/peerBootstrap.test.ts

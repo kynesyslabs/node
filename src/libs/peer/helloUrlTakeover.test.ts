@@ -61,6 +61,7 @@ beforeEach(() => {
     for (const identity of Object.keys(manager.getOfflinePeers())) {
         manager.removeOfflinePeer(identity)
     }
+    manager.resetAddressChanges()
     hellos.length = 0
     ;(PeerManager as any).sayHelloToPeer = async (peer: InstanceType<typeof Peer>) => {
         hellos.push({ identity: peer.identity, url: peer.connection.string })
@@ -94,14 +95,33 @@ describe("a signed claim to another validator's address", () => {
         expect(manager.getPeer(ALICE)?.connection.string).toBe(ALICE_URL)
     })
 
-    it("still lets a peer move to a free address with its own signed hello", async () => {
-        const reply = await manageHelloPeer(
-            helloFrom(ALICE, "http://alice-new.example:53550"),
-            ALICE,
-        )
+    it("verifies a free new address before moving a known peer to it", async () => {
+        const nextUrl = "http://alice-new.example:53550"
+        const reply = await manageHelloPeer(helloFrom(ALICE, nextUrl), ALICE)
         expect(reply.result).toBe(200)
         expect(PeerManager.getInstance().getPeer(ALICE)?.connection.string).toBe(
-            "http://alice-new.example:53550",
+            ALICE_URL,
+        )
+        expect(hellos).toEqual([{ identity: ALICE, url: nextUrl }])
+
+        await PeerManager.helloPeerCallback(
+            {
+                result: 200,
+                response: true,
+                require_reply: false,
+                extra: {
+                    msg: "Peer connected",
+                    identity: ALICE,
+                    url: nextUrl,
+                    signature: { type: "ed25519", data: "cc".repeat(64) },
+                    genesisHash: GENESIS,
+                },
+            } as any,
+            new Peer(nextUrl, ALICE),
+            "nonce",
+        )
+        expect(PeerManager.getInstance().getPeer(ALICE)?.connection.string).toBe(
+            nextUrl,
         )
     })
 })

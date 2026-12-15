@@ -49,6 +49,9 @@ import {
     PEER_TABLE_FULL,
     offlineExpired,
     offlineOverflow,
+    MAX_ADDRESS_HISTORY_ENTRIES, ADDRESS_CHANGE_MAX_PER_WINDOW, ADDRESS_CHANGE_RATE_LIMITED,
+    ADDRESS_CHANGE_UNVERIFIED, ADDRESS_CHANGE_WINDOW_MS,
+    PEER_HOST_FULL, PEERS_PER_HOST_MAX, peerDestinationHost,
 } from "./peerTableLimits"
 
 export const NON_PUBLIC_PEER_URL = "Connection string does not name a public address"
@@ -65,11 +68,10 @@ export type HelloVerdict =
     | "skipped"
 
 /**
- * How many keys this node does not know one list places at one address (a URL
- * origin: scheme, host and port). A node answers at its address under one
- * key, and under a second while it changes its key.
+ * Maximum unknown keys one list places at a destination host across ports.
  */
-const LISTED_KEYS_PER_ADDRESS = 2
+const LISTED_KEYS_PER_HOST = 2
+type AddressChangeHistory = { lastOrigin: string | null; changes: { at: number; origin: string; committed: boolean }[] }
 
 export default class PeerManager {
     private static dualStackProbe: Promise<boolean> | undefined
@@ -127,7 +129,9 @@ export default class PeerManager {
     /** Staked validator keys (audienceKey), or null until first read. */
     private validatorKeys: Set<string> | null = null
     /** Each entry's connection string and the origin parsed from it. */
-    private origins = new WeakMap<Peer, { connection: string; origin: string | null }>()
+    private origins = new WeakMap<Peer, { connection: string; origin: string | null; host: string | null }>()
+    /** Per-key verified origin and recent address-change records. */
+    private addressHistory = new Map<string, AddressChangeHistory>()
 
     private constructor() {
         this.peerList = {}
@@ -374,11 +378,8 @@ export default class PeerManager {
     }
 
     /**
-     * `urlSignedByOwner`: the peer itself signed this update, so it may move
-     * its own URL. `urlServedByOwner`: we dialed the URL and the key answered
-     * over our nonce, the only proof that may take a URL from another
-     * identity. A signed claim alone is the claimant's word and would let any
-     * peer evict another by naming its address.
+     * A signed update can refresh sync data. Only a reply signed over our
+     * nonce at the dialed URL can move a key or replace another binding.
      */
     addPeer(
         peer: Peer,
@@ -441,18 +442,15 @@ export default class PeerManager {
             parsedUrl.origin,
             peer.identity,
         )
+        const policyError = this.checkAddressPolicy(
+            peer.identity, parsedUrl, urlServedByOwner, true, sameUrlOtherKey,
+            new Set(sameUrlOtherKey.map(p => peerIdentityKey(p.identity))),
+        )
+        if (policyError) {
+            log.warning(`[PEERMANAGER] ${policyError}: ${peer.identity} @ ${peer.connection.string}`)
+            return [false, policyError]
+        }
         if (sameUrlOtherKey.length > 0) {
-            if (!urlServedByOwner) {
-                log.warning(
-                    `[PEERMANAGER] ${peer.connection.string} is already bound to ${sameUrlOtherKey
-                        .map(p => p.identity)
-                        .join(", ")}: refusing unproven claim by ${peer.identity}`,
-                )
-                return [
-                    false,
-                    URL_BOUND_TO_OTHER + peer.connection.string,
-                ]
-            }
             for (const stale of sameUrlOtherKey) {
                 log.warning(
                     `[PEERMANAGER] ${peer.connection.string} now verified for ${peer.identity}: evicting stale binding ${stale.identity}`,
@@ -471,6 +469,7 @@ export default class PeerManager {
         // REVIEW check for duplicates
         const identity = peer.identity
         let action = "added"
+        const previousOrigin = this.knownOriginFor(identity)
         const existingPeer = this.peerList[identity]
 
         if (existingPeer) {
@@ -509,7 +508,7 @@ export default class PeerManager {
             }
 
             if (
-                (urlSignedByOwner || urlServedByOwner) &&
+                urlServedByOwner &&
                 peer.connection.string !== existingPeer.connection.string
             ) {
                 existingPeer.connection.string = peer.connection.string
@@ -522,6 +521,7 @@ export default class PeerManager {
             log.info("[PEERMANAGER] Adding new peer: " + peer.identity, true)
             this.peerList[identity] = peer
         }
+        this.recordAddressChange(identity, parsedUrl.origin, true, previousOrigin)
 
         return [true, ""]
     }
@@ -576,23 +576,18 @@ export default class PeerManager {
     }
 
     addOfflinePeer(peerInstance: Peer) {
-        if (!parseNodeUrl(peerInstance.connection.string)) {
+        const url = parseNodeUrl(peerInstance.connection.string)
+        if (!url) {
             log.warning(
                 "[PEERMANAGER] Invalid connection string URL, not tracking offline peer: " +
                     peerInstance.connection.string,
             )
             return
         }
-        log.info(
-            "[PEERMANAGER] Adding offline peer " +
-                peerInstance.connection.string,
-            false,
-        )
-        // REVIEW: Why did we have an if here?
-        // if (this.offlinePeers[peerInstance.identity]) {
-        //     this.offlinePeers[peerInstance.identity] = peerInstance
-        // }
         peerInstance.identity = peerIdentityKey(peerInstance.identity)
+        const prior = this.knownOriginFor(peerInstance.identity)
+        if (prior && prior !== url.origin) return
+        if (!this.canAddPeer(peerInstance)[0]) return
         this.offlinePeers[peerInstance.identity] = peerInstance
         if (!this.offlineSince.has(peerInstance.identity)) {
             this.offlineSince.set(peerInstance.identity, Date.now())
@@ -617,6 +612,23 @@ export default class PeerManager {
             key => key !== getSharedState.publicKeyHex && !this.isKnownValidator(key),
         )
         for (const key of others.slice(ONLINE_NON_VALIDATOR_MAX)) this.removeOnlinePeer(key)
+        // Reapply the host limit when keys lose their validator exemption.
+        const hosts = new Map<string, Set<string>>()
+        for (const table of [this.peerList, this.offlinePeers]) {
+            for (const [key, peer] of Object.entries(table)) {
+                if (key === getSharedState.publicKeyHex || this.isKnownValidator(key)) continue
+                const host = this.destinationOf(peer).host
+                if (!host) continue
+                const keys = hosts.get(host) ?? new Set<string>()
+                if (!keys.has(key) && keys.size >= PEERS_PER_HOST_MAX) {
+                    if (table === this.peerList) this.removeOnlinePeer(key)
+                    else this.removeOfflinePeer(key)
+                    continue
+                }
+                keys.add(key)
+                hosts.set(host, keys)
+            }
+        }
     }
 
     /**
@@ -787,13 +799,91 @@ export default class PeerManager {
         const bindings = urlMayBeHeldOffline
             ? [this.peerList]
             : [this.peerList, this.offlinePeers]
-        if (
-            this.findPeersByUrl(parsedUrl.origin, peer.identity, bindings)
-                .length > 0
-        ) {
-            return [false, "URL already bound to another identity"]
+        const identity = peerIdentityKey(peer.identity)
+        const sameUrlAll = this.findPeersByUrl(parsedUrl.origin, identity)
+        const sameUrlBlocking = urlMayBeHeldOffline ? this.findPeersByUrl(parsedUrl.origin, identity, bindings) : sameUrlAll
+        const policyError = this.checkAddressPolicy(
+            identity, parsedUrl, false, false, sameUrlBlocking,
+            new Set(sameUrlAll.map(p => peerIdentityKey(p.identity))),
+        )
+        return policyError ? [false, policyError] : [true, ""]
+    }
+
+    /** Clears per-key address-change history; for test isolation. */
+    resetAddressChanges(): void { this.addressHistory.clear() }
+
+    /** Records an initiated verification dial or committed address update for `identity`. */
+    recordAddressChange(identity: string, targetOrigin: string, committed: boolean, priorOrigin?: string | null, now = Date.now()): void {
+        const key = peerIdentityKey(identity)
+        if (key === getSharedState.publicKeyHex) return
+        const prior = priorOrigin === undefined ? this.knownOriginFor(key) : priorOrigin
+        if (!prior || prior === targetOrigin) return
+        const history: AddressChangeHistory = this.addressHistory.get(key) ?? { lastOrigin: prior, changes: [] }
+        history.changes = history.changes.filter(r => now - r.at < ADDRESS_CHANGE_WINDOW_MS)
+        if (committed) {
+            const pending = history.changes.find(r => !r.committed && r.origin === targetOrigin)
+            if (pending) pending.committed = true
+            else history.changes.push({ at: now, origin: targetOrigin, committed: true })
+            history.lastOrigin = targetOrigin
+        } else history.changes.push({ at: now, origin: targetOrigin, committed: false })
+        this.addressHistory.set(key, history)
+    }
+
+    private knownOriginFor(key: string): string | null {
+        const stored = this.peerList[key] ?? this.offlinePeers[key]
+        return (stored ? this.destinationOf(stored).origin : null) ?? this.addressHistory.get(key)?.lastOrigin ?? null
+    }
+
+    private countHostPeers(targetHost: string, excludeIdentity: string, ignore?: ReadonlySet<string>): number {
+        const excluded = peerIdentityKey(excludeIdentity)
+        const counted = new Set<string>()
+        for (const list of [this.peerList, this.offlinePeers]) {
+            for (const p of Object.values(list)) {
+                const k = peerIdentityKey(p.identity)
+                if (k === excluded || k === getSharedState.publicKeyHex || this.isKnownValidator(k) || ignore?.has(k)) continue
+                if (this.destinationOf(p).host === targetHost) counted.add(k)
+            }
         }
-        return [true, ""]
+        return counted.size
+    }
+
+    /** Enforces per-key address-change rate limits, per-host peer bounds, and verification. */
+    private checkAddressPolicy(
+        identity: string, parsedUrl: URL, urlServedByOwner: boolean, isCommit: boolean,
+        sameUrlBlocking: Peer[], ignoreForHost: ReadonlySet<string>,
+    ): string | null {
+        if (identity === getSharedState.publicKeyHex) {
+            return sameUrlBlocking.length && !urlServedByOwner ? URL_BOUND_TO_OTHER + parsedUrl.origin : null
+        }
+        const stored = this.peerList[identity] ?? this.offlinePeers[identity]
+        const storedParsed = stored ? parseNodeUrl(stored.connection.string) : null
+        const storedOrigin = storedParsed?.origin ?? null
+        const priorOrigin = storedOrigin ?? this.addressHistory.get(identity)?.lastOrigin ?? null
+        if (priorOrigin && priorOrigin !== parsedUrl.origin) {
+            const history = this.addressHistory.get(identity)
+            const now = Date.now()
+            if (!history && this.addressHistory.size >= MAX_ADDRESS_HISTORY_ENTRIES) {
+                for (const [key, entry] of this.addressHistory) {
+                    if (entry.changes.every(r => now - r.at >= ADDRESS_CHANGE_WINDOW_MS)) {
+                        this.addressHistory.delete(key)
+                    }
+                }
+                if (this.addressHistory.size >= MAX_ADDRESS_HISTORY_ENTRIES) return ADDRESS_CHANGE_RATE_LIMITED
+            }
+            if (history) {
+                history.changes = history.changes.filter(r => now - r.at < ADDRESS_CHANGE_WINDOW_MS)
+                const matchedPending = isCommit && history.changes.some(r => !r.committed && r.origin === parsedUrl.origin)
+                if (!matchedPending && history.changes.length >= ADDRESS_CHANGE_MAX_PER_WINDOW) return ADDRESS_CHANGE_RATE_LIMITED
+            }
+        }
+        const targetHost = peerDestinationHost(parsedUrl)
+        const sameHostAsStored = storedParsed !== null && peerDestinationHost(storedParsed) === targetHost
+        if (!sameHostAsStored && !this.isKnownValidator(identity) && this.countHostPeers(targetHost, identity, ignoreForHost) >= PEERS_PER_HOST_MAX) {
+            return PEER_HOST_FULL
+        }
+        if (sameUrlBlocking.length > 0 && !urlServedByOwner) return URL_BOUND_TO_OTHER + parsedUrl.origin
+        if (isCommit && priorOrigin && priorOrigin !== parsedUrl.origin && !urlServedByOwner) return ADDRESS_CHANGE_UNVERIFIED
+        return null
     }
 
     private findPeersByUrl(
@@ -805,20 +895,25 @@ export default class PeerManager {
         for (const list of lists) {
             for (const candidate of Object.values(list)) {
                 if (candidate.identity === exceptIdentity) continue
-                if (this.originOf(candidate) === origin) matches.push(candidate)
+                if (this.destinationOf(candidate).origin === origin) matches.push(candidate)
             }
         }
         return matches
     }
 
-    /** The origin of an entry's URL, parsed once per connection string. */
-    private originOf(peer: Peer): string | null {
+    /** Parse each stored connection once for binding and host checks. */
+    private destinationOf(peer: Peer) {
         const connection = peer.connection.string
         const cached = this.origins.get(peer)
-        if (cached && cached.connection === connection) return cached.origin
-        const origin = parseNodeUrl(connection)?.origin ?? null
-        this.origins.set(peer, { connection, origin })
-        return origin
+        if (cached && cached.connection === connection) return cached
+        const url = parseNodeUrl(connection)
+        const destination = {
+            connection,
+            origin: url?.origin ?? null,
+            host: url ? peerDestinationHost(url) : null,
+        }
+        this.origins.set(peer, destination)
+        return destination
     }
 
     /**
@@ -1025,7 +1120,7 @@ export default class PeerManager {
      * left out, as `setPeers` leaves it out. A key this node does not know
      * is reached at the listed address when that address passes
      * `canAddPeer`, and is left out otherwise. One list places at most
-     * LISTED_KEYS_PER_ADDRESS such keys at one host; held addresses do
+     * LISTED_KEYS_PER_HOST such keys at one host; held addresses do
      * not count towards that. The address of a peer that is online is left
      * out: that peer answers there, and a hello for another key is not for
      * it. An address held for a peer in the offline list passes here, and
@@ -1093,12 +1188,14 @@ export default class PeerManager {
                 )
                 // Counted by host: other ports of one host are the same
                 // machine to dial
-                const host = parseNodeUrl(entry.url)?.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase()
+                const parsed = parseNodeUrl(entry.url)
+                const host = parsed && peerDestinationHost(parsed)
                 if (!acceptable || !host) {
                     continue
                 }
                 const listedThere = listedAt.get(host) ?? 0
-                if (listedThere < LISTED_KEYS_PER_ADDRESS) {
+                if (listedThere < LISTED_KEYS_PER_HOST &&
+                    listedThere + peerManager.countHostPeers(host, entry.publicKey) < PEERS_PER_HOST_MAX) {
                     listedAt.set(host, listedThere + 1)
                     greeted.push(entry)
                 }
@@ -1130,6 +1227,16 @@ export default class PeerManager {
         verdict: HelloVerdict
     }> {
         const peerman = PeerManager.getInstance()
+        const dialedOrigin = parseNodeUrl(peer.connection.string)?.origin
+        const probingDifferentAddress = () => {
+            const tracked = peerman.getPeer(peer.identity) ?? peerman.getOfflinePeer(peer.identity)
+            return tracked && parseNodeUrl(tracked.connection.string)?.origin !== dialedOrigin
+        }
+        const dropIfStoredAddress = () => {
+            if (probingDifferentAddress()) return
+            peerman.removeOnlinePeer(peer.identity)
+            peerman.removeOfflinePeer(peer.identity)
+        }
         if (response.result === 200) {
             if (response.extra?.callerKnownAt !== undefined) {
                 noteCallerKnownAt(response.extra.callerKnownAt)
@@ -1153,10 +1260,9 @@ export default class PeerManager {
                 if (self && !ownAddress && peerman.getSeedPeers().some(seed => seed.connection.string === peer.connection.string)) {
                     log.error(`[PEERMANAGER] ${peer.connection.string} answered with this node's signed identity (this node reached through another address, a copy of this node, or a relay); remove that peer-list entry`)
                 } else {
-                    log.warning(`[PEERMANAGER] ${peer.connection.string} ${self ? "answered as ourselves" : `answered "Peer is us" without a valid proof for our URL ${getSharedState.exposedUrl}`}: dropping bogus peer ${peer.identity}`)
+                    log.warning(`[PEERMANAGER] ${peer.connection.string} ${self ? "answered as ourselves" : `answered "Peer is us" without a valid proof for our URL ${getSharedState.exposedUrl}`}: rejecting reply for ${peer.identity}`)
                 }
-                peerman.removeOnlinePeer(peer.identity)
-                peerman.removeOfflinePeer(peer.identity)
+                dropIfStoredAddress()
                 return { peers: [], verdict: ownAddress ? "self" : "invalid" }
             }
 
@@ -1167,13 +1273,12 @@ export default class PeerManager {
             )
             if (verdict === "invalid") {
                 log.warning(
-                    `[PEERMANAGER] ${peer.connection.string} did not prove ${peer.identity}: dropping`,
+                    `[PEERMANAGER] ${peer.connection.string} did not prove ${peer.identity}: rejecting reply`,
                 )
-                peerman.removeOnlinePeer(peer.identity)
-                peerman.removeOfflinePeer(peer.identity)
+                dropIfStoredAddress()
                 return { peers: [], verdict }
             }
-            if (verdict === "unsigned" && !peerman.getPeer(peer.identity)) {
+            if (verdict === "unsigned" && (probingDifferentAddress() || !peerman.getPeer(peer.identity))) {
                 log.warning(
                     `[PEERMANAGER] ${peer.connection.string} answered without a signed hello (old node?): not adding ${peer.identity} until it upgrades or hellos us itself`,
                 )
@@ -1183,7 +1288,7 @@ export default class PeerManager {
             const theirGenesis = response.extra.genesisHash
             const ourGenesis = getSharedState.genesisBlockHash
             if (typeof theirGenesis !== "string") {
-                if (!peerman.getPeer(peer.identity)) {
+                if (probingDifferentAddress() || !peerman.getPeer(peer.identity)) {
                     log.warning(
                         `[PEERMANAGER] ${peer.connection.string} answered without a genesis hash (old node?): not adding ${peer.identity} until it upgrades`,
                     )
@@ -1191,10 +1296,9 @@ export default class PeerManager {
                 }
             } else if (ourGenesis && theirGenesis !== ourGenesis) {
                 log.warning(
-                    `[PEERMANAGER] ${peer.connection.string} is on another network (genesis ${theirGenesis}, ours ${ourGenesis}): dropping ${peer.identity}`,
+                    `[PEERMANAGER] ${peer.connection.string} is on another network (genesis ${theirGenesis}, ours ${ourGenesis}): rejecting reply for ${peer.identity}`,
                 )
-                peerman.removeOnlinePeer(peer.identity)
-                peerman.removeOfflinePeer(peer.identity)
+                dropIfStoredAddress()
                 return { peers: [], verdict: "other-genesis" }
             }
 
@@ -1222,9 +1326,9 @@ export default class PeerManager {
                 return { peers: replyPeerlist(response.extra.peerlist), verdict }
             }
             const [added] = peerman.addPeer(peer, verdict === "verified", verdict === "verified")
-            peerman.removeOfflinePeer(peer.identity)
             // A peer we did not add gets no say in whom we greet next.
             if (!added) return { peers: [], verdict }
+            peerman.removeOfflinePeer(peer.identity)
             if (verdict === "verified") {
                 await PeerManager.noteOmniAdvert(peer, response.extra, nonce)
             }
@@ -1232,10 +1336,9 @@ export default class PeerManager {
             return { peers: replyPeerlist(response.extra.peerlist), verdict }
         } else if (response.result === 409) {
             log.warning(
-                `[PEERMANAGER] ${peer.connection.string} refused our hello: ${peer.identity} is on another network (genesis ${response.extra?.genesisHash ?? "unknown"}): dropping`,
+                `[PEERMANAGER] ${peer.connection.string} refused our hello: ${peer.identity} is on another network (genesis ${response.extra?.genesisHash ?? "unknown"}): rejecting reply`,
             )
-            peerman.removeOnlinePeer(peer.identity)
-            peerman.removeOfflinePeer(peer.identity)
+            dropIfStoredAddress()
             return { peers: [], verdict: "other-genesis" }
         } else if (response.extra?.inconclusive !== true) {
             // A timeout on a budget a failed Omni connect cut short is no
@@ -1389,6 +1492,9 @@ export default class PeerManager {
             )
             return
         }
+        const dialedOrigin = parseNodeUrl(peer.connection.string)?.origin
+        const trackedOrigin = parseNodeUrl(tracked.connection.string)?.origin
+        if (dialedOrigin && trackedOrigin && dialedOrigin !== trackedOrigin) return
 
         tracked.status.online = false
         tracked.status.timestamp = Date.now()

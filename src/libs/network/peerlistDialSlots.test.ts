@@ -115,6 +115,7 @@ beforeEach(async () => {
     for (const identity of Object.keys(manager.getOfflinePeers())) {
         manager.removeOfflinePeer(identity)
     }
+    manager.resetAddressChanges()
     manager.setValidatorKeys(validators.map(v => v.address))
 
     ;(PeerManager as any).sayHelloToPeer = (peer: InstanceType<typeof Peer>) =>
@@ -183,7 +184,7 @@ describe("peerlist dial slotting and cooldown", () => {
         manager.setValidatorKeys(validators.map(v => v.address))
 
         for (let i = 0; i < ONLINE_NON_VALIDATOR_MAX; i++) {
-            manager.addPeer(new Peer(`http://198.51.100.1:${20_000 + i}`, freshKey()))
+            manager.addPeer(new Peer(`http://10.${(i >> 8) & 255}.${i & 255}.1:53550`, freshKey()))
         }
 
         await manager.setPeers([
