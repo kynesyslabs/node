@@ -60,6 +60,7 @@ SUITE_FILES=(
     src/libs/peer/peerReplyBound.test.ts
     src/libs/network/boundedJson.test.ts
     src/libs/network/clientJsonNames.test.ts
+    src/libs/network/clientJsonMembers.test.ts
     src/libs/omniprotocol/transport/MessageFramer.retained.test.ts
     src/libs/omniprotocol/transport/MessageFramer.requestCharge.test.ts
     src/libs/omniprotocol/transport/ConnectionPool.capEviction.test.ts

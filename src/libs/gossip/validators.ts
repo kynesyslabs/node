@@ -172,7 +172,7 @@ export async function validateHeightsMessage(
 
     let record: unknown
     try {
-        record = JSON.parse(payload)
+        record = parseBoundedJson<unknown>(payload)
     } catch {
         log.debug("[GOSSIP] heights reject: payload is not JSON")
         recordVerdict("heights", "reject")
@@ -353,7 +353,7 @@ export async function validateBlockMessage(
 
     let block: Block
     try {
-        block = JSON.parse(new TextDecoder().decode(data))
+        block = parseBoundedJson<Block>(new TextDecoder().decode(data))
     } catch {
         log.debug("[GOSSIP] block reject: payload is not JSON")
         recordVerdict("blocks", "reject")
