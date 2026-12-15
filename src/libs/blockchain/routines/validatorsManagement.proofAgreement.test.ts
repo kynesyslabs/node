@@ -57,14 +57,9 @@ function parsedTx(over: { slot?: number; signers?: string[]; mint?: string } = {
     }
 }
 
-const HOLDS = {
-    context: { slot: 7 },
-    value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }],
-}
-
 /** What each stub endpoint answers to getParsedTransaction, by host and signature; null when absent. A function is awaited. */
 let stubs: Record<string, Record<string, unknown>> = {}
-/** Awaited at every getParsedTokenAccountsByOwner, with the endpoint's host; a throw is that endpoint's failure. */
+/** Awaited at every owner holding check, with the endpoint's host; a throw is that endpoint's failure. */
 let onOwnerRead: (host: string) => unknown = () => {}
 /** Never answers: the endpoint is silent until the read timeout. */
 const silent = () => new Promise<never>(() => {})
@@ -89,9 +84,32 @@ beforeAll(() => {
         const value = signature in known ? known[signature] : null
         return (typeof value === "function" ? await value() : value) as never
     } as never)
-    spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockImplementation(async function (this: Connection) {
+    spyOn(Connection.prototype, "getTokenLargestAccounts").mockImplementation(async function (
+        this: Connection,
+        mint: PublicKey,
+    ) {
         await onOwnerRead(new URL(this.rpcEndpoint).host)
-        return HOLDS
+        return {
+            context: { slot: 7 },
+            value: [{ address: mint, amount: "1", decimals: 0, uiAmount: 1 }],
+        } as never
+    } as never)
+    spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(async function (
+        this: Connection,
+        address: PublicKey,
+    ) {
+        return {
+            context: { slot: 7 },
+            value: {
+                data: {
+                    program: "spl-token",
+                    parsed: {
+                        type: "account",
+                        info: { mint: address.toBase58(), owner: OWNER, tokenAmount: { amount: "1" } },
+                    },
+                },
+            },
+        } as never
     } as never)
     setNftAllowlistForTesting([MINT])
 })

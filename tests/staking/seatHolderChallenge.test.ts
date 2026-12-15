@@ -150,9 +150,10 @@ function transferTxObj(slot = 200) {
     }
 }
 
-const HOLDS_OWNER = {
+const OWNER_HOLDING_ATA = "So11111111111111111111111111111111111111112"
+const LARGEST_OWNER = {
     context: { slot: 300 },
-    value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }],
+    value: [{ address: new PublicKey(OWNER_HOLDING_ATA), amount: "1", decimals: 0, uiAmount: 1 }],
 }
 
 let txStubs: Record<string, Record<string, unknown>> = {}
@@ -194,12 +195,15 @@ beforeAll(() => {
         const host = new URL(this.rpcEndpoint).host
         const addr = pubkey.toBase58()
         const known = acctStubs[host] ?? {}
+        if (!(addr in known) && addr === OWNER_HOLDING_ATA) {
+            return tokenAccountResp(MINT, BUYER, "1", 300) as never
+        }
         const value = addr in known ? known[addr] : MISSING
         if (value instanceof Error) throw value
         return value as never
     } as never)
-    ownerSpy = spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockImplementation(
-        async () => HOLDS_OWNER as never,
+    ownerSpy = spyOn(Connection.prototype, "getTokenLargestAccounts").mockImplementation(
+        async () => LARGEST_OWNER as never,
     )
     gcrSpy = spyOn(GCR, "getGCRValidatorByMint").mockResolvedValue(null as never)
     tipSpy = spyOn(Chain, "getLastBlockNumber").mockResolvedValue(10)
@@ -840,7 +844,7 @@ describe("D2 cross-owner rebind on current holding", () => {
                 markMintStarted()
                 return mintAccountResp("1", 0) as never
             }
-            if (addr === HOLDER_ATA) {
+            if (addr === HOLDER_ATA || addr === OWNER_HOLDING_ATA) {
                 return tokenAccountResp(MINT, BUYER, "1") as never
             }
             return MISSING as never
