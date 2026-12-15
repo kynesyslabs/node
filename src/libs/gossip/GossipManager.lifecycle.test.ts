@@ -253,6 +253,17 @@ describe("GossipManager sidecar lifecycle", () => {
         ])
     })
 
+    it("answers a message dropped at its topic's in-flight cap, so the sidecar's verdict slot is freed", async () => {
+        const gm = manager() as any
+        const sent: Array<Record<string, unknown>> = []
+        spyOn(gm, "send").mockImplementation((m: Record<string, unknown>) => { sent.push(m) })
+        spyOn(gm.inflight, "claim").mockImplementation(() => false)
+        const handled = spyOn(gm, "onIpcMessage").mockImplementation(async () => undefined)
+        gm.onIpcData(Buffer.from(JSON.stringify({ type: "message", topic: "demos/txs/1", id: "m1", data: "" }) + "\n"))
+        expect(handled).not.toHaveBeenCalled()
+        expect(sent).toEqual([{ type: "verdict", id: "m1", result: "ignore" }])
+    })
+
     it("allows retry after applying is skipped or fails", async () => {
         const gm = manager() as any
         const send = spyOn(gm, "send").mockImplementation(() => undefined)

@@ -809,7 +809,12 @@ export class GossipManager {
                 continue
             }
             const topic = msg.type === "message" ? String(msg.topic) : null
-            if (topic !== null && !this.claimValidationSlot(topic)) continue
+            if (topic !== null && !this.claimValidationSlot(topic)) {
+                // The sidecar holds a verdict slot for every message it
+                // delivers: a dropped one is answered, or its slot stays held.
+                this.sendVerdict(typeof msg.id === "string" ? msg.id : undefined, "ignore")
+                continue
+            }
             this.onIpcMessage(msg)
                 .catch(e =>
                     log.error(

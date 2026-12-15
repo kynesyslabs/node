@@ -32,6 +32,61 @@ function objectDepthVerdict(data, maxDepth, onTooDeep) {
     return "accept"
 }
 
+/**
+ * The block hash the message names in its top-level "hash" member (the last
+ * one, as JSON.parse keeps), when it is 64 lowercase hex, or null. One pass
+ * that skips string contents and nested values; escapes in the name or the
+ * value make it null, which only skips the dedup (the node still judges).
+ */
+export function topLevelHash(data) {
+    let depth = 0
+    let found = null
+    let expectKey = false
+    let pendingKey = null
+    for (let i = 0; i < data.length; i++) {
+        const byte = data[i]
+        if (byte === 34) {
+            let end = i + 1
+            let escaped = false
+            while (end < data.length && data[end] !== 34) {
+                if (data[end] === 92) {
+                    escaped = true
+                    end++
+                }
+                end++
+            }
+            if (end >= data.length) return null
+            if (depth === 1) {
+                const text = escaped ? null : new TextDecoder().decode(data.subarray(i + 1, end))
+                if (expectKey) {
+                    pendingKey = text
+                    expectKey = false
+                } else if (pendingKey === "hash") {
+                    found = text !== null && /^[0-9a-f]{64}$/.test(text) ? text : null
+                    pendingKey = null
+                } else {
+                    pendingKey = null
+                }
+            }
+            i = end
+        } else if (byte === 123 || byte === 91) {
+            if (depth === 1) {
+                if (pendingKey === "hash") found = null
+                pendingKey = null
+            }
+            depth++
+            if (depth === 1) expectKey = byte === 123
+        } else if (byte === 125 || byte === 93) {
+            depth--
+        } else if (depth === 1 && byte === 44) {
+            expectKey = true
+            if (pendingKey === "hash") found = null
+            pendingKey = null
+        }
+    }
+    return found
+}
+
 export function txDepthValidator(rawDepth, onTooDeep) {
     const maxDepth = Number(rawDepth)
     if (!Number.isSafeInteger(maxDepth) || maxDepth < 1) {
@@ -117,16 +172,13 @@ export class BlockPolicy {
         if (!this.takeFromSource(peer)) return "ignore"
         if (objectDepthVerdict(msg.data, 64) !== "accept") return "ignore"
         if (this.verified.size > 0) {
-            try {
-                // Confirmed blocks are deduped by hash.
-                const block = JSON.parse(new TextDecoder().decode(msg.data))
-                const hash = block?.hash
-                if (this.verified.has(hash)) {
-                    this.remember(hash)
-                    return "ignore"
-                }
-            } catch {
-                // Preserve the application's verdict for malformed new blocks.
+            // Confirmed blocks are deduped by hash, read without parsing the
+            // message: a flat object of many short members costs JSON.parse
+            // about 100 ms a MiB, paid here before the node ever sees it.
+            const hash = topLevelHash(msg.data)
+            if (hash !== null && this.verified.has(hash)) {
+                this.remember(hash)
+                return "ignore"
             }
         }
         return "accept"
