@@ -1418,6 +1418,98 @@ export default class Mempool {
     }
 
     /**
+     * Reads the balance of every fee payer of `txs` that `balances` lacks,
+     * in batched reads, keyed as feePayerBalanceRefusal looks them up.
+     */
+    private static async seedPayerBalances(
+        txs: Transaction[],
+        tip: number,
+        balances: Map<string, bigint>,
+    ): Promise<void> {
+        const wanted = new Set<string>()
+        for (const tx of txs) {
+            let debit: ReturnType<typeof Mempool.feePayerDebit>
+            try {
+                debit = this.feePayerDebit(tx, tip)
+            } catch {
+                continue
+            }
+            if (debit === null || typeof debit === "string") continue
+            const key = debit.payer.toLowerCase()
+            if (!balances.has(key)) wanted.add(key)
+        }
+        if (wanted.size === 0) return
+        const read = await readState("fee payer balances", async () => {
+            const { default: GCR } = await import("./gcr/gcr")
+            return GCR.getAccountBalancesOrThrow([...wanted])
+        })
+        for (const [key, balance] of read) balances.set(key, balance)
+    }
+
+    /**
+     * `txs` less those whose fee payer cannot fund them at `tip` on top of
+     * what its pooled txs debit it, judged before a peer's merge pays for
+     * signature checks. Each tx is judged on its own here: one not verified
+     * yet must not use up its payer's funds for another. The batch is judged
+     * cumulatively once verified (store, feePayerBalanceRefusal).
+     */
+    private static async fundedBeforeVerification(
+        txs: Transaction[],
+        tip: number,
+    ): Promise<{ kept: Transaction[]; refused: Array<[string, string]> }> {
+        const batchHashes = new Set(txs.map(tx => tx.hash))
+        const pooled = new Map<string, bigint>()
+        const balances = new Map<string, bigint>()
+        const judgeable = txs.filter(tx => {
+            try {
+                this.feePayerDebit(tx, tip)
+                return true
+            } catch {
+                return false
+            }
+        })
+        await this.seedPooledDebits(judgeable, tip, pooled, batchHashes)
+        await this.seedPayerBalances(judgeable, tip, balances)
+        const kept: Transaction[] = []
+        const refused: Array<[string, string]> = []
+        for (const tx of txs) {
+            let debit: ReturnType<typeof Mempool.feePayerDebit>
+            try {
+                debit = this.feePayerDebit(tx, tip)
+            } catch {
+                refused.push([String(tx?.hash), "fee payer cannot be resolved"])
+                continue
+            }
+            if (debit === null) {
+                kept.push(tx)
+                continue
+            }
+            if (typeof debit === "string") {
+                refused.push([tx.hash, debit])
+                continue
+            }
+            const balance = balances.get(debit.payer.toLowerCase()) ?? 0n
+            const required = (pooled.get(debit.payerKey) ?? 0n) + debit.requiredDebit
+            if (balance < required) {
+                refused.push([tx.hash, `fee payer balance ${balance.toString()} < required debit ${required.toString()}`])
+                continue
+            }
+            kept.push(tx)
+        }
+        return { kept, refused }
+    }
+
+    /** Logs the first few of a batch's refusals and a count of the rest: a peer chooses how many there are. */
+    private static logRefusals(refused: ReadonlyArray<[string, string]>): void {
+        for (const [hash, reason] of refused.slice(0, 3)) {
+            log.error(`[Mempool.receive] Rejecting tx ${String(hash).slice(0, 80)}: ${reason}`)
+        }
+        if (refused.length > 3) {
+            log.error(`[Mempool.receive] Rejected ${refused.length - 3} more txs of the batch on their fee payer's funds`)
+        }
+    }
+
+    /**
      * Why a gossiped seat transaction may not enter the pool, or null. Judges
      * every seat transaction type (`SEAT_TX_TYPES`) under `nftValidatorGating`
      * via `judgeSeatTransactions` and records the local verdict.
@@ -2519,6 +2611,22 @@ export default class Mempool {
             unseenTransactions.push(...kept)
         }
 
+        // A peer's txs whose payer cannot fund them are refused before their
+        // signatures are checked, with the payers' balances read in batches.
+        const precheckTip = getSharedState.lastBlockNumber ?? 0
+        if (
+            peerSupplied &&
+            options.rebuild !== true &&
+            options.lockedCandidate !== true &&
+            unseenTransactions.length > 0 &&
+            isForkActive("mempoolBalanceCheck", precheckTip)
+        ) {
+            const { kept, refused } = await this.fundedBeforeVerification(unseenTransactions, precheckTip)
+            this.logRefusals(refused)
+            unseenTransactions.length = 0
+            unseenTransactions.push(...kept)
+        }
+
         if (unseenTransactions.length === 0) {
             if (!returnDiff) return { success: true, mempool: [] }
             const pool = await this.getMempool(blockNumber)
@@ -2857,7 +2965,9 @@ export default class Mempool {
                 const committed = new Map<string, bigint>()
                 const batchHashes = new Set(validTransactions.map(tx => tx.hash))
                 await this.seedPooledDebits(validTransactions, balanceTip, committed, batchHashes)
+                await this.seedPayerBalances(validTransactions, balanceTip, balances)
                 const fundedTransactions: Transaction[] = []
+                const refused: Array<[string, string]> = []
                 for (const tx of validTransactions) {
                     const refusal = await this.feePayerBalanceRefusal(
                         tx,
@@ -2867,13 +2977,12 @@ export default class Mempool {
                         batchHashes,
                     )
                     if (refusal !== null) {
-                        log.error(
-                            `[Mempool.receive] Rejecting tx ${tx.hash}: ${refusal}`,
-                        )
+                        refused.push([tx.hash, refusal])
                         continue
                     }
                     fundedTransactions.push(tx)
                 }
+                this.logRefusals(refused)
                 validTransactions.length = 0
                 validTransactions.push(...fundedTransactions)
             }

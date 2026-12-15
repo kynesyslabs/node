@@ -20,7 +20,7 @@ import {
 } from "@kynesyslabs/demosdk/types"
 import _ from "lodash"
 import log from "src/utilities/logger"
-import { chargeMerge, reserveMergeBytes } from "./mergeBudget"
+import { chargeMerge, inPeerMergeQueue, reserveMergeBytes } from "./mergeBudget"
 import { getSharedState } from "src/utilities/sharedState"
 import PeerManager from "src/libs/peer/PeerManager"
 import Mempool from "src/libs/blockchain/mempool"
@@ -270,11 +270,22 @@ export default class ServerHandlers {
         try {
             // The request vouches for the identity txs it carries, in the
             // round the sender names (see identityQuorum).
-            response = await Mempool.receive(txs, true, {
-                from: sender,
-                round: envelope?.blockRef,
-                mergePeer: sender,
-            })
+            const queued = await inPeerMergeQueue(sender, () =>
+                Mempool.receive(txs, true, {
+                    from: sender,
+                    round: envelope?.blockRef,
+                    mergePeer: sender,
+                }),
+            )
+            if (queued === null) {
+                return {
+                    result: 429,
+                    response: "Mempool exchange busy",
+                    extra: "Mempool not merged",
+                    requireReply: false,
+                }
+            }
+            response = queued.value
         } catch (error) {
             log.error("[handleMempool] Error receiving mempool: " + error)
         }

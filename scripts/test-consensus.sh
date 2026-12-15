@@ -97,6 +97,7 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/storableRows.test.ts
     src/libs/blockchain/gcr/gcr.balanceOrThrow.test.ts
     src/libs/blockchain/mempool.balanceCheck.test.ts
+    src/libs/network/mergeQueue.test.ts
     src/libs/blockchain/mempool.caps.test.ts
     src/libs/blockchain/mempool.seatGossip.test.ts
     src/libs/blockchain/mempool.nonceIntegrity.test.ts

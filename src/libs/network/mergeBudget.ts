@@ -1,5 +1,6 @@
 import { txWireBytes } from "src/libs/blockchain/mempoolLimits"
 import { TxRateLimiter } from "src/libs/gossip/rateLimit"
+import { KeyedInFlightCap } from "src/libs/network/routines/nodecalls/inFlightCap"
 import {
     MERGE_BYTES_BURST,
     MERGE_BYTES_PER_SEC,
@@ -92,8 +93,30 @@ export function chargeMerge(sender: string, txs: readonly unknown[], reservedByt
     return null
 }
 
+/**
+ * Peers' merges run in their own queue: one at a time per sender and 16 in
+ * all, with a short wait inside the sender's exchange budget
+ * (MERGE_EXCHANGE_BUDGET_MS), so one member's frames cannot hold every
+ * merge slot or pile up behind each other.
+ */
+let peerMerges = new KeyedInFlightCap(1, 16, 2, 64, 3_000)
+
+/** `work` run in `sender`'s turn of the peer merge queue; null when the queue refused it. */
+export async function inPeerMergeQueue<T>(
+    sender: string,
+    work: () => Promise<T>,
+): Promise<{ value: T } | null> {
+    let outcome: { value: T } | null = null
+    await peerMerges.run(budgetKey(sender), async () => {
+        outcome = { value: await work() }
+        return { result: 200, response: null, require_reply: false, extra: null }
+    })
+    return outcome
+}
+
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export function __resetMergeBudget(): void {
     budget = newBudget()
     bytesBudget = newBytesBudget()
+    peerMerges = new KeyedInFlightCap(1, 16, 2, 64, 3_000)
 }

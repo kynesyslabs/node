@@ -388,7 +388,12 @@ export const handleMempoolMerge: OmniHandler<Buffer> = async ({
 
     const { default: mempoolModule } =
         await import("src/libs/blockchain/mempool")
-    const result = await mempoolModule.receive(transactions as any, true, { mergePeer: context.peerIdentity })
+    const { inPeerMergeQueue } = await import("src/libs/network/mergeBudget")
+    const queued = await inPeerMergeQueue(sender, () =>
+        mempoolModule.receive(transactions as any, true, { mergePeer: context.peerIdentity }),
+    )
+    if (queued === null) return encodeMempoolResponse({ status: 429, transactions: [] })
+    const result = queued.value
 
     // One merge request's worth of our pool, as the HTTP merge answers; the
     // rest reaches the peer through our own requests to it.

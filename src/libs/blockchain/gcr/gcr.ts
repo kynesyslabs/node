@@ -182,6 +182,26 @@ export default class GCR {
         return account ? BigInt(account.balance) : 0n
     }
 
+    /**
+     * The balance of each of `pubkeys` (0 for a missing account), keyed as
+     * given, in reads of at most 256 accounts. Throws when a read fails.
+     */
+    static async getAccountBalancesOrThrow(pubkeys: readonly string[]): Promise<Map<string, bigint>> {
+        const db = await Datasource.getInstance()
+        const gcrRepository = db.getDataSource().getRepository(GCRMain)
+        const out = new Map<string, bigint>()
+        for (let at = 0; at < pubkeys.length; at += 256) {
+            const chunk = pubkeys.slice(at, at + 256)
+            const accounts = await gcrRepository.find({
+                where: { pubkey: In(chunk.map(foldAddress)) },
+                select: ["pubkey", "balance"],
+            })
+            const byKey = new Map(accounts.map(account => [account.pubkey, BigInt(account.balance)]))
+            for (const pubkey of chunk) out.set(pubkey, byKey.get(foldAddress(pubkey)) ?? 0n)
+        }
+        return out
+    }
+
     static async getAccountNonce(pubkey: string): Promise<number> {
         pubkey = foldAddress(pubkey)
         const db = await Datasource.getInstance()
