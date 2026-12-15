@@ -125,6 +125,48 @@ export function cosmosHrpRefusal(
     return null
 }
 
+/** EVM networks of `chainIds.eth` that are mainnets. */
+export const XM_EVM_MAINNET_SUBCHAINS: ReadonlySet<string> = new Set([
+    "mainnet",
+    "arbitrumOne",
+    "arbitrumNova",
+    "base",
+    "polygon",
+])
+
+/**
+ * Whether a link may name this network: a supported chain and one of its
+ * configured networks, mainnet or testnet (`chainIds.eth` for EVM, the
+ * chain's `chainProviders` entry for the others).
+ */
+export function xmNetworkListed(chain: unknown, subchain: unknown): boolean {
+    if (typeof chain !== "string" || typeof subchain !== "string") return false
+    if (!XM_SUPPORTED_CHAINS.has(chain)) return false
+    const networks = (chain === "evm"
+        ? chainIds.eth
+        : (chainProviders as Record<string, Record<string, string>>)[chain]) as Record<string, unknown> | undefined
+    return networks != null && Object.prototype.hasOwnProperty.call(networks, subchain)
+}
+
+/**
+ * Whether linking `address` on this network earns wallet points: listed
+ * mainnets only, each network once. A Cosmos Hub address linked under `ibc`
+ * is the `atom` mainnet wallet again, so it earns under `atom` only.
+ */
+export function xmPointsNetwork(chain: string, subchain: string, address: string): boolean {
+    if (!xmNetworkListed(chain, subchain)) return false
+    if (chain === "evm") return XM_EVM_MAINNET_SUBCHAINS.has(subchain)
+    if (subchain !== "mainnet") return false
+    if (chain === "ibc") {
+        try {
+            return fromBech32(address.trim()).prefix.toLowerCase() !== "cosmos"
+        } catch {
+            return false
+        }
+    }
+    return true
+}
+
 /**
  * Why a cross-chain identity target names an unsupported chain, an unlisted
  * subchain, a mismatched EVM chainId, or an unlisted Cosmos Bech32 prefix,
@@ -156,22 +198,12 @@ export function xmNetworkRefusal(target: unknown): string | null {
         ) {
             return "Failed: EVM chainId must be a positive safe integer. Transaction not applied."
         }
-        if (chainId === chainIds.eth.sepolia || subchain === "sepolia") {
-            return "Failed: Testnet addresses are not supported"
-        }
         const evmChainIds = chainIds.eth as Record<string, number>
         if (!Object.prototype.hasOwnProperty.call(evmChainIds, subchain)) {
             return "Failed: Unsupported chain"
         }
         if (evmChainIds[subchain] !== chainId) {
             return "Failed: ChainId does not match the given subchain"
-        }
-        return null
-    }
-
-    if (chain === "solana") {
-        if (subchain !== "mainnet") {
-            return "Failed: Testnet addresses are not supported"
         }
         return null
     }

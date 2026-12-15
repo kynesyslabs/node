@@ -4,7 +4,7 @@
  * prefixes), independent of the client's `isEVM` flag.
  */
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { mockDatasource, mockLogger, mockXmLocalSdk } from "@/utilities/testSupport/coreMocks"
@@ -28,6 +28,19 @@ mockLogger()
 mockXmLocalSdk()
 
 const IdentityManager = (await import("./identityManager")).default
+const TxValidatorPool = (await import("@/libs/blockchain/validation/txValidatorPool")).default
+
+// Worker-verified chains (EVM, Cosmos) need the pool running.
+let savedIdentity: unknown
+beforeAll(async () => {
+    savedIdentity = getSharedState.identity
+    getSharedState.identity = { masterSeed: new Uint8Array(128).fill(7) } as never
+    await TxValidatorPool.getInstance().start(1)
+})
+afterAll(async () => {
+    await TxValidatorPool.getInstance().stop()
+    getSharedState.identity = savedIdentity as never
+})
 
 const SENDER = "0x" + "ab".repeat(32)
 
@@ -101,7 +114,7 @@ describe("IdentityManager xm network allow-list", () => {
         }
     })
 
-    it("refuses EVM links with missing chainId, mismatched chainId, or sepolia even when isEVM is false", async () => {
+    it("refuses EVM links with missing chainId, mismatched chainId or an unlisted network even when isEVM is false", async () => {
         const evm = evmFixture()
         const lowerAddr = evm.targetAddress.toLowerCase()
 
@@ -112,8 +125,8 @@ describe("IdentityManager xm network allow-list", () => {
         const mismatched = await payloadFor(evm, { subchain: "mainnet", chainId: 137, isEVM: false, targetAddress: lowerAddr })
         expect((await IdentityManager.filterConnections(SENDER, mismatched)).success).toBe(false)
 
-        const sepolia = await payloadFor(evm, { subchain: "sepolia", chainId: 11155111, isEVM: false, targetAddress: lowerAddr })
-        expect((await IdentityManager.filterConnections(SENDER, sepolia)).success).toBe(false)
+        const invented = await payloadFor(evm, { subchain: "inventedNet", chainId: 999, isEVM: false, targetAddress: lowerAddr })
+        expect((await IdentityManager.filterConnections(SENDER, invented)).success).toBe(false)
 
         const protoKey = await payloadFor(evm, { subchain: "toString", chainId: 1, isEVM: true, targetAddress: lowerAddr })
         expect((await IdentityManager.filterConnections(SENDER, protoKey)).success).toBe(false)
@@ -144,9 +157,11 @@ describe("IdentityManager xm network allow-list", () => {
         }
     })
 
-    it("accepts listed EVM networks", async () => {
+    it("accepts listed EVM networks, testnets included", async () => {
         const evm = evmFixture()
         for (const [subchain, chainId] of [
+            ["sepolia", 11155111],
+            ["holesky", 17000],
             ["mainnet", 1],
             ["arbitrumOne", 42161],
             ["arbitrumNova", 42170],
