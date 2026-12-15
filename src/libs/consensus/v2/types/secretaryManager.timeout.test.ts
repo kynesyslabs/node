@@ -164,10 +164,18 @@ describe("SecretaryManager.releaseAfterTimeout", () => {
             return true
         })
         // The first release's greenlight send is slow, like a peer that
-        // accepts the connection but never answers.
+        // accepts the connection but never answers. The next phase begins
+        // while it is still sending: tied to the send, not to a wall-clock
+        // timer, so a stalled runner cannot let the release finish first.
         const slow = member(WAITING_A, async () => false)
         slow.longCall = jest.fn(async () => {
-            await sleep(40)
+            if (slow.longCall.mock.calls.length === 1) {
+                await sleep(10)
+                manager.ourValidatorPhase = phase(6, true) as any
+                manager.shard.validationPhases[WAITING_A] = phase(6, true) as any
+                manager.shard.validationPhases[SILENT_ONLINE] = phase(6, true) as any
+            }
+            await sleep(30)
             return { result: 200, response: "ok", require_reply: false, extra: null }
         })
         manager.shard = {
@@ -190,13 +198,6 @@ describe("SecretaryManager.releaseAfterTimeout", () => {
         // Second timeout while the first release is still pinging.
         ;(manager as any).startTimeoutRelease()
         expect(pings).toBe(1)
-
-        // The next phase begins while the first release is still sending.
-        setTimeout(() => {
-            manager.ourValidatorPhase = phase(6, true) as any
-            manager.shard.validationPhases[WAITING_A] = phase(6, true) as any
-            manager.shard.validationPhases[SILENT_ONLINE] = phase(6, true) as any
-        }, 50)
 
         await (manager as any).timeoutRelease
         // The queued release is now running.
