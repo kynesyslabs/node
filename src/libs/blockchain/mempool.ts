@@ -13,7 +13,7 @@ import { MempoolTx } from "@/model/entities/Mempool"
 import { GCREditBalance, Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import { getSharedState } from "@/utilities/sharedState"
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
-import TxValidatorPool from "./validation/txValidatorPool"
+import TxValidatorPool, { type PoolLane } from "./validation/txValidatorPool"
 import { isSystemRelayTx } from "./validation/systemRelayTx"
 import { verifyRelayTxInPool } from "./validation/relayVerifyPool"
 import type { TxValidationResult } from "./validation/types"
@@ -99,8 +99,10 @@ import {
     READ_PAGE_MAX_BYTES,
     TLSN_PRESENTATION_CHECKS_PER_BLOCK,
     TRANSACTION_STATUS,
+    MERGE_FEE_FREE_TXS_MAX,
 } from "@/utilities/constants"
 import { pageReplyBytes } from "./readPage"
+import { normalizeAccount } from "@/libs/l2ps/editConservation"
 import {
     EvictionCandidate,
     MempoolRejectReason,
@@ -1330,6 +1332,39 @@ export default class Mempool {
     }
 
     /**
+     * `txs` with at most MERGE_FEE_FREE_TXS_MAX of those that debit their fee
+     * payer nothing at `tip` (or a debit that cannot be judged), in their
+     * order; the others are left out for now.
+     */
+    private static withinFeeFreeMergeCap(txs: Transaction[], tip: number): Transaction[] {
+        let feeFree = 0
+        let leftOut = 0
+        const kept = txs.filter(tx => {
+            // A debit that cannot be judged is no fee either
+            let paying = false
+            try {
+                const debit = this.feePayerDebit(tx, tip)
+                paying = debit !== null && typeof debit === "object"
+            } catch {
+                paying = false
+            }
+            if (paying) return true
+            if (feeFree < MERGE_FEE_FREE_TXS_MAX) {
+                feeFree++
+                return true
+            }
+            leftOut++
+            return false
+        })
+        if (leftOut > 0) {
+            log.warning(
+                `[Mempool.receive] Leaving out ${leftOut} txs with no fee debit for now: over ${MERGE_FEE_FREE_TXS_MAX} in one merge`,
+            )
+        }
+        return kept
+    }
+
+    /**
      * Seeds `committed` with what the pool already debits each fee payer of
      * `txs`, in one read, so judging the batch reads the pool once.
      */
@@ -1908,8 +1943,9 @@ export default class Mempool {
 
     /**
      * The round's candidate `txs` with only the seat txs this node admitted
-     * itself, and of those the SEAT_TXS_JUDGED_PER_BATCH lowest hashes; the
-     * rest stay pooled for a later round. A merge judges and imports that
+     * itself, and of those at most SEAT_TXS_JUDGED_PER_BATCH, lowest hashes
+     * first, whose nonces can run (chooseRunnableSeats); the rest stay
+     * pooled for a later round. A merge judges and imports that
      * many per peer batch, so one member may hold more than another, but
      * the lowest hashes of all of them reach every member's pool, and taking
      * only those keeps the members' blocks equal. Our locked block's txs are
@@ -1920,14 +1956,84 @@ export default class Mempool {
         const { isStakingTxType } = await import("src/features/staking/types")
         const locked = this.lockedHashes()
         const counted = (tx: T) => isStakingTxType(tx.content?.type ?? "") && !locked.has(tx.hash)
-        const kept = new Set(
-            txs
-                .filter(tx => counted(tx) && seatAdmittedHere(tx.hash))
-                .map(tx => tx.hash)
-                .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-                .slice(0, SEAT_TXS_JUDGED_PER_BATCH),
-        )
-        return txs.filter(tx => !counted(tx) || kept.has(tx.hash))
+        const eligible = txs.filter(tx => counted(tx) && seatAdmittedHere(tx.hash))
+        const chosen = await this.chooseRunnableSeats(txs, counted, eligible)
+        return txs.filter(tx => !counted(tx) || chosen.has(tx.hash))
+    }
+
+    /**
+     * The hashes of at most SEAT_TXS_JUDGED_PER_BATCH txs of `eligible`,
+     * lowest hash first, each taken with the seat txs its nonce needs: each
+     * nonce it edits must follow its account's confirmed nonce with no gap,
+     * through nonces the round's other txs take (they stay listed) or seat
+     * txs taken with it. A seat tx whose nonce cannot run this round would
+     * hold a slot until it expires and keep runnable ones out, and one taken
+     * without the seat tx before it would fail the nonce filter the same way
+     * each round. Judged on the list and the tip alone, so every member
+     * holding the list judges it alike.
+     */
+    private static async chooseRunnableSeats<T extends Transaction>(
+        txs: T[],
+        isSeat: (tx: T) => boolean,
+        eligible: T[],
+    ): Promise<Set<string>> {
+        const chosen = new Set<string>()
+        if (eligible.length === 0) return chosen
+        const nonceAccounts = (tx: T): string[] =>
+            (Array.isArray(tx.content?.gcr_edits) ? tx.content.gcr_edits : [])
+                .filter(edit => edit?.type === "nonce")
+                .map(edit => normalizeAccount((edit as { account: string }).account))
+        const byHash = [...eligible].sort((a, b) => (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0))
+        const seatAccounts = new Set(byHash.flatMap(nonceAccounts))
+        const listed = new Map<string, Set<number>>()
+        for (const tx of txs) {
+            const nonce = tx.content?.nonce
+            if (isSeat(tx) || !Number.isSafeInteger(nonce)) continue
+            for (const account of nonceAccounts(tx)) {
+                if (!seatAccounts.has(account)) continue
+                let nonces = listed.get(account)
+                if (!nonces) listed.set(account, (nonces = new Set()))
+                nonces.add(nonce)
+            }
+        }
+        // The lowest-hash eligible seat tx at each account and nonce.
+        const seatAt = new Map<string, T>()
+        for (const tx of byHash) {
+            for (const account of nonceAccounts(tx)) {
+                const key = `${account}:${tx.content?.nonce}`
+                if (!seatAt.has(key)) seatAt.set(key, tx)
+            }
+        }
+        const { default: GCR } = await import("./gcr/gcr")
+        const confirmed = seatAccounts.size > 0 ? await GCR.getAccountNonces([...seatAccounts]) : {}
+        // Adds `tx` and the seat txs before it to `need`; false when a nonce has no tx.
+        const withPredecessors = (tx: T, need: Set<T>): boolean => {
+            if (need.has(tx)) return true
+            need.add(tx)
+            const nonce = tx.content?.nonce
+            return nonceAccounts(tx).every(account => {
+                const base = confirmed[account] ?? 0
+                if (!Number.isSafeInteger(nonce) || nonce <= base) return false
+                const others = listed.get(account)
+                if (nonce - base - 1 > (others?.size ?? 0) + byHash.length) return false
+                for (let next = base + 1; next < nonce; next++) {
+                    if (others?.has(next)) continue
+                    const before = seatAt.get(`${account}:${next}`)
+                    if (!before || !withPredecessors(before, need)) return false
+                }
+                return true
+            })
+        }
+        for (const tx of byHash) {
+            if (chosen.size >= SEAT_TXS_JUDGED_PER_BATCH) break
+            if (chosen.has(tx.hash)) continue
+            const need = new Set<T>()
+            if (!withPredecessors(tx, need)) continue
+            const added = [...need].filter(t => !chosen.has(t.hash))
+            if (chosen.size + added.length > SEAT_TXS_JUDGED_PER_BATCH) continue
+            for (const t of added) chosen.add(t.hash)
+        }
+        return chosen
     }
 
     /**
@@ -2307,6 +2413,30 @@ export default class Mempool {
             `[Mempool.receive] Unseen transactions: ${unseenTransactions.length}`,
         )
 
+        // A peer's merge (its request, or its reply to ours) chooses how many
+        // txs we verify. Those with no fee debit cost it nothing, so only
+        // MERGE_FEE_FREE_TXS_MAX of them are verified per call; the rest wait
+        // for a later exchange. They are verified on the merge lane, which
+        // leaves the worker consensus signs and verifies on to it.
+        const peerSupplied =
+            options.mergePeer !== undefined || options.replySources !== undefined
+        const verifyLane: PoolLane = peerSupplied ? "merge" : "consensus"
+        // Only where the block is forged from the secretary's released list,
+        // as the merge ceiling: without it each member forges its own pool,
+        // so a cut would split the committee.
+        if (
+            peerSupplied &&
+            options.rebuild !== true &&
+            releasedTxSetActive((getSharedState.lastBlockNumber ?? 0) + 1)
+        ) {
+            const kept = this.withinFeeFreeMergeCap(
+                unseenTransactions,
+                getSharedState.lastBlockNumber ?? 0,
+            )
+            unseenTransactions.length = 0
+            unseenTransactions.push(...kept)
+        }
+
         if (unseenTransactions.length === 0) {
             if (!returnDiff) return { success: true, mempool: [] }
             const pool = await this.getMempool(blockNumber)
@@ -2363,7 +2493,7 @@ export default class Mempool {
             standardTxs,
             coherenceIsPostFork,
             signatureDomain,
-            "consensus",
+            verifyLane,
         )
         const verdictByTx = new Map<Transaction, TxValidationResult>()
         standardTxs.forEach((tx, i) => verdictByTx.set(tx, standardResults[i]))
@@ -2377,6 +2507,7 @@ export default class Mempool {
                     await verifyRelayTxInPool(
                         tx,
                         signatureDomain.ed25519SmallOrderRefusal,
+                        verifyLane,
                     ),
                 ] as const),
         )

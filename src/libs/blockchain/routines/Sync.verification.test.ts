@@ -900,6 +900,30 @@ describe("a block whose parent was stored with a wrong failure code", () => {
     const storedRow = { hash: TX, status: "failed", attrs: { code: "TX_NONCE_INVALID_LOW" }, blockNumber: HEIGHT - 1 }
     const HONEST = "TX_EXPIRED_REFERENCE_BLOCK_OUT_OF_RANGE"
 
+    it("stops a transaction fetch retry when its absolute deadline expires", async () => {
+        const block = makeBlock([makeTx(alice)])
+        let stoppedAtDeadline = false
+        const peer = {
+            identity: "deadline-source",
+            longCall: jest.fn(async (_request: any, _secure: boolean, options: any) => {
+                const deadline = Date.now() + 100
+                setSystemTime(new Date(deadline))
+                stoppedAtDeadline = options.stopRetry()
+                return { result: 200, response: [makeTx(alice)] }
+            }),
+        } as any
+
+        try {
+            setSystemTime(new Date(1_700_000_000_000))
+            const deadline = Date.now() + 50
+            await expect(askTxsForBlock(block, peer, deadline)).rejects.toThrow("fetch deadline")
+            expect(peer.longCall).toHaveBeenCalledTimes(1)
+            expect(stoppedAtDeadline).toBe(true)
+        } finally {
+            setSystemTime()
+        }
+    })
+
     function childNeedingRepair() {
         const child = makeBlock([])
         child.content.parent_results_root = "cd".repeat(32)
@@ -958,6 +982,268 @@ describe("a block whose parent was stored with a wrong failure code", () => {
             }
         })
     }
+
+    for (const stage of ["first check", "per-block check"]) {
+        it(`stops the batch and skips fork recovery when repair time expires at the ${stage}`, async () => {
+            if (stage === "per-block check") verifyBlock.mockResolvedValueOnce({ valid: true })
+            const child = childNeedingRepair()
+            const identity = `elapsed-repair-${stage}`
+            let now = 1_700_000_000_000
+            const nowSpy = spyOn(Date, "now").mockImplementation(() => now)
+            let parentRequests = 0
+            const peer = {
+                identity,
+                connection: { string: `http://${identity}` },
+                sync: { block: HEIGHT - 1 },
+                gossip: { height: HEIGHT },
+                longCall: async (request: any) => {
+                    const { message } = request.params[0]
+                    if (message === "getBlocks") return { result: 200, response: [child] }
+                    if (message === "getBlockTransactions" || message === "getTxsByHashes") {
+                        parentRequests++
+                        now += 31_000
+                        return { result: 200, response: [clone(storedRow)] }
+                    }
+                    return { result: 200, response: [] }
+                },
+                call: async () => ({ result: 200, response: [] }),
+            } as any
+            const fallback = {
+                identity: `${identity}-next`,
+                connection: { string: "http://fallback" },
+                sync: { block: HEIGHT },
+                gossip: { height: HEIGHT },
+                longCall: jest.fn(async (request: any) => {
+                    if (request.params[0].message === "getBlocks") {
+                        getSharedState.fastSyncAborted = true
+                        return { result: 404, response: "missing" }
+                    }
+                    return { result: 200, response: [] }
+                }),
+            } as any
+            getSharedState.fastSyncCount = 1
+            getSharedState.lastBlockNumber = HEIGHT - 1
+            getSharedState.syncStatus = false
+            markCatchUp(peer, HEIGHT)
+            spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer, fallback])
+            spyOn(Math, "random").mockReturnValue(0)
+            spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+            ;(log.warning as any).mockClear()
+            ;(log.error as any).mockClear()
+            try {
+                await fastSync([], "test")
+                expect(parentRequests).toBe(1)
+                expect(fallback.longCall).toHaveBeenCalled()
+                expect(log.warning).toHaveBeenCalledWith(expect.stringContaining(
+                    `cooling down peer ${identity} for 60s: parent repair unfinished at the batch repair timeout`,
+                ))
+                expect(log.error).not.toHaveBeenCalledWith(expect.stringContaining("[batchDownloadBlocks] Rejecting block"))
+                expect(insertBlock).not.toHaveBeenCalled()
+            } finally {
+                nowSpy.mockRestore()
+                getSharedState.fastSyncAborted = false
+                clearDiscreditedHeights()
+            }
+        })
+    }
+
+    async function runMultiBlockRepair(
+        identity: string,
+        options: { batchSize: 2 | 3; firstFetchMs: number; secondFetchMs?: number; applyMs: number; shortenFirstPage?: boolean },
+    ) {
+        const tx0 = TX
+        const tx = makeTx(alice)
+        const tx1 = tx.hash
+        const parent0 = { number: HEIGHT - 1, hash: `${identity}-parent-0`, content: { ordered_transactions: [tx0] } }
+        const row0 = { ...storedRow, hash: tx0, blockNumber: HEIGHT - 1 }
+        const row1 = { ...storedRow, hash: tx1, blockNumber: HEIGHT }
+        const { resultsRoot, __resetCommitmentCache: resetCommitmentCache } = await import("../finality/commitments")
+        resetCommitmentCache()
+        const roots = await Promise.all([
+            resultsRoot([tx0], new Map([[tx0, { ...row0, attrs: { code: HONEST } }]]), HEIGHT - 1),
+            resultsRoot([tx1], new Map([[tx1, { ...row1, attrs: { code: HONEST } }]]), HEIGHT),
+        ])
+        const blocks = [0, 1, 2].map(i => {
+            const base = makeBlock([])
+            return {
+                ...base,
+                number: HEIGHT + i,
+                hash: `${identity}-block-${i}`,
+                content: {
+                    ...base.content,
+                    ordered_transactions: i === 0 ? [tx1] : [],
+                    previousHash: i === 0 ? parent0.hash : `${identity}-block-${i - 1}`,
+                    parent_results_root: i < 2 ? roots[i] : undefined,
+                },
+            }
+        })
+        const insertedBlocks = new Map<number, any>()
+        const rows = new Map([[tx0, row0], [tx1, row1]])
+        spyOn(Chain, "getBlockByNumber").mockImplementation((async (height: number) =>
+            height === HEIGHT - 1 ? parent0 : insertedBlocks.get(height) ?? null) as any)
+        const storedRows = (async (hashes: string[]) =>
+            hashes.flatMap(hash => rows.has(hash) ? [rows.get(hash)] : [])) as any
+        spyOn(Chain, "getTransactionsFromHashes").mockImplementation(storedRows)
+        spyOn(Chain, "getTransactionResultsFromHashes").mockImplementation(storedRows)
+        spyOn(Chain, "setFailureCodes").mockResolvedValue(undefined)
+
+        const callsByHeight = new Map<number, number>()
+        verifyBlock.mockImplementation((async (raw: any) => {
+            const height = raw.number
+            const count = (callsByHeight.get(height) ?? 0) + 1
+            callsByHeight.set(height, count)
+            if (height === HEIGHT && count === 1) return { valid: true }
+            if ((height === HEIGHT && count === 2) || (height === HEIGHT + 1 && count === 1)) {
+                return { valid: false, parentResultsMismatch: true, reason: "parent_results_root mismatch" }
+            }
+            if (height === HEIGHT + 1 && count === 2) return { valid: true }
+            return { valid: true }
+        }) as any)
+
+        let now = 1_700_000_000_000
+        const nowSpy = spyOn(Date, "now").mockImplementation(() => now)
+        let parentRequests = 0
+        let firstPage = true
+        let childRequestSeen = false
+        const peer = {
+            identity,
+            connection: { string: `http://${identity}` },
+            sync: { block: HEIGHT + options.batchSize - 1 },
+            gossip: { height: HEIGHT + options.batchSize - 1 },
+            longCall: jest.fn(async (request: any) => {
+                const { message, data } = request.params[0]
+                if (message === "getBlocks") {
+                    if (options.shortenFirstPage && firstPage && data.limit === 3) {
+                        firstPage = false
+                        return { result: 200, response: [clone(blocks[1]), clone(blocks[2])] }
+                    }
+                    if (data.start === HEIGHT + 1 && data.limit === 2) {
+                        return { result: 200, response: [clone(blocks[0]), clone(blocks[1])] }
+                    }
+                    if (data.start === HEIGHT + 2 && data.limit === 1 && !childRequestSeen) {
+                        childRequestSeen = true
+                        return { result: 200, response: [clone(blocks[2])] }
+                    }
+                    getSharedState.fastSyncAborted = true
+                    return { result: 404, response: "missing" }
+                }
+                if (message === "getBlockTransactions") {
+                    parentRequests++
+                    if (parentRequests === 1) now += options.firstFetchMs
+                    else now += options.secondFetchMs ?? 0
+                    const parentHash = data.blockHash
+                    const row = parentHash === parent0.hash ? row0 : row1
+                    return { result: 200, response: [{ ...clone(row), attrs: { code: HONEST } }] }
+                }
+                if (message === "getTxsByHashes") return { result: 200, response: [clone(tx)] }
+                return { result: 200, response: [] }
+            }),
+            call: jest.fn(async () => ({ result: 200, response: [clone(tx)] })),
+        } as any
+        const fallback = {
+            identity: `${identity}-fallback`,
+            connection: { string: "http://fallback" },
+            sync: { block: HEIGHT + options.batchSize - 1 },
+            gossip: { height: HEIGHT + options.batchSize - 1 },
+            longCall: jest.fn(async () => {
+                getSharedState.fastSyncAborted = true
+                return { result: 404, response: "missing" }
+            }),
+        } as any
+        const oldBatchSize = getSharedState.batchSyncBlockSize
+        getSharedState.batchSyncBlockSize = options.batchSize
+        getSharedState.fastSyncCount = 1
+        getSharedState.lastBlockNumber = HEIGHT - 1
+        getSharedState.syncStatus = false
+        getSharedState.fastSyncAborted = false
+        markCatchUp(peer, HEIGHT + options.batchSize - 1)
+        markCatchUp(fallback, HEIGHT + options.batchSize - 1)
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer, fallback])
+        spyOn(Math, "random").mockReturnValue(0)
+        spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+        applyResult({ successfulTxs: [tx1] })
+        insertBlock.mockImplementation((async (inserted: any) => {
+            now += options.applyMs
+            insertedBlocks.set(inserted.number, inserted)
+            getSharedState.lastBlockNumber = inserted.number
+            return {}
+        }) as any)
+
+        try {
+            await fastSync([], "test")
+            return { peer, fallback, parentRequests, callsByHeight }
+        } finally {
+            nowSpy.mockRestore()
+            getSharedState.batchSyncBlockSize = oldBatchSize
+            getSharedState.fastSyncAborted = false
+            clearDiscreditedHeights()
+        }
+    }
+
+    const expectBatchRepairTimedOut = (identity: string) => {
+        expect(log.warning).toHaveBeenCalledWith(expect.stringContaining(
+            `cooling down peer ${identity} for 60s: parent repair unfinished at the batch repair timeout`,
+        ))
+        expect(log.error).not.toHaveBeenCalledWith(expect.stringContaining("[batchDownloadBlocks] Rejecting block"))
+        expect(insertBlock).toHaveBeenCalledTimes(1)
+        expect((insertBlock.mock.calls[0][0] as any).number).toBe(HEIGHT)
+    }
+
+    it("shares the spent repair budget across blocks in one batch", async () => {
+        const identity = "shared-repair-budget"
+        ;(log.warning as any).mockClear()
+        ;(log.error as any).mockClear()
+
+        const result = await runMultiBlockRepair(identity, {
+            batchSize: 2,
+            firstFetchMs: 20_000,
+            secondFetchMs: 6_000,
+            applyMs: 5_000,
+        })
+
+        expect(result.parentRequests).toBe(2)
+        expectBatchRepairTimedOut(identity)
+        expect(result.fallback.longCall).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not fetch a parent again after the batch budget is already spent", async () => {
+        const identity = "spent-repair-budget"
+        ;(log.warning as any).mockClear()
+        ;(log.error as any).mockClear()
+
+        const result = await runMultiBlockRepair(identity, {
+            batchSize: 2,
+            firstFetchMs: 29_500,
+            applyMs: 500,
+        })
+
+        expect(result.parentRequests).toBe(1)
+        expect(result.fallback.longCall).toHaveBeenCalledTimes(1)
+        expectBatchRepairTimedOut(identity)
+    })
+
+    it("keeps one repair budget through shortened-page recursion", async () => {
+        const identity = "recursive-repair-budget"
+        ;(log.warning as any).mockClear()
+        ;(log.error as any).mockClear()
+
+        const result = await runMultiBlockRepair(identity, {
+            batchSize: 3,
+            firstFetchMs: 20_000,
+            secondFetchMs: 6_000,
+            applyMs: 5_000,
+            shortenFirstPage: true,
+        })
+
+        expect(result.peer.longCall.mock.calls
+            .filter((call: any[]) => call[0].params[0].message === "getBlocks")
+            .slice(0, 2)
+            .map((call: any[]) => call[0].params[0].data.limit))
+            .toEqual([3, 2])
+        expect(result.parentRequests).toBe(2)
+        expectBatchRepairTimedOut(identity)
+        expect(result.fallback.longCall).toHaveBeenCalledTimes(1)
+    })
 
     for (const endpoint of ["getBlockTransactions", "getTxsByHashes"]) {
         it(`does not retry ${endpoint} when shutdown starts during repair`, async () => {

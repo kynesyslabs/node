@@ -103,6 +103,13 @@ export const MERGE_IDENTITY_PROOFS_BURST = 64
 export const MERGE_IDENTITY_PROOFS_PER_SEC = 16
 export const MERGE_IDENTITY_PROOFS_GLOBAL_BURST = 512
 export const MERGE_IDENTITY_PROOFS_GLOBAL_PER_SEC = 128
+/**
+ * Transactions with no fee debit (identity, d402 and seat transactions,
+ * relay batches) that one merge call from a peer verifies; the rest wait for
+ * a later exchange. They cost their sender nothing, so without a bound one
+ * validator could keep the verifiers busy with them.
+ */
+export const MERGE_FEE_FREE_TXS_MAX = 512
 /** Merge requests from all validators together. */
 export const MERGE_REQUESTS_GLOBAL_BURST = 2_000
 export const MERGE_REQUESTS_GLOBAL_PER_SEC = 200

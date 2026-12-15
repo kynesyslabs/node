@@ -913,6 +913,7 @@ export async function syncBlock(
 
     const verdict = await verifySyncedBlock(block, peer, fetchDeadline)
     if (verdict === "cancelled") return false
+    if (verdict === "repair-timeout") return false
     if (!verdict.valid) {
         log.error(
             `[syncBlock] Rejecting synced block ${block.number} (${block.hash}): ${verdict.reason}`,
@@ -1649,7 +1650,8 @@ async function verifySyncedBlock(
     peer: Peer | undefined,
     fetchDeadline?: number,
     stop: () => boolean = batchDownloadIsStopping,
-): Promise<BlockVerification | "cancelled"> {
+    repairBudget?: BatchRepairBudget,
+): Promise<BlockVerification | "cancelled" | "repair-timeout"> {
     const verdict = await verifyBlock(block as never)
     if (verdict.valid || !verdict.parentResultsMismatch || !peer) return verdict
 
@@ -1666,13 +1668,21 @@ async function verifySyncedBlock(
     let repaired: number | null
     try {
         // The deadline bounds transaction fetch time. Small partial replies can end it earlier.
-        const deadline = Math.min(
-            fetchDeadline ?? Infinity,
-            Date.now() + FORK_RECOVERY_TX_BUDGET_MS,
-        )
         if (stop()) return "cancelled"
+        const deadline = repairBudget
+            ? getBatchRepairDeadline(repairBudget, fetchDeadline)
+            : Math.min(
+                  fetchDeadline ?? Infinity,
+                  Date.now() + FORK_RECOVERY_TX_BUDGET_MS,
+              )
+        if (Date.now() >= deadline) {
+            return repairBudget ? "repair-timeout" : verdict
+        }
         const served = await askTxsForBlock(parent as never, peer, deadline, stop)
         if (stop()) return "cancelled"
+        if (Date.now() >= deadline) {
+            return repairBudget ? "repair-timeout" : verdict
+        }
         const servedHashes = new Set(served.map(tx => tx.hash))
         if (parent.content.ordered_transactions.some(hash => !servedHashes.has(hash))) {
             return verdict
@@ -1680,6 +1690,9 @@ async function verifySyncedBlock(
         repaired = await repairParentResultCodes(parent, committed, served)
     } catch (e) {
         if (stop()) return "cancelled"
+        if (repairBudget && Date.now() >= getBatchRepairDeadline(repairBudget, fetchDeadline)) {
+            return "repair-timeout"
+        }
         log.warning(
             `[sync] could not repair the results of block ${parent.number} from ${peer.identity}: ${e instanceof Error ? e.message : String(e)}`,
         )
@@ -1742,6 +1755,18 @@ function batchDownloadIsStopping(): boolean {
 function batchRepairIsStopping(): boolean {
     return batchDownloadIsStopping() || getSharedState.fastSyncAborted
 }
+
+type BatchRepairBudget = { deadline?: number }
+
+function getBatchRepairDeadline(
+    budget: BatchRepairBudget,
+    externalDeadline?: number,
+): number {
+    budget.deadline ??= Date.now() + FORK_RECOVERY_TX_BUDGET_MS
+    return Math.min(externalDeadline ?? Infinity, budget.deadline)
+}
+
+type BatchDownloadResult = boolean | "repair-timeout"
 
 async function recoverRejectedBatchBlock(
     block: Block,
@@ -1808,7 +1833,8 @@ async function processBatchBlock(
     txMap: Record<string, Transaction>,
     peer: Peer,
     cancelRepair: () => false,
-): Promise<boolean> {
+    repairBudget: BatchRepairBudget,
+): Promise<BatchDownloadResult> {
     if (batchDownloadIsStopping()) {
         log.info(
             `[batchDownloadBlocks] Shutdown in progress, stopping before block ${block.number}`,
@@ -1818,8 +1844,12 @@ async function processBatchBlock(
 
     // Hash + signature quorum on EACH historical block before insert
     // (height-stable signer set), and before its transactions are fetched
-    const verdict = await verifySyncedBlock(block, peer, undefined, batchRepairIsStopping)
+    const verdict = await verifySyncedBlock(block, peer, undefined, batchRepairIsStopping, repairBudget)
     if (verdict === "cancelled") return cancelRepair()
+    if (verdict === "repair-timeout") {
+        cooldownPeer(peer.identity, "parent repair unfinished at the batch repair timeout")
+        return "repair-timeout"
+    }
     if (!verdict.valid) {
         await recoverRejectedBatchBlock(block, peer, verdict)
     }
@@ -1899,7 +1929,8 @@ async function batchDownloadBlocks(
     startBlock: number,
     endBlock: number,
     cancelRepair: () => false,
-): Promise<boolean> {
+    repairBudget: BatchRepairBudget = {},
+): Promise<BatchDownloadResult> {
     const batchSize = Math.min(
         getSharedState.batchSyncBlockSize,
         shrunkBatchSize.get(peer.identity) ?? Number.POSITIVE_INFINITY,
@@ -1955,7 +1986,7 @@ async function batchDownloadBlocks(
             `[batchDownloadBlocks] ${limit} blocks from ${peer.identity} exceed the reply cap; asking for ${smaller}`,
         )
         rememberShrunkBatch(peer, smaller)
-        return batchDownloadBlocks(peer, startBlock, endBlock, cancelRepair)
+        return batchDownloadBlocks(peer, startBlock, endBlock, cancelRepair, repairBudget)
     }
 
     if (blocksResponse.result !== 200) {
@@ -1978,7 +2009,7 @@ async function batchDownloadBlocks(
             `[batchDownloadBlocks] ${peer.identity} served ${smaller} of ${limit} blocks, not from ${startBlock}; asking for ${smaller}`,
         )
         rememberShrunkBatch(peer, smaller)
-        return batchDownloadBlocks(peer, startBlock, endBlock, cancelRepair)
+        return batchDownloadBlocks(peer, startBlock, endBlock, cancelRepair, repairBudget)
     }
     // Only the first block is verified before the transactions are fetched,
     // so the rest must be the run asked for: extra or unlinked blocks would
@@ -2006,8 +2037,12 @@ async function batchDownloadBlocks(
     // fetched only once it verifies (processBatchBlock): an unverified block
     // could name anything for the node to fetch and hold.
     if (batchDownloadIsStopping()) return false
-    const first = await verifySyncedBlock(sorted[0], peer, undefined, batchRepairIsStopping)
+    const first = await verifySyncedBlock(sorted[0], peer, undefined, batchRepairIsStopping, repairBudget)
     if (first === "cancelled") return cancelRepair()
+    if (first === "repair-timeout") {
+        cooldownPeer(peer.identity, "parent repair unfinished at the batch repair timeout")
+        return "repair-timeout"
+    }
     if (!first.valid) await recoverRejectedBatchBlock(sorted[0], peer, first)
     const txMap = await askTxsForBlocksBatch([sorted[0]], peer)
 
@@ -2021,9 +2056,17 @@ async function batchDownloadBlocks(
         )
     }
     for (const [index, block] of ordered.entries()) {
-        if (!await processBatchBlock(block, index, sorted, tailChild, txMap, peer, cancelRepair)) {
-            return false
-        }
+        const processed = await processBatchBlock(
+            block,
+            index,
+            sorted,
+            tailChild,
+            txMap,
+            peer,
+            cancelRepair,
+            repairBudget,
+        )
+        if (processed !== true) return processed
     }
 
     // The caller moves on to a peer that can serve the child
@@ -2151,8 +2194,8 @@ async function requestBlocks(): Promise<boolean> {
                 return false
             }
             if (!getSharedState.runMainLoop) return false
-            if (!ok) {
-                discreditAdvertisedHeight(peer)
+            if (ok !== true) {
+                if (ok === false) discreditAdvertisedHeight(peer)
                 seenPeers.add(peer.identity)
                 const next = findNextAvailablePeer(seenPeers)
                 if (!next) {
@@ -2314,8 +2357,8 @@ async function fetchAllBlockTxs(
     deadline: number,
     stop?: () => boolean,
 ): Promise<Transaction[]> {
-    const stopRetry = stop ? () => stop() || Date.now() >= deadline : undefined
-    let res = await peer.longCall(
+    const stopRetry = () => (stop?.() ?? false) || Date.now() >= deadline
+    const res = await peer.longCall(
         {
             method: "nodeCall",
             params: [

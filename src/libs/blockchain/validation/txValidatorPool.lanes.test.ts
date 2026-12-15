@@ -93,6 +93,29 @@ describe("TxValidatorPool lanes", () => {
         for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
     })
 
+    it("validates a peer's merge batch off slot 0, so consensus still finds slot 0 free", async () => {
+        const { pool, posted } = poolWith(4)
+        const txs = Array.from({ length: 512 }, (_, i) => ({ hash: `0x${i}` }))
+        void pool.validate(txs, true, undefined, "merge")
+        void pool.verifyRelayTx({ hash: "0xbatch", content: { type: "l2psBatch" } }, true, "merge")
+        await new Promise(r => setTimeout(r, 0))
+        expect(posted.length).toBeGreaterThan(1)
+        expect(posted).not.toContain(0)
+        expect(new Set(posted).size).toBeGreaterThan(1)
+        posted.length = 0
+        void pool.verify(signed, "consensus")
+        void pool.sign("ed25519", new Uint8Array(1), "consensus")
+        expect(posted).toEqual([0, 0])
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
+    })
+
+    it("uses the only worker for the merge lane in a one-worker pool", () => {
+        const { pool, posted } = poolWith(1)
+        void pool.verifyRelayTx({ hash: "0xbatch", content: { type: "l2psBatch" } }, true, "merge")
+        expect(posted).toEqual([0])
+        for (const handle of pool.workers) for (const req of handle.pending.values()) clearTimeout(req.timeout)
+    })
+
     it("uses the only worker for both lanes in a one-worker pool", () => {
         const { pool, posted } = poolWith(1)
         void pool.verify(signed)

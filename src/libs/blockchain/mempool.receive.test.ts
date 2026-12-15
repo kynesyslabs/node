@@ -488,6 +488,52 @@ describe("Mempool.receive admission", () => {
         }
     })
 
+    it("verifies at most MERGE_FEE_FREE_TXS_MAX txs with no fee debit per peer merge, on the merge lane", async () => {
+        const { MERGE_FEE_FREE_TXS_MAX } = await import("@/utilities/constants")
+        // The cap is judged before signatures; balances are another test's
+        balanceCheckFork = false
+        const paying = new Set(["0xpay1", "0xpay2"])
+        const debit = spyOn(Mempool as any, "feePayerDebit").mockImplementation(((t: { hash: string }) =>
+            paying.has(t.hash) ? { payer: "0xp", payerKey: "0xp", requiredDebit: 1n } : null) as any)
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({ count: 0, bytes: 0 })
+        try {
+            const free = Array.from({ length: MERGE_FEE_FREE_TXS_MAX + 40 }, (_, i) => tx(`0xf${i.toString(16)}`, 100))
+            const batch = [...free.slice(0, 10), tx("0xpay1", 100), ...free.slice(10), tx("0xpay2", 100)]
+
+            for (const options of [{ mergePeer: "0xpeer" }, { replySources: new Map<string, string>() }]) {
+                poolValidate.mockClear()
+                await Mempool.receive(structuredClone(batch), true, options)
+                const verified = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+                expect(verified).toHaveLength(MERGE_FEE_FREE_TXS_MAX + 2)
+                expect(verified).toContain("0xpay1")
+                expect(verified).toContain("0xpay2")
+                // The first ones in the order sent are kept
+                expect(verified.slice(0, 10)).toEqual(free.slice(0, 10).map(t => t.hash))
+                expect(verified).not.toContain(free[free.length - 1].hash)
+                expect(poolValidate.mock.calls.every(call => call[3] === "merge")).toBe(true)
+            }
+
+            // Consensus work (a rebuild) is not held to it and keeps its lane
+            poolValidate.mockClear()
+            await Mempool.receive(structuredClone(batch), false, { rebuild: true })
+            const rebuilt = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+            expect(rebuilt).toHaveLength(batch.length)
+            expect(poolValidate.mock.calls.every(call => call[3] === "consensus")).toBe(true)
+
+            // Where each member forges its own pool a cut would split the
+            // committee: every tx is verified, still on the merge lane
+            releasedListOn = false
+            poolValidate.mockClear()
+            await Mempool.receive(structuredClone(batch), true, { mergePeer: "0xpeer" })
+            const own = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+            expect(own).toHaveLength(batch.length)
+            expect(poolValidate.mock.calls.every(call => call[3] === "merge")).toBe(true)
+        } finally {
+            debit.mockRestore()
+            usage.mockRestore()
+        }
+    })
+
     it("holds no merge to the ceiling where each member forges its own pool", async () => {
         releasedListOn = false
         const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
@@ -686,6 +732,69 @@ describe("the round's seat transactions", () => {
         expect(await bound(full)).toEqual(await bound(peer))
         expect(await bound(full)).not.toContain(seats[SEAT_TXS_JUDGED_PER_BATCH])
         expect(await bound(full)).toContain("0xpay")
+    })
+
+    it("give no slot to a seat tx whose nonce cannot run this round", async () => {
+        const { default: GCR } = await import("./gcr/gcr")
+        const confirmed: Record<string, number> = { ["0x" + "aa".repeat(32)]: 5, ["0x" + "bb".repeat(32)]: 9 }
+        const nonces = spyOn(GCR, "getAccountNonces").mockImplementation((async (keys: string[]) =>
+            Object.fromEntries(keys.map(k => [k, confirmed[k] ?? 0]))) as any)
+        const withNonce = (t: any, account: string, nonce: number) => {
+            t.content = { ...t.content, nonce, gcr_edits: [{ type: "nonce", operation: "add", account, amount: 1 }] }
+            return t
+        }
+        try {
+            const attacker = "0x" + "aa".repeat(32)
+            const honest = "0x" + "bb".repeat(32)
+            // Lower hashes than the honest tx, nonces far past the confirmed 5
+            const gapped = Array.from({ length: SEAT_TXS_JUDGED_PER_BATCH + 4 }, (_, i) =>
+                withNonce({ ...seatTx(`0x0${i.toString(16).padStart(4, "0")}`), content: { ...seatTx("0x").content, type: "validatorUnstake" } }, attacker, 100 + i))
+            const ready = withNonce(seatTx("0xf0"), honest, 10)
+            // Runnable after the sender's other pooled tx takes nonce 10
+            const chained = withNonce(seatTx("0xf1"), honest, 11)
+            const behind = withNonce(seatTx("0xf2"), honest, 9)
+            for (const t of [...gapped, ready, chained, behind]) recordSeatVerdict(t.hash, { success: true })
+
+            const kept = (await Mempool.boundSeatTransactions([...gapped, ready, chained, behind])).map(t => t.hash)
+            expect(kept).toEqual([ready.hash, chained.hash])
+
+            // Without the tx before it, the chained one waits too
+            const alone = (await Mempool.boundSeatTransactions([...gapped, chained])).map(t => t.hash)
+            expect(alone).toEqual([])
+        } finally {
+            nonces.mockRestore()
+        }
+    })
+
+    it("give a seat tx its slot only with the seat tx its nonce follows", async () => {
+        const { default: GCR } = await import("./gcr/gcr")
+        const nonces = spyOn(GCR, "getAccountNonces").mockImplementation((async (keys: string[]) =>
+            Object.fromEntries(keys.map(k => [k, 3]))) as any)
+        const withNonce = (t: any, account: string, nonce: number) => {
+            t.content = { ...t.content, nonce, gcr_edits: [{ type: "nonce", operation: "add", account, amount: 1 }] }
+            return t
+        }
+        try {
+            // Each account's second tx hashes below every first tx
+            const account = (i: number) => "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32)
+            const firsts = Array.from({ length: SEAT_TXS_JUDGED_PER_BATCH }, (_, i) =>
+                withNonce(seatTx(`0xf${i.toString(16).padStart(4, "0")}`), account(i), 4))
+            const seconds = Array.from({ length: SEAT_TXS_JUDGED_PER_BATCH }, (_, i) =>
+                withNonce(seatTx(`0x0${i.toString(16).padStart(4, "0")}`), account(i), 5))
+            const all = [...firsts, ...seconds]
+            for (const t of all) recordSeatVerdict(t.hash, { success: true })
+
+            const kept = new Set((await Mempool.boundSeatTransactions(all)).map(t => t.hash))
+            expect(kept.size).toBe(SEAT_TXS_JUDGED_PER_BATCH)
+            // Whole chains: half the accounts, both txs each, all of which run
+            const half = SEAT_TXS_JUDGED_PER_BATCH / 2
+            for (let i = 0; i < SEAT_TXS_JUDGED_PER_BATCH; i++) {
+                expect(kept.has(firsts[i].hash)).toBe(i < half)
+                expect(kept.has(seconds[i].hash)).toBe(i < half)
+            }
+        } finally {
+            nonces.mockRestore()
+        }
     })
 
     it("keep the locked block's txs and every tx before nftValidatorGating", async () => {
