@@ -42,7 +42,8 @@ mock.module("./endpointConsensus", () => ({ handleConsensusRequest: jest.fn() })
 mock.module("./endpointL2PSHash", () => ({ handleL2PSHashUpdate: jest.fn() }))
 
 const { default: ServerHandlers } = await import("./endpointHandlers")
-const { __resetMergeBudget, chargeMerge } = await import("./mergeBudget")
+const { __resetMergeBudget, chargeMerge, reserveMergeBytes } = await import("./mergeBudget")
+const { MERGE_BYTES_BURST } = await import("src/utilities/constants")
 
 const envelope = (txs: unknown[]) => [{ txs, peerlist: [], blockRef: 5 }]
 
@@ -195,5 +196,25 @@ describe("handleMempool sender budget", () => {
         const res = await ServerHandlers.handleMempool(envelope(full), STAKED)
         expect(res.result).toBe(429)
         expect(res.response).toBe("Mempool exchange over budget")
+    })
+
+    it("charges merge bytes before refusing an oversized tx list", async () => {
+        const oversized = Array.from({ length: 10_001 }, (_, i) => ({ hash: `0x${i}` }))
+        const rawBytes = 16 * 1024 * 1024
+        expect((await ServerHandlers.handleMempool(envelope(oversized), STAKED, { rawBytes })).result).toBe(400)
+        expect((await ServerHandlers.handleMempool(envelope(oversized), STAKED, { rawBytes })).result).toBe(400)
+        expect((await ServerHandlers.handleMempool(envelope(oversized), STAKED, { rawBytes })).result).toBe(429)
+        expect(receive).not.toHaveBeenCalled()
+    })
+
+    it("respects bytes already reserved by an earlier layer", async () => {
+        const payload = envelope([{ hash: "0x1", data: "x".repeat(1024) }])
+        expect(reserveMergeBytes(STAKED, MERGE_BYTES_BURST)).toBeNull()
+        const res = await ServerHandlers.handleMempool(payload, STAKED, {
+            rawBytes: 2048,
+            reservedBytes: 2048,
+        })
+        expect(res.result).toBe(200)
+        expect(receive).toHaveBeenCalledTimes(1)
     })
 })

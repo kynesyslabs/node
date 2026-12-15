@@ -158,6 +158,7 @@ export const handleNodeCall: OmniHandler<Buffer> = async ({
         const response = await serverHandlers.handleMempool(
             content,
             context.peerIdentity ?? "",
+            { rawBytes: (message.payload as Buffer).length },
         )
 
         return encodeNodeCallResponse({

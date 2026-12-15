@@ -2,7 +2,8 @@ import Hashing from "src/libs/crypto/hashing"
 
 import type { AuthContext } from "./authContext"
 import { parseBoundedJson, topLevelMemberIs } from "./boundedJson"
-import { LARGE_BODY_METHOD } from "./peerHttpAuth"
+import { reserveMergeBytes } from "./mergeBudget"
+import { audienceKey, LARGE_BODY_METHOD } from "./peerHttpAuth"
 import {
     WEB2_PROXY_REQUEST_MAX_BYTES,
     WEB2_PROXY_REQUEST_METHOD,
@@ -10,7 +11,7 @@ import {
 
 /** What the main RPC route made of a request body: the payload, or the answer refusing it. */
 export type RpcBody =
-    | { ok: true; payload: unknown; bytes: number }
+    | { ok: true; payload: unknown; rawBytes: number; reservedBytes?: number }
     | { ok: false; status: number; error: string }
 
 /**
@@ -52,10 +53,48 @@ function startsWith(raw: Uint8Array, prefix: string): boolean {
  */
 export async function readRpcBody(
     req: Request,
-    auth: Pick<AuthContext, "verified" | "bodyHash">,
+    auth: Pick<AuthContext, "verified" | "bodyHash"> &
+        Partial<Pick<AuthContext, "publicKey">>,
     maxBytes: number,
+    preReservedBytes?: number,
 ): Promise<RpcBody> {
     const raw = new Uint8Array(await req.arrayBuffer())
+    const large = raw.length > maxBytes
+    let reservedBytes = preReservedBytes
+
+    // Charge a large body's bytes against the merge budget before hashing it.
+    if (large) {
+        const signer =
+            auth.verified && auth.publicKey
+                ? audienceKey(
+                      auth.publicKey.includes(":")
+                          ? auth.publicKey.split(":")[1]
+                          : auth.publicKey,
+                  )
+                : null
+        if (!signer) {
+            return { ok: false, status: 413, error: "Request body too large" }
+        }
+        if (reservedBytes === undefined) {
+            if (reserveMergeBytes(signer, raw.length)) {
+                return {
+                    ok: false,
+                    status: 429,
+                    error: "Mempool exchange over budget",
+                }
+            }
+            reservedBytes = raw.length
+        } else if (raw.length > reservedBytes) {
+            if (reserveMergeBytes(signer, raw.length - reservedBytes)) {
+                return {
+                    ok: false,
+                    status: 429,
+                    error: "Mempool exchange over budget",
+                }
+            }
+            reservedBytes = raw.length
+        }
+    }
 
     // Anything else is captured headers carrying another body.
     if (auth.verified && auth.bodyHash) {
@@ -68,7 +107,6 @@ export async function readRpcBody(
         }
     }
 
-    const large = raw.length > maxBytes
     if (large && !startsWith(raw, LARGE_BODY_PREFIX)) {
         return { ok: false, status: 413, error: "Request body too large" }
     }
@@ -95,5 +133,10 @@ export async function readRpcBody(
     if (large && (payload as { method?: unknown }).method !== LARGE_BODY_METHOD) {
         return { ok: false, status: 413, error: "Request body too large" }
     }
-    return { ok: true, payload, bytes: raw.length }
+    return {
+        ok: true,
+        payload,
+        rawBytes: raw.length,
+        ...(reservedBytes !== undefined ? { reservedBytes } : {}),
+    }
 }

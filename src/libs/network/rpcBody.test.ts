@@ -1,18 +1,32 @@
-import { describe, expect, it } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, setSystemTime, spyOn } from "bun:test"
 
 import Hashing from "src/libs/crypto/hashing"
+import { MERGE_BYTES_BURST } from "src/utilities/constants"
 
+import { __resetMergeBudget, reserveMergeBytes } from "./mergeBudget"
 import { readRpcBody } from "./rpcBody"
 
 const MAX = 1024
+const SIGNER = "0x" + "11".repeat(32)
+const FIXED_NOW = Date.now()
 
 const request = (body: string) =>
     new Request("http://node/", { method: "POST", body })
 
 const unsigned = { verified: false, bodyHash: null }
-const signedFor = (body: string) => ({
+const signedFor = (body: string, publicKey: string | null = SIGNER) => ({
     verified: true,
+    publicKey,
     bodyHash: Hashing.sha256Bytes(new TextEncoder().encode(body)),
+})
+
+beforeEach(() => {
+    setSystemTime(new Date(FIXED_NOW))
+    __resetMergeBudget()
+})
+
+afterEach(() => {
+    setSystemTime()
 })
 
 describe("readRpcBody", () => {
@@ -21,7 +35,7 @@ describe("readRpcBody", () => {
         expect(await readRpcBody(request(body), unsigned, MAX)).toEqual({
             ok: true,
             payload: { method: "nodeCall", params: [{ message: "getPeerlist" }] },
-            bytes: Buffer.byteLength(body),
+            rawBytes: Buffer.byteLength(body),
         })
     })
 
@@ -47,7 +61,7 @@ describe("readRpcBody", () => {
     it("lets a merge past the public limit", async () => {
         const body = JSON.stringify({ method: "mempool", params: [{ txs: [], pad: "x".repeat(MAX) }] })
         const res = await readRpcBody(request(body), signedFor(body), MAX)
-        expect(res).toMatchObject({ ok: true })
+        expect(res).toMatchObject({ ok: true, reservedBytes: Buffer.byteLength(body) })
     })
 
     it("refuses any other method past the public limit before parsing", async () => {
@@ -60,5 +74,34 @@ describe("readRpcBody", () => {
         const body = `{"method":"mempool","params":[{"pad":"${"x".repeat(MAX)}"}],"method":"execute"}`
         const res = await readRpcBody(request(body), signedFor(body), MAX)
         expect(res).toMatchObject({ ok: false, status: 413 })
+    })
+
+    it("charges merge bytes before checking body-hash on a large body", async () => {
+        const body = JSON.stringify({ method: "mempool", params: [{ txs: [], pad: "x".repeat(MAX) }] })
+        const len = Buffer.byteLength(body)
+        expect(reserveMergeBytes(SIGNER, MERGE_BYTES_BURST - len)).toBeNull()
+
+        const wrongHash = await readRpcBody(request(body), signedFor(body + " "), MAX)
+        expect(wrongHash).toMatchObject({ ok: false, status: 401 })
+
+        const mismatchedAuth = signedFor(body + " ")
+        const hashSpy = spyOn(Hashing, "sha256Bytes")
+        try {
+            const overBudget = await readRpcBody(request(body), mismatchedAuth, MAX)
+            expect(overBudget).toMatchObject({ ok: false, status: 429 })
+            expect(hashSpy).not.toHaveBeenCalled()
+        } finally {
+            hashSpy.mockRestore()
+        }
+    })
+
+    it("does not double-charge when bytes were already reserved", async () => {
+        const body = JSON.stringify({ method: "mempool", params: [{ txs: [], pad: "x".repeat(MAX) }] })
+        const len = Buffer.byteLength(body)
+        expect(reserveMergeBytes(SIGNER, MERGE_BYTES_BURST - len)).toBeNull()
+        expect(reserveMergeBytes(SIGNER, len)).toBeNull()
+
+        const res = await readRpcBody(request(body), signedFor(body), MAX, len)
+        expect(res).toMatchObject({ ok: true, rawBytes: len, reservedBytes: len })
     })
 })

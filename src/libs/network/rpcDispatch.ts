@@ -74,6 +74,7 @@ export async function processPayload(
     sender: string,
     clientIP?: string,
     local = false,
+    wire?: { rawBytes?: number; reservedBytes?: number },
 ): Promise<RPCResponse> {
     const splits = sender.split(":")
     if (splits.length > 1) {
@@ -125,6 +126,7 @@ export async function processPayload(
             const res = await ServerHandlers.handleMempool(
                 payload.params,
                 sender,
+                wire,
             )
             // Hashes only: the full response carries every mempool tx, and an
             // L2PS entry node must not write tx payloads to INFO logs.

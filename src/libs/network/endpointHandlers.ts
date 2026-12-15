@@ -20,7 +20,7 @@ import {
 } from "@kynesyslabs/demosdk/types"
 import _ from "lodash"
 import log from "src/utilities/logger"
-import { chargeMerge } from "./mergeBudget"
+import { chargeMerge, reserveMergeBytes } from "./mergeBudget"
 import { getSharedState } from "src/utilities/sharedState"
 import PeerManager from "src/libs/peer/PeerManager"
 import Mempool from "src/libs/blockchain/mempool"
@@ -43,6 +43,7 @@ import { isMergePeerEligible } from "src/libs/consensus/mergePeerEligibility"
 import {
     capMergeReply,
     getMempoolLimits,
+    txWireBytes,
 } from "src/libs/blockchain/mempoolLimits"
 import { audienceKey } from "./peerHttpAuth"
 
@@ -187,7 +188,11 @@ export default class ServerHandlers {
         return { extra, requireReply, response }
     }
 
-    static async handleMempool(content: any, sender = ""): Promise<any> {
+    static async handleMempool(
+        content: any,
+        sender = "",
+        wire?: { rawBytes?: number; reservedBytes?: number },
+    ): Promise<any> {
         // This is the consensus mempool merge between committee members. It
         // admits txs on signature and coherence alone, with no nonce, balance
         // or fee check (a balance check under `mempoolBalanceCheck`), because the sending validator already admitted them;
@@ -201,6 +206,26 @@ export default class ServerHandlers {
                 extra: "Mempool not merged",
                 requireReply: false,
             }
+        }
+
+        // Charge request bytes against the merge budget before validating the
+        // payload shape, unless a prior HTTP layer already reserved them.
+        let reservedBytes = wire?.reservedBytes
+        if (reservedBytes === undefined) {
+            const rawBytes = wire?.rawBytes ?? txWireBytes(content)
+            const overBytes = reserveMergeBytes(sender, rawBytes)
+            if (overBytes) {
+                log.debug(
+                    `[handleMempool] merge from ${sender} over budget (${overBytes}); not merged`,
+                )
+                return {
+                    result: 429,
+                    response: "Mempool exchange over budget",
+                    extra: "Mempool not merged",
+                    requireReply: false,
+                }
+            }
+            reservedBytes = rawBytes
         }
 
         const envelope =
@@ -224,7 +249,7 @@ export default class ServerHandlers {
             }
         }
 
-        const overBudget = chargeMerge(sender, txs)
+        const overBudget = chargeMerge(sender, txs, reservedBytes)
         if (overBudget) {
             log.debug(
                 `[handleMempool] merge from ${sender} over budget (${overBudget}); not merged`,

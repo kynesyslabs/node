@@ -16,6 +16,7 @@ import { isMergePeerEligible } from "../consensus/mergePeerEligibility"
 import { Config } from "src/config"
 import { getAuthContext } from "./authContext"
 import {
+    audienceKey,
     BODY_BOUND_GCR_ROUTINES,
     BODY_BOUND_METHODS,
     BODY_BOUND_NODE_CALLS,
@@ -23,6 +24,7 @@ import {
     RPC_METHOD_HEADER,
     SUDO_METHODS,
 } from "./peerHttpAuth"
+import { reserveMergeBytes } from "./mergeBudget"
 import { readRpcBody } from "./rpcBody"
 import { admitSudoCall } from "./sudoReplayFloor"
 import { handleError } from "src/errors"
@@ -74,6 +76,7 @@ export async function serverRpcBun() {
 
     // Initialize rate limiter
     const rateLimiter = RateLimiter.getInstance()
+    const reservedMergeBytes = new WeakMap<Request, number>()
 
     // Global concurrency gate for the expensive /identities full-table read.
     // Per-IP rate limiting (above) stops a single source flooding; this gate
@@ -140,7 +143,14 @@ export async function serverRpcBun() {
                 const key = auth.publicKey.includes(":")
                     ? auth.publicKey.split(":")[1]
                     : auth.publicKey
-                return (await isMergePeerEligible(key)) ? key : null
+                return (await isMergePeerEligible(key)) ? audienceKey(key) : null
+            },
+            admitLargeBody: (caller, length, req) => {
+                if (reserveMergeBytes(caller, length)) {
+                    return false
+                }
+                reservedMergeBytes.set(req, length)
+                return true
             },
             callerKey: req => rateLimiter.getClientIP(req, server.server),
             trackedMinBytes: TRACKED_BODY_MIN_BYTES,
@@ -550,7 +560,12 @@ export async function serverRpcBun() {
             const clientIP = rateLimiter.getClientIP(req, server.server)
             const authCtx = getAuthContext(req)
 
-            const body = await readRpcBody(req, authCtx, rpcMaxBodyBytes)
+            const body = await readRpcBody(
+                req,
+                authCtx,
+                rpcMaxBodyBytes,
+                reservedMergeBytes.get(req),
+            )
             if ("error" in body) {
                 return jsonResponse({ error: body.error }, body.status)
             }
@@ -561,7 +576,7 @@ export async function serverRpcBun() {
                 clientIP,
                 payload,
                 rateLimiter,
-                body.bytes,
+                body.rawBytes,
             )
 
             if (rateLimitResponse) {
@@ -679,8 +694,12 @@ export async function serverRpcBun() {
             // A storage read under the replayable timestamp form is anonymous
             const dispatchSender =
                 isAclStorageRead(payload) && !provesReader(authCtx) ? "" : sender
+            const mergeBytes = {
+                rawBytes: body.rawBytes,
+                reservedBytes: body.reservedBytes,
+            }
             const response = await withAdmissionCaller({ kind: "client", id: clientIP }, () =>
-                processPayload(payload, dispatchSender, clientIP, local),
+                processPayload(payload, dispatchSender, clientIP, local, mergeBytes),
             )
 
             // Surface current rate-limit window so SDK clients can
