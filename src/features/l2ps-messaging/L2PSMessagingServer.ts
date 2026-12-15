@@ -209,7 +209,7 @@ function trustsProxy(): boolean {
  * that list is empty, a loopback or private one (the compose proxy). A
  * client reaching the port directly cannot name its own address.
  */
-function forwardedClient(req: Request, socketAddress: string | undefined): string | null {
+export function forwardedClient(req: Request, socketAddress: string | undefined): string | null {
     if (!trustsProxy() || !socketAddress || !fromTrustedProxy(socketAddress)) return null
     return lastForwardedHop(req.headers.get("x-forwarded-for"))
 }
