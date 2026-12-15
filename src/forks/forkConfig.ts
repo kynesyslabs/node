@@ -1887,7 +1887,7 @@ export const DEFAULT_FORK_CONFIG: ForkConfigByName = {
     tlsnRefusalAccounting: {
         activationHeight: null,
         description:
-            "Refused TLSNotary transitions fail through apply with fee and nonce charged under nonceIntegrity, and invalid-argument tlsn_store transactions receive no tlsnProofBudget slot.",
+            "Refused TLSNotary transitions fail through apply with fee and nonce charged under nonceIntegrity, and invalid-argument tlsn_store transactions receive no tlsnProofBudget slot, and a forged block leaves pooled the TLSN transactions its presentation grant does not cover.",
     },
 }
 

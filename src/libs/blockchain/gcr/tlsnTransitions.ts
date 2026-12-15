@@ -213,7 +213,7 @@ export function tlsnArgumentsRefusal(tx: Transaction, tip = getSharedState.lastB
 }
 
 /** How many presentations a block's apply can judge for `tx`: its store's and its TLSN links'. */
-function presentationsOf(tx: Transaction, tip: number): number {
+export function presentationsOf(tx: Transaction, tip: number): number {
     const edits: unknown[] = Array.isArray(tx.content?.gcr_edits) ? tx.content.gcr_edits : []
     const store =
         nativeOf(tx)?.operation === "tlsn_store" &&
