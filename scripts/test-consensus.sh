@@ -272,6 +272,8 @@ SUITE_FILES=(
     src/features/incentive/pointsApplyPure.test.ts
     src/libs/blockchain/gcr/applyTime.test.ts
     src/libs/blockchain/gcr/gcr_routines/identityManager.xmBinding.test.ts
+    src/libs/blockchain/gcr/gcr_routines/identityManager.xmNetwork.test.ts
+    src/libs/blockchain/gcr/gcr_routines/routines/xmLinkNetworks.test.ts
     src/libs/blockchain/gcr/gcr_routines/noAccountRowsOutsideApply.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/scoreIdentityRoutines.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/zkAttestationContext.test.ts

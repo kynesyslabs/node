@@ -102,7 +102,9 @@ describe("settlement pending reads", () => {
             expect(await projection.refusal(next.value, "next", nonces)).toBe(await legacy(pending, next.value))
             expect(await projection.refusal(gap.value, "gap", nonces)).toBe(await legacy(pending, gap.value))
             const context = { tip: 100, pendingProjection: projection.refusal, tipNonces: nonces,
-                producerFeeRefusal: async () => null }
+                producerFeeRefusal: async () => null,
+                tipAccounts: async (accounts: string[]) =>
+                    new Map(accounts.map(a => [a, { balance: 1_000_000n * 1_000_000_000n, l2psNonces: {} }])) }
             const validators = new Set([key(4).account])
             expect(await settlementAdmissionRefusal(nextTx, validators, context)).toBe("settlement proof does not verify")
             expect(await settlementAdmissionRefusal(gapTx, validators, context)).toContain("next L2PS nonce")
@@ -162,6 +164,21 @@ describe("settlement pending reads", () => {
         reads.tipL2PSNonces = async () => { throw new StateReadError("settlement signer L2PS nonces", "connection reset") }
         const from = key(1)
         const transfer = signedTransfer({ from, to: key(2).account, amount: 1n, fee: 1n, nonce: 1n })
+        const batch = batchTx(recordOf([transfer]), { from: key(3).account })
+        await expect(loadAdmissionReads([batch as any], reads)).rejects.toBeInstanceOf(StateReadError)
+    })
+
+    it("fails a merge when its signer balance read fails, before any batch is checked", async () => {
+        getSharedState.forkConfig = cloneDefaultForkConfig()
+        getSharedState.forkConfig.l2psBatchSeats.activationHeight = 0
+        const reads = admissionReads({ merge: true })
+        reads.state = async () => ({ settling: true, feeBound: false, messageBinding: false, tip: 100 } as any)
+        reads.parameters = async () => {}
+        reads.validators = async () => new Set([key(3).account])
+        reads.pendingBatches = async () => []
+        reads.tipL2PSNonces = async signers => new Map(signers.map(signer => [signer, 0n]))
+        reads.tipAccounts = async () => { throw new StateReadError("settlement account balances", "connection reset") }
+        const transfer = signedTransfer({ from: key(1), to: key(2).account, amount: 1n, fee: 1n, nonce: 1n })
         const batch = batchTx(recordOf([transfer]), { from: key(3).account })
         await expect(loadAdmissionReads([batch as any], reads)).rejects.toBeInstanceOf(StateReadError)
     })

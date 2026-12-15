@@ -5,6 +5,8 @@ import { ripemd160 } from "@noble/hashes/legacy.js"
 import { Address, Cell, beginCell, contractAddress } from "@ton/core"
 import bs58 from "bs58"
 import { deriveAddress as deriveXrplAddress } from "ripple-keypairs"
+import { chainIds } from "sdk/localsdk/multichain/configs/chainIds"
+import { chainProviders } from "sdk/localsdk/multichain/configs/chainProviders"
 
 /**
  * What a cross-chain (xm) identity proof signs once `xmProofBinding` is
@@ -77,6 +79,154 @@ export const XM_FIELD_MAX = {
     chain: 64,
     subchain: 64,
 } as const
+
+/** Supported cross-chain identity chain names. */
+export const XM_SUPPORTED_CHAINS: ReadonlySet<string> = new Set([
+    "solana",
+    "evm",
+    "egld",
+    "ton",
+    "xrpl",
+    "ibc",
+    "atom",
+    "near",
+    "btc",
+    "aptos",
+])
+
+/** Configured Bech32 human-readable parts for Cosmos-family chains. */
+export const COSMOS_ALLOWED_HRPS: Readonly<Record<"atom" | "ibc", ReadonlySet<string>>> = {
+    atom: new Set(["cosmos"]),
+    ibc: new Set(["cosmos", "osmo", "stars"]),
+}
+
+/**
+ * Why a Cosmos-family address does not parse or carries an unlisted Bech32
+ * prefix, or null.
+ */
+export function cosmosHrpRefusal(
+    chain: "atom" | "ibc",
+    address: unknown,
+): string | null {
+    if (typeof address !== "string") return `Invalid ${chain} address`
+    const trimmed = address.trim()
+    if (!trimmed || trimmed.length > XM_FIELD_MAX.targetAddress) {
+        return `Invalid ${chain} address`
+    }
+    let prefix: string
+    try {
+        ;({ prefix } = fromBech32(trimmed))
+    } catch {
+        return `Invalid ${chain} address`
+    }
+    if (!COSMOS_ALLOWED_HRPS[chain].has(prefix.toLowerCase())) {
+        return `Unsupported ${chain} address prefix: ${prefix}`
+    }
+    return null
+}
+
+/** EVM networks of `chainIds.eth` that are mainnets. */
+export const XM_EVM_MAINNET_SUBCHAINS: ReadonlySet<string> = new Set([
+    "mainnet",
+    "arbitrumOne",
+    "arbitrumNova",
+    "base",
+    "polygon",
+])
+
+/**
+ * Whether a link may name this network: a supported chain and one of its
+ * configured networks, mainnet or testnet (`chainIds.eth` for EVM, the
+ * chain's `chainProviders` entry for the others).
+ */
+export function xmNetworkListed(chain: unknown, subchain: unknown): boolean {
+    if (typeof chain !== "string" || typeof subchain !== "string") return false
+    if (!XM_SUPPORTED_CHAINS.has(chain)) return false
+    const networks = (chain === "evm"
+        ? chainIds.eth
+        : (chainProviders as Record<string, Record<string, string>>)[chain]) as Record<string, unknown> | undefined
+    return networks != null && Object.prototype.hasOwnProperty.call(networks, subchain)
+}
+
+/**
+ * Whether linking `address` on this network earns wallet points: listed
+ * mainnets only, each network once. A Cosmos Hub address linked under `ibc`
+ * is the `atom` mainnet wallet again, so it earns under `atom` only.
+ */
+export function xmPointsNetwork(chain: string, subchain: string, address: string): boolean {
+    if (!xmNetworkListed(chain, subchain)) return false
+    if (chain === "evm") return XM_EVM_MAINNET_SUBCHAINS.has(subchain)
+    if (subchain !== "mainnet") return false
+    if (chain === "ibc") {
+        try {
+            return fromBech32(address.trim()).prefix.toLowerCase() !== "cosmos"
+        } catch {
+            return false
+        }
+    }
+    return true
+}
+
+/**
+ * Why a cross-chain identity target names an unsupported chain, an unlisted
+ * subchain, a mismatched EVM chainId, or an unlisted Cosmos Bech32 prefix,
+ * or null. EVM vs non-EVM is decided from `chain`, not `isEVM`.
+ */
+export function xmNetworkRefusal(target: unknown): string | null {
+    if (target === null || typeof target !== "object") {
+        return "target_identity is not an object"
+    }
+    const { chain, subchain, chainId, targetAddress, displayAddress } =
+        target as Record<string, unknown>
+
+    if (typeof chain !== "string" || !XM_SUPPORTED_CHAINS.has(chain)) {
+        // Never coerce caller input: a non-string such as {"toString":1} throws.
+        return `Unsupported chain: ${typeof chain === "string" ? chain : typeof chain}`
+    }
+    if (typeof subchain !== "string" || subchain.length === 0) {
+        return "Failed: Unsupported chain"
+    }
+
+    if (chain === "evm") {
+        if (chainId === undefined || chainId === null) {
+            return "Failed: EVM chainId not provided"
+        }
+        if (
+            typeof chainId !== "number" ||
+            !Number.isSafeInteger(chainId) ||
+            chainId <= 0
+        ) {
+            return "Failed: EVM chainId must be a positive safe integer. Transaction not applied."
+        }
+        const evmChainIds = chainIds.eth as Record<string, number>
+        if (!Object.prototype.hasOwnProperty.call(evmChainIds, subchain)) {
+            return "Failed: Unsupported chain"
+        }
+        if (evmChainIds[subchain] !== chainId) {
+            return "Failed: ChainId does not match the given subchain"
+        }
+        return null
+    }
+
+    const providers = chainProviders as Record<string, Record<string, string>>
+    if (
+        !Object.prototype.hasOwnProperty.call(providers, chain) ||
+        !Object.prototype.hasOwnProperty.call(providers[chain], subchain)
+    ) {
+        return "Failed: Unsupported chain"
+    }
+
+    if (chain === "atom" || chain === "ibc") {
+        const hrpRefusal = cosmosHrpRefusal(chain, targetAddress)
+        if (hrpRefusal) return hrpRefusal
+        if (displayAddress !== undefined && displayAddress !== null) {
+            const displayHrpRefusal = cosmosHrpRefusal(chain, displayAddress)
+            if (displayHrpRefusal) return displayHrpRefusal
+        }
+    }
+
+    return null
+}
 
 /** Why a wallet-link proof field is longer than {@link XM_FIELD_MAX}, or null. */
 export function xmFieldLengthRefusal(target: unknown): string | null {
@@ -400,6 +550,8 @@ export function checkAddressDerivedFromKey(args: {
             case "atom": {
                 const key = Buffer.from(publicKey, "base64")
                 if (key.length !== 33) return mismatch
+                const hrpRefusal = cosmosHrpRefusal(chain, targetAddress)
+                if (hrpRefusal) return { ok: false, message: hrpRefusal }
                 const { data } = fromBech32(targetAddress)
                 return bytesEqual(ripemd160(sha256(key)), data)
                     ? { ok: true }

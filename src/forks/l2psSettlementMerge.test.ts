@@ -62,6 +62,8 @@ const readsSpy = spyOn(editBinding, "admissionReads").mockImplementation(options
     const reads = originalAdmissionReads(options)
     reads.producerFeeRefusal = async () => null
     reads.tipL2PSNonces = async signers => new Map(signers.map(signer => [signer, 0n]))
+    reads.tipAccounts = async accounts =>
+        new Map(accounts.map(account => [account, { balance: 1_000n * OS, l2psNonces: {} }]))
     return reads
 })
 const { default: log } = (await import("src/utilities/logger")) as unknown as {

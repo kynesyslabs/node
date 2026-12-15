@@ -10,7 +10,7 @@ import { isForkActive } from "@/forks/forkGates"
 import { tlsnProofBudgetActiveAt } from "@/forks/tlsnProofBudgetGate"
 import { grantPresentationChecks, presentationsOf } from "@/libs/blockchain/gcr/tlsnTransitions"
 import { l2psSettlementActive } from "@/forks/l2psSettlementGate"
-import { settlementBatchesOverCap } from "@/libs/l2ps/settlement/blockCap"
+import { settlementBatchesOverCap, settlementBatchesOverShare } from "@/libs/l2ps/settlement/blockCap"
 import { unseatableBatches } from "@/libs/l2ps/settlement/batchSeats"
 import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
 import { canonicallyOrderable, orderDeterministically } from "./deterministicOrder"
@@ -53,7 +53,7 @@ export async function judgeBlockTransactions(
     // cannot settle takes no slot or byte of it.
     if (l2psBatchSeatsActive(height)) return await judgeWithinCaps(merged, height, options, true)
     const judged = await judgeWithinCaps(merged, height, options)
-    const seats = await batchSeats(judged.txs.filter(isBatch), false)
+    const seats = await batchSeats(judged.txs.filter(isBatch), false, height)
     if (seats.none) return judged
     return {
         ...judged,
@@ -74,7 +74,7 @@ const isBatch = (tx: MempoolTransaction) => (tx.content?.type as string) === "l2
  * settled fails, and a later copy of a seated batch's transfers stays pooled
  * until it is settled too.
  */
-async function batchSeats(batches: MempoolTransaction[], seatsOnly: boolean): Promise<{
+async function batchSeats(batches: MempoolTransaction[], seatsOnly: boolean, height: number): Promise<{
     leftOut: (hash: string) => boolean
     failedTxs: FailedTranscation[]
     none: boolean
@@ -90,9 +90,19 @@ async function batchSeats(batches: MempoolTransaction[], seatsOnly: boolean): Pr
         seatsOnly && ordered.length > 0
             ? await unseatableBatches(ordered)
             : { settled: new Map<string, string>(), repeated: new Set<string>() }
-    const over = settlementBatchesOverCap(
-        ordered.filter(tx => !settled.has(tx.hash) && !repeated.has(tx.hash)),
-    )
+    let seatable = ordered.filter(tx => !settled.has(tx.hash) && !repeated.has(tx.hash))
+    let over = seatsOnly ? settlementBatchesOverShare(seatable, height) : settlementBatchesOverCap(seatable)
+    // The share can leave out a batch a seated one builds on (an earlier
+    // nonce, a credit): judge the chosen seats again until they all stand.
+    for (let changed = false; seatsOnly && (over.size > 0 || changed); changed = true) {
+        const chosen = seatable.filter(tx => !over.has(tx.hash))
+        const recheck = await unseatableBatches(chosen)
+        const fallen = new Set([...recheck.settled.keys(), ...recheck.repeated])
+        if (fallen.size === 0) break
+        for (const hash of fallen) repeated.add(hash)
+        seatable = seatable.filter(tx => !fallen.has(tx.hash))
+        over = settlementBatchesOverShare(seatable, height)
+    }
     return {
         leftOut: hash =>
             over.has(hash) || unorderable.has(hash) || settled.has(hash) || repeated.has(hash),
@@ -166,7 +176,7 @@ async function judgeWithinByteCaps(
     const failedTxs = [...identity.failedTxs, ...ref.failedTxs, ...nonce.failedTxs]
     let ready = nonce.validTxs
     if (seatBatches) {
-        const seats = await batchSeats(ready.filter(isBatch), true)
+        const seats = await batchSeats(ready.filter(isBatch), true, height)
         ready = ready.filter(tx => !seats.leftOut(tx.hash))
         failedTxs.push(...seats.failedTxs)
     }
@@ -189,7 +199,7 @@ async function judgeWithinByteCaps(
     let txs = selectedNonce.validTxs
     if (seatBatches) {
         for (;;) {
-            const seats = await batchSeats(txs.filter(isBatch), true)
+            const seats = await batchSeats(txs.filter(isBatch), true, height)
             const kept = txs.filter(tx => !seats.leftOut(tx.hash))
             if (kept.length === txs.length) break
             txs = kept

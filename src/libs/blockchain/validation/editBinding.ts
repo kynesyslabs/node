@@ -254,6 +254,8 @@ export interface AdmissionReads {
     ): Promise<import("@/libs/l2ps/settlement/admission").SettlementCheapResult>
     producerFeeRefusal(tx: { hash: string; content?: unknown }): Promise<string | null>
     tipL2PSNonces(signers: string[], uid: string): Promise<Map<string, bigint>>
+    /** Balances and L2PS subnets at the tip, for settlement coverage and the subnet limit. */
+    tipAccounts(accounts: string[]): ReturnType<import("@/libs/l2ps/settlement/batchSeats").TipAccounts>
     acceptedBatch?(tx: { hash: string; content?: unknown }): void
     /** The txs restore a locked candidate (`ReceiveOptions.lockedCandidate`). */
     readonly lockedCandidate: boolean
@@ -286,6 +288,7 @@ export function admissionReads(
         }
     >()
     const nonceCache = new Map<string, Map<string, bigint>>()
+    const accountCache = new Map<string, { balance: bigint; l2psNonces: Record<string, unknown> }>()
     const acceptedBatches: { hash: string; content?: unknown }[] = []
     let projection: ReturnType<typeof import("@/libs/l2ps/settlement/admission").createPendingProjection> | undefined
     const reads: AdmissionReads = {
@@ -325,6 +328,10 @@ export function admissionReads(
                 const { producerFeeRefusal, tipFeeBalances } = await import("@/libs/l2ps/settlement/batchSeats")
                 return producerFeeRefusal(tx, async edits => {
                     const accounts = [...new Set(edits.map(e => e.account))]
+                    for (const account of accounts) {
+                        const held = accountCache.get(account)
+                        if (held && !feeBalanceCache.has(account)) feeBalanceCache.set(account, held.balance)
+                    }
                     const missing = edits.filter(e => !feeBalanceCache.has(e.account))
                     if (missing.length) {
                         const fetched = await readState("settlement producer balances", () => tipFeeBalances(missing))
@@ -349,6 +356,15 @@ export function admissionReads(
                 nonceCache.set(uid, cached)
             }
             return new Map(signers.map(signer => [signer, cached.get(signer) ?? 0n]))
+        },
+        tipAccounts: async accounts => {
+            const missing = [...new Set(accounts)].filter(account => !accountCache.has(account))
+            if (missing.length) {
+                const { tipAccounts } = await import("@/libs/l2ps/settlement/batchSeats")
+                for (const [account, held] of await readState("settlement account balances", () => tipAccounts(missing)))
+                    accountCache.set(account, held)
+            }
+            return new Map(accounts.map(account => [account, accountCache.get(account) ?? { balance: 0n, l2psNonces: {} }]))
         },
         acceptedBatch: tx => {
             if ((tx.content as { type?: unknown } | undefined)?.type !== "l2psBatch") return
@@ -408,6 +424,20 @@ export async function loadAdmissionReads(
         if (eligible.length && !reads.listChecks) await reads.pendingBatches()
         if (!reads.listChecks) for (const { parsed } of eligible) {
             await reads.tipL2PSNonces([...new Set(parsed.transfers.map(t => t.signer))], parsed.l2psUid)
+        }
+        if (eligible.length && !reads.listChecks) {
+            // Read here, where a failed read aborts the merge, not in a batch's check, which would refuse it alone.
+            const { settlementReadAccounts } = await import("@/libs/l2ps/settlement/batchSeats")
+            const accounts = new Set<string>()
+            for (const { tx, parsed } of eligible) {
+                try {
+                    for (const account of await settlementReadAccounts(tx as never, parsed)) accounts.add(account)
+                } catch (error) {
+                    if (error instanceof StateReadError) throw error
+                    // A malformed batch is refused by its own verification later.
+                }
+            }
+            await reads.tipAccounts([...accounts].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
         }
         for (const { tx } of eligible) {
             try {
@@ -906,6 +936,7 @@ export async function settlementBatchRefusal(
         cheapRefusal: reads.cheapRefusal,
         producerFeeRefusal: candidate => reads.producerFeeRefusal(candidate),
         tipNonces: (signers, uid) => reads.tipL2PSNonces(signers, uid),
+        tipAccounts: accounts => reads.tipAccounts(accounts),
     })
 }
 

@@ -320,7 +320,18 @@ describe("a peer's settlement batch in the merge", () => {
         it("is admitted when its transfers are the signers' next ones", async () => {
             mainnetForks({ l2psSettlement: 0, l2psBatchSeats: 0 })
             tipL2psNonces = { [ALICE.account]: 1 }
+            tipAccountBalance = 100n * OS
             expect(await verifyAdmissionEdits(batch({ nonce: 2n }))).toEqual({ ok: true })
+        })
+
+        it("is refused before its proof is checked when a signer cannot cover the batch", async () => {
+            mainnetForks({ l2psSettlement: 0, l2psBatchSeats: 0 })
+            tipL2psNonces = { [ALICE.account]: 1 }
+            tipAccountBalance = 0n
+            const verdict = await verifyAdmissionEdits(batch({ nonce: 2n }))
+            expect(verdict.ok).toBe(false)
+            expect(verdict.reason).toContain(`account ${ALICE.account} balance 0 does not cover`)
+            expect(verifier.calls).toBe(0)
         })
 
         it("is admitted settled while the fork is dormant, as before", async () => {
@@ -389,7 +400,7 @@ describe("a peer's settlement batch in the merge", () => {
                 for (let i = 0; i < MAX; i++) expect(nonceSubnets.has(`subnet-${i}`)).toBe(true)
                 for (let i = MAX; i < count; i++) expect(nonceSubnets.has(`subnet-${i}`)).toBe(false)
                 // Tip fee balance read was cached per account across the merge.
-                const feeReads = tipAccountReads.filter(r => r.uid === "")
+                const feeReads = tipAccountReads.filter(r => r.uid === "" && r.accounts.includes(NODE.account))
                 expect(feeReads).toHaveLength(1)
             } finally {
                 cheapSpy.mockRestore()
@@ -406,7 +417,7 @@ describe("a peer's settlement batch in the merge", () => {
                 uniformTxFee: 0,
             })
             tipL2psNonces = {}
-            tipBalances = { [NODE.account]: 10n * OS }
+            tipBalances = { [NODE.account]: 10n * OS, [ALICE.account]: 100n * OS }
 
             const omitted = batch({ nonce: 1n, proof: JUNK })
             delete omitted.content.transaction_fee
@@ -449,7 +460,7 @@ describe("a peer's settlement batch in the merge", () => {
                 uniformTxFee: 0,
             })
             tipL2psNonces = {}
-            tipBalances = { [NODE.account]: 100n * OS }
+            tipBalances = { [NODE.account]: 100n * OS, [ALICE.account]: 100n * OS }
             const peerA = "0x" + "a1".repeat(32)
             const freeBatches = Array.from({ length: MAX }, (_, i) => {
                 const tx = batch({ nonce: BigInt(i + 1), proof: JUNK })
@@ -514,7 +525,7 @@ describe("a peer's settlement batch in the merge", () => {
                     uniformTxFee: 0,
                 })
                 tipL2psNonces = {}
-                tipBalances = { [NODE.account]: 10n * OS }
+                tipBalances = { [NODE.account]: 10n * OS, [ALICE.account]: 100n * OS }
                 listPendingBatches = Mempool.listPendingSettlementBatches
                 Mempool.listPendingSettlementBatches = async () => []
             })
