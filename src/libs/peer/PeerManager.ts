@@ -743,24 +743,16 @@ export default class PeerManager {
                 continue
             }
             started.add(peer.identity)
-            try {
-                void PeerManager.sayHelloToPeer(peer, false, false)
-                    .catch(error =>
-                        log.debug(
-                            `[PEERMANAGER] Verification hello to ${peer.identity} failed: ${
-                                error instanceof Error ? error.message : String(error)
-                            }`,
-                        ),
-                    )
-                    .finally(release)
-            } catch (error) {
-                release()
-                log.debug(
-                    `[PEERMANAGER] Verification hello to ${peer.identity} failed: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`,
+            // An async function: a throw arrives as this rejection
+            void PeerManager.sayHelloToPeer(peer, false, false)
+                .catch(error =>
+                    log.debug(
+                        `[PEERMANAGER] Verification hello to ${peer.identity} failed: ${
+                            error instanceof Error ? error.message : String(error)
+                        }`,
+                    ),
                 )
-            }
+                .finally(release)
         }
     }
 

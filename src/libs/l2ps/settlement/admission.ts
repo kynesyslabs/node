@@ -378,7 +378,7 @@ async function proofAdmission(
             : current.failed.has(sender) ? SENDER_FAILED
                 : (current.verdicts.get(statement) ?? start())
     const prior = current.running.get(sender)
-    const verdict = prior ? prior.then(next, next) : next()
+    const verdict = prior !== undefined ? prior.then(next, next) : next()
     current.running.set(sender, verdict)
     return verdict
 }

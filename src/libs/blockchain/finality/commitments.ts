@@ -194,7 +194,7 @@ export async function parentResultsRoot(parent: ParentBlock): Promise<string> {
     if (cached !== undefined) return cached
 
     const pending = inFlightRoots.get(parent.hash)
-    if (pending) return pending
+    if (pending !== undefined) return pending
 
     const compute: Promise<string> = (async () => {
         const rows = await readResultRows(hashes)
