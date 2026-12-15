@@ -54,7 +54,7 @@ import { mergeRowValues } from "./mempoolRow"
 import { GappedTxs, executableChainEnd, gappedSenderRefusal } from "./gappedNonces"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
 import {
-    isWithinDeepWindow,
+    isWithinPoolWindow,
     poolCutoffAfter,
     referenceBlockRoomAt,
     signedReferenceBlock,
@@ -2243,7 +2243,7 @@ export default class Mempool {
                 )
                 return false
             }
-            if (!isWithinDeepWindow(signedReference, lastBlock)) {
+            if (!isWithinPoolWindow(signedReference, lastBlock)) {
                 log.error(
                     `[Mempool.receive] Rejecting tx ${tx.hash}: reference block ` +
                         `${signedReference} outside the allowed window at block ${lastBlock}`,

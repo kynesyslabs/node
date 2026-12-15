@@ -17,7 +17,7 @@ const mempool = { checkTransactionByHash: jest.fn(async () => null) }
 jest.mock("src/libs/blockchain/mempool", () => ({ __esModule: true, default: mempool }))
 
 jest.mock("src/libs/blockchain/referenceBlockWindow", () => ({
-    isWithinDeepWindow: (ref: number, head: number) => ref >= head - 5 && ref <= head,
+    isWithinPoolWindow: (ref: number, head: number) => ref >= head - 5 && ref <= head,
     signedReferenceBlock: (tx: any) =>
         Number.isInteger(tx?.content?.reference_block) ? tx.content.reference_block : null,
 }))

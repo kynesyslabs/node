@@ -82,6 +82,17 @@ export function isWithinDeepWindow(
 }
 
 /**
+ * Whether a tx with `referenceBlock` may enter the pool at `head`: not older
+ * than what the pool keeps (poolCutoffAfter) and not ahead of the head. One
+ * window for every intake (gossip, merge) and for the pooled debits a
+ * balance check sums, so no tx is admitted that the sum leaves out. Under
+ * `executedTxsOnly` that is the reference window of the next block.
+ */
+export function isWithinPoolWindow(referenceBlock: number, head: number): boolean {
+    return referenceBlock >= poolCutoffAfter(head) && referenceBlock <= head
+}
+
+/**
  * The oldest reference block a pool keeps once `lastBlock` is the head.
  * Behind the deep window a tx is never listed. Under `executedTxsOnly`
  * neither is one behind the window of the next block, so it is not kept

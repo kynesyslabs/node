@@ -53,6 +53,7 @@ jest.mock("src/libs/blockchain/chain", () => ({
 // switches on to see the window move. A test of a round before identityQuorum
 // switches that one off, and one switches ed25519SmallOrderRefusal off.
 let roomFork = false
+let executedOnlyFork = false
 let identityQuorumOff = false
 let smallOrderFork = true
 let canonicalFork = true
@@ -67,7 +68,9 @@ jest.mock("@/forks", () => ({
               ? smallOrderFork
               : name === "canonicalTxAmounts"
                 ? canonicalFork
-                : name !== "referenceBlockRoom10" || roomFork,
+                : name === "executedTxsOnly"
+                  ? executedOnlyFork
+                  : name !== "referenceBlockRoom10" || roomFork,
     ),
 }))
 
@@ -317,6 +320,22 @@ describe("Mempool.receive admission", () => {
             tx("0xfuture", 101),
         ])
         expect(insertedRows.map(r => r.hash).sort()).toEqual(["0xcutoff", "0xfive"])
+    })
+
+    it("under executedTxsOnly takes only the window the pool keeps and its debits are summed over", async () => {
+        roomFork = true
+        executedOnlyFork = true
+        try {
+            await Mempool.receive([
+                tx("0xedge", 90),
+                tx("0xbehind", 89),
+                tx("0xdeep", 60),
+                tx("0xfuture", 101),
+            ])
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xedge"])
+        } finally {
+            executedOnlyFork = false
+        }
     })
 
     it("drops a tx whose signature fails and keeps the rest of the batch", async () => {
