@@ -389,18 +389,19 @@ export default class GCR {
             return response
         }
         const offset = Number.isSafeInteger(options?.offset) && options.offset > 0 ? options.offset : 0
+        const txData = options?.txData ?? true
         // One page per call, newest first; the tx data column is read only
         // when the caller asks for it.
         const rows = await gcrSubnetsTxsRepository.find({
             where: { subnet_id: subnetId },
-            select: options?.txData
+            select: txData
                 ? undefined
                 : { tx_hash: true, subnet_id: true, status: true, block_hash: true, block_number: true },
             order: { block_number: "DESC", tx_hash: "ASC" },
             skip: offset,
             take: SUBNET_TXS_PAGE,
         })
-        response.response = options?.txData ? rows : rows.map(row => ({ ...row, tx_data: null }))
+        response.response = txData ? rows : rows.map(row => ({ ...row, tx_data: null }))
         return response
     }
 

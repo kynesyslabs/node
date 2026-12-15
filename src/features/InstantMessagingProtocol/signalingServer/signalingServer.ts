@@ -803,7 +803,13 @@ export class SignalingServer {
             handleError(error, "NETWORK", { source: "signaling server" })
             // REVIEW: PR Fix #2 - Provide specific error message for rate limit
             const errorMsg = error instanceof Error ? error.message : String(error)
-            if (errorMsg?.includes("exceeded offline message limit")) {
+            if (errorMsg?.includes("has reached the offline message limit")) {
+                this.sendError(
+                    ws,
+                    ImErrorType.INTERNAL_ERROR,
+                    `The recipient's offline queue is full (${MAX_OFFLINE_MESSAGES_PER_RECIPIENT} messages). Please wait for recipient to come online.`,
+                )
+            } else if (errorMsg?.includes("exceeded offline message limit")) {
                 this.sendError(
                     ws,
                     ImErrorType.INTERNAL_ERROR,

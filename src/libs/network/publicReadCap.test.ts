@@ -65,6 +65,16 @@ describe("public read cap", () => {
         gate = new Promise<void>(resolve => { release = resolve })
     })
 
+    it("counts signed calls by their address, so fresh keys add no share", async () => {
+        const calls = Array.from({ length: 21 }, (_, i) => call((i + 16).toString(16).padStart(64, "c"), "203.0.113.9"))
+        await Bun.sleep(10)
+        expect(held).toBe(4)
+        release()
+        const replies = await Promise.all(calls)
+        expect(replies.filter(r => r.result === 503)).toHaveLength(1)
+        gate = new Promise<void>(resolve => { release = resolve })
+    })
+
     it("does not limit validators or whitelisted addresses", async () => {
         const calls = [
             ...Array.from({ length: 30 }, () => call(VALIDATOR, "203.0.113.8")),

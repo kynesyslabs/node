@@ -10,9 +10,14 @@ import { rateLimitSubject } from "./middleware/rateLimitSubject"
  */
 export const publicReads = new KeyedInFlightCap(4, 64, 16, 512, 5_000)
 
-/** The proven sender, else the client (an IPv6 /64 counts as one). */
+/**
+ * The client address (an IPv6 /64 counts as one), signed or not: keys are
+ * free, so counting a signed call by its key would give one address a share
+ * per key. The key is used only when the address is unknown.
+ */
 function publicCallerKey(sender: string, clientIP?: string): string {
-    return sender ? callerKey(sender) : `ip:${rateLimitSubject(clientIP || "unknown")}`
+    if (clientIP) return `ip:${rateLimitSubject(clientIP)}`
+    return sender ? callerKey(sender) : "ip:unknown"
 }
 
 async function rateLimiter() {

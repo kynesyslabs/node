@@ -72,6 +72,9 @@ async function blockOf(number: number | null | undefined) {
     return block ? { number, hash: block.hash } : { number, hash: null }
 }
 
+/** A pool row's content as jsonb, whether it was stored as an object or as an encoded string. */
+const MEMPOOL_CONTENT =
+    "CASE json_typeof(m.content) WHEN 'string' THEN (m.content #>> '{}')::jsonb ELSE m.content::jsonb END"
 /** A transaction hash as stored: 64 hex digits, with or without 0x. */
 const TX_HASH_PATTERN = /^(0x)?[0-9a-fA-F]{64}$/
 /** A workId is a sha256 hex digest; anything far longer is refused unread. */
@@ -84,8 +87,8 @@ async function pendingForWork(workId: string): Promise<string | null> {
         .getRepository(MempoolTx)
         .createQueryBuilder("m")
         .select(["m.hash"])
-        .where("(m.content::jsonb ->> 'type') = :type", { type: "atomicWork" })
-        .andWhere("(m.content::jsonb -> 'gcr_edits') @> :attempt::jsonb", {
+        .where(`(${MEMPOOL_CONTENT}) ->> 'type' = :type`, { type: "atomicWork" })
+        .andWhere(`((${MEMPOOL_CONTENT}) -> 'gcr_edits') @> :attempt::jsonb`, {
             attempt: JSON.stringify([{ type: "work-attempt", workId }]),
         })
         .orderBy("m.timestamp", "ASC")
