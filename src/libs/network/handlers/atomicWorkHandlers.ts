@@ -12,6 +12,7 @@ import Hashing from "@/libs/crypto/hashing"
 import { jcsCanonicalize } from "@/libs/crypto/jcs"
 import { dataSource } from "@/model/datasource"
 import { GCRAtomicWork } from "@/model/entities/GCRv2/GCR_AtomicWork"
+import { MempoolTx } from "@/model/entities/Mempool"
 import { GCRResourceSlot } from "@/model/entities/GCRv2/GCR_ResourceSlot"
 import { Transactions } from "@/model/entities/Transactions"
 import log from "@/utilities/logger"
@@ -71,14 +72,29 @@ async function blockOf(number: number | null | undefined) {
     return block ? { number, hash: block.hash } : { number, hash: null }
 }
 
+/** A pool row's content as jsonb, whether it was stored as an object or as an encoded string. */
+const MEMPOOL_CONTENT =
+    "CASE json_typeof(m.content) WHEN 'string' THEN (m.content #>> '{}')::jsonb ELSE m.content::jsonb END"
+/** A transaction hash as stored: 64 hex digits, with or without 0x. */
+const TX_HASH_PATTERN = /^(0x)?[0-9a-fA-F]{64}$/
+/** A workId is a sha256 hex digest; anything far longer is refused unread. */
+const WORK_ID_MAX_CHARS = 130
+
 async function pendingForWork(workId: string): Promise<string | null> {
-    const pending = await Mempool.getMempool()
-    for (const tx of pending as { hash: string; content: Record<string, any> }[]) {
-        if (tx.content?.type === "atomicWork" && workAttemptOf(tx.content)?.workId === workId) {
-            return tx.hash
-        }
-    }
-    return null
+    // The pool row carrying this Work's attempt, found in SQL rather than by
+    // reading the whole pool
+    const row = await dataSource
+        .getRepository(MempoolTx)
+        .createQueryBuilder("m")
+        .select(["m.hash"])
+        .where(`(${MEMPOOL_CONTENT}) ->> 'type' = :type`, { type: "atomicWork" })
+        .andWhere(`((${MEMPOOL_CONTENT}) -> 'gcr_edits') @> :attempt::jsonb`, {
+            attempt: JSON.stringify([{ type: "work-attempt", workId }]),
+        })
+        .orderBy("m.timestamp", "ASC")
+        .addOrderBy("m.hash", "ASC")
+        .getOne()
+    return row?.hash ?? null
 }
 
 /** The latest included transaction carrying an attempt at this Work, if any. */
@@ -249,6 +265,14 @@ export const atomicWorkHandlers: Record<string, NodeCallHandler> = {
         if ((typeof workId !== "string" || !workId) && (typeof txHash !== "string" || !txHash)) {
             response.result = 400
             response.response = "workId or txHash is required"
+            return response
+        }
+        if (
+            (typeof txHash === "string" && txHash && !TX_HASH_PATTERN.test(txHash)) ||
+            (typeof workId === "string" && workId.length > WORK_ID_MAX_CHARS)
+        ) {
+            response.result = 400
+            response.response = "malformed workId or txHash"
             return response
         }
         try {

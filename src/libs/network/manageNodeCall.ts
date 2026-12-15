@@ -2,6 +2,7 @@ import { RPCResponse } from "@kynesyslabs/demosdk/types"
 import { emptyResponse } from "./server_rpc"
 import { handlerRegistry } from "./handlers"
 import log from "src/utilities/logger"
+import { runPublicRead } from "./publicReadCap"
 
 export interface NodeCall {
     message: string
@@ -34,7 +35,7 @@ export async function manageNodeCall(
             ? handlerRegistry[message]
             : undefined
     if (handler) {
-        return await handler(data, response, sender, clientIP)
+        return await runPublicRead(sender, clientIP, () => handler(data, response, sender, clientIP))
     }
 
     // Return a real 404 with a structured error body so SDK clients can

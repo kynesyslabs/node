@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { InFlightCap, l2psHistoryReads } from "./inFlightCap"
+import { InFlightCap, l2psHistoryReads, pageReads } from "./inFlightCap"
 
 const ok = { result: 200, response: "built", require_reply: false, extra: null }
 
@@ -71,5 +71,30 @@ describe("L2PS history admission", () => {
         expect(peerReplies.map(reply => reply.result)).toEqual([200, 200, 200])
         expect(replies.filter(reply => reply.result === 200)).toHaveLength(6 + 192)
         expect(replies.filter(reply => reply.result === 503)).toHaveLength(6)
+    })
+})
+
+describe("block and transaction page reads", () => {
+    it("keep four active slots for validators while outsiders hold the rest", async () => {
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        let active = 0
+        const read = async () => {
+            active++
+            await held
+            active--
+            return ok
+        }
+        // Eight outside callers ask for two pages each: only twelve run
+        const outsiders = Array.from({ length: 16 }, (_, i) => pageReads.run(`ip:192.0.2.${i % 8}`, read))
+        await Promise.resolve()
+        expect(active).toBe(12)
+        // A validator syncing from us still gets its pages now
+        const validator = [pageReads.run("trusted:key:v1", read), pageReads.run("trusted:key:v1", read)]
+        await Promise.resolve()
+        expect(active).toBe(14)
+        release()
+        const replies = await Promise.all([...outsiders, ...validator])
+        expect(replies.every(reply => reply.result === 200)).toBe(true)
     })
 })

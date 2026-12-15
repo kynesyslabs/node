@@ -147,9 +147,14 @@ export function callerKey(sender: string, clientIP?: string): string {
  * get_last_block and get_block_by_number MCP tools. Each reply is capped at
  * READ_PAGE_MAX_BYTES or TX_REPLY_MAX_BYTES. Two per caller and 16 in all
  * bound what they hold to about 200 MiB; up to 8 more per caller wait up to
- * 10 s for their turn.
+ * 10 s for their turn. Four of the slots are kept for validators.
  */
-export const pageReads = new KeyedInFlightCap(2, 16, 8, 256, 10_000)
+export const pageReads = new KeyedInFlightCap(2, 16, 8, 256, 10_000, {
+    // Callers other than validators (keys from trustedCallerKey) share 12
+    // active slots, so outsiders holding them cannot stall block sync.
+    active: 12,
+    waiting: 192,
+})
 
 /** Keep subnet and account history reads from occupying block sync slots. */
 export const l2psHistoryReads = new KeyedInFlightCap(2, 8, 8, 256, 10_000, {

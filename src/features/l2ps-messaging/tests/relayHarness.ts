@@ -245,6 +245,7 @@ export function resetRelay(): void {
     relay.server?.historyByAddress.clear()
     relay.server?.historyVerifications.clear()
     relay.server?.registerVerifications.clear()
+    relay.server?.proofSources.clear()
     relay.server?.rejectedHistoryProofs.clear()
     rows.clear()
     queryTake.length = 0

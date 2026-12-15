@@ -55,6 +55,17 @@ const limiter = () => (relay.server as any).registerByAddress as {
 
 // ─── Registration rate ───────────────────────────────────────────
 
+/**
+ * Frame limits per key and address are tested apart from the verification
+ * budgets and the failure share per address (historyVerifyLimit tests).
+ */
+function forgetProofSources(): void {
+    const server = relay.server as any
+    server.proofSources.clear()
+    server.historyVerifications.clear()
+    server.registerVerifications.clear()
+}
+
 describe("registration is rate limited before any signature is checked", () => {
     it("a socket over its register rate is refused with a retry hint, and may register again after the window", async () => {
         const id = identity()
@@ -96,6 +107,7 @@ describe("registration is rate limited before any signature is checked", () => {
         for (let i = 0; i < 30; i++) {
             // Spread the attempts across registration verification windows.
             performance.now = () => Math.floor(i / 10) * 1_000
+            forgetProofSources()
             const client = await Client.open()
             const id = identity()
             const ts = Date.now()
@@ -518,6 +530,7 @@ describe("a history read needs a fresh proof and has a bounded reply", () => {
             performance.now = () => socket * 1_000
             const m = await register(me, "subnet_a", Date.now() + socket)
             for (let i = 0; i < HISTORY_FRAMES_PER_SOCKET; i++) {
+                forgetProofSources()
                 const timestamp = Date.now() + socket * HISTORY_FRAMES_PER_SOCKET + i
                 m.client.frame("history", {
                     peerKey: peer.publicKey,
@@ -550,6 +563,7 @@ describe("a history read needs a fresh proof and has a bounded reply", () => {
             const me = identity()
             const m = await register(me)
             for (let i = 0; i < HISTORY_FRAMES_PER_SOCKET; i++) {
+                forgetProofSources()
                 const timestamp = Date.now() + socket * HISTORY_FRAMES_PER_SOCKET + i
                 m.client.frame("history", {
                     peerKey: peer.publicKey,

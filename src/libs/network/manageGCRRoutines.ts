@@ -24,6 +24,7 @@ import { toStorageProgramListItem } from "./routines/nodecalls/storageProgramSha
 import { getSharedState } from "@/utilities/sharedState"
 import { syncLock } from "../blockchain/routines/Sync"
 import { rateLimitSubject } from "./middleware/rateLimitSubject"
+import { runPublicRead } from "./publicReadCap"
 
 /** An account's identities for a read: nothing is created for an unknown address. */
 async function readIdentities(
@@ -135,6 +136,14 @@ async function answerHumanPassport(
 }
 
 export default async function manageGCRRoutines(
+    sender: string,
+    payload: GCRRoutinePayload,
+    clientIP?: string,
+): Promise<RPCResponse> {
+    return await runPublicRead(sender, clientIP, () => routeGCRRoutine(sender, payload, clientIP))
+}
+
+async function routeGCRRoutine(
     sender: string,
     payload: GCRRoutinePayload,
     clientIP?: string,

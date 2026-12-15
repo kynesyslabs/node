@@ -15,6 +15,9 @@ mock.module("./server_rpc", () => ({
 const quietLog = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), only: jest.fn() }
 mock.module("src/utilities/logger", () => ({ __esModule: true, default: quietLog }))
 
+// The per-caller read cap is covered in publicReadCap tests.
+mock.module("./publicReadCap", () => ({ runPublicRead: (_s: string, _ip: unknown, read: () => unknown) => read() }))
+
 const { manageNodeCall } = await import("./manageNodeCall")
 
 describe("manageNodeCall", () => {

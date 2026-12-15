@@ -14,15 +14,19 @@ mock.module("@/libs/crypto/hashing", () => ({ default: { sha256: () => "test-has
 type QueuedRow = { id: string, recipientPublicKey: string, senderPublicKey: string, encryptedContent: string, timestamp: number, status: "pending" | "sent" }
 const queuedRows: QueuedRow[] = []
 let offlineFindCalls = 0
+const offlineFindTakes: (number | undefined)[] = []
 let offlineSaveCalls = 0
 const sharedState: any = { identity: { ed25519: {} } }
 const offlineRepository = {
     create: (values: any) => ({ ...values, id: `row-${queuedRows.length + 1}` }),
     save: async (row: QueuedRow) => { offlineSaveCalls++; queuedRows.push(row); return row },
-    find: async ({ where }: { where: { recipientPublicKey: string, status: string } }) => {
+    find: async ({ where, take }: { where: { recipientPublicKey: string, status: string }, take?: number }) => {
         offlineFindCalls++
-        return queuedRows.filter(row => row.recipientPublicKey === where.recipientPublicKey && row.status === where.status)
+        offlineFindTakes.push(take)
+        return queuedRows.filter(row => row.recipientPublicKey === where.recipientPublicKey && row.status === where.status).slice(0, take)
     },
+    count: async ({ where }: { where: { recipientPublicKey: string, status: string } }) =>
+        queuedRows.filter(row => row.recipientPublicKey === where.recipientPublicKey && row.status === where.status).length,
     update: async (id: string, values: { status: "sent" }) => {
         const row = queuedRows.find(row => row.id === id)
         if (row) row.status = values.status
@@ -256,6 +260,34 @@ describe("signaling registration", () => {
         expect(messages[1]?.payload.message).toBe("ciphertext")
         expect(queuedRows[0].status).toBe("sent")
         expect(offlineFindCalls).toBe(1)
+    })
+    it("delivers a long queue in order, a bounded batch per read", async () => {
+        const server = harness()
+        for (let i = 0; i < 250; i++) {
+            queuedRows.push({ id: `row-${i}`, recipientPublicKey: idA, senderPublicKey: "sender", encryptedContent: `c${i}`, timestamp: i, status: "pending" })
+        }
+        const { ws, messages } = await attempt(server, idA, keyA, await proof(keyA, signerA, idA))
+        delete server.deliverOfflineMessages
+        offlineFindTakes.length = 0
+        await server.deliverOfflineMessages(ws, idA)
+        const delivered = messages.filter(message => message.type === "message").map(message => message.payload.message)
+        expect(delivered).toEqual(Array.from({ length: 250 }, (_, i) => `c${i}`))
+        expect(queuedRows.every(row => row.status === "sent")).toBe(true)
+        // 100 + 100 + 50: the short batch ends delivery
+        expect(offlineFindTakes).toEqual([100, 100, 100])
+    })
+    it("refuses to queue past the per-recipient cap, whatever the sender id", async () => {
+        const server = harness()
+        for (let i = 0; i < 500; i++) {
+            queuedRows.push({ id: `row-${i}`, recipientPublicKey: idA, senderPublicKey: `sender-${i}`, encryptedContent: "c", timestamp: i, status: "pending" })
+        }
+        await expect(server.storeOfflineMessage("fresh-sender", idA, "c")).rejects.toThrow("offline message limit")
+        expect(offlineSaveCalls).toBe(0)
+        // Once the queue is below the cap, the recipient takes messages again
+        sharedState.identity.ed25519.privateKey = Buffer.alloc(32, 1)
+        queuedRows.length = 0
+        await server.storeOfflineMessage("fresh-sender", idA, "c").catch(() => undefined)
+        expect(offlineSaveCalls).toBe(1)
     })
     it("keeps queued rows pending when delivery is called with a different socket", async () => {
         const server = harness()

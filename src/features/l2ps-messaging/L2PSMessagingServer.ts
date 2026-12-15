@@ -33,6 +33,8 @@ import {
 } from "./proofs"
 import TxValidatorPool from "@/libs/blockchain/validation/txValidatorPool"
 import { SendRateLimiter } from "./sendRateLimiter"
+import { ProofSources, VerificationBudget } from "./verificationBudget"
+import ipaddr from "ipaddr.js"
 import type {
     ConnectedPeer,
     ProtocolFrame,
@@ -103,6 +105,9 @@ const HISTORY_ADDRESS_WINDOW_MS = 60_000
  */
 export const MAX_HISTORY_VERIFICATIONS_PER_SECOND = 15
 export const MAX_REGISTER_VERIFICATIONS_PER_SECOND = 10
+/** Of each budget, the part only addresses with a recent valid proof may spend. */
+export const HISTORY_VERIFICATIONS_RESERVED = 5
+export const REGISTER_VERIFICATIONS_RESERVED = 3
 const MAX_REJECTED_HISTORY_PROOFS = 10_000
 /**
  * Signed hellos one remote address may get per window. Opening a socket is
@@ -195,6 +200,41 @@ class FrameLimiter {
 /** True only when the operator has said a reverse proxy in front of the relay sets x-forwarded-for. */
 function trustsProxy(): boolean {
     return process.env.L2PS_MESSAGING_TRUST_PROXY?.toLowerCase() === "true"
+}
+
+/**
+ * The client a trusted proxy names, or null to use the socket's own address.
+ * The header is read only when the operator turned proxy trust on and the
+ * connection comes from a proxy: an address in TRUSTED_PROXIES, or, when
+ * that list is empty, a loopback or private one (the compose proxy). A
+ * client reaching the port directly cannot name its own address.
+ */
+export function forwardedClient(req: Request, socketAddress: string | undefined): string | null {
+    if (!trustsProxy() || !socketAddress || !fromTrustedProxy(socketAddress)) return null
+    return lastForwardedHop(req.headers.get("x-forwarded-for"))
+}
+
+const PROXY_RANGES_WHEN_UNLISTED = new Set(["loopback", "private", "uniqueLocal", "linkLocal"])
+
+function fromTrustedProxy(socketAddress: string): boolean {
+    let address: ipaddr.IPv4 | ipaddr.IPv6
+    try {
+        address = ipaddr.process(socketAddress)
+    } catch {
+        return false
+    }
+    const listed = Config.getInstance().core.trustedProxies ?? []
+    if (listed.length === 0) return PROXY_RANGES_WHEN_UNLISTED.has(address.range())
+    return listed.some(entry => {
+        try {
+            const [network, bits] = entry.includes("/")
+                ? ipaddr.parseCIDR(entry)
+                : [ipaddr.process(entry), ipaddr.process(entry).kind() === "ipv4" ? 32 : 128]
+            return network.kind() === address.kind() && address.match(network as never, bits)
+        } catch {
+            return false
+        }
+    })
 }
 
 /**
@@ -354,8 +394,13 @@ export class L2PSMessagingServer {
     )
     private historyByKey = new FrameLimiter(HISTORY_FRAMES_PER_KEY, HISTORY_KEY_WINDOW_MS, MAX_TRACKED_ADDRESSES)
     private historyByAddress = new FrameLimiter(HISTORY_FRAMES_PER_ADDRESS, HISTORY_ADDRESS_WINDOW_MS, MAX_TRACKED_ADDRESSES)
-    private historyVerifications = new FrameLimiter(MAX_HISTORY_VERIFICATIONS_PER_SECOND, 1_000, 1)
-    private registerVerifications = new FrameLimiter(MAX_REGISTER_VERIFICATIONS_PER_SECOND, 1_000, 1)
+    private proofSources = new ProofSources(MAX_TRACKED_ADDRESSES)
+    private historyVerifications = new VerificationBudget(
+        MAX_HISTORY_VERIFICATIONS_PER_SECOND, HISTORY_VERIFICATIONS_RESERVED, this.proofSources,
+    )
+    private registerVerifications = new VerificationBudget(
+        MAX_REGISTER_VERIFICATIONS_PER_SECOND, REGISTER_VERIFICATIONS_RESERVED, this.proofSources,
+    )
     // Bun.Server / Bun.serve dropped the WSData generic; the cast on
     // `ws.data` accesses at call sites still narrows correctly because
     // we set ws.data in `upgrade()`.
@@ -373,7 +418,7 @@ export class L2PSMessagingServer {
                 const data: WSData = {
                     publicKey: null,
                     l2psUid: null,
-                    forwardedFor: trustsProxy() ? lastForwardedHop(req.headers.get("x-forwarded-for")) : null,
+                    forwardedFor: forwardedClient(req, server.requestIP(req)?.address),
                     registerWindow: { count: 0, resetAt: 0 },
                     historyWindow: { count: 0, resetAt: 0 },
                     helloNonce: helloNonceOf(req.url),
@@ -410,6 +455,7 @@ export class L2PSMessagingServer {
         this.historyByAddress.clear()
         this.historyVerifications.clear()
         this.registerVerifications.clear()
+        this.proofSources.clear()
         this.rejectedHistoryProofs.clear()
         log.info("[L2PS-IM] Messaging server stopped")
     }
@@ -540,7 +586,7 @@ export class L2PSMessagingServer {
         const frame = checkRegisterFrame(msg.payload)
         if ("code" in frame) return this.refuse(ws, frame, msg.requestId)
 
-        const refusal = await this.checkRegisterProof(msg, frame)
+        const refusal = await this.checkRegisterProof(msg, frame, this.sourceOf(ws))
         if (refusal) return this.refuse(ws, refusal, msg.requestId)
 
         const onlinePeers = this.attachPeer(ws, frame.l2psUid, frame.canonicalKey)
@@ -577,7 +623,7 @@ export class L2PSMessagingServer {
     }
 
     /** Everything about a register frame that is checked before its proof: the subnet, the clock, the signature, the replay cache. */
-    private async checkRegisterProof(msg: RegisterMessage, frame: RegisterFrame): Promise<Refusal | null> {
+    private async checkRegisterProof(msg: RegisterMessage, frame: RegisterFrame, source: string): Promise<Refusal | null> {
         const l2ps = await ParallelNetworks.getInstance().getL2PS(frame.l2psUid)
         if (!l2ps) return refusal("L2PS_NOT_FOUND", `L2PS network ${frame.l2psUid} not found`)
 
@@ -585,7 +631,7 @@ export class L2PSMessagingServer {
         const skewed = proofTimestampRefusal(msg.timestamp, now, "Register")
         if (skewed) return skewed
 
-        const proofLimit = this.takeProofVerification(this.registerVerifications)
+        const proofLimit = this.takeProofVerification(this.registerVerifications, source)
         if (proofLimit) return proofLimit
 
         // Tracked per subnet, so one subnet filling its memory does not
@@ -598,7 +644,11 @@ export class L2PSMessagingServer {
         }
 
         const proofBytes = await this.verifyRegisterSignature(frame, msg.timestamp)
-        if (!(proofBytes instanceof Uint8Array)) return proofBytes
+        if (!(proofBytes instanceof Uint8Array)) {
+            this.proofSources.markFailed(source, performance.now())
+            return proofBytes
+        }
+        this.proofSources.markProven(source, performance.now())
 
         // ed25519 signatures are deterministic, so a replayed proof is
         // byte-identical to the one already accepted. Keyed on the bytes that
@@ -863,8 +913,27 @@ export class L2PSMessagingServer {
             return
         }
 
+        // The page, the cursor and the active-read limit are checked before
+        // any proof work, so a frame that cannot be served spends nothing.
+        const page = parseHistoryPage(before, limit)
+        if ("error" in page) {
+            this.sendError(ws, "INVALID_MESSAGE", page.error, msg.requestId)
+            return
+        }
+
+        const beforeId = msg.payload.beforeId ?? undefined
+        if (beforeId !== undefined && (!page.before || typeof beforeId !== "string" || !beforeId || beforeId.includes("\0"))) {
+            this.sendError(ws, "INVALID_MESSAGE", "Invalid history cursor", msg.requestId)
+            return
+        }
+        if ((this.historyReads.get(myKey) ?? 0) >= 3) {
+            this.refuse(ws, refusal("RATE_LIMITED", "Too many active history reads", 100), msg.requestId)
+            return
+        }
+
         const l2psUid = ws.data.l2psUid!
         const now = Date.now()
+        const source = this.sourceOf(ws)
         const owner = peerId(l2psUid, myKey)
         let used: Map<string, number>
         const proofMessage = historyProofMessage(getSharedState.publicKeyHex, this.session, l2psUid, peerKey, msg.timestamp)
@@ -885,7 +954,7 @@ export class L2PSMessagingServer {
                 this.sendError(ws, "INVALID_PROOF", "History proof failed", msg.requestId)
                 return
             }
-            const proofLimit = this.takeProofVerification(this.historyVerifications)
+            const proofLimit = this.takeProofVerification(this.historyVerifications, source)
             if (proofLimit) {
                 this.refuse(ws, proofLimit, msg.requestId)
                 return
@@ -905,10 +974,12 @@ export class L2PSMessagingServer {
                     signature,
                 }))
             if (!valid) {
+                this.proofSources.markFailed(source, performance.now())
                 this.rememberRejectedHistoryProof(rejectedKey, msg.timestamp + REGISTER_PROOF_MAX_SKEW_MS)
                 this.sendError(ws, "INVALID_PROOF", "History proof failed", msg.requestId)
                 return
             }
+            this.proofSources.markProven(source, performance.now())
         } catch (error) {
             // Log the underlying error before we collapse it into the
             // generic INVALID_PROOF response. Auth failures here are
@@ -916,6 +987,7 @@ export class L2PSMessagingServer {
             // misconfigurations — and the silent catch left operators
             // blind to all of them.
             log.warn(`[L2PS-IM] History proof verification error: ${error}`)
+            this.proofSources.markFailed(source, performance.now())
             this.sendError(ws, "INVALID_PROOF", "Proof verification error", msg.requestId)
             return
         }
@@ -931,17 +1003,6 @@ export class L2PSMessagingServer {
             return
         }
 
-        const page = parseHistoryPage(before, limit)
-        if ("error" in page) {
-            this.sendError(ws, "INVALID_MESSAGE", page.error, msg.requestId)
-            return
-        }
-
-        const beforeId = msg.payload.beforeId ?? undefined
-        if (beforeId !== undefined && (!page.before || typeof beforeId !== "string" || !beforeId || beforeId.includes("\0"))) {
-            this.sendError(ws, "INVALID_MESSAGE", "Invalid history cursor", msg.requestId)
-            return
-        }
         // The socket may have closed during proof verification.
         if (ws.data.closed) return
         const active = this.historyReads.get(myKey) ?? 0
@@ -1134,15 +1195,20 @@ export class L2PSMessagingServer {
 
         const keyWait = this.historyByKey.take(key, now)
         if (keyWait > 0) return refusal("RATE_LIMITED", "Too many history attempts for this key", keyWait)
-        const address = ws.data.forwardedFor ?? ws.remoteAddress ?? "unknown"
+        const address = this.sourceOf(ws)
         const addressWait = this.historyByAddress.take(address, now)
         if (addressWait > 0) return refusal("RATE_LIMITED", "Too many history attempts from this address", addressWait)
         return null
     }
 
-    private takeProofVerification(limiter: FrameLimiter): Refusal | null {
-        const wait = limiter.take("server", performance.now())
+    private takeProofVerification(budget: VerificationBudget, source: string): Refusal | null {
+        const wait = budget.take(source, performance.now())
         return wait > 0 ? refusal("RATE_LIMITED", "Too many proof verifications, retry later", Math.ceil(wait)) : null
+    }
+
+    /** The client address limits and budgets are counted against. */
+    private sourceOf(ws: ServerWebSocket<WSData>): string {
+        return ws.data.forwardedFor ?? ws.remoteAddress ?? "unknown"
     }
 
     private rememberRejectedHistoryProof(proof: string, expiresAt: number): void {

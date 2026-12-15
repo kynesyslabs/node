@@ -49,6 +49,7 @@ mock.module("@/model/datasource", () => ({
             getDataSource: () => ({
                 getRepository: () => ({
                     find: async () => [],
+                    count: async () => 0,
                     create: (row: Record<string, any>) => ({ ...row }),
                     save: async (row: Record<string, any>) => {
                         stored.push(row)

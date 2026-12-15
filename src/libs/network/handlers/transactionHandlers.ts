@@ -2,7 +2,8 @@ import Chain from "../../blockchain/chain"
 import getTransactions from "../routines/nodecalls/getTransactions"
 import getTransactionStatus from "../routines/nodecalls/getTransactionStatus"
 import getTransactionProof from "../routines/nodecalls/getTransactionProof"
-import { callerKey, pageReads, transactionProofBuilds } from "../routines/nodecalls/inFlightCap"
+import { pageReads, transactionProofBuilds } from "../routines/nodecalls/inFlightCap"
+import { trustedCallerKey } from "../publicReadCap"
 import getTxsByHashes from "../routines/nodecalls/getTxsByHashes"
 import Mempool from "../../blockchain/mempool"
 import log from "src/utilities/logger"
@@ -20,7 +21,7 @@ function toPageInt(value: unknown): number | undefined {
 
 export const transactionHandlers: Record<string, NodeCallHandler> = {
     getTransactions: async (data, _response, sender, clientIP) => {
-        return await pageReads.run(callerKey(sender, clientIP), () => getTransactions(data))
+        return await pageReads.run(await trustedCallerKey(sender, clientIP), () => getTransactions(data))
     },
 
     getTransactionStatus: async (data, _response) => {
@@ -68,7 +69,7 @@ export const transactionHandlers: Record<string, NodeCallHandler> = {
     },
 
     getTxsByHashes: async (data, _response, sender, clientIP) => {
-        return await pageReads.run(callerKey(sender, clientIP), () => getTxsByHashes(data))
+        return await pageReads.run(await trustedCallerKey(sender, clientIP), () => getTxsByHashes(data))
     },
 
     getAllTxs: async (_data, response) => {

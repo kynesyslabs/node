@@ -76,6 +76,7 @@ import type { SerializedEncryptedObject } from "@kynesyslabs/demosdk/types"
 import Hashing from "@/libs/crypto/hashing"
 import { getSharedState } from "@/utilities/sharedState"
 import Datasource from "@/model/datasource"
+import type { Repository } from "typeorm"
 import { OfflineMessage } from "@/model/entities/OfflineMessages"
 
 
@@ -101,6 +102,14 @@ const MAX_ADVERTISED_KEY_BYTES = 4096
  */
 /** The frame being handled, so the errors sent back for it name its request. */
 const currentFrame = new AsyncLocalStorage<{ ws: WebSocket; requestId: string }>()
+
+/**
+ * Pending messages one recipient may have queued. Sender ids are free, so
+ * the per-sender cap alone does not bound a recipient's queue.
+ */
+const MAX_OFFLINE_MESSAGES_PER_RECIPIENT = 500
+/** Pending messages read from the database at once during delivery. */
+const OFFLINE_DELIVERY_BATCH = 100
 
 export class SignalingServer {
     /** Map of connected peers, keyed by their client IDs */
@@ -794,7 +803,13 @@ export class SignalingServer {
             handleError(error, "NETWORK", { source: "signaling server" })
             // REVIEW: PR Fix #2 - Provide specific error message for rate limit
             const errorMsg = error instanceof Error ? error.message : String(error)
-            if (errorMsg?.includes("exceeded offline message limit")) {
+            if (errorMsg?.includes("has reached the offline message limit")) {
+                this.sendError(
+                    ws,
+                    ImErrorType.INTERNAL_ERROR,
+                    `The recipient's offline queue is full (${MAX_OFFLINE_MESSAGES_PER_RECIPIENT} messages). Please wait for recipient to come online.`,
+                )
+            } else if (errorMsg?.includes("exceeded offline message limit")) {
                 this.sendError(
                     ws,
                     ImErrorType.INTERNAL_ERROR,
@@ -957,6 +972,13 @@ export class SignalingServer {
             const db = await Datasource.getInstance()
             const offlineMessageRepository = db.getDataSource().getRepository(OfflineMessage)
 
+            const queued = await offlineMessageRepository.count({
+                where: { recipientPublicKey: targetId, status: "pending" },
+            })
+            if (queued >= MAX_OFFLINE_MESSAGES_PER_RECIPIENT) {
+                throw new Error(`Recipient has reached the offline message limit (${MAX_OFFLINE_MESSAGES_PER_RECIPIENT})`)
+            }
+
             // REVIEW: PR Fix - Use deterministic key ordering for consistent hashing
             const timestamp = Date.now()
             const messageContent = JSON.stringify({
@@ -1032,8 +1054,54 @@ export class SignalingServer {
         // REVIEW: PR Fix #10 - Add chronological ordering for message delivery
         return await offlineMessageRepository.find({
             where: { recipientPublicKey: recipientId, status: "pending" },
-            order: { timestamp: "ASC" },
+            order: { timestamp: "ASC", id: "ASC" },
+            take: OFFLINE_DELIVERY_BATCH,
         })
+    }
+
+    /**
+     * Sends one batch in order and marks each sent message; stops at the
+     * first failure so later messages are not delivered before it.
+     * @returns how many messages were sent
+     */
+    private async sendOfflineBatch(
+        ws: WebSocket,
+        peerId: string,
+        batch: OfflineMessage[],
+        offlineMessageRepository: Repository<OfflineMessage>,
+        senderCounts: Map<string, number>,
+    ): Promise<number> {
+        let sent = 0
+        for (const msg of batch) {
+            // REVIEW: PR Fix #7 - Check WebSocket readyState before sending to prevent silent failures
+            if (ws.readyState !== WebSocket.OPEN) {
+                log.info(`[NETWORK] WebSocket not open for ${peerId}, stopping delivery`)
+                break
+            }
+
+            try {
+                ws.send(JSON.stringify({
+                    type: "message",
+                    payload: {
+                        message: msg.encryptedContent,
+                        fromId: msg.senderPublicKey,
+                        timestamp: Number(msg.timestamp),
+                    },
+                }))
+
+                // REVIEW: PR Fix #7 #10 - Mark as "sent" (not "delivered") since WebSocket.send() doesn't guarantee receipt
+                if (ws.readyState !== WebSocket.OPEN) break
+                await offlineMessageRepository.update(msg.id, { status: "sent" })
+                sent++
+                senderCounts.set(msg.senderPublicKey, (senderCounts.get(msg.senderPublicKey) || 0) + 1)
+            } catch (error) {
+                // Break on first failure to maintain message ordering; undelivered
+                // messages are retried when the peer reconnects
+                handleError(error, "NETWORK", { source: "signaling server" })
+                break
+            }
+        }
+        return sent
     }
 
     /**
@@ -1050,8 +1118,6 @@ export class SignalingServer {
         const peer = this.peers.get(peerId)
         if (!peer || peer.ws !== ws || peer.deliverQueued !== true) return
 
-        const offlineMessages = await this.getOfflineMessages(peerId)
-
         // Get DB/repository once before loop for better performance
         const db = await Datasource.getInstance()
         const offlineMessageRepository = db.getDataSource().getRepository(OfflineMessage)
@@ -1059,41 +1125,15 @@ export class SignalingServer {
         let sentCount = 0
         const senderCounts = new Map<string, number>()
 
-        for (const msg of offlineMessages) {
-            // REVIEW: PR Fix #7 - Check WebSocket readyState before sending to prevent silent failures
-            if (ws.readyState !== WebSocket.OPEN) {
-                log.info(`[NETWORK] WebSocket not open for ${peerId}, stopping delivery`)
-                break
-            }
-
-            try {
-                // Attempt to send message via WebSocket
-                ws.send(JSON.stringify({
-                    type: "message",
-                    payload: {
-                        message: msg.encryptedContent,
-                        fromId: msg.senderPublicKey,
-                        timestamp: Number(msg.timestamp),
-                    },
-                }))
-
-                // REVIEW: PR Fix #7 #10 - Mark as "sent" (not "delivered") since WebSocket.send() doesn't guarantee receipt
-                if (ws.readyState === WebSocket.OPEN) {
-                    await offlineMessageRepository.update(msg.id, { status: "sent" })
-                    sentCount++
-
-                    // Track sent messages per sender for rate limit reset
-                    const currentCount = senderCounts.get(msg.senderPublicKey) || 0
-                    senderCounts.set(msg.senderPublicKey, currentCount + 1)
-                }
-
-            } catch (error) {
-                // WebSocket send failed - stop delivery to prevent out-of-order messages
-                handleError(error, "NETWORK", { source: "signaling server" })
-                // Break on first failure to maintain message ordering
-                // Undelivered messages will be retried when peer reconnects
-                break
-            }
+        // One batch at a time: a sent message leaves the pending set, so the
+        // next read starts after it. Stop at a short batch or a failed send;
+        // the queue cap bounds the rounds.
+        const rounds = Math.ceil(MAX_OFFLINE_MESSAGES_PER_RECIPIENT / OFFLINE_DELIVERY_BATCH) + 1
+        for (let round = 0; round < rounds; round++) {
+            const batch = await this.getOfflineMessages(peerId)
+            const sent = await this.sendOfflineBatch(ws, peerId, batch, offlineMessageRepository, senderCounts)
+            sentCount += sent
+            if (sent < batch.length || batch.length < OFFLINE_DELIVERY_BATCH) break
         }
 
         // REVIEW: PR Fix #9 - Reset offline message counts for senders after successful delivery

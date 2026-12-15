@@ -59,7 +59,12 @@ const cachedKeys = new Set<string>()
 const refreshValidatorKeys = jest.fn(async () => { cachedKeys.add(validator) })
 jest.mock("../middleware/rateLimiter", () => ({
     RateLimiter: {
-        getInstance: () => ({ refreshValidatorKeys, isTrustedPeerKey: (key: string) => cachedKeys.has(key) }),
+        getInstance: () => ({
+            refreshValidatorKeys,
+            isTrustedPeerKey: (key: string) => cachedKeys.has(key),
+            isWhitelistedIP: () => false,
+            isWhitelistedKey: () => false,
+        }),
     },
 }))
 
