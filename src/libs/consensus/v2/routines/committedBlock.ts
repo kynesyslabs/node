@@ -13,6 +13,9 @@ import PeerManager from "src/libs/peer/PeerManager"
 import { countConflictingBlock } from "src/features/metrics/consensusMetrics"
 import { getSharedState } from "src/utilities/sharedState"
 import log from "src/utilities/logger"
+import { BLOCK_MAX_CONTENT_BYTES } from "src/utilities/constants"
+import { rateLimitSubject } from "src/libs/network/middleware/rateLimitSubject"
+import { type ProbeSlot, resetProbeSlots, takeProbeSlot } from "./heightProbeSlots"
 import {
     creditVerifiedHeight,
     endCatchUp,
@@ -71,6 +74,13 @@ export const HEIGHT_PROBE_INTERVAL_MS = 10_000
  * short partition leaves; longer gaps are what fast sync is for.
  */
 export const PROBE_CATCHUP_MAX_BLOCKS = 32
+
+/**
+ * Largest answer taken for one block above genesis. A block row carries its
+ * transactions' hashes, not their bodies, which are fetched apart, so it
+ * stays far below the bytes of content it may order.
+ */
+export const BLOCK_REPLY_MAX_BYTES = BLOCK_MAX_CONTENT_BYTES
 
 export interface CommittedReport {
     peer: Peer
@@ -163,7 +173,12 @@ export async function fetchBlockAt(
     }
     try {
         const res = await Promise.race([
-            peer.call(request, false),
+            peer.call(
+                request,
+                false,
+                // Genesis carries the chain's initial state and has no such bound
+                height > 0 ? { maxResponseBytes: BLOCK_REPLY_MAX_BYTES } : undefined,
+            ),
             sleepReject(timeoutMs, `getBlocks(${height}) from ${peer.identity}`),
         ])
         if (res?.result !== 200 || !Array.isArray(res.response)) return null
@@ -438,6 +453,7 @@ const probing = new Set<string>()
 export function resetCommittedBlockState(): void {
     lastProbeAt.clear()
     probing.clear()
+    resetProbeSlots()
     reportedConflicts.clear()
     lastFailedRound = null
 }
@@ -445,8 +461,10 @@ export function resetCommittedBlockState(): void {
 /**
  * Corroborate a height a peer reports instead of dropping it: a lagging node
  * otherwise never learns that blocks above its head exist. Rate-limited per
- * peer, one at a time per peer, and run in the background, since it is
- * triggered from request handlers.
+ * peer, one at a time per peer, within the node's probe slots
+ * (heightProbeSlots), and run in the background, since it is triggered from
+ * request handlers. A claim that finds no free slot is dropped; the peer's
+ * next report brings it again.
  */
 export function scheduleHeightProbe(
     peer: Peer | undefined,
@@ -459,15 +477,47 @@ export function scheduleHeightProbe(
     const now = Date.now()
     if ((lastProbeAt.get(peer.identity) ?? 0) > now - HEIGHT_PROBE_INTERVAL_MS)
         return
-    lastProbeAt.set(peer.identity, now)
     probing.add(peer.identity)
-    void probeUntilCaughtUp(peer, claimedHeight, claimedHash)
+    let slot: ProbeSlot | null = null
+    void (async () => {
+        const staked = await probeTargetStaked(peer.identity)
+        slot = takeProbeSlot(probeAddress(peer), staked)
+        if (!slot) return
+        // Counted only once it runs, so a refused claim is not held against
+        // the peer for the whole window
+        lastProbeAt.set(peer.identity, Date.now())
+        await probeUntilCaughtUp(peer, claimedHeight, claimedHash)
+    })()
         .catch(e =>
             log.error(
                 `[committedBlock] Height probe of ${peer.identity} failed: ${e instanceof Error ? e.message : String(e)}`,
             ),
         )
-        .finally(() => probing.delete(peer.identity))
+        .finally(() => {
+            slot?.release()
+            probing.delete(peer.identity)
+        })
+}
+
+/** Whether `identity` is a validator or this node; false when that cannot be told. */
+async function probeTargetStaked(identity: string): Promise<boolean> {
+    try {
+        const { isTrustedSender } = await import("src/libs/network/publicReadCap")
+        return await isTrustedSender(identity)
+    } catch {
+        return false
+    }
+}
+
+/** The peer's host as the per-address probe bound counts it. */
+function probeAddress(peer: Peer): string {
+    let host = ""
+    try {
+        host = new URL(peer.connection?.string ?? "").hostname
+    } catch {
+        // unparsable connection strings share one address
+    }
+    return host ? rateLimitSubject(host.replace(/^\[|\]$/g, "")) : "unknown"
 }
 
 /**
