@@ -53,6 +53,7 @@ SUITE_FILES=(
     src/libs/blockchain/blockRowStorable.test.ts
     src/libs/blockchain/chainBlocks.storedHead.test.ts
     src/libs/blockchain/gappedNonces.test.ts
+    src/libs/network/endpointValidation.confirmGate.test.ts
     src/libs/blockchain/chainTransactions.insert.test.ts
     src/libs/blockchain/chainTransactions.status.test.ts
     src/libs/blockchain/droppedTransactions.test.ts

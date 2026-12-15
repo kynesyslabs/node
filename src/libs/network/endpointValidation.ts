@@ -24,6 +24,7 @@ import {
     verifyAdmissionEdits,
 } from "src/libs/blockchain/validation/editBinding"
 import { confirmTransaction } from "src/libs/blockchain/routines/validateTransaction"
+import { runConfirm, TX_CONFIRMS_BUSY } from "./utils/confirmGate"
 import { L2PS_GATE_REFUSAL } from "@/forks/l2psGate"
 import { TLSN_DISABLED_REFUSAL } from "@/forks/tlsnDisabledGate"
 import { TOKEN_STAKING_REFUSAL } from "@/forks/tokenStakingGate"
@@ -162,6 +163,41 @@ export async function handleValidateTransaction(
     sender: string,
     options?: { local?: boolean },
 ): Promise<ValidityData> {
+    if (options?.local) return validateTransactionNow(tx, sender, options)
+    const gated = await runConfirm(() => validateTransactionNow(tx, sender, options))
+    return gated.busy ? signedRefusal(TX_CONFIRMS_BUSY) : gated.value
+}
+
+/** A refusal's validity data, signed by this node as every confirm answer is. */
+async function signedRefusal(message: string): Promise<ValidityData> {
+    const validationData: ValidityData = {
+        data: {
+            valid: false,
+            reference_block: null,
+            message,
+            gas_operation: null,
+            transaction: null,
+        },
+        signature: null,
+        rpc_public_key: null,
+    }
+    const hashedValidationData = Hashing.sha256(JSON.stringify(validationData.data))
+    const signature = await TxValidatorPool.getInstance().sign(
+        getSharedState.signingAlgorithm,
+        new TextEncoder().encode(hashedValidationData),
+    )
+    validationData.signature = {
+        type: getSharedState.signingAlgorithm,
+        data: uint8ArrayToHex(signature.signature),
+    }
+    return validationData
+}
+
+async function validateTransactionNow(
+    tx: Transaction,
+    sender: string,
+    options?: { local?: boolean },
+): Promise<ValidityData> {
     let validationData: ValidityData
     try {
         const txShippedGcrEdits: GCREdit[] = JSON.parse(
@@ -289,32 +325,11 @@ export async function handleValidateTransaction(
         await checkSenderFeeBalance(tx, gcrEdits, sender, postFork)
     } catch (e) {
         log.error("SERVER", "[TX VALIDATION ERROR] 💀 : " + e)
-        validationData = {
-            data: {
-                valid: false,
-                reference_block: null,
-                message:
-                    e instanceof Error
-                        ? e.message
-                        : "An error occurred while validating the transaction",
-                gas_operation: null,
-                transaction: null,
-            },
-            signature: null,
-            rpc_public_key: null,
-        }
-        const hashedValidationData = Hashing.sha256(
-            JSON.stringify(validationData.data),
+        validationData = await signedRefusal(
+            e instanceof Error
+                ? e.message
+                : "An error occurred while validating the transaction",
         )
-        const signature = await TxValidatorPool.getInstance().sign(
-            getSharedState.signingAlgorithm,
-            new TextEncoder().encode(hashedValidationData),
-        )
-
-        validationData.signature = {
-            type: getSharedState.signingAlgorithm,
-            data: uint8ArrayToHex(signature.signature),
-        }
     }
 
     return validationData

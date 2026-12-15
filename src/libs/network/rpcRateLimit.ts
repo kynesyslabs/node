@@ -33,9 +33,10 @@ export function isBroadcast(content: any): boolean {
 }
 
 /**
- * Why a broadcastTx body of `bytes` is refused before it is parsed into
- * work, or null. While gossip is on, an envelope over the tx topic's limit
- * is never published, so the node does not hash and verify it first.
+ * Why a confirmTx or broadcastTx body of `bytes` is refused before it is
+ * parsed into work, or null. While gossip is on, a transaction over the tx
+ * topic's limit is never published, so the node neither confirms nor
+ * broadcasts one: it does not parse, hash or simulate it first.
  */
 export function broadcastSizeRefusal(bytes: number): string | null {
     if (!Config.getInstance().gossip.enabled) return null

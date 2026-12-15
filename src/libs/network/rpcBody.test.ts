@@ -30,6 +30,29 @@ afterEach(() => {
 })
 
 describe("readRpcBody", () => {
+    it("refuses an execute body over the tx topic's limit before parsing it, while gossip is on", async () => {
+        const { Config } = await import("src/config")
+        const real = Config.getInstance()
+        const spy = spyOn(Config, "getInstance")
+        const parse = spyOn(JSON, "parse")
+        try {
+            const pad = "x".repeat(300 * 1024)
+            const body = JSON.stringify({ method: "execute", params: [{ extra: "confirmTx", data: { pad } }] })
+            spy.mockReturnValue(new Proxy(real, { get: (t, k) => (k === "gossip" ? { ...t.gossip, enabled: true } : (t as any)[k]) }) as never)
+            parse.mockClear()
+            expect(await readRpcBody(request(body), unsigned, 4 * 1024 * 1024)).toMatchObject({ ok: false, status: 413 })
+            expect(parse).not.toHaveBeenCalled()
+            // Another method of the same size, or gossip off, is parsed as before.
+            const other = JSON.stringify({ method: "nodeCall", params: [{ message: "x", pad }] })
+            expect(await readRpcBody(request(other), unsigned, 4 * 1024 * 1024)).toMatchObject({ ok: true })
+            spy.mockReturnValue(new Proxy(real, { get: (t, k) => (k === "gossip" ? { ...t.gossip, enabled: false } : (t as any)[k]) }) as never)
+            expect(await readRpcBody(request(body), unsigned, 4 * 1024 * 1024)).toMatchObject({ ok: true })
+        } finally {
+            spy.mockRestore()
+            parse.mockRestore()
+        }
+    })
+
     it("parses an ordinary request", async () => {
         const body = JSON.stringify({ method: "nodeCall", params: [{ message: "getPeerlist" }] })
         expect(await readRpcBody(request(body), unsigned, MAX)).toEqual({

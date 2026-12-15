@@ -4,6 +4,9 @@ import type { AuthContext } from "./authContext"
 import { parseBoundedJson, topLevelMemberIs } from "./boundedJson"
 import { reserveMergeBytes } from "./mergeBudget"
 import { audienceKey, LARGE_BODY_METHOD } from "./peerHttpAuth"
+import { broadcastSizeRefusal } from "./rpcRateLimit"
+import { TXS_MAX_BYTES } from "src/libs/gossip/topics"
+import { BROADCAST_BODY_SLACK_BYTES } from "src/utilities/constants"
 import {
     WEB2_PROXY_REQUEST_MAX_BYTES,
     WEB2_PROXY_REQUEST_METHOD,
@@ -120,6 +123,15 @@ export async function readRpcBody(
         topLevelMemberIs(text, "method", WEB2_PROXY_REQUEST_METHOD)
     ) {
         return { ok: false, status: 413, error: "Request body too large" }
+    }
+
+    // A confirmTx or broadcastTx over the tx limit is refused before parsing.
+    if (
+        raw.length > TXS_MAX_BYTES + BROADCAST_BODY_SLACK_BYTES &&
+        topLevelMemberIs(text, "method", "execute")
+    ) {
+        const oversize = broadcastSizeRefusal(raw.length)
+        if (oversize) return { ok: false, status: 413, error: oversize }
     }
 
     let payload: unknown

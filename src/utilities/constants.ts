@@ -258,6 +258,16 @@ export const STORAGE_READS_MAX_CONCURRENT = 4
 export const STORAGE_READS_MAX_QUEUE = 32
 export const STORAGE_READS_ACQUIRE_TIMEOUT_MS = 2000
 
+/**
+ * Outside confirmTx validations (HTTP and OmniProtocol) running at once
+ * across all callers. Each parses, hashes and simulates a body of up to the
+ * tx request limit; past the queue a caller is told the node is busy. The
+ * node's own confirms do not wait here.
+ */
+export const TX_CONFIRMS_MAX_CONCURRENT = 8
+export const TX_CONFIRMS_MAX_QUEUE = 64
+export const TX_CONFIRMS_ACQUIRE_TIMEOUT_MS = 3000
+
 // /identities is an expensive full-table read; throttle it far below the
 // default GET allowance (per-IP) and cap how many can run at once (global).
 export const RATE_LIMIT_IDENTITIES_MAX_REQUESTS = 30
