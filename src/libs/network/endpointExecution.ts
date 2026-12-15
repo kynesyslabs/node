@@ -431,9 +431,11 @@ export async function handleExecuteTransaction(
     const cloneTxEnd = Date.now()
     log.only(`[SERVER] Cloned tx in ${cloneTxEnd - cloneTxStart}ms`)
     // An identity or native tx this node holds or applied is refused before it is checked again, with the reply the mempool's refusal gets below (Mempool.addTransaction).
+    // So is an identity tx whose nonce is taken: the pool would refuse it after its proofs were verified, which a replay would buy for free.
     const known = tx.content.type !== "identity" && tx.content.type !== "native" ? null
         : (await Chain.checkTxExists(tx.hash)) ? "Transaction already executed"
-        : (await Mempool.checkTransactionByHash(tx.hash)) ? "Transaction already in mempool" : null
+        : (await Mempool.checkTransactionByHash(tx.hash)) ? "Transaction already in mempool"
+        : tx.content.type === "identity" ? await Mempool.pendingNonceRefusal(tx) : null
     if (known) {
         result.success = false
         result.response = { message: "Failed to add transaction to mempool" }
