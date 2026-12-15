@@ -252,6 +252,33 @@ describe("nonce admission under nonceIntegrity", () => {
         expect(candidates.find(c => c.hash === waiting)?.fee).toBe(0n)
     })
 
+    it("holds back a watcher's challenge only for a pending one that can execute", async () => {
+        const m = Mempool as any
+        let rows: Array<{ sender: string; signer: string; nonce: string }> = []
+        m.repo.query = async () => rows
+        const challenge = (nonce: number) => ({ sender: SENDER.toLowerCase(), signer: SENDER, nonce: String(nonce) })
+
+        rows = [challenge(8)]
+        expect(await Mempool.hasPendingChallenge("0xseat")).toBe(true)
+        // Waits on 8..11, which nobody sent: it never reaches a block.
+        rows = [challenge(12)]
+        expect(await Mempool.hasPendingChallenge("0xseat")).toBe(false)
+        for (const nonce of [8, 9, 10, 11]) expect((await rpc(await signed(nonce))).error).toBe("")
+        expect(await Mempool.hasPendingChallenge("0xseat")).toBe(true)
+        // At or below the confirmed nonce it is spent already.
+        rows = [challenge(7)]
+        expect(await Mempool.hasPendingChallenge("0xseat")).toBe(false)
+    })
+
+    it("refuses a challenge that does not take its sender's next nonce", async () => {
+        const gapped = await signed(10)
+        gapped.content.type = "validatorChallenge"
+        const refused = await rpc(gapped)
+        expect(refused.confirmationBlock).toBeNull()
+        expect(refused.error).toMatch(/A challenge must take its sender's next nonce \(8\), not 10/)
+        expect(pool).toHaveLength(0)
+    })
+
     it("admits the far edge of the window and refuses one past it", async () => {
         const edge = confirmedNonce + MEMPOOL_MAX_NONCE_AHEAD
         expect((await rpc(await signed(edge))).error).toBe("")

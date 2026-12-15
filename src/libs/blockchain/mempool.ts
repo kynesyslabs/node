@@ -562,13 +562,32 @@ export default class Mempool {
         return Number(rows[0]?.nonce ?? 0)
     }
 
-    /** Whether a `validatorChallenge` naming `validator` waits in the pool. */
+    /**
+     * Whether a `validatorChallenge` naming `validator` waits in the pool and
+     * can execute: inside the pool window, with a nonce on its sender's
+     * executable chain (the confirmed nonce + 1 and on through the sender's
+     * pending nonces). One that waits on a nonce nobody sent never reaches a
+     * block, so it must not keep a watcher from filing its own.
+     */
     public static async hasPendingChallenge(validator: string): Promise<boolean> {
-        const rows = await this.repo.query(
-            `SELECT 1 FROM "mempooltx" WHERE "content"->>'type' = 'validatorChallenge' AND LOWER("content"->'data'->1->>'validator') = $1 LIMIT 1`,
-            [validator.toLowerCase()],
-        )
-        return rows.length > 0
+        const head = getSharedState.lastBlockNumber ?? 0
+        const rows: Array<{ sender: string | null; signer: string | null; nonce: string | null }> =
+            await this.repo.query(
+                `SELECT LOWER(COALESCE(NULLIF("content"->>'from_ed25519_address', ''), "content"->>'from')) AS sender, COALESCE(NULLIF("content"->>'from_ed25519_address', ''), "content"->>'from') AS signer, "content"->>'nonce' AS nonce FROM "mempooltx" WHERE "content"->>'type' = 'validatorChallenge' AND LOWER("content"->'data'->1->>'validator') = $1 AND "reference_block" >= $2 LIMIT 16`,
+                [validator.toLowerCase(), poolCutoffAfter(head)],
+            )
+        for (const row of rows) {
+            const nonce = Number(row.nonce)
+            if (!row.sender || !row.signer || !Number.isSafeInteger(nonce)) continue
+            const account = await this.repo.manager
+                .getRepository(GCRMain)
+                .findOne({ where: { pubkey: row.signer } })
+            const confirmed = account?.nonce ?? 0
+            if (nonce <= confirmed) continue
+            const pending = await this.pendingNoncesOf(this.repo, row.sender, head)
+            if (nonce <= executableChainEnd(confirmed, [...pending, nonce])) return true
+        }
+        return false
     }
 
     /** Hash, sender, signed nonce and type of every pending tx from `addresses`. */
@@ -1591,6 +1610,9 @@ export default class Mempool {
                                     ? txStoredBytes(transaction)
                                     : 0
                             const gapRefusal =
+                                (waitingBytes > 0 && transaction.content?.type === "validatorChallenge"
+                                    ? `A challenge must take its sender's next nonce (${executableChainEnd(accountNonce, pendingNonces) + 1}), not ${txNonce}`
+                                    : null) ??
                                 gappedSenderRefusal(txNonce, accountNonce, pendingNonces) ??
                                 (waitingBytes > 0
                                     ? await this.gapped.refusal(waitingBytes, hashes =>
