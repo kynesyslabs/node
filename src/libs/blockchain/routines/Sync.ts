@@ -71,7 +71,7 @@ import { getLastBlockSigners } from "../chainBlocks"
 import { stillStakedSigners } from "./waitTargets"
 import { getStakedSet } from "src/libs/consensus/stakedSet"
 import { quorumThreshold } from "src/libs/consensus/v2/quorum"
-import { TRANSACTION_STATUS, TX_REPLY_MAX_BYTES } from "@/utilities/constants"
+import { BLOCK_TXS_MAX_BYTES, TRANSACTION_STATUS, TX_REPLY_MAX_BYTES } from "@/utilities/constants"
 import { orderDeterministically } from "@/libs/consensus/v2/routines/deterministicOrder"
 import Hashing from "@/libs/crypto/hashing"
 import {
@@ -1044,6 +1044,9 @@ export async function askTxsForBlocksBatch(
 
     // Remove duplicates
     const uniqueTxHashes = [...new Set(allTxHashes)]
+    // An honest block's transactions fit one Omni frame
+    const maxHeldBytes = blocks.length * BLOCK_TXS_MAX_BYTES
+    let heldBytes = 0
 
     // Fetch transactions in batches; a reply cut by its byte cap is asked
     // again for the rest, so no block of the batch goes without its txs.
@@ -1091,7 +1094,14 @@ export async function askTxsForBlocksBatch(
             const wanted = new Set(batch)
             const served: string[] = []
             for (const tx of txResponse.response as Transaction[]) {
-                if (!tx || !wanted.has(tx.hash)) continue
+                if (!tx || !wanted.has(tx.hash) || txMap[tx.hash]) continue
+                heldBytes += Buffer.byteLength(JSON.stringify(tx))
+                if (heldBytes > maxHeldBytes) {
+                    log.warning(
+                        `[askTxsForBlocksBatch] ${peer.identity} served more than ${maxHeldBytes} bytes of transactions for ${blocks.length} block(s); stopping the fetch`,
+                    )
+                    return null
+                }
                 txMap[tx.hash] = tx
                 served.push(tx.hash)
             }
@@ -1794,6 +1804,7 @@ async function processBatchBlock(
     index: number,
     sorted: Block[],
     tailChild: Block | null | undefined,
+    /** The first block's transactions, fetched once it verified. */
     txMap: Record<string, Transaction>,
     peer: Peer,
     cancelRepair: () => false,
@@ -1805,17 +1816,20 @@ async function processBatchBlock(
         return false
     }
 
-    const blockTxs = block.content.ordered_transactions
-        .map(txHash => txMap[txHash])
-        .filter(tx => !!tx)
-
     // Hash + signature quorum on EACH historical block before insert
-    // (height-stable signer set).
+    // (height-stable signer set), and before its transactions are fetched
     const verdict = await verifySyncedBlock(block, peer, undefined, batchRepairIsStopping)
     if (verdict === "cancelled") return cancelRepair()
     if (!verdict.valid) {
         await recoverRejectedBatchBlock(block, peer, verdict)
     }
+
+    // Fetched per block and dropped once it is applied, so a batch holds
+    // one block's transactions at a time
+    const served = index > 0 ? await askTxsForBlocksBatch([block], peer) : txMap
+    const blockTxs = block.content.ordered_transactions
+        .map(txHash => served[txHash])
+        .filter(tx => !!tx)
 
     let inserted: boolean
     try {
@@ -1988,19 +2002,14 @@ async function batchDownloadBlocks(
     const sorted = blocks
 
     // The first block's parent and validator set are stored already, so it
-    // is verified before any of the batch's transactions are fetched
+    // is verified before any transaction is fetched. A later block's are
+    // fetched only once it verifies (processBatchBlock): an unverified block
+    // could name anything for the node to fetch and hold.
     if (batchDownloadIsStopping()) return false
     const first = await verifySyncedBlock(sorted[0], peer, undefined, batchRepairIsStopping)
     if (first === "cancelled") return cancelRepair()
     if (!first.valid) await recoverRejectedBatchBlock(sorted[0], peer, first)
-
-    // Fetch all transactions for all blocks in batch
-    const txMap = await askTxsForBlocksBatch(blocks, peer)
-    log.info(
-        `[batchDownloadBlocks] Fetched ${
-            Object.keys(txMap).length
-        } unique transactions`,
-    )
+    const txMap = await askTxsForBlocksBatch([sorted[0]], peer)
 
     const tailChild = await fetchChildBlock(peer, sorted.at(-1))
     // A tail left out still serves as the child of the block before it.

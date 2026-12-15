@@ -147,6 +147,11 @@ export const BLOCK_MAX_TXS = 1_000
  * 16 MiB Omni frame.
  */
 export const BLOCK_MAX_CONTENT_BYTES = 4 * 1024 * 1024
+/**
+ * Most bytes of one block's transactions, as served with their signatures:
+ * one Omni frame. A sync source serving more for a block is not honest.
+ */
+export const BLOCK_TXS_MAX_BYTES = 16 * 1024 * 1024
 
 // --- ZK proof budget (`zkProofBudget` fork) ---
 /**

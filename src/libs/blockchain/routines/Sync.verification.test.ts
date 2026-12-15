@@ -689,6 +689,37 @@ describe("fast sync under finalityProofs", () => {
             expect(getSharedState.lastBlockNumber).toBe(HEIGHT - 1)
         })
 
+        it("fetches no transaction that only an unverified block of the batch names", async () => {
+            getSharedState.forkConfig.finalityProofs.activationHeight = HEIGHT + 1
+            getSharedState.batchSyncBlockSize = 2
+            const tx = makeTx(alice)
+            const block = makeBlock([tx])
+            const named = "ee".repeat(32)
+            const child = childOf(block, "ab".repeat(32))
+            const forged = { ...child, content: { ...child.content, ordered_transactions: [named] } }
+            const peer = peerWith([forged, block], [tx])
+            peer.sync = { block: HEIGHT + 2 }
+            peer.longCall = jest.fn(async (request: any) => {
+                const { start, limit } = request.params[0].data
+                const asksForGrandchild = start === HEIGHT + 2 && limit === 1
+                return { result: 200, response: clone(asksForGrandchild ? [forged] : [forged, block]) }
+            })
+            spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+            spyOn(Math, "random").mockReturnValue(0)
+            spyOn(BroadcastManager, "broadcastOurSyncData").mockResolvedValue(undefined as any)
+            spyOn(Chain, "getTransactionsFromHashes").mockResolvedValue([])
+        spyOn(Chain, "getTransactionResultsFromHashes").mockResolvedValue([])
+            applyResult({ successfulTxs: [tx.hash] })
+            getSharedState.fastSyncCount = 1
+            getSharedState.syncStatus = true
+
+            await fastSync([], "test")
+
+            const asked = peer.call.mock.calls.flatMap((c: any[]) => c[0].params[0].data.hashes ?? [])
+            expect(asked).toContain(tx.hash)
+            expect(asked).not.toContain(named)
+        })
+
         it("stores nothing when the peer withholds a next block the network has", async () => {
             // A peer asked for HEIGHT + 1 answers with its highest block at or below it
             await syncLastOfBatch(async (_tx, block) => [block])
@@ -2075,6 +2106,21 @@ describe("a sync source that serves one transaction per reply", () => {
             getSharedState.fastSyncAborted = false
             now.mockRestore()
         }
+    })
+
+    it("stops a source that serves more bytes for a block than its transactions can take", async () => {
+        const named = ["a1", "a2", "a3"].map(p => p.repeat(32))
+        const pad = "x".repeat(7 * 1024 * 1024)
+        const peer = {
+            identity: "padding-peer",
+            call: jest.fn(async (request: any) => ({
+                result: 200,
+                response: request.params[0].data.hashes.map((hash: string) => ({ hash, pad })),
+            })),
+        } as any
+        const txs = await askTxsForBlocksBatch([{ content: { ordered_transactions: named } }] as any, peer)
+        // 16 MiB for one block: the third 7 MiB object is past it
+        expect(Object.keys(txs)).toHaveLength(2)
     })
 
     it("is no longer asked once the batch's fetch budget is spent", async () => {
