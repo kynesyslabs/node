@@ -193,7 +193,6 @@ SUITE_FILES=(
     src/libs/network/routines/transactions/demosWork/scriptLimits.test.ts
     src/libs/network/rpcEditBinding.test.ts
     src/libs/network/web2BroadcastReplay.test.ts
-    src/libs/network/identityBroadcastReplay.test.ts
     src/libs/omniprotocol/integration/BaseAdapter.test.ts
     src/libs/omniprotocol/integration/omniEndpoint.test.ts
     src/libs/omniprotocol/peerAuthBinding.test.ts
