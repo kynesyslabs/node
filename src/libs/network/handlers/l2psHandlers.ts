@@ -11,6 +11,7 @@ import { isRefusal, parseHistoryRequest } from "@/libs/l2ps/historyRequest"
 import { L2PS_GATE_REFUSAL, l2psOff } from "@/forks/l2psGate"
 import { L2PS_UID_MAX_LENGTH } from "@/libs/l2ps/settlement/encoding"
 import { READ_PAGE_MAX_BYTES, TX_REPLY_ROW_OVERHEAD_BYTES } from "src/utilities/constants"
+import { pageReplyBytes } from "src/libs/blockchain/readPage"
 import { l2psHistoryReads } from "../routines/nodecalls/inFlightCap"
 
 const HISTORY_READ_BATCH = 32
@@ -23,13 +24,15 @@ class HistoryReplyBudget {
         this.used = Buffer.byteLength(JSON.stringify(header)) + 4096
     }
 
+    private readonly max = pageReplyBytes(READ_PAGE_MAX_BYTES)
+
     get fits(): boolean {
-        return this.used <= READ_PAGE_MAX_BYTES
+        return this.used <= this.max
     }
 
     take(row: unknown): boolean {
         const cost = Buffer.byteLength(JSON.stringify(row)) + TX_REPLY_ROW_OVERHEAD_BYTES
-        if (this.used + cost > READ_PAGE_MAX_BYTES) return false
+        if (this.used + cost > this.max) return false
         this.used += cost
         return true
     }

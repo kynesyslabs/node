@@ -41,7 +41,7 @@ describe("getMempool nodeCall", () => {
         expect(getMempool).not.toHaveBeenCalled()
         expect(reply.result).toBe(200)
         expect(reply.response).toEqual([{ hash: "0x1" }])
-        expect(reply.extra).toEqual({ total: 4321, start: 0, limit: 100 })
+        expect(reply.extra).toEqual({ total: 4321, start: 0, limit: 100, returned: 1 })
     })
 
     it("treats missing data like an empty request", async () => {

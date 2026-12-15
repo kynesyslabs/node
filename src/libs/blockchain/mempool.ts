@@ -96,9 +96,11 @@ import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
 import {
     MEMPOOL_MAX_NONCE_AHEAD,
     MERGE_POOL_CEILING_BYTES,
+    READ_PAGE_MAX_BYTES,
     TLSN_PRESENTATION_CHECKS_PER_BLOCK,
     TRANSACTION_STATUS,
 } from "@/utilities/constants"
+import { pageReplyBytes } from "./readPage"
 import {
     EvictionCandidate,
     MempoolRejectReason,
@@ -436,18 +438,36 @@ export default class Mempool {
     /**
      * One page of the whole pool in getMempool's order, with the pool size.
      */
+    /**
+     * A page of the pool, sizes first so rows past the page's byte cap
+     * (pageReplyBytes) are never loaded; it holds at least one row.
+     */
     public static async getMempoolPage(start: number, limit: number) {
-        const [txs, total] = await this.repo.findAndCount({
-            order: {
-                timestamp: "ASC",
-                reference_block: "ASC",
-                hash: "ASC",
-            },
-            skip: start,
-            take: limit,
-        })
+        const sized: Array<{ hash: string; bytes: string | number }> = await this.repo
+            .createQueryBuilder("m")
+            .select("m.hash", "hash")
+            .addSelect("octet_length(m::text)", "bytes")
+            .orderBy("m.timestamp", "ASC")
+            .addOrderBy("m.reference_block", "ASC")
+            .addOrderBy("m.hash", "ASC")
+            .offset(start)
+            .limit(limit)
+            .getRawMany()
+        const total = await this.repo.count()
+        const maxBytes = pageReplyBytes(READ_PAGE_MAX_BYTES)
+        const hashes: string[] = []
+        let used = 0
+        for (const row of sized) {
+            const bytes = Number(row.bytes) || 0
+            if (hashes.length > 0 && used + bytes > maxBytes) break
+            used += bytes
+            hashes.push(row.hash)
+        }
+        const rows = hashes.length === 0 ? [] : await this.repo.find({ where: { hash: In(hashes) } })
+        const order = new Map(hashes.map((hash, i) => [hash, i]))
+        rows.sort((a, b) => (order.get(a.hash) ?? 0) - (order.get(b.hash) ?? 0))
         return {
-            txs: txs as (Transaction & { reference_block: number })[],
+            txs: rows as (Transaction & { reference_block: number })[],
             total,
         }
     }

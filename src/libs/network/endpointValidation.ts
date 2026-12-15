@@ -165,7 +165,7 @@ export async function handleValidateTransaction(
 ): Promise<ValidityData> {
     if (options?.local) return validateTransactionNow(tx, sender, options)
     const gated = await runConfirm(() => validateTransactionNow(tx, sender, options))
-    return gated.busy ? signedRefusal(TX_CONFIRMS_BUSY) : gated.value
+    return "value" in gated ? gated.value : signedRefusal(TX_CONFIRMS_BUSY)
 }
 
 /** A refusal's validity data, signed by this node as every confirm answer is. */

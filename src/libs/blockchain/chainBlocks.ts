@@ -1,7 +1,7 @@
 import { blockReadBudget, BlockReadBudget } from "./blockReadBudget"
 import { Between, In, MoreThan } from "typeorm"
 import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
-import { leadingWithinBytes } from "./readPage"
+import { leadingWithinBytes, pageReplyBytes } from "./readPage"
 import {
     boundedBlockAttrs,
     boundedValidationData,
@@ -242,7 +242,7 @@ export async function getBlocks(
         .orderBy("b.number", "DESC")
         .limit(calculatedLimit)
     if (start !== "latest") query.where("b.number <= :start", { start })
-    const numbers = leadingWithinBytes(await query.getRawMany(), READ_PAGE_MAX_BYTES)
+    const numbers = leadingWithinBytes(await query.getRawMany(), pageReplyBytes(READ_PAGE_MAX_BYTES))
     if (numbers.length === 0) return []
 
     const options: FindManyOptions<Blocks> = {

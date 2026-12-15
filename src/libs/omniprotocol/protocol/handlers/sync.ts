@@ -43,9 +43,12 @@ export const handleGetMempool: OmniHandler<Buffer> = async ({ context }) => {
         const { MEMPOOL_PUBLIC_PAGE_MAX } = await import(
             "src/utilities/constants"
         )
-        mempool = (
-            await mempoolModule.getMempoolPage(0, MEMPOOL_PUBLIC_PAGE_MAX)
-        ).txs
+        // Under the per-caller page limit and byte cap of the HTTP readers.
+        const page = await readPage(context, () =>
+            mempoolModule.getMempoolPage(0, MEMPOOL_PUBLIC_PAGE_MAX),
+        )
+        if (!page) return encodeMempoolResponse({ status: 429, transactions: [] })
+        mempool = page.txs
     }
 
     const serializedTransactions = mempool.map(tx => encodeTransaction(tx))
@@ -84,9 +87,18 @@ export const handleMempoolSync: OmniHandler<Buffer> = async ({
         const { MEMPOOL_PUBLIC_PAGE_MAX } = await import(
             "src/utilities/constants"
         )
-        mempool = (
-            await mempoolModule.getMempoolPage(0, MEMPOOL_PUBLIC_PAGE_MAX)
-        ).txs
+        const page = await readPage(context, () =>
+            mempoolModule.getMempoolPage(0, MEMPOOL_PUBLIC_PAGE_MAX),
+        )
+        if (!page) {
+            return encodeMempoolSyncResponse({
+                status: 429,
+                txCount: 0,
+                mempoolHash: Buffer.alloc(32),
+                transactionHashes: [],
+            })
+        }
+        mempool = page.txs
     }
 
     const transactionHashesHex = mempool

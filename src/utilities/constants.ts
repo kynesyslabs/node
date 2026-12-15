@@ -201,6 +201,12 @@ export const TX_REPLY_ROW_OVERHEAD_BYTES = 1024
  * does at TX_REPLY_MAX_BYTES; the caller asks again from where it ended.
  */
 export const READ_PAGE_MAX_BYTES = 12 * 1024 * 1024
+/**
+ * The page byte cap for a caller other than a validator or this node, on
+ * every page read (blocks, transactions, history, pool, L2PS history), on
+ * RPC and OmniProtocol alike. A page still holds one row past it.
+ */
+export const PUBLIC_READ_PAGE_MAX_BYTES = 2 * 1024 * 1024
 
 // --- Rate limiting defaults ---
 export const RATE_LIMIT_DEFAULT_MAX_REQUESTS = 2000

@@ -1,4 +1,5 @@
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
+import { withCallerPageCap } from "src/libs/blockchain/readPage"
 
 // The shape finalityShared's refusal gives; importing it from there would
 // load the chain modules into the handler registry's import cycle.
@@ -144,12 +145,21 @@ export function callerKey(sender: string, clientIP?: string): string {
 /**
  * Shared by getBlocks, Omni block pages, getTransactions, getTxsByHashes,
  * RPC block, header, previous-hash and block transaction lookups, and the
- * get_last_block and get_block_by_number MCP tools. Each reply is capped at
- * READ_PAGE_MAX_BYTES or TX_REPLY_MAX_BYTES. Two per caller and 16 in all
+ * get_last_block and get_block_by_number MCP tools, getTransactionHistory
+ * and getMempool. Each page is capped at READ_PAGE_MAX_BYTES or
+ * TX_REPLY_MAX_BYTES, and at PUBLIC_READ_PAGE_MAX_BYTES for a caller other
+ * than a validator. Two per caller and 16 in all
  * bound what they hold to about 200 MiB; up to 8 more per caller wait up to
  * 10 s for their turn. Four of the slots are kept for validators.
  */
-export const pageReads = new KeyedInFlightCap(2, 16, 8, 256, 10_000, {
+/** A keyed cap whose reads run under the caller's page byte cap (withCallerPageCap). */
+export class PageReadCap extends KeyedInFlightCap {
+    override run(key: string, work: () => Promise<RPCResponse>): Promise<RPCResponse> {
+        return super.run(key, () => withCallerPageCap(key, work))
+    }
+}
+
+export const pageReads = new PageReadCap(2, 16, 8, 256, 10_000, {
     // Callers other than validators (keys from trustedCallerKey) share 12
     // active slots, so outsiders holding them cannot stall block sync.
     active: 12,
@@ -157,7 +167,7 @@ export const pageReads = new KeyedInFlightCap(2, 16, 8, 256, 10_000, {
 })
 
 /** Keep subnet and account history reads from occupying block sync slots. */
-export const l2psHistoryReads = new KeyedInFlightCap(2, 8, 8, 256, 10_000, {
+export const l2psHistoryReads = new PageReadCap(2, 8, 8, 256, 10_000, {
     // Only trusted peers (including validators) use the trusted: prefix. IP callers and
     // other signing keys share six active slots and 192 waiting positions,
     // leaving two active slots and 64 waiting positions for trusted peers.

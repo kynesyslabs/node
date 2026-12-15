@@ -11,6 +11,10 @@ const STAKED = "0x" + "11".repeat(32)
 const getMempool = jest.fn(async (..._args: unknown[]) => [{ hash: "a" }, { hash: "b" }] as any[])
 const getMempoolPage = jest.fn(async (..._args: unknown[]) => ({ txs: [{ hash: "a" }] as any[], total: 2 }))
 
+// The caller's page key; trust is judged by publicReadCap's own tests.
+mock.module("src/libs/network/publicReadCap", () => ({
+    trustedCallerKey: async (sender: string, ip?: string) => (sender ? `key:${sender}` : `ip:${ip}`),
+}))
 mock.module("src/libs/consensus/mergePeerEligibility", () => ({
     isMergePeerEligible: async (key: string) => key === STAKED,
 }))
