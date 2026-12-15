@@ -1,5 +1,5 @@
 import { PrimitiveDecoder, PrimitiveEncoder } from "./primitives"
-import { CLIENT_JSON_LIMITS, parseBoundedJson, type JsonLimits } from "@/libs/network/boundedJson"
+import { BULK_PEER_METHODS, CLIENT_JSON_LIMITS, parseBoundedJson, type JsonLimits } from "@/libs/network/boundedJson"
 
 const enum NodeCallValueType {
     String = 0x01,
@@ -342,8 +342,9 @@ export function decodeNodeCallRequest(buffer: Buffer, trustedSender = false): No
     const paramCount = PrimitiveDecoder.decodeUInt16(buffer, offset)
     offset += paramCount.bytesRead
 
-    // One request's parameters share one name count.
-    const limits: JsonLimits | undefined = trustedSender
+    // One request's parameters share one name count. Only a validator's
+    // bulk call (a pool merge, a consensus message) is parsed without it.
+    const limits: JsonLimits | undefined = trustedSender && BULK_PEER_METHODS.has(method.value)
         ? undefined
         : { ...CLIENT_JSON_LIMITS, seenNames: new Set<string>(), seenMembers: { count: 0 } }
     const params: unknown[] = []

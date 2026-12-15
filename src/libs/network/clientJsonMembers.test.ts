@@ -24,7 +24,7 @@ const repeated = (n: number) =>
 /** `objects` objects of `each` members over eight repeated names. */
 const spread = (objects: number, each: number) =>
     "[" + Array.from({ length: objects }, () => repeated(each)).join(",") + "]"
-const rpc = (data: string) => `{"method":"nodeCall","params":[{"message":"getPeerlist","data":${data}}]}`
+const rpc = (data: string, method = "nodeCall") => `{"method":"${method}","params":[{"message":"getPeerlist","data":${data}}]}`
 const request = (body: string) => new Request("http://node/", { method: "POST", body })
 const unsigned = { verified: false, bodyHash: null }
 const MAX = 8 * 1024 * 1024
@@ -53,23 +53,24 @@ describe("client JSON member bounds", () => {
         expect(await readRpcBody(request(atObject), unsigned, MAX)).toMatchObject({ ok: true })
         const atTotal = rpc(spread(CLIENT_JSON_MAX_MEMBERS / 1024 - 1, 1024))
         expect(await readRpcBody(request(atTotal), unsigned, MAX)).toMatchObject({ ok: true })
-        const past = rpc(repeated(CLIENT_JSON_MAX_MEMBERS_PER_OBJECT + 1))
+        const past = rpc(repeated(CLIENT_JSON_MAX_MEMBERS_PER_OBJECT + 1), "mempool")
         expect(await readRpcBody(request(past), unsigned, MAX, undefined, true)).toMatchObject({ ok: true })
+        const single = rpc(repeated(CLIENT_JSON_MAX_MEMBERS_PER_OBJECT + 1))
+        expect(await readRpcBody(request(single), unsigned, MAX, undefined, true)).toMatchObject({ ok: false, status: 400 })
     })
 
     it("holds an Omni node call's parameters to one total together", () => {
         // Encoding re-serializes, so each object uses 1024 distinct names.
         const object = Object.fromEntries(Array.from({ length: 1024 }, (_, i) => [`k${i}`, 0]))
         const half = JSON.stringify(Array.from({ length: CLIENT_JSON_MAX_MEMBERS / 2048 + 1 }, () => object))
-        const buffer = encodeNodeCallRequest({
-            method: "execute",
-            params: [{ d: JSON.parse(half) }, { d: JSON.parse(half) }],
-        })
+        const params = [{ d: JSON.parse(half) }, { d: JSON.parse(half) }]
+        const buffer = encodeNodeCallRequest({ method: "execute", params })
         const client = decodeNodeCallRequest(buffer)
         expect((client.params[0] as { d: unknown[] }).d).toHaveLength(CLIENT_JSON_MAX_MEMBERS / 2048 + 1)
         // A refused parameter decodes as an empty object, as malformed JSON does.
         expect(client.params[1]).toEqual({})
-        const trusted = decodeNodeCallRequest(buffer, true)
+        expect(decodeNodeCallRequest(buffer, true).params[1]).toEqual({})
+        const trusted = decodeNodeCallRequest(encodeNodeCallRequest({ method: "consensus_routine", params }), true)
         expect((trusted.params[1] as { d: unknown[] }).d).toHaveLength(CLIENT_JSON_MAX_MEMBERS / 2048 + 1)
     })
 
@@ -91,5 +92,19 @@ describe("client JSON member bounds", () => {
             Array.from({ length: MIN_JSON_MEMBERS * 4 }, (_, i) => ({ hash: `h${i}`, nonce: i })),
         )
         expect(() => parseBoundedJson(honest)).not.toThrow()
+    })
+
+    it("holds a client's containers to one per 16 bytes, so dense tiny arrays are refused before parsing", async () => {
+        const dense = `{"method":"nodeCall","params":[${"[0,0],".repeat(700_000)}0]}`
+        const parse = spyOn(JSON, "parse")
+        const res = await readRpcBody(request(dense), unsigned, MAX)
+        parse.mockRestore()
+        expect(res).toMatchObject({ ok: false, status: 400 })
+        expect(parse).not.toHaveBeenCalled()
+        expect(jsonShapeProblem(dense, CLIENT_JSON_LIMITS)).toContain("arrays and objects")
+        // Combined documents keep the per-byte bound of six
+        expect(jsonShapeProblem(dense)).toBeNull()
+        const sparse = `{"method":"nodeCall","params":[${"[0,0,0,0,0,0,0],".repeat(250_000)}0]}`
+        expect(jsonShapeProblem(sparse, CLIENT_JSON_LIMITS)).toBeNull()
     })
 })
