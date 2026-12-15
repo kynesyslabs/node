@@ -40,8 +40,16 @@ export interface StoredLeaf {
 export interface StorageRootSnapshot {
     leaves(): Promise<StoredLeaf[]>
     rows(addresses: string[]): Promise<StorageProgramRow[]>
+    /** Version and data size of each listed row, without reading its data. */
+    versions(addresses: string[]): Promise<RowVersion[]>
     /** Undo-log rows of blocks `from`..`to`, newest block first. */
     history(from: number, to: number): Promise<StorageHistoryRow[]>
+}
+
+export interface RowVersion {
+    storageAddress: string
+    version: string
+    sizeBytes: number
 }
 
 export interface StorageRootReader {
@@ -152,6 +160,25 @@ export interface StorageUndo {
     toBlock: number
 }
 
+/**
+ * Records already hashed for proofs, by row version, and the budget for
+ * hashing new ones. `charge` throws StorageProofBusyError past the budget.
+ */
+interface RecordWork {
+    held(storageAddress: string, version: string): HeldRecord | null
+    keep(storageAddress: string, held: HeldRecord): void
+    charge(bytes: number): void
+}
+
+interface HeldRecord {
+    version: string
+    record: StorageProgramRecord
+    leaf: string
+}
+
+/** Charged per row read for a proof on top of its data size: ACL, metadata and fixed fields. */
+const ROW_READ_OVERHEAD_BYTES = 4096
+
 /** A built tree with the leaves it holds and the records undo put back, by storage address. */
 interface BuiltTree {
     leaves: Map<string, string>
@@ -165,13 +192,15 @@ interface BuiltTree {
  * `undo.fromBlock`; `built` is that tree when it is already held. A client
  * rebuilds each leaf from the record served, so a stored leaf that no longer
  * matches its row is refused here instead of being served as a proof that
- * cannot verify.
+ * cannot verify. A row is read and hashed only when no record of its current
+ * version is held, and that work is charged to `work` before the read.
  */
 async function proveIn(
     snapshot: StorageRootSnapshot,
     addresses: string[],
     undo: StorageUndo | undefined,
     built: BuiltTree | null,
+    work: RecordWork,
 ): Promise<{ set: StorageProofSet; built: BuiltTree }> {
     if (built === null) {
         const { leaves } = await currentLeaves(snapshot)
@@ -190,27 +219,49 @@ async function proveIn(
         built = { leaves, undone, tree: treeOf(leaves) }
     }
     const { leaves, undone, tree } = built
-    const rows = new Map<string, StorageProgramRow>()
-    const live = addresses.filter(address => !undone.has(address))
-    for (const row of await snapshot.rows(live)) rows.set(row.storageAddress, row)
+    const live = [...new Set(addresses.filter(address => !undone.has(address)))]
+    const records = new Map<string, HeldRecord>()
+    const unread = new Map<string, string>()
+    let unreadBytes = 0
+    for (const row of await snapshot.versions(live)) {
+        const held = work.held(row.storageAddress, row.version)
+        if (held !== null) {
+            records.set(row.storageAddress, held)
+            continue
+        }
+        unread.set(row.storageAddress, row.version)
+        unreadBytes += Math.max(0, Number(row.sizeBytes) || 0) + ROW_READ_OVERHEAD_BYTES
+    }
+    work.charge(unreadBytes)
+    const fresh: [string, HeldRecord][] = []
+    for (const row of await snapshot.rows([...unread.keys()])) {
+        const record = storageProgramRecord(row)
+        const held = {
+            version: unread.get(row.storageAddress) as string,
+            record,
+            leaf: storageRecordLeafHex(record),
+        }
+        records.set(row.storageAddress, held)
+        fresh.push([row.storageAddress, held])
+    }
 
     const proofs = addresses.map(storageAddress => {
         const { siblings, terminal } = tree.prove(storageProgramKey(storageAddress))
         if (undone.has(storageAddress)) {
             return { storageAddress, record: undone.get(storageAddress), siblings, terminal }
         }
-        const row = rows.get(storageAddress) ?? null
-        const leaf = row === null ? undefined : storageProgramLeafHex(row)
-        if (leaf !== leaves.get(storageAddress)) {
+        const held = records.get(storageAddress)
+        if (held?.leaf !== leaves.get(storageAddress)) {
             throw new LeafMismatchError(storageAddress)
         }
         return {
             storageAddress,
-            record: row === null ? null : storageProgramRecord(row),
+            record: held === undefined ? null : held.record,
             siblings,
             terminal,
         }
     })
+    for (const [storageAddress, held] of fresh) work.keep(storageAddress, held)
     return { set: { root: tree.rootHex, proofs }, built }
 }
 
@@ -240,9 +291,19 @@ export interface ProofTreeLimits {
     trees: number
     buildsPerWindow: number
     windowMs: number
+    /** Row bytes proofs may read and hash per window, for records not held. */
+    recordBytesPerWindow: number
+    /** Hashed records held by row version. */
+    records: number
 }
 
-export const PROOF_TREE_LIMITS: ProofTreeLimits = { trees: 4, buildsPerWindow: 8, windowMs: 10_000 }
+export const PROOF_TREE_LIMITS: ProofTreeLimits = {
+    trees: 4,
+    buildsPerWindow: 8,
+    windowMs: 10_000,
+    recordBytesPerWindow: 16 * 1024 * 1024,
+    records: 4096,
+}
 
 /**
  * Cached root over one reader. The epoch is bumped when a write to the table
@@ -258,6 +319,26 @@ export class StorageProgramsRoot {
     private proofTrees = new Map<string, { epoch: number; built: BuiltTree }>()
     private pendingTree: { key: string; epoch: number; built: Promise<BuiltTree | null> } | null = null
     private treeBuildTimes: number[] = []
+    private recordReads: { at: number; bytes: number }[] = []
+    // Insertion order is recency order.
+    private heldRecords = new Map<string, HeldRecord>()
+    private readonly recordWork: RecordWork = {
+        held: (storageAddress, version) => {
+            const held = this.heldRecords.get(storageAddress)
+            if (held?.version !== version) return null
+            this.heldRecords.delete(storageAddress)
+            this.heldRecords.set(storageAddress, held)
+            return held
+        },
+        keep: (storageAddress, held) => {
+            this.heldRecords.delete(storageAddress)
+            this.heldRecords.set(storageAddress, held)
+            while (this.heldRecords.size > this.limits.records) {
+                this.heldRecords.delete(this.heldRecords.keys().next().value as string)
+            }
+        },
+        charge: bytes => this.chargeRecordReads(bytes),
+    }
     /** Times the root was rebuilt from the table. */
     builds = 0
     /** Times a proof read every leaf and built the tree. */
@@ -338,7 +419,7 @@ export class StorageProgramsRoot {
         if (reuse !== null) {
             try {
                 const { set } = await this.reader.read(snapshot =>
-                    proveIn(snapshot, addresses, undo, reuse),
+                    proveIn(snapshot, addresses, undo, reuse, this.recordWork),
                 )
                 return set
             } catch (error) {
@@ -368,7 +449,7 @@ export class StorageProgramsRoot {
         let kept: BuiltTree | null = null
         try {
             const { set, built } = await this.reader.read(snapshot =>
-                proveIn(snapshot, addresses, undo, null),
+                proveIn(snapshot, addresses, undo, null, this.recordWork),
             )
             if (expectedRoot === undefined || set.root === expectedRoot) {
                 this.keepTree(key, epoch, built)
@@ -392,6 +473,23 @@ export class StorageProgramsRoot {
             throw new StorageProofBusyError(this.treeBuildTimes[0] + this.limits.windowMs - now)
         }
         this.treeBuildTimes.push(now)
+    }
+
+    /**
+     * Charges row bytes a proof reads and hashes. A request is refused only
+     * when the window already holds reads, so one larger than the whole
+     * budget still runs on an idle node.
+     */
+    private chargeRecordReads(bytes: number): void {
+        if (bytes === 0) return
+        const now = this.now()
+        const since = now - this.limits.windowMs
+        this.recordReads = this.recordReads.filter(read => read.at > since)
+        const spent = this.recordReads.reduce((sum, read) => sum + read.bytes, 0)
+        if (spent > 0 && spent + bytes > this.limits.recordBytesPerWindow) {
+            throw new StorageProofBusyError(this.recordReads[0].at + this.limits.windowMs - now)
+        }
+        this.recordReads.push({ at: now, bytes })
     }
 
     private dropTree(key: string, built: BuiltTree): void {
@@ -439,8 +537,29 @@ const databaseReader: StorageRootReader = {
                     addresses.length === 0
                         ? []
                         : await em.getRepository(GCRStorageProgram).find({
+                              select: {
+                                  storageAddress: true,
+                                  owner: true,
+                                  programName: true,
+                                  encoding: true,
+                                  data: true,
+                                  sizeBytes: true,
+                                  acl: true,
+                                  metadata: true,
+                                  createdByTx: true,
+                                  lastModifiedByTx: true,
+                                  isDeleted: true,
+                              },
                               where: { storageAddress: In(addresses) },
                           }),
+                versions: async addresses =>
+                    addresses.length === 0
+                        ? []
+                        : await em.query(
+                              `SELECT "storageAddress", xmin::text AS "version", "sizeBytes"
+                               FROM "gcr_storageprogram" WHERE "storageAddress" = ANY($1::text[])`,
+                              [addresses],
+                          ),
                 history: (from, to) => readStorageHistory(em, from, to),
             }),
         )

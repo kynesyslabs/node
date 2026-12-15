@@ -81,6 +81,11 @@ class FakeTable implements StorageRootReader {
                 this.rowReads += addresses.length
                 return addresses.flatMap(a => view.get(a) ?? [])
             },
+            versions: async (addresses: string[]) =>
+                addresses.flatMap(a => {
+                    const row = view.get(a)
+                    return row ? [{ storageAddress: a, version: String(row.version), sizeBytes: row.sizeBytes }] : []
+                }),
             history: async (from: number, to: number) =>
                 structuredClone(
                     this.history
@@ -341,9 +346,9 @@ describe("storage proofs", () => {
         const { leafReads, rowReads } = table
         const { root: again, proofs } = await root.prove([rows[2].storageAddress, "stor-none"])
         expect(root.proofTreeBuilds).toBe(1)
-        // Only the rows asked for are read; the leaf column is not
+        // Only the stored rows asked for are read; the leaf column is not
         expect(table.leafReads).toBe(leafReads)
-        expect(table.rowReads).toBe(rowReads + 2)
+        expect(table.rowReads).toBe(rowReads + 1)
         expect(again).toBe(expectedRoot(rows))
         expect(
             verifyMembership(storageProgramKey(rows[2].storageAddress), storageRecordLeafHex(proofs[0].record!), proofs[0], again),
@@ -440,8 +445,13 @@ describe("storage proofs at a past block", () => {
 
 describe("proof trees under load", () => {
     let clock = 0
-    const capped = (trees: number, buildsPerWindow: number) =>
-        new StorageProgramsRoot(table, () => false, { trees, buildsPerWindow, windowMs: 10_000 }, () => clock)
+    const capped = (trees: number, buildsPerWindow: number, recordBytesPerWindow = 1 << 30, records = 4096) =>
+        new StorageProgramsRoot(
+            table,
+            () => false,
+            { trees, buildsPerWindow, windowMs: 10_000, recordBytesPerWindow, records },
+            () => clock,
+        )
     const range = (fromBlock: number): { fromBlock: number; toBlock: number } => ({ fromBlock, toBlock: 9 })
 
     beforeEach(() => {
@@ -534,6 +544,53 @@ describe("proof trees under load", () => {
         await proofs.prove([program(1).storageAddress])
         table.write(program(1, { data: { changed: true }, lastModifiedByTx: "0xm1b" }))
         expect(await proofs.prove([program(1).storageAddress]).catch(error => error)).toBeInstanceOf(StorageProofBusyError)
+    })
+
+    it("hashes a row once per version, so repeated proofs on a kept tree read no rows", async () => {
+        const proofs = capped(4, 100)
+        const asked = [program(1).storageAddress, program(2).storageAddress]
+        const first = await proofs.prove(asked)
+        const readsAfterFirst = table.rowReads
+        for (let i = 0; i < 5; i++) expect(await proofs.prove(asked)).toEqual(first)
+        expect(table.rowReads).toBe(readsAfterFirst)
+        expect(proofs.proofTreeBuilds).toBe(1)
+    })
+
+    it("reads a row again once its version changes", async () => {
+        const proofs = capped(4, 100)
+        await proofs.prove([program(1).storageAddress])
+        const changed = program(1, { data: { changed: true }, lastModifiedByTx: "0xm1b" })
+        table.write(changed)
+        proofs.markDirty()
+        const reads = table.rowReads
+        const { proofs: served } = await proofs.prove([changed.storageAddress])
+        expect(table.rowReads).toBe(reads + 1)
+        expect(storageRecordLeafHex(served[0].record!)).toBe(storageProgramLeafHex(changed))
+    })
+
+    it("charges rows it reads on a kept tree and answers busy past the window's byte budget", async () => {
+        const big = (i: number) => program(i, { sizeBytes: 1_000_000 })
+        for (let i = 10; i < 16; i++) table.write(big(i))
+        const proofs = capped(4, 100, 2_100_000, 2)
+        await proofs.prove([big(10).storageAddress])
+        await proofs.prove([big(11).storageAddress])
+        const refused = await proofs.prove([big(12).storageAddress]).catch(error => error)
+        expect(refused).toBeInstanceOf(StorageProofBusyError)
+        expect(proofs.proofTreeBuilds).toBe(1)
+        // A record held is served without a charge.
+        expect((await proofs.prove([big(11).storageAddress])).proofs[0].record).not.toBeNull()
+        clock = 10_001
+        expect((await proofs.prove([big(12).storageAddress])).proofs[0].record).not.toBeNull()
+    })
+
+    it("still serves one request larger than the whole budget on an idle window", async () => {
+        const huge = program(20, { sizeBytes: 5_000_000 })
+        table.write(huge)
+        const proofs = capped(4, 100, 1_000_000)
+        expect((await proofs.prove([huge.storageAddress])).proofs[0].record).not.toBeNull()
+        expect(await proofs.prove([program(1).storageAddress]).catch(error => error)).toBeInstanceOf(
+            StorageProofBusyError,
+        )
     })
 
     const state = () => [...table.rows.values()]
