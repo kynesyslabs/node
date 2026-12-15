@@ -66,7 +66,7 @@ const { default: Datasource } = await import("@/model/datasource")
 const { default: TxValidatorPool } = await import("../validation/txValidatorPool")
 const { validateTx } = await import("../validation/txValidator")
 const { getSharedState } = await import("@/utilities/sharedState")
-const { isForkActive, txSignatureContext } = await import("@/forks")
+const { isForkActive, txSignatureContext, serializeTransactionContent } = await import("@/forks")
 const { orderDeterministically } = await import(
     "src/libs/consensus/v2/routines/deterministicOrder"
 )
@@ -894,6 +894,17 @@ describe("fast sync under finalityProofs", () => {
     })
 })
 
+/** A tx whose hash covers `blobBytes` of signed storage data. */
+const coherentTx = (blobBytes: number, nonce: number) => {
+    const content: any = {
+        type: "storage", from: "0x" + "aa".repeat(32), to: "0x" + "bb".repeat(32), amount: 0, nonce, timestamp: 1,
+        data: ["storage", { blob: "x".repeat(blobBytes) }], gcr_edits: [],
+        transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0 },
+    }
+    const hash = createHash("sha256").update(serializeTransactionContent(content, HEIGHT)).digest("hex")
+    return { hash, content }
+}
+
 describe("a block whose parent was stored with a wrong failure code", () => {
     const TX = "ab".repeat(32)
     const parent = { number: HEIGHT - 1, hash: "parent-hash", content: { ordered_transactions: [TX] } }
@@ -1351,8 +1362,12 @@ describe("a block whose parent was stored with a wrong failure code", () => {
         ["unrelated fast sync abort followed by repair deadline", 6],
         ["shutdown", 1],
     ] as const) {
-        it(`stops padded partial parent replies on ${scenario}`, async () => {
-            const hashes = Array.from({ length: 20 }, (_, i) => `parent-tx-${i}`)
+        it(`stops substantial partial parent replies on ${scenario}`, async () => {
+            // Each reply serves one parent tx whose hash covers 3 MiB: a substantial
+            // reply, so only a deadline or shutdown ends the loop.
+            const served = Array.from({ length: 20 }, (_, i) => coherentTx(3 * 1024 * 1024 + 1, i + 1))
+            const byHash = new Map(served.map(tx => [tx.hash, tx]))
+            const hashes = served.map(tx => tx.hash)
             const storedParent = { ...parent, content: { ordered_transactions: hashes } }
             const child = makeBlock([])
             child.content.parent_results_root = "cd".repeat(32)
@@ -1364,7 +1379,6 @@ describe("a block whose parent was stored with a wrong failure code", () => {
                 .mockResolvedValueOnce({ valid: false, parentResultsMismatch: true, reason: "parent_results_root mismatch" })
                 .mockResolvedValueOnce({ valid: true })
 
-            const padding = "x".repeat(3 * 1024 * 1024 + 1)
             const realNow = Date.now
             const start = realNow()
             let now = start
@@ -1380,7 +1394,7 @@ describe("a block whose parent was stored with a wrong failure code", () => {
                     replies++
                     if (scenario.startsWith("unrelated")) getSharedState.fastSyncAborted = true
                     if (scenario === "shutdown") getSharedState.isShuttingDown = true
-                    return { result: 200, response: [{ hash: call.data.hashes[0], padding }] }
+                    return { result: 200, response: [byHash.get(call.data.hashes[0])] }
                 },
             } as any
             const deadline = scenario === "earlier caller deadline" ? start + 10_000 : undefined
@@ -1511,6 +1525,9 @@ describe("transaction fetch limits", () => {
     })
 
     it("keeps fetching after a small partial reply followed by a substantial one", async () => {
+        const big = coherentTx(4 * 1024 * 1024, 2)
+        const wanted = [hashes[0], big.hash, ...hashes.slice(2)]
+        const bigBlock = { ...block, content: { ordered_transactions: wanted } }
         let replies = 0
         const peer = {
             identity: "peer-1",
@@ -1524,16 +1541,42 @@ describe("transaction fetch limits", () => {
                 }
                 return {
                     result: 200,
-                    response: replies === 2
-                        ? [{ hash: hashes[1], content: "x".repeat(4 * 1024 * 1024) }]
-                        : hashes.slice(2).map(hash => ({ hash })),
+                    response: replies === 2 ? [big] : hashes.slice(2).map(hash => ({ hash })),
                 }
             }),
         } as any
 
-        const served = await askTxsForBlock(block, peer)
-        expect(served.map(tx => tx.hash)).toEqual(hashes)
+        const served = await askTxsForBlock(bigBlock, peer)
+        expect(served.map(tx => tx.hash)).toEqual(wanted)
         expect(replies).toBe(3)
+    })
+
+    it("counts only the bytes a served tx's hash covers as progress", async () => {
+        // A wanted tx padded past the bound, in its content (no longer its
+        // hash) or beside it (unsigned), is still a small reply.
+        const small = Array.from({ length: 20 }, (_, i) => coherentTx(10, i + 1))
+        const wanted = small.map(tx => tx.hash)
+        const padBlock = { ...block, content: { ordered_transactions: wanted } }
+        const pad = "x".repeat(4 * 1024 * 1024)
+        let replies = 0
+        const peer = {
+            identity: "peer-1",
+            longCall: jest.fn(async (request: any) => {
+                if (request.params[0].message === "getBlockTransactions") {
+                    return { result: 200, response: [] }
+                }
+                const tx = small[replies]
+                const padded = replies % 2 === 0
+                    ? { ...tx, extra: pad }
+                    : { ...tx, content: { ...tx.content, data: ["storage", { blob: pad }] } }
+                replies++
+                return { result: 200, response: [padded] }
+            }),
+        } as any
+
+        const served = await askTxsForBlock(padBlock, peer)
+        expect(served.length).toBeLessThan(wanted.length)
+        expect(replies).toBe(2)
     })
 
     it("ends a fetch at its overall deadline", async () => {
