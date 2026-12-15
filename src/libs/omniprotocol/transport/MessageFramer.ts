@@ -149,6 +149,18 @@ export class MessageFramer {
     }
 
     /**
+     * Drops the reference to a large storage once every buffered byte has
+     * been taken: a frame already returned keeps its own view, and an idle
+     * connection does not hold the size of the largest frame it ever read.
+     */
+    private releaseDrainedStore(): void {
+        if (this.buffer.length === 0 && this.store.length > 64 * 1024) {
+            this.store = Buffer.alloc(0)
+            this.buffer = this.store
+        }
+    }
+
+    /**
      * Add data received from TCP socket
      * @param chunk Raw data from socket
      */
@@ -251,6 +263,7 @@ export class MessageFramer {
         const messageBuffer = this.buffer.subarray(0, totalSize)
         this.buffer = this.buffer.subarray(totalSize)
         this.nodeCallAdmitted = false
+        this.releaseDrainedStore()
         if (this.nodeCallRejected) {
             this.nodeCallRejected = false
             // Refuse before CRC, signature verification, or JSON decoding.
@@ -312,6 +325,7 @@ export class MessageFramer {
         const messageBuffer = this.buffer.subarray(0, totalSize)
         this.buffer = this.buffer.subarray(totalSize)
         this.nodeCallAdmitted = false
+        this.releaseDrainedStore()
 
         // Parse payload and checksum
         const payloadOffset = MessageFramer.HEADER_SIZE
