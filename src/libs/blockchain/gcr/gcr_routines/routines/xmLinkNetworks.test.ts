@@ -7,6 +7,7 @@
  */
 
 import { beforeEach, describe, expect, it, mock } from "bun:test"
+import type { EditPlace } from "./removedIdentities"
 
 mock.module("src/utilities/logger", () => ({
     __esModule: true,
@@ -31,6 +32,7 @@ mock.module("./utils", () => ({ ...realUtils, isFirstConnection: async () => tru
 const { applyXmIdentityAdd, applyXmIdentityRemove, rollbackXmIdentityAdd, rollbackXmIdentityRemove } = await import(
     "./xmRoutines"
 )
+const place = (): EditPlace => ({ txhash: "h", position: 0, removed: new Map() })
 const { xmNetworkListed, xmPointsNetwork } = await import("@/libs/identity/xmProof")
 const { ibcFixture } = await import("@/libs/identity/testSupport/xmProofFixtures")
 
@@ -98,10 +100,17 @@ describe("xm link networks", () => {
         await added.sideEffect?.()
         expect(linked).toEqual([])
 
-        const removed = await applyXmIdentityRemove(edit("evm", "sepolia"), gcr)
+        const at = place()
+        const removed = await applyXmIdentityRemove(edit("evm", "sepolia"), gcr, at)
         expect(removed.success).toBe(true)
         await removed.sideEffect?.()
         expect(unlinked).toEqual([])
+        const restored = await rollbackXmIdentityRemove({ ...edit("evm", "sepolia"), isRollback: true }, gcr, at)
+        expect(restored.success).toBe(true)
+        await restored.sideEffect?.()
+        expect(linked).toEqual([])
+        expect(gcr.identities.xm.evm.sepolia).toHaveLength(1)
+        expect((await applyXmIdentityRemove(edit("evm", "sepolia"), gcr)).success).toBe(true)
 
         const again = await applyXmIdentityAdd(edit("evm", "sepolia"), gcr)
         const rolledBack = await rollbackXmIdentityAdd(edit("evm", "sepolia"), gcr)
@@ -119,12 +128,15 @@ describe("xm link networks", () => {
         }
         expect(linked).toEqual([`evm:${ADDRESS}`, `evm:${ADDRESS}`])
 
-        const removed = await applyXmIdentityRemove(edit("evm", "base"), gcr)
+        const at = place()
+        const removed = await applyXmIdentityRemove(edit("evm", "base"), gcr, at)
         await removed.sideEffect?.()
         expect(unlinked).toEqual([`evm:${ADDRESS}`])
 
-        const restored = await rollbackXmIdentityRemove({ ...edit("evm", "base"), isRollback: true }, gcr)
-        if (restored.success) await restored.sideEffect?.()
-        expect(linked.length).toBe(restored.success ? 3 : 2)
+        const restored = await rollbackXmIdentityRemove({ ...edit("evm", "base"), isRollback: true }, gcr, at)
+        expect(restored.success).toBe(true)
+        await restored.sideEffect?.()
+        expect(linked).toEqual([`evm:${ADDRESS}`, `evm:${ADDRESS}`, `evm:${ADDRESS}`])
+        expect(gcr.identities.xm.evm.base).toHaveLength(1)
     })
 })
