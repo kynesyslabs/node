@@ -1,4 +1,4 @@
-import { ethers, namehash, JsonRpcProvider, verifyMessage } from "ethers"
+import { ethers, namehash, JsonRpcProvider, Network, verifyMessage } from "ethers"
 
 import log from "@/utilities/logger"
 import IdentityManager from "./identityManager"
@@ -61,6 +61,25 @@ const UD_RECORD_KEYS = [
     "token.SOL.SOL.SOL.address",
     "token.SOL.SOL.USDC.address",
 ]
+
+/**
+ * One provider per endpoint for the life of the node, with its chain fixed.
+ * A provider left to detect its network retries every second forever once
+ * the endpoint fails, and a new one per resolution would pile those loops up
+ * with every request.
+ */
+const udProviders = new Map<string, JsonRpcProvider>()
+
+function udProvider(rpcUrl: string, chainId: number): JsonRpcProvider {
+    const key = `${chainId}:${rpcUrl}`
+    let provider = udProviders.get(key)
+    if (!provider) {
+        const network = Network.from(chainId)
+        provider = new JsonRpcProvider(rpcUrl, network, { staticNetwork: network })
+        udProviders.set(key, provider)
+    }
+    return provider
+}
 
 export class UDIdentityManager {
     constructor() {}
@@ -207,9 +226,10 @@ export class UDIdentityManager {
         registryAddress: string,
         networkName: "polygon" | "base" | "sonic" | "ethereum",
         registryType: "UNS" | "CNS",
+        chainId: number,
     ): Promise<UnifiedDomainResolution | null> {
         try {
-            const provider = new JsonRpcProvider(rpcUrl)
+            const provider = udProvider(rpcUrl, chainId)
             const registry = new ethers.Contract(
                 registryAddress,
                 registryAbi,
@@ -290,30 +310,35 @@ export class UDIdentityManager {
         const evmNetworks = [
             {
                 name: "polygon" as const,
+                chainId: 137,
                 rpc: "https://polygon-rpc.com",
                 registry: polygonUnsRegistryAddress,
                 type: "UNS" as const,
             },
             {
                 name: "base" as const,
+                chainId: 8453,
                 rpc: "https://mainnet.base.org",
                 registry: baseUnsRegistryAddress,
                 type: "UNS" as const,
             },
             {
                 name: "sonic" as const,
+                chainId: 146,
                 rpc: "https://rpc.soniclabs.com",
                 registry: sonicUnsRegistryAddress,
                 type: "UNS" as const,
             },
             {
                 name: "ethereum" as const,
+                chainId: 1,
                 rpc: "https://eth.llamarpc.com",
                 registry: ethereumUnsRegistryAddress,
                 type: "UNS" as const,
             },
             {
                 name: "ethereum" as const,
+                chainId: 1,
                 rpc: "https://eth.llamarpc.com",
                 registry: ethereumCnsRegistryAddress,
                 type: "CNS" as const,
@@ -329,6 +354,7 @@ export class UDIdentityManager {
                     network.registry,
                     network.name,
                     network.type,
+                    network.chainId,
                 ),
             ),
         )
