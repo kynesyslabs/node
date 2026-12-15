@@ -116,6 +116,19 @@ export const MEMPOOL_MAX_PENDING_PER_SENDER = 64
  * sender's own future nonces never lock out the tx that fills the gap.
  */
 export const MEMPOOL_MAX_NONCE_AHEAD = 16
+/**
+ * Most pending txs one sender may hold past the end of its executable chain
+ * (the confirmed nonce + 1 and on through its pending nonces): txs that wait
+ * on a nonce nobody has sent yet. Enough for a batch sent through several
+ * RPCs to arrive out of order.
+ */
+export const MEMPOOL_MAX_GAPPED_PER_SENDER = 4
+/**
+ * Most bytes of such waiting txs the pool holds from all senders together.
+ * They cannot apply, so they never pay; past this the next one is refused,
+ * and they are the first a paying tx evicts.
+ */
+export const MEMPOOL_MAX_GAPPED_BYTES = MEMPOOL_MAX_BYTES / 8
 /** A tx stays valid for this long after its signed timestamp. */
 export const MEMPOOL_TX_TTL_MS = 10 * 60 * 1000
 /** How far ahead of the node's clock a signed timestamp may be. */

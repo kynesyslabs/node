@@ -85,6 +85,7 @@ mock.module("src/libs/consensus/v2/types/secretaryManager", () => ({
 const { DemosTransactions } = await import("@kynesyslabs/demosdk/websdk")
 const { PEER, SENDER, demos, onTheWire, OS } = await import("@/libs/blockchain/validation/editBinding.fixtures")
 const { default: Mempool } = await import("./mempool")
+const realListEvictionCandidates = Mempool.listEvictionCandidates
 const { MEMPOOL_MAX_NONCE_AHEAD } = await import("@/utilities/constants")
 
 interface Held {
@@ -121,9 +122,20 @@ function installPool() {
             accountLookups.push(q)
             return { nonce: confirmedNonce }
         },
+        find: async ({ where }: { where: { hash: { _value: string[] } } }) =>
+            pool.filter(h => where.hash._value.includes(h.hash)).map(h => ({ hash: h.hash })),
         createQueryBuilder: () => {
             const params: Record<string, unknown> = {}
             const builder = {
+                select: () => builder,
+                getRawMany: async () =>
+                    pool
+                        .filter(
+                            h =>
+                                nonceAccountOf(h) === params.account &&
+                                Number(h.tx.reference_block) >= Number(params.cutoff),
+                        )
+                        .map(h => ({ nonce: h.tx.nonce })),
                 where: (_sql: string, p: Record<string, unknown>) => (Object.assign(params, p), builder),
                 andWhere: (_sql: string, p: Record<string, unknown>) => (Object.assign(params, p), builder),
                 getCount: async () =>
@@ -173,6 +185,7 @@ const rpc = (tx: any) => Mempool.addTransactionWithLock(tx, undefined, { origin:
 const gossip = (tx: any) => Mempool.addTransactionWithLock(tx, undefined, { origin: "gossip" })
 
 beforeEach(() => {
+    Mempool.gapped.clear()
     pool = []
     confirmedNonce = 7
     lockedOn = []
@@ -206,6 +219,37 @@ describe("nonce admission under nonceIntegrity", () => {
         expect((await gossip(await signed(9))).error).toBe("")
         expect((await rpc(await signed(8))).error).toBe("")
         expect(pool.map(h => h.tx.nonce)).toEqual([10, 9, 8])
+    })
+
+    it("holds a sender to a few txs waiting on an unsent nonce, and takes more once the gap fills", async () => {
+        const { MEMPOOL_MAX_GAPPED_PER_SENDER } = await import("@/utilities/constants")
+        // Confirmed 7: 8 is next, so 10.. wait on 8 and 9.
+        const waiting = Array.from({ length: MEMPOOL_MAX_GAPPED_PER_SENDER }, (_, i) => 10 + i)
+        for (const nonce of waiting) expect((await rpc(await signed(nonce))).error).toBe("")
+        const next = 10 + MEMPOOL_MAX_GAPPED_PER_SENDER
+        const refused = await gossip(await signed(next))
+        expect(refused.confirmationBlock).toBeNull()
+        expect(refused.error).toMatch(/waits on nonce 8, and this sender already has 4 pending/)
+        expect(pool.every(h => Mempool.gapped.has(h.hash))).toBe(true)
+
+        expect((await rpc(await signed(8))).error).toBe("")
+        expect(Mempool.gapped.has(pool.at(-1)!.hash)).toBe(false)
+        expect((await rpc(await signed(9))).error).toBe("")
+        // 8..13 now run on from the confirmed nonce: the next is no longer waiting.
+        expect((await rpc(await signed(next))).error).toBe("")
+        expect(Mempool.gapped.has(pool.at(-1)!.hash)).toBe(false)
+    })
+
+    it("offers the txs waiting on an unsent nonce first when a paying tx needs room", async () => {
+        const m = Mempool as any
+        expect((await rpc(await signed(12))).error).toBe("")
+        const waiting = pool[0].hash
+        expect((await rpc(await signed(8))).error).toBe("")
+        m.repo.query = async () =>
+            pool.map(h => ({ hash: h.hash, ts: "1", type: "native", fee: null, is_replay: false, bytes: "100" }))
+        m.keptHashes = () => new Set<string>()
+        const candidates = await realListEvictionCandidates.call(Mempool)
+        expect(candidates.find(c => c.hash === waiting)?.fee).toBe(0n)
     })
 
     it("admits the far edge of the window and refuses one past it", async () => {

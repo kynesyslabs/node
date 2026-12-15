@@ -51,6 +51,7 @@ import { takeIdentityProofCheck } from "./validation/identityProofBudget"
 import { proofJudgedAtAdmissionOnly } from "./validation/identityProofKind"
 import { createMainThreadXmBudgets, withRebuildXmChecks } from "@/libs/identity/xmMainThreadBudget"
 import { mergeRowValues } from "./mempoolRow"
+import { GappedTxs, executableChainEnd, gappedSenderRefusal } from "./gappedNonces"
 import SecretaryManager from "../consensus/v2/types/secretaryManager"
 import {
     isWithinDeepWindow,
@@ -707,7 +708,8 @@ export default class Mempool {
             }) => ({
                 hash: row.hash,
                 timestamp: row.ts === null ? 0 : Number(row.ts),
-                fee: evictionFee({
+                // A tx waiting on an unsent nonce cannot apply, so never pays.
+                fee: this.gapped.has(row.hash) ? 0n : evictionFee({
                     content: {
                         type: row.type ?? "",
                         transaction_fee: row.fee,
@@ -723,6 +725,9 @@ export default class Mempool {
 
     private static lastAgeSweep = 0
     private static lastGossipEvictAttempt = 0
+
+    /** The txs this node pooled that wait on a nonce nobody has sent (see gappedNonces). */
+    public static readonly gapped = new GappedTxs()
 
     /**
      * Drops txs whose signed timestamp is past the pool lifetime, or is not
@@ -922,6 +927,42 @@ export default class Mempool {
         return taken > 0
             ? `A transaction with nonce ${nonce} from this sender is already pending`
             : null
+    }
+
+    /** The nonces `account` has pending whose reference block is still in the window. */
+    private static async pendingNoncesOf(
+        repo: Repository<MempoolTx>,
+        account: string,
+        head: number,
+    ): Promise<number[]> {
+        const rows: Array<{ nonce: unknown }> = await repo
+            .createQueryBuilder("tx")
+            .select("tx.nonce", "nonce")
+            .where(
+                "LOWER(COALESCE(NULLIF(tx.content->>'from_ed25519_address', ''), tx.content->>'from')) = :account",
+                { account },
+            )
+            .andWhere("tx.reference_block >= :cutoff", {
+                cutoff: head - referenceBlockRoomAt(head),
+            })
+            .getRawMany()
+        return rows.map(row => Number(row.nonce)).filter(Number.isSafeInteger)
+    }
+
+    /** Which of `hashes` are still pooled. */
+    private static async pooledHashes(
+        repo: Repository<MempoolTx>,
+        hashes: string[],
+    ): Promise<Set<string>> {
+        const pooled = new Set<string>()
+        for (let i = 0; i < hashes.length; i += 500) {
+            const rows = await repo.find({
+                select: { hash: true },
+                where: { hash: In(hashes.slice(i, i + 500)) },
+            })
+            for (const row of rows) pooled.add(row.hash)
+        }
+        return pooled
     }
 
     /** The sender, nonce and account the insert-time nonce rules judge a tx by. */
@@ -1451,6 +1492,8 @@ export default class Mempool {
         // checks below have passed. `evicted` is what that delete removed.
         const evict = verdict.evict
         let evicted: string[] = []
+        // The bytes of a tx that waits on an unsent nonce, noted once pooled.
+        let waitingBytes = 0
         const noteEvicted = () => {
             for (let i = 0; i < evicted.length; i++) countMempoolRejection("evicted")
             recordDropped(evicted, "evicted_fee")
@@ -1538,6 +1581,28 @@ export default class Mempool {
                                 )
                                 return { confirmationBlock: null, error: refusal }
                             }
+                            const pendingNonces = await this.pendingNoncesOf(
+                                mempoolRepo,
+                                nonceAccount,
+                                blockHeight,
+                            )
+                            waitingBytes =
+                                txNonce > executableChainEnd(accountNonce, pendingNonces) + 1
+                                    ? txStoredBytes(transaction)
+                                    : 0
+                            const gapRefusal =
+                                gappedSenderRefusal(txNonce, accountNonce, pendingNonces) ??
+                                (waitingBytes > 0
+                                    ? await this.gapped.refusal(waitingBytes, hashes =>
+                                          this.pooledHashes(mempoolRepo, hashes),
+                                      )
+                                    : null)
+                            if (gapRefusal) {
+                                log.warning(
+                                    `[Mempool.addTransaction] Refusing ${transaction.hash}: ${gapRefusal}`,
+                                )
+                                return { confirmationBlock: null, error: gapRefusal }
+                            }
                         }
 
                         if (evict.length > 0) {
@@ -1567,7 +1632,11 @@ export default class Mempool {
                 )
                 // Only once the commit has removed the victims; a refusal
                 // returned from inside the callback evicts nothing.
-                if (result.error === "") noteEvicted()
+                if (result.error === "") {
+                    noteEvicted()
+                    for (const hash of evicted) this.gapped.forget(hash)
+                    if (waitingBytes > 0) this.gapped.note(transaction.hash, waitingBytes)
+                }
                 return result
             } catch (error) {
                 let message = "Error: Failed to add transaction to mempool"
