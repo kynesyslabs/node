@@ -6,7 +6,12 @@ import {
     VerificationResult,
 } from "./types"
 import type { OmniMessageHeader } from "../types/message"
-import { ReplayCache } from "./replayCache"
+import {
+    DEFAULT_MAX_ENTRIES_PER_SENDER,
+    DEFAULT_MAX_RESERVED_ENTRIES_PER_SENDER,
+    DEFAULT_MAX_SENDERS,
+    ReplayCache,
+} from "./replayCache"
 import { timestampedSignedData } from "./signedData"
 import { verifyEd25519Native } from "src/libs/crypto/ed25519Native"
 import log from "src/utilities/logger"
@@ -28,7 +33,15 @@ export class SignatureVerifier {
         new Set([SignatureMode.SIGN_TIMESTAMPED_PAYLOAD_HASH])
 
     /** Messages already accepted inside the freshness window. */
-    private static readonly replayCache = new ReplayCache(SignatureVerifier.MAX_CLOCK_SKEW)
+    private static readonly replayCache = new ReplayCache(
+        SignatureVerifier.MAX_CLOCK_SKEW,
+        DEFAULT_MAX_ENTRIES_PER_SENDER,
+        DEFAULT_MAX_SENDERS,
+        DEFAULT_MAX_RESERVED_ENTRIES_PER_SENDER,
+    )
+    private static peerManagerClass:
+        | typeof import("src/libs/peer/PeerManager").default
+        | null = null
 
     /**
      * Verify authentication block against message
@@ -135,16 +148,14 @@ export class SignatureVerifier {
         // re-dated, so the cache would not stop it.
         if (auth.signatureMode === SignatureMode.SIGN_TIMESTAMPED_PAYLOAD_HASH) {
             const digest = Buffer.from(keccak_256(dataToVerify)).toString("hex")
-            let admitted = this.replayCache.admit(peerIdentity, digest, auth.timestamp)
-            if (admitted === "full" && (await this.isStakedValidator(peerIdentity))) {
-                admitted = this.replayCache.admit(
-                    peerIdentity,
-                    digest,
-                    auth.timestamp,
-                    Date.now(),
-                    true,
-                )
-            }
+            const reserved = await this.isStakedValidator(peerIdentity)
+            const admitted = this.replayCache.admit(
+                peerIdentity,
+                digest,
+                auth.timestamp,
+                Date.now(),
+                reserved,
+            )
             if (admitted === "replayed") {
                 return {
                     valid: false,
@@ -311,14 +322,16 @@ export class SignatureVerifier {
      * Uses same format as existing HTTP authentication
      */
     /**
-     * Whether the sender is a staked validator, which the replay cache never
-     * refuses for room. Loaded lazily so the protocol layer does not pull the
-     * peer stack in at import time; asked only once the cache is full.
+     * Whether the sender is a staked validator, which receives reserved
+     * sender capacity in the replay cache. Loaded lazily so the protocol layer
+     * does not pull the peer stack in at import time.
      */
     private static async isStakedValidator(identity: string): Promise<boolean> {
         try {
-            const { default: PeerManager } = await import("src/libs/peer/PeerManager")
-            return PeerManager.getInstance().isKnownValidator(identity)
+            this.peerManagerClass ??= (
+                await import("src/libs/peer/PeerManager")
+            ).default
+            return this.peerManagerClass.getInstance().isKnownValidator(identity)
         } catch {
             return false
         }
