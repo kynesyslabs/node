@@ -2397,16 +2397,16 @@ export default class Mempool {
                 ? options.from
                 : null
         if (offeredBy !== null) noteOffers(options.round, offeredBy, incoming)
-        // Under the fork the merge takes no identity tx whose copy is over
-        // the size limit (see identitySizeRefusal). Judged where the vouch
-        // is: at the round the request names when that is one past the
-        // block this node prepares, else at that block. The txs of a rebuilt
-        // block and the ones a quorum vouched for are decided already.
+        // Under the fork no path takes an identity tx whose copy is over the
+        // size limit (see identitySizeRefusal): merges, rebuilt blocks,
+        // released lists and quorum vouches alike, so no member stores one
+        // that its own intake would refuse. Judged where the vouch is: at the
+        // round the request names when that is one past the block this node
+        // prepares, else at that block.
         const pending = pendingHeight()
-        const sizeBar =
-            !options.rebuild &&
-            !options.vouched &&
-            identityQuorumActive(options.round === pending + 1 ? pending + 1 : pending)
+        const sizeBar = identityQuorumActive(
+            options.round === pending + 1 ? pending + 1 : pending,
+        )
 
         // INFO: Transactions not to send back back
         const noSendBackTxs = new Map<string, string>()

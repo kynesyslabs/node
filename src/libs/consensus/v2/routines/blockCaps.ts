@@ -58,7 +58,9 @@ export function senderRank(height: number, sender: string): string {
  * The txs of `ordered` its senders take in turns, one tx per turn in input
  * order, in the order block `height` draws for them (senderRank). A tx costs
  * `costOf(tx)` of `budget`, and a sender whose next tx does not fit what is
- * left takes no more. At most `maxTaken` txs are taken.
+ * left takes no more. At most `maxTaken` txs are taken. With `deferred`,
+ * the turns first go only to senders whose next tx it does not defer, and
+ * what is left then goes to all, each sender still in its own order.
  */
 export function takeTurns<T extends Transaction>(
     ordered: readonly T[],
@@ -66,6 +68,7 @@ export function takeTurns<T extends Transaction>(
     costOf: (tx: T) => number,
     budget: number,
     maxTaken = Number.POSITIVE_INFINITY,
+    deferred?: (tx: T) => boolean,
 ): Set<T> {
     const queues = new Map<string, T[]>()
     for (const tx of ordered) {
@@ -91,26 +94,38 @@ export function takeTurns<T extends Transaction>(
 
     const taken = new Set<T>()
     const stopped = new Set<string>()
+    const next = new Map<string, number>()
     let spent = 0
-    for (let turn = 0; taken.size < maxTaken; turn++) {
-        let took = false
-        for (const sender of senders) {
-            if (taken.size >= maxTaken) break
-            if (stopped.has(sender)) continue
-            const tx = queues.get(sender)[turn]
-            if (!tx) continue
-            const cost = costOf(tx)
-            if (spent + cost > budget) {
-                stopped.add(sender)
-                continue
+    const runTurns = (holdBack: ((tx: T) => boolean) | undefined) => {
+        for (;;) {
+            let took = false
+            for (const sender of senders) {
+                if (taken.size >= maxTaken) return
+                if (stopped.has(sender)) continue
+                const at = next.get(sender) ?? 0
+                const tx = queues.get(sender)[at]
+                if (!tx || holdBack?.(tx)) continue
+                const cost = costOf(tx)
+                if (spent + cost > budget) {
+                    stopped.add(sender)
+                    continue
+                }
+                taken.add(tx)
+                spent += cost
+                next.set(sender, at + 1)
+                took = true
             }
-            taken.add(tx)
-            spent += cost
-            took = true
+            if (!took) return
         }
-        if (!took) break
     }
+    if (deferred) runTurns(deferred)
+    runTurns(undefined)
     return taken
+}
+
+/** Gasless identity work: it waits behind paying txs when a block is full. */
+export function deferredWhenFull(tx: Pick<Transaction, "content">): boolean {
+    return tx?.content?.type === "identity"
 }
 
 /**
@@ -118,8 +133,10 @@ export function takeTurns<T extends Transaction>(
  * `caps`. Senders take turns, one tx per turn in nonce order, in an order
  * drawn per block from the height, so no sender is always first and none
  * is starved for good. A sender whose next tx does not fit the byte budget
- * takes no more in this block, which keeps its nonces contiguous. The
- * result keeps the input order; what is left stays pooled for later blocks.
+ * takes no more in this block, which keeps its nonces contiguous. Paying
+ * txs take the room first; gasless identity txs (deferredWhenFull) get what
+ * is left. The result keeps the input order; what is left stays pooled for
+ * later blocks.
  *
  * Depends only on the set of txs, the height and the caps, so members
  * holding the same pool select the same block.
@@ -149,6 +166,7 @@ export function selectBlockTransactions<T extends Transaction>(
         tx => bytesOf.get(tx),
         caps.maxContentBytes,
         caps.maxTxs,
+        deferredWhenFull,
     )
     return ordered.filter(tx => selected.has(tx))
 }
