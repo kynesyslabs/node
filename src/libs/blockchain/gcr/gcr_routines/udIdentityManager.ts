@@ -5,6 +5,8 @@ import IdentityManager from "./identityManager"
 import readGCRForUser from "./readGCRForUser"
 import { detectSignatureType } from "./signatureDetector"
 import { SolanaDomainResolver } from "./udSolanaResolverHelper"
+import { udEvmRequest } from "./udRpcBounds"
+import { gatedResolution } from "./udResolutionGate"
 import { checkUdDomain } from "./udDomain"
 import { verifyUdChallenge } from "./udChallenge"
 import { SavedUdIdentity } from "@/model/entities/types/IdentityTypes"
@@ -71,12 +73,13 @@ const UD_RECORD_KEYS = [
  */
 const udProviders = new Map<string, JsonRpcProvider>()
 
-function udProvider(rpcUrl: string, chainId: number): JsonRpcProvider {
+export function udProvider(rpcUrl: string, chainId: number): JsonRpcProvider {
     const key = `${chainId}:${rpcUrl}`
     let provider = udProviders.get(key)
     if (!provider) {
         const network = Network.from(chainId)
-        provider = new JsonRpcProvider(rpcUrl, network, { staticNetwork: network })
+        provider = new JsonRpcProvider(udEvmRequest(rpcUrl), network, { staticNetwork: network })
+        provider.disableCcipRead = true
         udProviders.set(key, provider)
     }
     return provider
@@ -303,6 +306,12 @@ export class UDIdentityManager {
         domain: string,
     ): Promise<UnifiedDomainResolution> {
         checkUdDomain(domain)
+        return gatedResolution(domain, () => this.resolveUncached(domain))
+    }
+
+    private static async resolveUncached(
+        domain: string,
+    ): Promise<UnifiedDomainResolution> {
         // Convert domain to tokenId using namehash algorithm
         const tokenId = namehash(domain)
 
