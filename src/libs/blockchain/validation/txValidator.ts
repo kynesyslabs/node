@@ -13,6 +13,7 @@ import {
 } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto.js"
 import Hashing from "../../crypto/hashing"
 import { isRefusedEd25519 } from "../../crypto/ed25519Refusal"
+import { verifyEd25519Native } from "../../crypto/ed25519Native"
 import { l2psTxSignaturePreimage, txSignaturePreimage } from "../../crypto/txSignaturePreimage"
 import { nonCanonicalAmountRefusal, serializeTxContent } from "../../crypto/txContentSerializer"
 import type { PqcIdentityHint, TxValidationResult } from "./types"
@@ -50,6 +51,31 @@ export interface TxSignatureDomain {
 }
 
 const LEGACY_DOMAIN: TxSignatureDomain = { active: false, chainId: 0 }
+
+/**
+ * Whether the native verify already refuses an ed25519 transaction's
+ * signature, so admission can turn it away without the library's pure-JS
+ * verify, which holds the main thread for milliseconds and is reached by any
+ * caller. Only a plain ed25519 transaction signed by its own `from` is
+ * judged; anything else is left to validateTxSignature, as is a signature
+ * the native verify accepts.
+ */
+export function ed25519RefusedNatively(tx: Transaction, domain: TxSignatureDomain): boolean {
+    if (tx?.signature?.type !== "ed25519" || domain.l2psUid !== undefined) return false
+    const from = tx.content?.from
+    const fromEd = tx.content?.from_ed25519_address
+    if (typeof from !== "string" || typeof fromEd !== "string" || from.toLowerCase() !== fromEd.toLowerCase()) {
+        return false
+    }
+    const hex = /^(?:0x)?[0-9a-fA-F]+$/
+    const signature = tx.signature.data
+    if (typeof signature !== "string" || !hex.test(from) || !hex.test(signature)) return false
+    return !verifyEd25519Native(
+        txSignaturePreimage(tx.hash, domain.chainId, domain.active),
+        hexToUint8Array(signature),
+        hexToUint8Array(from),
+    )
+}
 
 /**
  * Coherence: SHA-256 of the CANONICAL serialization of tx.content === tx.hash.
