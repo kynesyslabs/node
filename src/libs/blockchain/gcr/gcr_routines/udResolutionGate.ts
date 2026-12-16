@@ -16,7 +16,7 @@ export async function gatedResolution<T>(domain: string, resolve: () => Promise<
         misses.delete(domain)
     }
     const shared = pending.get(domain)
-    if (shared) return shared as Promise<T>
+    if (shared !== undefined) return shared as Promise<T>
     if (pending.size >= UD_MAX_IN_FLIGHT) {
         throw new Error("UD resolution is busy, retry later")
     }
@@ -26,7 +26,7 @@ export async function gatedResolution<T>(domain: string, resolve: () => Promise<
                 const oldest = misses.keys().next().value
                 if (oldest !== undefined) misses.delete(oldest)
             }
-            const message = error instanceof Error ? error.message : String(error)
+            const message = error instanceof Error ? error.message : "UD resolution failed"
             misses.set(domain, { until: now() + UD_MISS_TTL_MS, message })
             throw error
         })

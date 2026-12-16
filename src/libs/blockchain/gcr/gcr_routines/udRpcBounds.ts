@@ -47,7 +47,7 @@ export function udEvmRequest(rpcUrl: string): FetchRequest {
     const req = new FetchRequest(rpcUrl)
     req.timeout = UD_RPC_TIMEOUT_MS
     req.allowGzip = false
-    req.retryFunc = async () => false
+    req.retryFunc = () => Promise.resolve(false)
     req.getUrlFunc = udGetUrl()
     return req
 }

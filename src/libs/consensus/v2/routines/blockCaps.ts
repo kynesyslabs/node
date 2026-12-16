@@ -74,6 +74,15 @@ export function takeTurns<T extends Transaction>(
     quotas: readonly Quota<T>[] = [],
 ): Set<T> {
     const quotaSpent = quotas.map(() => 0)
+    // The first tx of a kind is taken whatever its cost, so one larger than
+    // its share still fits an otherwise empty share.
+    const overQuota = (tx: T) =>
+        quotas.some((q, i) => q.counts(tx) && quotaSpent[i] > 0 && quotaSpent[i] + q.cost(tx) > q.budget)
+    const chargeQuotas = (tx: T) => {
+        quotas.forEach((q, i) => {
+            if (q.counts(tx)) quotaSpent[i] += q.cost(tx)
+        })
+    }
     const queues = new Map<string, T[]>()
     for (const tx of ordered) {
         const sender = senderOf(tx)
@@ -110,20 +119,13 @@ export function takeTurns<T extends Transaction>(
                 const tx = queues.get(sender)[at]
                 if (!tx || holdBack?.(tx)) continue
                 const cost = costOf(tx)
-                // The first tx of a kind is taken whatever its cost, so one
-                // larger than its share still fits an otherwise empty share.
-                const overQuota = quotas.some(
-                    (q, i) => q.counts(tx) && quotaSpent[i] > 0 && quotaSpent[i] + q.cost(tx) > q.budget,
-                )
-                if (spent + cost > budget || overQuota) {
+                if (spent + cost > budget || overQuota(tx)) {
                     stopped.add(sender)
                     continue
                 }
                 taken.add(tx)
                 spent += cost
-                quotas.forEach((q, i) => {
-                    if (q.counts(tx)) quotaSpent[i] += q.cost(tx)
-                })
+                chargeQuotas(tx)
                 next.set(sender, at + 1)
                 took = true
             }
