@@ -94,6 +94,7 @@ describe("claims we cannot back", () => {
         await corroborateSyncData({ status: true, block: 100, block_hash: "h100" }, from)
         await corroborateSyncData({ block: "101", block_hash: "x101" }, from)
         await corroborateSyncData({ block: 101, block_hash: "" }, from)
+        await corroborateSyncData({ status: true, block: 0, block_hash: "other" }, from)
         expect(probe).not.toHaveBeenCalled()
     })
 
