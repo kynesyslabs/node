@@ -173,7 +173,9 @@ verifyTransactionProof(proof, trustedSet, rules, {
   the wire shape, so the args amount is read as edit binding reads it: once
   `osDenomination` applies, a number is DEM (`5` pays `"5000000000"` OS) and
   a string is OS; before it, a string is OS and becomes DEM.
-  For any other type they are the top-level fields.
+  Any other transaction (a `tlsn_request`, a `d402_payment`, an identity
+  transaction) is `invalid` when `to` or `amount` is expected: its
+  top-level `to` and `amount` are free-form and pay nobody.
 - Without `tx` (an older node) and no expectations, the verdict is as before.
   Expecting a field of a proof without `tx` is `indeterminate`.
 - `final-failed` means final and not executed: the transfer did not pay.

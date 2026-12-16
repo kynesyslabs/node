@@ -80,6 +80,8 @@ export async function checkTxAdmissible(
     const signature = await Transaction.validateSignature(
         txObj,
         options.sender ?? null,
+        undefined,
+        true,
     )
     if (!signature.success) {
         return { ok: false, code: "signature", reason: signature.message }

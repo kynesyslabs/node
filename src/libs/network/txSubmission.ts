@@ -6,7 +6,8 @@ import {
     signedReferenceBlock,
 } from "src/libs/blockchain/referenceBlockWindow"
 import GossipManager from "src/libs/gossip/GossipManager"
-import { TXS_MAX_BYTES } from "src/libs/gossip/topics"
+import { TXS_JSON_LIMITS, TXS_MAX_BYTES } from "src/libs/gossip/topics"
+import { jsonShapeProblem } from "src/libs/network/boundedJson"
 import { estimateNextConfirmationBlock } from "src/libs/consensus/confirmationEstimate"
 import { verifyRpcEdits } from "src/libs/blockchain/validation/editBinding"
 import { clientTxTypeRefusal } from "src/libs/blockchain/validation/txTypes"
@@ -77,12 +78,13 @@ function holdForRetry(validityData: ValidityData): void {
 export function gossipSizeRefusal(validityData: ValidityData): string | null {
     // As published: with the relay signature, the size of the envelope's own
     // (the same key signs both)
-    const bytes = Buffer.byteLength(
-        JSON.stringify({ ...validityData, relay_signature: validityData.signature }),
-    )
-    return bytes > TXS_MAX_BYTES
-        ? `Transaction envelope is ${bytes} bytes, over the tx gossip limit of ${TXS_MAX_BYTES}: peers would not receive it`
-        : null
+    const text = JSON.stringify({ ...validityData, relay_signature: validityData.signature })
+    const bytes = Buffer.byteLength(text)
+    if (bytes > TXS_MAX_BYTES) {
+        return `Transaction envelope is ${bytes} bytes, over the tx gossip limit of ${TXS_MAX_BYTES}: peers would not receive it`
+    }
+    const shape = jsonShapeProblem(text, TXS_JSON_LIMITS)
+    return shape === null ? null : `Transaction envelope has ${shape}, over the tx gossip limits: peers would not receive it`
 }
 
 /**

@@ -78,6 +78,7 @@ import {
 import {
     SEAT_JUDGE_TIMEOUT_MS,
     SEAT_TXS_JUDGED_PER_BATCH,
+    SEAT_TXS_PER_SENDER_PER_BLOCK,
     recordSeatVerdict,
     seatAdmittedHere,
     seatPoolRefusal,
@@ -2077,7 +2078,8 @@ export default class Mempool {
      * lowest hash first, each taken with the seat txs its nonce needs: each
      * nonce it edits must follow its account's confirmed nonce with no gap,
      * through nonces the round's other txs take (they stay listed) or seat
-     * txs taken with it. A seat tx whose nonce cannot run this round would
+     * txs taken with it, and at most SEAT_TXS_PER_SENDER_PER_BLOCK of one
+     * sender's seat txs in all. A seat tx whose nonce cannot run this round would
      * hold a slot until it expires and keep runnable ones out, and one taken
      * without the seat tx before it would fail the nonce filter the same way
      * each round. Judged on the list and the tip alone, so every member
@@ -2135,6 +2137,12 @@ export default class Mempool {
                 return true
             })
         }
+        // The accounts a seat tx is charged to: its sender and the accounts it bumps.
+        const sendersOf = (tx: T): string[] => {
+            const from = tx.content?.from
+            return [...new Set([...nonceAccounts(tx), ...(typeof from === "string" ? [normalizeAccount(from)] : [])])]
+        }
+        const perSender = new Map<string, number>()
         for (const tx of byHash) {
             if (chosen.size >= SEAT_TXS_JUDGED_PER_BATCH) break
             if (chosen.has(tx.hash)) continue
@@ -2142,6 +2150,14 @@ export default class Mempool {
             if (!withPredecessors(tx, need)) continue
             const added = [...need].filter(t => !chosen.has(t.hash))
             if (chosen.size + added.length > SEAT_TXS_JUDGED_PER_BATCH) continue
+            const adding = new Map<string, number>()
+            for (const t of added) {
+                for (const sender of sendersOf(t)) adding.set(sender, (adding.get(sender) ?? 0) + 1)
+            }
+            if ([...adding].some(([sender, n]) => (perSender.get(sender) ?? 0) + n > SEAT_TXS_PER_SENDER_PER_BLOCK)) {
+                continue
+            }
+            for (const [sender, n] of adding) perSender.set(sender, (perSender.get(sender) ?? 0) + n)
             for (const t of added) chosen.add(t.hash)
         }
         return chosen

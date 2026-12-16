@@ -35,7 +35,7 @@ import { ucrypto, uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
 import { getSharedState } from "@/utilities/sharedState"
 import log from "src/utilities/logger"
 import prefetchIdentities from "./validation/prefetchIdentities"
-import { validateTxSignature, type TxSignatureDomain } from "./validation/txValidator"
+import { ed25519RefusedNatively, validateTxSignature, type TxSignatureDomain } from "./validation/txValidator"
 import TxValidatorPool from "./validation/txValidatorPool"
 import {
     isForkActive,
@@ -216,10 +216,13 @@ export default class Transaction implements ITransaction {
     // INFO Checks the integrity of a transaction
     // `domain` defaults to the L1 rule for the next block; only the L2PS
     // intake passes another (see decryptInnerTx).
+    // `nativeFirst` (admission only) turns away a signature the native verify
+    // refuses before the library's slower one runs.
     public static async validateSignature(
         tx: Transaction,
         sender: string = null,
         domain?: TxSignatureDomain,
+        nativeFirst = false,
     ): Promise<{ success: boolean; message: string }> {
         // INFO: Ensure tx signer is the sender of the tx request
         // TIP: This function is also called without the sender to validate mempool txs
@@ -239,9 +242,13 @@ export default class Transaction implements ITransaction {
         // pure validator so this method and Mempool.receive share one source of
         // truth for the crypto rules. The DB lookup that the PQC-no-co-signature
         // branch needs is pre-resolved here as a single-tx prefetch.
+        const context = domain ?? pendingTxSignatureContext()
+        if (nativeFirst && ed25519RefusedNatively(tx, context)) {
+            return { success: false, message: "Transaction signature verification failed" }
+        }
         const hints = await prefetchIdentities([tx])
         const result = await validateTxSignature(tx, hints[tx.hash] ?? null, {
-            ...(domain ?? pendingTxSignatureContext()),
+            ...context,
             ed25519SmallOrderRefusal: true,
         })
 

@@ -40,7 +40,12 @@ export const ADDRESS_CHANGE_UNVERIFIED = "Address change requires verification a
 
 /** Canonical destination host for a parsed peer URL. */
 export function peerDestinationHost(url: URL): string {
-    const canonical = canonicalIpv6(url.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase().replace(/\.+$/, ""))
+    return canonicalPeerHost(url.hostname)
+}
+
+/** Canonical form of a host name or address, IPv4-mapped IPv6 as IPv4. */
+export function canonicalPeerHost(hostname: string): string {
+    const canonical = canonicalIpv6(hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase().replace(/\.+$/, ""))
     const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical)
     if (!mapped) return canonical
     const [hi, lo] = [Number.parseInt(mapped[1], 16), Number.parseInt(mapped[2], 16)]

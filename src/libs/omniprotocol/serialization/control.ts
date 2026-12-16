@@ -334,6 +334,15 @@ function encodeNodeCallValue(value: unknown): {
  * calls (a pool merge, a block push) combine many transactions; anyone
  * else's request is one request, held to the client name bound.
  */
+/** The method a NODE_CALL request names, read without decoding its parameters. */
+export function nodeCallMethod(buffer: Buffer): string {
+    try {
+        return PrimitiveDecoder.decodeString(buffer, 0).value
+    } catch {
+        return ""
+    }
+}
+
 export function decodeNodeCallRequest(buffer: Buffer, trustedSender = false): NodeCallRequestPayload {
     let offset = 0
     const method = PrimitiveDecoder.decodeString(buffer, offset)

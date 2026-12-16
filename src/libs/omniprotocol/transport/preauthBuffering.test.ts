@@ -260,7 +260,7 @@ describe("PeerConnection pre-auth buffering", () => {
 describe("MessageFramer partial auth block", () => {
     it("waits for more data without logging an error", () => {
         // Header with the auth flag, then an auth block whose identity claims
-        // 65535 bytes and is cut short.
+        // 3000 bytes (within the bound) and is cut short.
         const header = Buffer.alloc(12)
         header.writeUInt16BE(1, 0)
         header.writeUInt8(0x10, 2)
@@ -270,9 +270,9 @@ describe("MessageFramer partial auth block", () => {
         const authHead = Buffer.alloc(12)
         authHead.writeUInt8(1, 0) // algorithm
         authHead.writeUInt8(1, 1) // signature mode
-        authHead.writeUInt16BE(0xffff, 10) // identity length
+        authHead.writeUInt16BE(3000, 10) // identity length
         const framer = new MessageFramer()
-        framer.addData(Buffer.concat([header, authHead, Buffer.alloc(60 * 1024, 0x43)]))
+        framer.addData(Buffer.concat([header, authHead, Buffer.alloc(2 * 1024, 0x43)]))
 
         log.error.mockClear()
         expect(framer.extractMessage()).toBeNull()

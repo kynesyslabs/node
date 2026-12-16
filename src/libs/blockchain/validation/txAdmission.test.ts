@@ -85,9 +85,9 @@ describe("checkTxAdmissible", () => {
 
     it("passes the request sender through to signature validation", async () => {
         await checkTxAdmissible(tx(100), { head: 100, sender: "0xabc" })
-        expect(txStatics.validateSignature).toHaveBeenCalledWith(expect.anything(), "0xabc")
+        expect(txStatics.validateSignature).toHaveBeenCalledWith(expect.anything(), "0xabc", undefined, true)
         await checkTxAdmissible(tx(100), { head: 100 })
-        expect(txStatics.validateSignature).toHaveBeenLastCalledWith(expect.anything(), null)
+        expect(txStatics.validateSignature).toHaveBeenLastCalledWith(expect.anything(), null, undefined, true)
     })
 
     it("surfaces the signature failure message", async () => {

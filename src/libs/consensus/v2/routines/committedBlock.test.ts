@@ -481,12 +481,21 @@ describe("peers reporting heights", () => {
         stakedIds = new Set()
     })
 
-    it("caps the answer for one block above genesis", async () => {
+    it("caps every block answer and never asks a peer for genesis", async () => {
         const options: unknown[] = []
         const p = { identity: "a", async call(_req: any, _auth: boolean, opts?: unknown) { options.push(opts); return { result: 404 } } }
         await fetchBlockAt(p as any, 6)
-        await fetchBlockAt(p as any, 0)
-        expect(options).toEqual([{ maxResponseBytes: BLOCK_REPLY_MAX_BYTES }, undefined])
+        await fetchBlockAt(p as any, 1)
+        expect(await fetchBlockAt(p as any, 0)).toBeNull()
+        expect(await fetchBlockAt(p as any, -1)).toBeNull()
+        expect(options).toStrictEqual([{ maxResponseBytes: BLOCK_REPLY_MAX_BYTES }, { maxResponseBytes: BLOCK_REPLY_MAX_BYTES }])
+    })
+
+    it("has nothing to fetch for a claim about genesis", async () => {
+        let calls = 0
+        const p = { identity: "a", async call() { calls++; return { result: 404 } } }
+        expect(await probePeerHeight(p as any, 0, "other")).toBe("none")
+        expect(calls).toBe(0)
     })
 
     it("probes each peer at most once per window", async () => {

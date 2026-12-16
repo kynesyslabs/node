@@ -210,6 +210,7 @@ SUITE_FILES=(
     src/libs/omniprotocol/transport/ConnectionPool.connectTimeout.test.ts
     src/libs/omniprotocol/transport/ConnectionPool.perPeerCap.test.ts
     src/libs/omniprotocol/transport/preauthBuffering.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.test.ts
     src/libs/peer/helloIdentityCase.test.ts
     src/libs/peer/peerAddressVerification.test.ts
     src/libs/peer/helloReplyPeerlist.test.ts

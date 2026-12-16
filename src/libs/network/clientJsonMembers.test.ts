@@ -27,6 +27,7 @@ const spread = (objects: number, each: number) =>
 const rpc = (data: string, method = "nodeCall") => `{"method":"${method}","params":[{"message":"getPeerlist","data":${data}}]}`
 const request = (body: string) => new Request("http://node/", { method: "POST", body })
 const unsigned = { verified: false, bodyHash: null }
+const validator = { verified: true, bodyHash: null, publicKey: "0x" + "cd".repeat(32) }
 const MAX = 8 * 1024 * 1024
 
 describe("client JSON member bounds", () => {
@@ -54,7 +55,7 @@ describe("client JSON member bounds", () => {
         const atTotal = rpc(spread(CLIENT_JSON_MAX_MEMBERS / 1024 - 1, 1024))
         expect(await readRpcBody(request(atTotal), unsigned, MAX)).toMatchObject({ ok: true })
         const past = rpc(repeated(CLIENT_JSON_MAX_MEMBERS_PER_OBJECT + 1), "mempool")
-        expect(await readRpcBody(request(past), unsigned, MAX, undefined, true)).toMatchObject({ ok: true })
+        expect(await readRpcBody(request(past), validator, MAX, undefined, true)).toMatchObject({ ok: true })
         const single = rpc(repeated(CLIENT_JSON_MAX_MEMBERS_PER_OBJECT + 1))
         expect(await readRpcBody(request(single), unsigned, MAX, undefined, true)).toMatchObject({ ok: false, status: 400 })
     })
@@ -70,8 +71,11 @@ describe("client JSON member bounds", () => {
         // A refused parameter decodes as an empty object, as malformed JSON does.
         expect(client.params[1]).toEqual({})
         expect(decodeNodeCallRequest(buffer, true).params[1]).toEqual({})
-        const trusted = decodeNodeCallRequest(encodeNodeCallRequest({ method: "consensus_routine", params }), true)
-        expect((trusted.params[1] as { d: unknown[] }).d).toHaveLength(CLIENT_JSON_MAX_MEMBERS / 2048 + 1)
+        const merge = decodeNodeCallRequest(encodeNodeCallRequest({ method: "mempool", params }), true)
+        expect((merge.params[1] as { d: unknown[] }).d).toHaveLength(CLIENT_JSON_MAX_MEMBERS / 2048 + 1)
+        // A validator's consensus message is one request, held like a client's
+        const consensus = decodeNodeCallRequest(encodeNodeCallRequest({ method: "consensus_routine", params }), true)
+        expect(consensus.params[1]).toEqual({})
     })
 
     it("counts members, not array elements or string contents", () => {
