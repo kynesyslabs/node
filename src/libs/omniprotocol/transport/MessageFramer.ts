@@ -9,7 +9,7 @@ import type {
     ParsedOmniMessage,
 } from "../types/message"
 import { PrimitiveDecoder, PrimitiveEncoder } from "../serialization/primitives"
-import { AuthBlockParser } from "../auth/parser"
+import { AUTH_BLOCK_MAX_BYTES, AuthBlockParser } from "../auth/parser"
 import type { AuthBlock } from "../auth/types"
 import { InvalidAuthBlockFormatError } from "../types/errors"
 import {
@@ -26,7 +26,7 @@ export class FrameTooLargeError extends Error {
     constructor(
         public readonly payloadLength: number,
         public readonly limit: number,
-        public readonly kind: "nodeCall" | "smallRequest" | "connection" = "connection",
+        public readonly kind: "nodeCall" | "smallRequest" | "authBlock" | "connection" = "connection",
     ) {
         super(`Payload size ${payloadLength} exceeds maximum ${limit}`)
         this.name = "FrameTooLargeError"
@@ -59,7 +59,7 @@ export class MessageFramer {
     /** The opcode every answer travels under. */
     private static readonly ANSWER_OPCODE = 0xff
     /** Room for an auth block, which the announced frame size leaves out. */
-    private static readonly AUTH_BLOCK_ROOM = 4096
+    private static readonly AUTH_BLOCK_ROOM = AUTH_BLOCK_MAX_BYTES
     /** Storage kept between frames however little is buffered. */
     private static readonly SPARE_KEEP_BYTES = 64 * 1024
     /** Checksum size in bytes (CRC32) */
@@ -216,6 +216,14 @@ export class MessageFramer {
         // Check if auth block is present (Flags bit 0)
         let auth: AuthBlock | null = null
         if (this.isAuthRequired(header)) {
+            // Refused as soon as its lengths show it past the bound, which
+            // the storage of a partial frame is sized on.
+            const authSize = AuthBlockParser.knownSize(this.buffer, offset)
+            if (authSize > AUTH_BLOCK_MAX_BYTES) {
+                this.buffer = Buffer.alloc(0)
+                this.store = Buffer.alloc(0)
+                throw new FrameTooLargeError(authSize, AUTH_BLOCK_MAX_BYTES, "authBlock")
+            }
             // A partial auth block waits for more data.
             if (!AuthBlockParser.isComplete(this.buffer, offset)) {
                 return null

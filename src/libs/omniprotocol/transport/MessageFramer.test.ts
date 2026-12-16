@@ -47,6 +47,35 @@ describe("MessageFramer.addData", () => {
         expect(messages[0].auth.timestamp).toBe(auth.timestamp)
     })
 
+    it("refuses an auth block past its bound from its length fields, before the frame is buffered", () => {
+        const authed = (identity: number, signature: number) =>
+            MessageFramer.encodeMessage(
+                { version: 1, opcode: 0x01, sequence: 3, payloadLength: 1 << 16 },
+                randomBytes(1 << 16),
+                { algorithm: 1, signatureMode: 6, timestamp: 1, identity: randomBytes(identity), signature: randomBytes(signature) },
+            )
+        for (const [identity, signature] of [[65_535, 64], [32, 65_535], [2_000, 2_100]]) {
+            const framer = new MessageFramer()
+            const data = authed(identity, signature)
+            let refused: unknown = null
+            let read = 0
+            try {
+                for (; read < data.length; read += 512) {
+                    framer.addData(data.subarray(read, read + 512))
+                    framer.extractMessage()
+                }
+            } catch (error) {
+                refused = error
+            }
+            expect(refused).toBeInstanceOf(FrameTooLargeError)
+            expect((refused as FrameTooLargeError).kind).toBe("authBlock")
+            expect(read).toBeLessThan(identity + 512)
+            expect(framer.getBufferSize()).toBe(0)
+        }
+        const fits = drip(new MessageFramer(), authed(1_500, 2_500), 512)
+        expect(fits.length).toBe(1)
+    })
+
     it("splits frames that share a chunk and keeps a partial one for later", () => {
         const a = randomBytes(300)
         const b = randomBytes(40)
