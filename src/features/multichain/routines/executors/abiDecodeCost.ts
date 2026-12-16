@@ -46,6 +46,7 @@ export function replyDecodeCost(
     const memo = new Map<ParamType, boolean>()
     let cost = 0
     let elements = 0
+    let payload = 0
 
     const charge = (bytes: number) => {
         cost += bytes
@@ -96,7 +97,13 @@ export function replyDecodeCost(
             const child = type.arrayChildren
             unpack(cur, count, () => child)
         } else if (type.baseType === "string" || type.baseType === "bytes") {
-            read(cur, readIndex(cur))
+            const length = readIndex(cur)
+            // An honest encoding holds each value's bytes once, so its values
+            // add up to no more than the reply. Offsets aliasing one value
+            // would have ethers copy and decode it once per alias.
+            payload += length
+            if (payload > root) throw new Refused()
+            read(cur, length)
         } else {
             if (type.baseType === "address") charge(ADDRESS_COST)
             read(cur, WORD)
