@@ -573,6 +573,11 @@ function readContent(
     const content = parsed as Record<string, unknown>
     const paymentWanted = wanted.some(({ field }) => field === "to" || field === "amount")
     const send = paymentWanted ? nativeSend(content, tx.contentBytes) : null
+    // Only a native send moves its to and amount; other types carry them as
+    // free-form fields that pay nobody.
+    if (paymentWanted && !send) {
+        throw invalid(`the transaction is a ${JSON.stringify(content.type ?? null)} transaction, not a native send, so it pays no to or amount`)
+    }
     if (send) requireTopLevelAgrees(content, send)
     for (const { field, read } of wanted) {
         const shown = JSON.stringify(String(expected![field]))
@@ -606,8 +611,9 @@ function run<T extends { verdict: string; reason?: string }>(
  * When the proof carries the transaction, its bytes must hash to the proven
  * hash and the verdict returns the content read from them; each field of
  * `expected` must then match it. For a native send, `to` and `amount` are
- * what the send pays (its args, credited by its balance edits); for other
- * types they are the top-level fields. Expecting a field of a proof without
+ * what the send pays (its args, credited by its balance edits); any other
+ * transaction is invalid when `to` or `amount` is expected, since it pays
+ * neither. Expecting a field of a proof without
  * the transaction gives "indeterminate".
  */
 export function verifyTransactionProof(
