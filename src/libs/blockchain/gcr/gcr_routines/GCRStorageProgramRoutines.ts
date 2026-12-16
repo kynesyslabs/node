@@ -14,6 +14,7 @@ import { types, storage } from "@kynesyslabs/demosdk"
 import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
 import log from "@/utilities/logger"
 import {
+    jsonCountOver,
     isJsonbStorable,
     nestsDeeperThan,
     NOT_STORABLE,
@@ -34,6 +35,17 @@ export const STORAGE_PROGRAM_PRICING_CHUNK_BYTES = 10240 // 10KB
 export const STORAGE_PROGRAM_FEE_PER_CHUNK = 1n // 1 DEM per chunk
 /** Deepest JSON data accepted; a top-level object or array is depth 1. */
 export const STORAGE_PROGRAM_MAX_JSON_DEPTH = 64
+/**
+ * Most object members, and most JSON values (member values and array
+ * elements, containers included), that a program's data, its metadata or one
+ * written value may hold, each counted over the whole value. Any reader can
+ * fetch a public program for free, and each read parses and serializes it
+ * whole: at these bounds the costliest shapes (index-named members, empty
+ * containers) take a couple of milliseconds, about what a 1 MiB program of
+ * long strings does.
+ */
+export const STORAGE_PROGRAM_MAX_OBJECT_MEMBERS = 8192
+export const STORAGE_PROGRAM_MAX_JSON_VALUES = 65536
 /**
  * Largest metadata a program holds, as JSON.stringify bytes, under
  * `storageMetadataCap`. The fee prices data only, so metadata gets a cap of
@@ -365,11 +377,27 @@ function resolveIndex(index: unknown, length: number): number | null {
     return resolved >= 0 && resolved < length ? resolved : null
 }
 
-/** Why `value` nests too deep to store, or null. Iterative: any depth is safe to judge. */
+/**
+ * Why `value` nests too deep or holds too many object members or values to
+ * store, or null. Iterative: any depth is safe to judge.
+ */
 function depthRefusal(value: unknown, what: string): string | null {
-    return nestsDeeperThan(value, STORAGE_PROGRAM_MAX_JSON_DEPTH)
-        ? `${what} nesting depth exceeds maximum ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels`
-        : null
+    if (nestsDeeperThan(value, STORAGE_PROGRAM_MAX_JSON_DEPTH)) {
+        return `${what} nesting depth exceeds maximum ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels`
+    }
+    return storageCountRefusal(value, what)
+}
+
+/** Why `value` holds too many object members or values to store, or null. */
+export function storageCountRefusal(value: unknown, what: string): string | null {
+    switch (jsonCountOver(value, STORAGE_PROGRAM_MAX_OBJECT_MEMBERS, STORAGE_PROGRAM_MAX_JSON_VALUES)) {
+        case "members":
+            return `${what} holds more than ${STORAGE_PROGRAM_MAX_OBJECT_MEMBERS} object members`
+        case "values":
+            return `${what} holds more than ${STORAGE_PROGRAM_MAX_JSON_VALUES} JSON values`
+        default:
+            return null
+    }
 }
 
 /** Hex keys share one spelling. Other identifiers compare exactly. */
@@ -1546,6 +1574,8 @@ export class GCRStorageProgramRoutines {
                 message: `Data size ${newSizeBytes} bytes exceeds maximum ${STORAGE_PROGRAM_MAX_SIZE_BYTES} bytes (1MB)`,
             }
         }
+        const members = depthRefusal(next, "JSON")
+        if (members) return { success: false, message: members }
 
         if (simulate) {
             log.debug(

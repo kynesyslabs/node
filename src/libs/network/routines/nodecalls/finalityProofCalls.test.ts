@@ -806,6 +806,8 @@ describe("getStorageProgramLimits", () => {
             maxDataBytes: 1_048_576,
             measuredOver: expect.stringContaining("JSON.stringify(data)"),
             maxJsonDepth: 64,
+            maxObjectMembers: 8192,
+            maxJsonValues: 65536,
             appliesFromBlock: 0,
             maxProgramSizeBytes: 1_048_576,
             maxMetadataBytes: 65_536,

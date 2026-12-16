@@ -7,6 +7,8 @@ import {
 } from "@/libs/atomic-work/storageWrite"
 import { jcsCanonicalize } from "@/libs/crypto/jcs"
 import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
+import { nestsDeeperThan } from "@/libs/blockchain/validation/postgresStorable"
+import { STORAGE_PROGRAM_MAX_JSON_DEPTH, storageCountRefusal } from "./GCRStorageProgramRoutines"
 
 /** Same ceiling as an ordinary storage program. */
 const MAX_VALUE_BYTES = 1048576
@@ -109,6 +111,13 @@ export function applyAtomicStoragePut(
     if (Buffer.byteLength(canonical, "utf8") > MAX_VALUE_BYTES) {
         return { success: false, message: `value exceeds ${MAX_VALUE_BYTES} bytes` }
     }
+    // The result is a public program anyone can read for free, so it holds
+    // to an ordinary program's shape bounds.
+    if (nestsDeeperThan(edit.value, STORAGE_PROGRAM_MAX_JSON_DEPTH)) {
+        return { success: false, message: `value nests deeper than ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels` }
+    }
+    const counts = storageCountRefusal(edit.value, "value")
+    if (counts) return { success: false, message: counts }
     if (storageValueDigest(edit.value) !== edit.valueDigest) {
         return { success: false, message: "value does not match its declared digest" }
     }

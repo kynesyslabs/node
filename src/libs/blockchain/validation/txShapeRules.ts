@@ -23,6 +23,7 @@ import {
     calculateDataSize,
     STORAGE_PROGRAM_MAX_JSON_DEPTH,
     STORAGE_PROGRAM_MAX_SIZE_BYTES,
+    storageCountRefusal,
 } from "@/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
 
 type TxView = { content?: unknown }
@@ -166,8 +167,10 @@ export function bodyFieldsRefusal(tx: TxView): string | null {
  * Why a storage program payload cannot be stored as sent, or null; null for
  * every other type. Every stored value has a leaf in the storage state root,
  * so data of any encoding, metadata and a granular value nest at most
- * STORAGE_PROGRAM_MAX_JSON_DEPTH deep; binary data is a string; metadata is
- * an object; data and metadata together fit the size cap.
+ * STORAGE_PROGRAM_MAX_JSON_DEPTH deep and hold at most
+ * STORAGE_PROGRAM_MAX_OBJECT_MEMBERS object members and
+ * STORAGE_PROGRAM_MAX_JSON_VALUES values; binary data is a string;
+ * metadata is an object; data and metadata together fit the size cap.
  */
 export function storagePayloadRefusal(tx: TxView): string | null {
     const content = contentOf(tx)
@@ -186,9 +189,13 @@ export function storagePayloadRefusal(tx: TxView): string | null {
     const max = STORAGE_PROGRAM_MAX_JSON_DEPTH
     if (nestsDeeperThan(data, max)) return `storage data nests deeper than ${max} levels`
     if (nestsDeeperThan(value, max)) return `storage value nests deeper than ${max} levels`
+    const counts = storageCountRefusal(data, "storage data") ?? storageCountRefusal(value, "storage value")
+    if (counts) return counts
     if (!present(metadata)) return null
     if (!isPlainObject(metadata)) return "storage program metadata must be an object"
     if (nestsDeeperThan(metadata, max)) return `storage metadata nests deeper than ${max} levels`
+    const metadataCounts = storageCountRefusal(metadata, "storage metadata")
+    if (metadataCounts) return metadataCounts
     const dataBytes = present(data)
         ? calculateDataSize(data as Record<string, unknown> | string, encoding)
         : 0
