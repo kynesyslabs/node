@@ -3,7 +3,7 @@
  * HTTP and on OmniProtocol node calls; a validator's body (a merge or a block
  * push, which combines many transactions) is not.
  */
-import { describe, expect, it, spyOn } from "bun:test"
+import { describe, expect, it, spyOn, setSystemTime } from "bun:test"
 
 import { CLIENT_JSON_MAX_KEY_NAMES } from "./boundedJson"
 import { readRpcBody } from "./rpcBody"
@@ -44,6 +44,8 @@ describe("client JSON name bound", () => {
     })
 
     it("charges a validator's merge to its budget before parsing it", async () => {
+        // The budget refills with the clock; a slow runner would earn a fresh request
+        setSystemTime(new Date(1_800_000_000_000))
         __resetMergeBudget()
         const big = flatBody(CLIENT_JSON_MAX_KEY_NAMES + 1, "mempool")
         for (let size = big.length; size >= 1; size = Math.floor(size / 2)) {
@@ -55,6 +57,7 @@ describe("client JSON name bound", () => {
         const res = await readRpcBody(request(big), validator, MAX, undefined, true)
         parse.mockRestore()
         __resetMergeBudget()
+        setSystemTime()
         expect(res).toMatchObject({ ok: false, status: 429 })
         expect(parse).not.toHaveBeenCalled()
     })
