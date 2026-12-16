@@ -155,6 +155,12 @@ export const BLOCK_MAX_TXS = 1_000
  */
 export const BLOCK_MAX_CONTENT_BYTES = 4 * 1024 * 1024
 /**
+ * Most bytes of gasless identity tx content one block takes, a quarter of
+ * BLOCK_MAX_CONTENT_BYTES: identity work fills no block on its own, and the
+ * rest waits in the pool. Holds several of the largest identity txs.
+ */
+export const BLOCK_MAX_IDENTITY_CONTENT_BYTES = 1024 * 1024
+/**
  * Most bytes of one block's transactions, as served with their signatures:
  * one Omni frame. A sync source serving more for a block is not honest.
  */

@@ -186,8 +186,12 @@ const highestBlockPeer = () =>
 const PEER_COOLDOWN_MS = 60_000
 const peerCooldowns = new Map<string, number>()
 
-function cooldownPeer(identity: string, why: string): void {
+const repairExhausted = new Set<string>()
+
+function cooldownPeer(identity: string, why: string, spentRepairBudget = false): void {
     peerCooldowns.set(identity, Date.now() + PEER_COOLDOWN_MS)
+    if (spentRepairBudget) repairExhausted.add(identity)
+    else repairExhausted.delete(identity)
     log.warning(
         `[sync] cooling down peer ${identity} for ${PEER_COOLDOWN_MS / 1000}s: ${why}`,
     )
@@ -195,6 +199,8 @@ function cooldownPeer(identity: string, why: string): void {
 
 const isCoolingDown = (p: Peer) =>
     (peerCooldowns.get(p.identity) ?? 0) > Date.now()
+
+const isRepairExhausted = (p: Peer) => isCoolingDown(p) && repairExhausted.has(p.identity)
 
 // Boot sync has no overall deadline, so a source that spent a batch's whole
 // transaction-fetch budget goes behind every source that has not; when all
@@ -232,8 +238,12 @@ function selectSyncPeer(
         )
     if (candidates.length === 0) return null
 
+    // With every source cooling down, one is asked again unless it spent a
+    // repair budget: a lone source serving one transaction per reply would
+    // otherwise hold every round for that whole budget.
     const warm = candidates.filter(p => !isCoolingDown(p))
-    let pool = warm.length ? warm : candidates
+    let pool = warm.length ? warm : candidates.filter(p => !isRepairExhausted(p))
+    if (pool.length === 0) return null
     if (getSharedState.fastSyncCount === 0) {
         const fresh = pool.filter(p => !bootExhausted.has(p.identity))
         if (!fresh.length) {
@@ -260,6 +270,15 @@ const SIGNER_TX_FETCH_BUDGET_MS = 10_000
  * budget for the block's transactions, and all sources together at most
  * this long, so one serving a transaction per reply cannot hold the lock.
  */
+export const __syncPeerSelection = {
+    select: selectSyncPeer,
+    cooldown: cooldownPeer,
+    reset: () => {
+        peerCooldowns.clear()
+        repairExhausted.clear()
+    },
+}
+
 export const FORK_RECOVERY_TX_BUDGET_MS = 3 * SIGNER_TX_FETCH_BUDGET_MS
 /** Signers asked at once for a block's missing transactions. */
 const SIGNER_TX_FETCH_CONCURRENCY = 4
@@ -1889,7 +1908,7 @@ async function processBatchBlock(
     batch.check()
     if (verdict === "cancelled") throw new BatchStopped()
     if (verdict === "repair-timeout") {
-        cooldownPeer(peer.identity, "parent repair unfinished at the batch repair timeout")
+        cooldownPeer(peer.identity, "parent repair unfinished at the batch repair timeout", true)
         return "repair-timeout"
     }
     if (!verdict.valid) {
@@ -2090,7 +2109,7 @@ async function batchDownloadBlocks(
     batch.check()
     if (first === "cancelled") throw new BatchStopped()
     if (first === "repair-timeout") {
-        cooldownPeer(peer.identity, "parent repair unfinished at the batch repair timeout")
+        cooldownPeer(peer.identity, "parent repair unfinished at the batch repair timeout", true)
         return "repair-timeout"
     }
     if (!first.valid) await recoverRejectedBatchBlock(sorted[0], peer, first, batch)

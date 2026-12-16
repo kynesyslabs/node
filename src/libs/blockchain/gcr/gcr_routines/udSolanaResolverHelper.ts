@@ -11,6 +11,7 @@ import { createHash } from "crypto"
 import UnsSolIdl from "../../UDTypes/uns_sol.json" with { type: "json" }
 import { UnsSol } from "../../UDTypes/uns_sol"
 import log from "src/utilities/logger"
+import { udFetch } from "./udRpcBounds"
 import { chainProviders } from "sdk/localsdk/multichain/configs/chainProviders"
 
 // ============================================================================
@@ -322,10 +323,11 @@ export class SolanaDomainResolver {
         }
 
         try {
-            const connection = new Connection(
-                this.config.rpcUrl,
-                this.config.commitment,
-            )
+            const connection = new Connection(this.config.rpcUrl, {
+                commitment: this.config.commitment,
+                fetch: udFetch() as never,
+                disableRetryOnRateLimit: true,
+            })
             // Create a dummy wallet since we're only reading data
             const dummyKeypair = Keypair.generate()
             const wallet = new Wallet(dummyKeypair)
