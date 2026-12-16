@@ -21,10 +21,13 @@ jest.mock("../../blockchain/l2ps_mempool", () => ({
     L2PS_STATUS: {},
 }))
 
+// The pure-JS verify must never run here: any caller can send these.
+const forgeVerify = jest.fn(() => true)
 jest.mock("../../crypto/cryptography", () => ({
     __esModule: true,
-    default: { verify },
+    default: { verify: forgeVerify },
 }))
+jest.mock("src/libs/crypto/ed25519Native", () => ({ verifyEd25519Native: verify }))
 
 jest.mock("@/libs/l2ps/parallelNetworks", () => ({
     __esModule: true,
@@ -261,5 +264,14 @@ describe("getL2PSAccountTransactions", () => {
         const okAtLimit = await verifyHistorySignature(atLimit, req.signature, req.address)
         expect(okAtLimit).toBe(true)
         expect(verify).toHaveBeenCalledTimes(1)
+    })
+
+    it("checks the signature natively, refusing malformed hex before it", async () => {
+        const req = request()
+        expect(await verifyHistorySignature("m", req.signature, req.address)).toBe(true)
+        expect(await verifyHistorySignature("m", "0x" + "51".repeat(63), req.address)).toBe(false)
+        expect(await verifyHistorySignature("m", req.signature, "0x" + "zz".repeat(32))).toBe(false)
+        expect(verify).toHaveBeenCalledTimes(1)
+        expect(forgeVerify).not.toHaveBeenCalled()
     })
 })

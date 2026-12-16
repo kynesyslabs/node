@@ -18,6 +18,7 @@ import { L2PS_UID_MAX_LENGTH } from "@/libs/l2ps/settlement/encoding"
 import { READ_PAGE_MAX_BYTES, TX_REPLY_ROW_OVERHEAD_BYTES } from "src/utilities/constants"
 import { pageReplyBytes } from "src/libs/blockchain/readPage"
 import { l2psHistoryReads } from "../routines/nodecalls/inFlightCap"
+import { verifyEd25519Native } from "src/libs/crypto/ed25519Native"
 
 const HISTORY_READ_BATCH = 32
 
@@ -114,14 +115,17 @@ export async function verifyHistorySignature(
     if (Buffer.byteLength(message, "utf8") > MAX_HISTORY_AUTH_MESSAGE_BYTES) {
         return false
     }
-    const strip = (hex: string) => (hex.startsWith("0x") ? hex.slice(2) : hex)
-    const Cryptography = (await import("../../crypto/cryptography")).default
-    try {
-        return Cryptography.verify(message, strip(signature), strip(address))
-    } catch (verifyError: any) {
-        log.warning(`[L2PS] Signature verification error: ${verifyError.message}`)
-        return false
+    const bytes = (hex: unknown, length: number): Buffer | null => {
+        if (typeof hex !== "string") return null
+        const bare = hex.startsWith("0x") ? hex.slice(2) : hex
+        return bare.length === length * 2 && /^[0-9a-fA-F]+$/.test(bare) ? Buffer.from(bare, "hex") : null
     }
+    const sig = bytes(signature, 64)
+    const key = bytes(address, 32)
+    if (!sig || !key) return false
+    // Native verify: any caller can send these, and the pure-JS one holds
+    // the main thread for milliseconds a request.
+    return verifyEd25519Native(Buffer.from(message, "utf8"), sig, key)
 }
 
 /**
