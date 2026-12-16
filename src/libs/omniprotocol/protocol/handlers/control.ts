@@ -2,6 +2,7 @@ import log from "src/utilities/logger"
 import { OmniHandler } from "../../types/message"
 import {
     decodeNodeCallRequest,
+    nodeCallMethod,
     encodeJsonResponse,
     encodePeerlistResponse,
     encodePeerlistSyncResponse,
@@ -10,6 +11,7 @@ import {
     PeerlistEntry,
 } from "../../serialization/control"
 import { HelloPeerRequest } from "src/libs/network/manageHelloPeer"
+import { BULK_PEER_METHODS } from "src/libs/network/boundedJson"
 import { BODY_BOUND_NODE_CALLS } from "src/libs/network/peerHttpAuth"
 
 async function loadPeerlistEntries(): Promise<{
@@ -125,6 +127,21 @@ export const handleNodeCall: OmniHandler<Buffer> = async ({
 
     const trustedSender =
         context.isAuthenticated === true && (await context.isProvenValidator?.()) === true
+    // A validator's pool merge is parsed without the client bounds, so its
+    // bytes are charged to its merge budget first, malformed or not.
+    let reservedBytes: number | undefined
+    if (trustedSender && BULK_PEER_METHODS.has(nodeCallMethod(message.payload as Buffer))) {
+        const { reserveMergeBytes } = await import("src/libs/network/mergeBudget")
+        if (reserveMergeBytes(context.peerIdentity ?? "", message.payload.length)) {
+            return encodeNodeCallResponse({
+                status: 429,
+                value: "Mempool exchange over budget",
+                requireReply: false,
+                extra: null,
+            })
+        }
+        reservedBytes = message.payload.length
+    }
     const request = decodeNodeCallRequest(message.payload as Buffer, trustedSender)
 
     if (requiresVerifiedSender(request) && !context.isAuthenticated) {
@@ -160,7 +177,7 @@ export const handleNodeCall: OmniHandler<Buffer> = async ({
         const response = await serverHandlers.handleMempool(
             content,
             context.peerIdentity ?? "",
-            { rawBytes: (message.payload as Buffer).length },
+            { rawBytes: (message.payload as Buffer).length, reservedBytes },
         )
 
         return encodeNodeCallResponse({

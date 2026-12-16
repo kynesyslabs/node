@@ -7,6 +7,7 @@ import { describe, expect, it, spyOn } from "bun:test"
 
 import { CLIENT_JSON_MAX_KEY_NAMES } from "./boundedJson"
 import { readRpcBody } from "./rpcBody"
+import { __resetMergeBudget, reserveMergeBytes } from "./mergeBudget"
 import { decodeNodeCallRequest, encodeNodeCallRequest } from "src/libs/omniprotocol/serialization/control"
 
 const names = (n: number, from = 0) =>
@@ -14,6 +15,7 @@ const names = (n: number, from = 0) =>
 const flatBody = (n: number, method = "nodeCall") => JSON.stringify({ method, params: [names(n)] })
 const request = (body: string) => new Request("http://node/", { method: "POST", body })
 const unsigned = { verified: false, bodyHash: null }
+const validator = { verified: true, bodyHash: null, publicKey: "0x" + "cd".repeat(32) }
 const MAX = 8 * 1024 * 1024
 
 describe("client JSON name bound", () => {
@@ -28,10 +30,33 @@ describe("client JSON name bound", () => {
     it("reads a body within it, and a trusted sender's body past it", async () => {
         expect(await readRpcBody(request(flatBody(1000)), unsigned, MAX)).toMatchObject({ ok: true })
         const big = flatBody(CLIENT_JSON_MAX_KEY_NAMES + 1, "mempool")
-        expect(await readRpcBody(request(big), unsigned, MAX, undefined, true)).toMatchObject({ ok: true })
-        // A validator's call that is one request is held like a client's
-        const single = flatBody(CLIENT_JSON_MAX_KEY_NAMES + 1)
-        expect(await readRpcBody(request(single), unsigned, MAX, undefined, true)).toMatchObject({ ok: false, status: 400 })
+        expect(await readRpcBody(request(big), validator, MAX, undefined, true)).toMatchObject({
+            ok: true,
+            reservedBytes: big.length,
+        })
+        // Without a signer to charge, a merge is held like a client's
+        expect(await readRpcBody(request(big), unsigned, MAX, undefined, true)).toMatchObject({ ok: false, status: 400 })
+        // A validator's call that is one request is held like a client's, consensus messages included
+        for (const method of ["nodeCall", "consensus_routine"]) {
+            const single = flatBody(CLIENT_JSON_MAX_KEY_NAMES + 1, method)
+            expect(await readRpcBody(request(single), validator, MAX, undefined, true)).toMatchObject({ ok: false, status: 400 })
+        }
+    })
+
+    it("charges a validator's merge to its budget before parsing it", async () => {
+        __resetMergeBudget()
+        const big = flatBody(CLIENT_JSON_MAX_KEY_NAMES + 1, "mempool")
+        for (let size = big.length; size >= 1; size = Math.floor(size / 2)) {
+            while (!reserveMergeBytes(validator.publicKey.slice(2), size)) {
+                // spend the budget
+            }
+        }
+        const parse = spyOn(JSON, "parse")
+        const res = await readRpcBody(request(big), validator, MAX, undefined, true)
+        parse.mockRestore()
+        __resetMergeBudget()
+        expect(res).toMatchObject({ ok: false, status: 429 })
+        expect(parse).not.toHaveBeenCalled()
     })
 
     it("holds an Omni node call's parameters to one bound together", () => {
