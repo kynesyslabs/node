@@ -38,6 +38,7 @@ const { default: peerManagerClass } = await import("./PeerManager")
 const { Peer: peerClass } = await import("./index")
 const { manageHelloPeer } = await import("src/libs/network/manageHelloPeer")
 const slots = await import("./helloBackSlots")
+const { __resetPeerHostAddresses, rememberPeerHostAddress } = await import("./peerHostAddress")
 const {
     ADDRESS_CHANGE_MAX_PER_WINDOW,
     MAX_ADDRESS_HISTORY_ENTRIES,
@@ -131,6 +132,7 @@ afterEach(async () => {
     finishAllDials()
     await settle()
     clockSpy?.mockRestore()
+    __resetPeerHostAddresses()
 })
 
 describe("peer address change verification", () => {
@@ -501,6 +503,25 @@ describe("per-host stored peer bound", () => {
         expect(manager.getOfflinePeer(VALIDATOR)).toBeDefined()
         manager.setValidatorKeys([freshKey()])
         expect(manager.getOfflinePeer(VALIDATOR)).toBeUndefined()
+    })
+
+    it("counts host names that resolved to one address as one host", () => {
+        const manager = peerManagerClass.getInstance()
+        for (let i = 0; i < PEERS_PER_HOST_MAX; i++) {
+            rememberPeerHostAddress(`n${i}.wild.example`, "198.51.100.77")
+            seed(freshKey(), `http://n${i}.wild.example:${15000 + i}`)
+        }
+        rememberPeerHostAddress("extra.wild.example", "198.51.100.77")
+        expect(manager.addPeer(new peerClass("http://extra.wild.example:15999", freshKey()), true, true)).toEqual([
+            false,
+            PEER_HOST_FULL,
+        ])
+        expect(manager.addPeer(new peerClass("http://198.51.100.77:15998", freshKey()), true, true)).toEqual([
+            false,
+            PEER_HOST_FULL,
+        ])
+        rememberPeerHostAddress("other.wild.example", "198.51.100.78")
+        expect(manager.addPeer(new peerClass("http://other.wild.example:15997", freshKey()), true, true)[0]).toBe(true)
     })
 
     it("bounds unknown entries per destination host within a single setPeers batch", async () => {

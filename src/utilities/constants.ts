@@ -215,6 +215,14 @@ export const TX_REPLY_MAX_BYTES = 12 * 1024 * 1024
 export const PEER_REPLY_BULK_MAX_BYTES = 32 * 1024 * 1024
 export const PEER_REPLY_DEFAULT_MAX_BYTES = 16 * 1024 * 1024
 export const PEER_REPLY_SMALL_MAX_BYTES = 1024 * 1024
+/** A ping answers "pong"; nothing more is read. */
+export const PEER_REPLY_PING_MAX_BYTES = 4 * 1024
+/**
+ * A peer list holds the online table (validators plus at most 1024 other
+ * keys while the set is unknown) at about 0.5 KiB a peer; gossip reads at
+ * most MAX_PEERS_PER_LIST of it.
+ */
+export const PEER_REPLY_PEERLIST_MAX_BYTES = 2 * 1024 * 1024
 /**
  * Distinct member names a small-call reply may use. These replies have a
  * fixed shape (the fork schedule is the largest, with one name per fork),
