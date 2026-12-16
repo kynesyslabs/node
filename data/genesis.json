@@ -218,7 +218,7 @@
         }
     },
     "snapshot": {
-        "manifestSha256": "2be56272eda0001edfda97da4dd80b4a96d253260eab1df2e9e28e62a072654e"
+        "manifestSha256": "f088089c97ff375137a1606e4bbfe89e0859e08fdb61bf8bad6b7e9f860d77c3"
     },
     "balances": [
         [
@@ -303,7 +303,7 @@
             "nft_exempt": true
         },
         {
-            "address": "0x373cfaebf4a4e9fba6ecd51084aaf278e0d4257278112df6d72ea66663d69c97",
+            "address": "0x1b7633cafed1dfb6450c551a6003bc85f50a97809d36c6049e72deec542a5109",
             "status": "2",
             "connection_url": null,
             "staked_amount": "0",
