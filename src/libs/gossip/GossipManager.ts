@@ -905,6 +905,7 @@ export class GossipManager {
                         Buffer.from(String(msg.data), "base64"),
                         String(msg.from ?? ""),
                         id,
+                        String(msg.source ?? ""),
                     )
                 } catch (e) {
                     // The sidecar keeps the first verdict on a message and drops later ones.
@@ -1311,10 +1312,11 @@ export class GossipManager {
 
     /**
      * Answers a message the sidecar holds (it sent an `id`): the sidecar
-     * forwards it on "accept", and a "reject" lowers the sender's score.
+     * forwards it on "accept", a "reject" lowers the sender's score, and a
+     * stale one costs the relaying peer more of its budget.
      */
-    private sendVerdict(id: string | undefined, result: GossipVerdict): void {
-        if (id !== undefined) this.send({ type: "verdict", id, result })
+    private sendVerdict(id: string | undefined, result: GossipVerdict, stale = false): void {
+        if (id !== undefined) this.send({ type: "verdict", id, result, ...(stale && { stale }) })
     }
 
     // Every delivered message is validated here; the verdict goes back to
@@ -1324,6 +1326,7 @@ export class GossipManager {
         data: Buffer,
         from: string,
         id?: string,
+        source = "",
     ): Promise<void> {
         // The payload is parsed once, by its topic's validator, after the
         // budgets that bound how many a sender gets parsed.
@@ -1364,11 +1367,12 @@ export class GossipManager {
                 }
             }
         } else if (topic === TXS_TOPIC) {
-            const { result, validityData } = await validateTxMessage(
+            const { result, validityData, stale } = await validateTxMessage(
                 new Uint8Array(data),
                 from,
+                source,
             )
-            this.sendVerdict(id, result)
+            this.sendVerdict(id, result, stale === true)
             if (result !== "accept" || !validityData) return
             // Budgets go by the publisher validateTxMessage verified, not the
             // libp2p author, which is a peer ID anyone can mint.

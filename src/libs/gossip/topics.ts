@@ -76,6 +76,33 @@ export const TXS_UNVERIFIED_RATE_PER_SEC = 2 * TXS_GLOBAL_RATE_PER_SEC
 export const TXS_UNVERIFIED_BURST = 2 * TXS_GLOBAL_BURST
 
 /**
+ * Bytes per second all tx messages authored by unknown libp2p peers share,
+ * on top of their relaying peer's budget. Only staked publishers' envelopes
+ * are accepted, and a staked node is a known origin once its heights record
+ * names its peer ID, so this lane carries a validator's first messages and
+ * forgeries; a flood under freshly made peer IDs waits here, not in front of
+ * the validators' own lane.
+ */
+export const TXS_UNKNOWN_ORIGIN_BYTES_PER_SEC = 2 * 1024 * 1024
+export const TXS_UNKNOWN_ORIGIN_BYTES_BURST = 8 * 1024 * 1024
+
+/**
+ * Distinct member names one tx message may use. A message is at most
+ * TXS_MAX_BYTES, so this halves the worst parse a near-limit message can
+ * force; a node does not publish a tx past it (gossipSizeRefusal), so a
+ * message past it is the sender's doing.
+ */
+export const TXS_MAX_KEY_NAMES = 16384
+
+/** The bounds a tx message is parsed under, as published and as received. */
+export const TXS_JSON_LIMITS = Object.freeze({
+    maxDepth: TX_ENVELOPE_DEPTH,
+    // Each container needs at least two bytes on the wire.
+    maxContainers: TXS_MAX_BYTES / 2,
+    maxKeyNames: TXS_MAX_KEY_NAMES,
+})
+
+/**
  * Gossip messages a node validates at once, per topic. Past the cap a
  * message is ignored instead of queued, so a burst cannot grow the queue
  * without bound or push consensus work back in the validator pool. Tx
