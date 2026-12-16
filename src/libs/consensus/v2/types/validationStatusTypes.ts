@@ -63,6 +63,16 @@ export function isKnownPhase(phase: unknown): phase is number {
 }
 
 /**
+ * Whether a member reported `phase`: it waits at that phase, or it is past it
+ * and that phase's report is on record. A member that skipped straight to a
+ * later phase did not report this one.
+ */
+export function hasReportedPhase(state: ValidationPhase, phase: number): boolean {
+    if (state.currentPhase === phase) return state.waitStatus
+    return state.currentPhase > phase && state.phases[phase]?.[1] === true
+}
+
+/**
  * Under `releasedTxSet`, the phase whose greenlight carries the ordered
  * transaction hashes the secretary judged for the round's block. A member
  * reports it once it has judged its own pool.
