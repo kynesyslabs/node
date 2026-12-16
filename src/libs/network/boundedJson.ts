@@ -134,6 +134,14 @@ export interface JsonLimits {
 }
 
 const INDEX_NAME = /^(?:0|[1-9][0-9]{0,9})$/
+// Array indices stop at 2^32 - 2; a larger ten-digit name is a new string
+// property like any other name.
+const MAX_ARRAY_INDEX = 4_294_967_294
+
+/** Whether `name` is an array index, which the engine keeps out of shapes. */
+function isIndexName(name: string): boolean {
+    return INDEX_NAME.test(name) && (name.length < 10 || Number(name) <= MAX_ARRAY_INDEX)
+}
 const COLON = 58
 
 const QUOTE = 34
@@ -187,7 +195,7 @@ export function jsonShapeProblem(text: string, limits?: JsonLimits): string | nu
                     // Raw spelling: two escapes of one name count twice,
                     // which only refuses sooner.
                     const name = text.slice(i + 1, end)
-                    if (!INDEX_NAME.test(name) && names.add(name).size > maxKeyNames!) {
+                    if (!isIndexName(name) && names.add(name).size > maxKeyNames!) {
                         return `more than ${maxKeyNames} distinct member names`
                     }
                 }

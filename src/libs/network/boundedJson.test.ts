@@ -109,3 +109,17 @@ describe("topLevelMemberIs", () => {
         expect(topLevelMemberIs(doc.replace(`"${M}"`, '"ping"'), "method", M)).toBe(false)
     })
 })
+
+describe("distinct member name bound", () => {
+    const keyed = (keys: string[]) => JSON.stringify(keys.map(k => ({ [k]: 0 })))
+
+    it("does not count array index names", () => {
+        const keys = Array.from({ length: 50 }, (_, i) => String(4_294_967_294 - i))
+        expect(jsonShapeProblem(keyed(keys), { maxKeyNames: 10 })).toBeNull()
+    })
+
+    it("counts ten-digit names past the last array index", () => {
+        const keys = Array.from({ length: 50 }, (_, i) => String(4_294_967_295 + i))
+        expect(jsonShapeProblem(keyed(keys), { maxKeyNames: 10 })).toBe("more than 10 distinct member names")
+    })
+})
