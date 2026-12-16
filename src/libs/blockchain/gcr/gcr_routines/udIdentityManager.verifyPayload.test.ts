@@ -149,3 +149,85 @@ describe("UDIdentityManager.verifyPayload challenge validation", () => {
         expect(resolveSpy).not.toHaveBeenCalled()
     })
 })
+
+describe("UD resolution pools under an anonymous lookup flood", () => {
+    const spies: Array<{ mockRestore(): void }> = []
+    afterEach(async () => {
+        while (spies.length > 0) spies.pop()!.mockRestore()
+        const { __resetUdResolutionGate } = await import("./udResolutionGate")
+        __resetUdResolutionGate()
+    })
+
+    it("keeps merge, rebuild, gossip and RPC checks resolving while anonymous calls fill their pool", async () => {
+        const wallet = Wallet.createRandom()
+        const stalled: Array<() => void> = []
+        const resolveSpy = spyOn(UDIdentityManager as any, "resolveUncached").mockImplementation(
+            async (...args: unknown[]) => {
+                const domain = args[0] as string
+                if (domain === DOMAIN) return resolutionFor(wallet.address)
+                await new Promise<void>(release => stalled.push(release))
+                return resolutionFor(wallet.address)
+            },
+        )
+        spies.push(resolveSpy, spyOn(UDIdentityManager, "checkOwnerLinkedWallets").mockResolvedValue(true))
+
+        // One IP gets one lookup in flight; four IPs fill the anonymous pool.
+        const flood = [0, 1, 2, 3].map(i =>
+            UDIdentityManager.resolveUDDomain(`flood${i}.crypto`, { lane: "public", client: `10.0.0.${i}` }),
+        )
+        await expect(
+            UDIdentityManager.resolveUDDomain("flood9.crypto", { lane: "public", client: "10.0.0.0" }),
+        ).rejects.toThrow("in flight")
+        await expect(
+            UDIdentityManager.resolveUDDomain("flood9.crypto", { lane: "public", client: "10.0.0.9" }),
+        ).rejects.toThrow("busy")
+
+        const signedData =
+            `Link ${wallet.address} to Demos identity ${SENDER}\n` +
+            `Timestamp: ${Date.now()}\n` +
+            `Nonce: 0123456789abcdef`
+        const tx = wrapIdentityTx(await makeAssignPayload(wallet, signedData), SENDER)
+        expect((await handleIdentityRequest(tx, SENDER, { broadcast: false })).success).toBe(true)
+        for (const mode of ["gossip", "ingest", "merge", "rebuild"] as const) {
+            expect((await checkIdentityAdmission(tx, 5_000, mode)).ok).toBe(true)
+        }
+
+        for (const release of stalled) release()
+        await Promise.all(flood)
+    })
+
+    it("answers a resolved domain from memory for the anonymous call, and lets merge resolve past a remembered failure", async () => {
+        let calls = 0
+        let fail = true
+        const resolveSpy = spyOn(UDIdentityManager as any, "resolveUncached").mockImplementation(async () => {
+            calls++
+            if (fail) throw new Error("rpc down")
+            return resolutionFor("0x" + "cd".repeat(20))
+        })
+        spies.push(resolveSpy)
+        const anon = { lane: "public", client: "10.0.0.1" } as const
+
+        await expect(UDIdentityManager.resolveUDDomain(DOMAIN, anon)).rejects.toThrow("rpc down")
+        await expect(UDIdentityManager.resolveUDDomain(DOMAIN, anon)).rejects.toThrow("rpc down")
+        expect(calls).toBe(1)
+
+        fail = false
+        expect((await UDIdentityManager.resolveUDDomain(DOMAIN, { lane: "consensus" })).domain).toBe(DOMAIN)
+        expect(calls).toBe(2)
+        expect((await UDIdentityManager.resolveUDDomain(DOMAIN, anon)).domain).toBe(DOMAIN)
+        expect((await UDIdentityManager.resolveUDDomain(DOMAIN, anon)).domain).toBe(DOMAIN)
+        expect(calls).toBe(2)
+    })
+
+    it("does not let a failed merge check refuse other callers of the domain", async () => {
+        let fail = true
+        const resolveSpy = spyOn(UDIdentityManager as any, "resolveUncached").mockImplementation(async () => {
+            if (fail) throw new Error("rpc blip")
+            return resolutionFor("0x" + "cd".repeat(20))
+        })
+        spies.push(resolveSpy)
+        await expect(UDIdentityManager.resolveUDDomain(DOMAIN, { lane: "consensus" })).rejects.toThrow("rpc blip")
+        fail = false
+        expect((await UDIdentityManager.resolveUDDomain(DOMAIN, { lane: "admission", client: SENDER })).domain).toBe(DOMAIN)
+    })
+})

@@ -6,8 +6,18 @@ import { boundedFetch } from "@/libs/abstraction/web2/boundedFetch"
 export const UD_RPC_MAX_REPLY_BYTES = 1024 * 1024
 export const UD_RPC_TIMEOUT_MS = 10_000
 
-/** Distinct domains resolved at once, node-wide; a further one is refused, not queued. */
+/**
+ * Distinct domains resolved at once by each pool that answers callers outside
+ * consensus (the anonymous node call; RPC and gossip admission); a further one
+ * is refused, not queued. Merge and rebuild checks are not counted: the
+ * identity proof-check budget and the block caps bound them.
+ */
 export const UD_MAX_IN_FLIGHT = 4
+/** Domains one client (an IP, or a tx sender at admission) has in flight at once. */
+export const UD_MAX_IN_FLIGHT_PER_CLIENT = 1
+/** How long the anonymous node call answers a resolved domain from memory. */
+export const UD_HIT_TTL_MS = 30_000
+export const UD_HIT_CACHE_MAX = 4096
 /** How long a failed resolution is answered from memory instead of the RPCs. */
 export const UD_MISS_TTL_MS = 60_000
 export const UD_MISS_CACHE_MAX = 4096
