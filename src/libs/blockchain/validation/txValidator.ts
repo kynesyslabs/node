@@ -53,27 +53,43 @@ export interface TxSignatureDomain {
 const LEGACY_DOMAIN: TxSignatureDomain = { active: false, chainId: 0 }
 
 /**
- * Whether the native verify already refuses an ed25519 transaction's
+ * Whether the native verify already refuses a transaction's ed25519
  * signature, so admission can turn it away without the library's pure-JS
  * verify, which holds the main thread for milliseconds and is reached by any
- * caller. Only a plain ed25519 transaction signed by its own `from` is
- * judged; anything else is left to validateTxSignature, as is a signature
- * the native verify accepts.
+ * caller. Judged: a plain ed25519 transaction signed by its own `from`, and
+ * the ed25519 co-signature of a post-quantum transaction, which the full
+ * check verifies against `from_ed25519_address` before anything else.
+ * Anything else is left to validateTxSignature, as is a signature the native
+ * verify accepts.
  */
 export function ed25519RefusedNatively(tx: Transaction, domain: TxSignatureDomain): boolean {
-    if (tx?.signature?.type !== "ed25519" || domain.l2psUid !== undefined) return false
+    if (domain.l2psUid !== undefined || typeof tx?.signature?.type !== "string") return false
+    if (tx.signature.type !== "ed25519") {
+        return coSignatureRefusedNatively(tx, domain)
+    }
     const from = tx.content?.from
     const fromEd = tx.content?.from_ed25519_address
     if (typeof from !== "string" || typeof fromEd !== "string" || from.toLowerCase() !== fromEd.toLowerCase()) {
         return false
     }
+    return refusedNatively(tx, domain, from, tx.signature.data)
+}
+
+function coSignatureRefusedNatively(tx: Transaction, domain: TxSignatureDomain): boolean {
+    const coSignature = tx.ed25519_signature
+    if (coSignature === undefined || coSignature === null || coSignature === "") return false
+    const key = tx.content?.from_ed25519_address
+    if (typeof key !== "string") return false
+    return refusedNatively(tx, domain, key, coSignature)
+}
+
+function refusedNatively(tx: Transaction, domain: TxSignatureDomain, key: string, signature: unknown): boolean {
     const hex = /^(?:0x)?[0-9a-fA-F]+$/
-    const signature = tx.signature.data
-    if (typeof signature !== "string" || !hex.test(from) || !hex.test(signature)) return false
+    if (typeof signature !== "string" || !hex.test(key) || !hex.test(signature)) return false
     return !verifyEd25519Native(
         txSignaturePreimage(tx.hash, domain.chainId, domain.active),
         hexToUint8Array(signature),
-        hexToUint8Array(from),
+        hexToUint8Array(key),
     )
 }
 

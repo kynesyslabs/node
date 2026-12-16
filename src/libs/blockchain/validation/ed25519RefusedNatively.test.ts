@@ -41,4 +41,13 @@ describe("ed25519RefusedNatively", () => {
         const pqc = { ...(signed("00".repeat(64)) as object), signature: { type: "ml-dsa", data: "00" } }
         expect(ed25519RefusedNatively(pqc as never, domain)).toBe(false)
     })
+
+    it("refuses a post-quantum transaction whose ed25519 co-signature fails", () => {
+        const pqc = (coSignature: string) =>
+            ({ ...(signed("00".repeat(64)) as object), signature: { type: "falcon", data: "00" }, ed25519_signature: coSignature }) as never
+        expect(ed25519RefusedNatively(pqc(good), domain)).toBe(false)
+        expect(ed25519RefusedNatively(pqc("00".repeat(64)), domain)).toBe(true)
+        expect(ed25519RefusedNatively(pqc(good), { active: true, chainId: 8 })).toBe(true)
+        expect(ed25519RefusedNatively(pqc("zz"), domain)).toBe(false)
+    })
 })
