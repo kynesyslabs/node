@@ -3,6 +3,7 @@ import {
     TX_SET_PHASE,
     ValidationPhase,
     emptyValidationPhase,
+    hasReportedPhase,
     isKnownPhase,
 } from "./validationStatusTypes"
 import { Shard } from "./shardTypes"
@@ -1222,9 +1223,15 @@ export default class SecretaryManager {
         this.shard.validationPhases[memberKey].waitStatus = true
         this.unresponsiveMembers.delete(memberKey)
         this.behindMembers.delete(memberKey)
-        // Reporting again means it is back: later phases wait for it, each
-        // still bounded by the grace.
-        this.missedPhaseMembers.delete(memberKey)
+        // Only a report of the phase still being gathered brings a member
+        // back: a late report, or one for a phase ahead of ours, would let
+        // the member cost the grace again at every later phase.
+        if (
+            theirPhase === this.ourValidatorPhase.currentPhase &&
+            theirPhase > this.releasedPhase
+        ) {
+            this.missedPhaseMembers.delete(memberKey)
+        }
 
         if (!this.checkIfWeAreSecretary()) {
             log.debug(
@@ -1332,11 +1339,7 @@ export default class SecretaryManager {
             return
         }
         const phases = Object.values(this.shard.validationPhases)
-        const reported = phases.filter(
-            phase =>
-                phase.currentPhase > ourPhase ||
-                (phase.currentPhase === ourPhase && phase.waitStatus),
-        ).length
+        const reported = phases.filter(phase => hasReportedPhase(phase, ourPhase)).length
         if (reported < quorumThreshold(phases.length)) return
 
         this.clearPhaseGrace()
@@ -1375,10 +1378,7 @@ export default class SecretaryManager {
             this.shard.validationPhases,
         )) {
             if (pubKey === this.ourKey) continue
-            const reported =
-                state.currentPhase > phase ||
-                (state.currentPhase === phase && state.waitStatus)
-            if (reported || this.missedPhaseMembers.has(pubKey)) continue
+            if (hasReportedPhase(state, phase) || this.missedPhaseMembers.has(pubKey)) continue
             this.missedPhaseMembers.add(pubKey)
             log.warning(
                 `[SECRETARY ROUTINE] ${pubKey} did not report phase ${phase} of block ${this.shard.blockRef}: not waited for again this round`,
