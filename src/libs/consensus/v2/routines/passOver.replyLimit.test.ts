@@ -135,7 +135,9 @@ async function call(path: string, maxResponseBytes?: number) {
         `http://127.0.0.1:${server.port}${path}`,
         MEMBER,
     )
-    return await peer.longCall({ method: "ping", params: [] }, false, {
+    // A small call without a cap of its own (a ping's is 4 KiB)
+    const request = { method: "consensus_routine", params: [{ method: "getValidatorTimestamp" }] }
+    return await peer.longCall(request, false, {
         retries: 1,
         protocol: "http",
         ...(maxResponseBytes === undefined ? {} : { maxResponseBytes }),

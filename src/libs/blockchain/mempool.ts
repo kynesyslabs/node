@@ -2137,9 +2137,10 @@ export default class Mempool {
                 return true
             })
         }
-        const senderOf = (tx: T): string => {
+        // The accounts a seat tx is charged to: its sender and the accounts it bumps.
+        const sendersOf = (tx: T): string[] => {
             const from = tx.content?.from
-            return typeof from === "string" ? normalizeAccount(from) : ""
+            return [...new Set([...nonceAccounts(tx), ...(typeof from === "string" ? [normalizeAccount(from)] : [])])]
         }
         const perSender = new Map<string, number>()
         for (const tx of byHash) {
@@ -2150,7 +2151,9 @@ export default class Mempool {
             const added = [...need].filter(t => !chosen.has(t.hash))
             if (chosen.size + added.length > SEAT_TXS_JUDGED_PER_BATCH) continue
             const adding = new Map<string, number>()
-            for (const t of added) adding.set(senderOf(t), (adding.get(senderOf(t)) ?? 0) + 1)
+            for (const t of added) {
+                for (const sender of sendersOf(t)) adding.set(sender, (adding.get(sender) ?? 0) + 1)
+            }
             if ([...adding].some(([sender, n]) => (perSender.get(sender) ?? 0) + n > SEAT_TXS_PER_SENDER_PER_BLOCK)) {
                 continue
             }
