@@ -243,9 +243,12 @@ export const identityHandlers: Record<string, NodeCallHandler> = {
         return response
     },
 
-    resolveUdDomain: async (data, response) => {
+    resolveUdDomain: async (data, response, sender, clientIP) => {
         try {
-            const res = await UDIdentityManager.resolveUDDomain(data.domain)
+            const res = await UDIdentityManager.resolveUDDomain(data.domain, {
+                lane: "public",
+                client: clientIP || sender || "anonymous",
+            })
             if (res) {
                 response.response = res
             }
