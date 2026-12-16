@@ -23,6 +23,8 @@ mock.module("src/libs/blockchain/gcr/gcr", () => ({
     default: {
         getAccountBalance: async (address: string) => accountBalances.get(address.toLowerCase()) ?? 0n,
         getAccountBalanceOrThrow: async (address: string) => accountBalances.get(address.toLowerCase()) ?? 0n,
+        getAccountBalancesOrThrow: async (addresses: string[]) =>
+            new Map(addresses.map(address => [address, accountBalances.get(address.toLowerCase()) ?? 0n])),
         getAccountNonce: async () => 7,
     },
 }))

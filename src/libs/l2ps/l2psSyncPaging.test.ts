@@ -17,6 +17,13 @@ jest.mock("@/libs/blockchain/l2ps_mempool", () => ({
 
 jest.mock("@/libs/peer", () => ({ Peer: class {} }))
 
+let staked = true
+jest.mock("@/libs/consensus/stakedSet", () => ({ isStaked: async () => staked }))
+let rowRefusal: (tx: { hash: string }) => string | null = () => null
+jest.mock("@/libs/l2ps/syncedRowRefusal", () => ({
+    syncedL2PSRowRefusal: async (_uid: string, tx: { hash: string }) => rowRefusal(tx),
+}))
+
 jest.mock("@/utilities/sharedState", () => ({ getSharedState: {} }))
 
 jest.mock("@/utilities/logger", () => ({
@@ -64,6 +71,8 @@ const tx = (n: number) => ({
 })
 
 beforeEach(() => {
+    staked = true
+    rowRefusal = () => null
     clearL2PSSyncCursors()
     addTransaction.mockClear()
     // Far enough out that a continuation never fires inside a case that
@@ -361,3 +370,43 @@ describe("synced rows with a malformed hash", () => {
         expect(String(dropped[0][0])).toContain("Dropped 3 ")
     })
 })
+
+describe("sync sources and rows", () => {
+    it("does not ask a peer that is not a staked validator for rows", async () => {
+        staked = false
+        const { peer, cursors } = peerServing(() => ({ transactions: [tx(1)], nextCursor: 1, hasMore: false }))
+        await syncL2PSWithPeer(peer, "subnet-1")
+        expect(cursors).toEqual([])
+        expect(addTransaction).not.toHaveBeenCalled()
+    })
+
+    it("stores only the rows that are valid transactions of the subnet", async () => {
+        rowRefusal = row => (row.hash === hex(2) ? null : "does not decrypt")
+        const { peer } = peerServing(() => ({ transactions: [tx(1), tx(2), tx(3)], nextCursor: 1, hasMore: false }))
+        await syncL2PSWithPeer(peer, "subnet-1")
+        expect(addTransaction).toHaveBeenCalledTimes(1)
+    })
+
+    it("asks for a page again when its rows cannot be judged now", async () => {
+        rowRefusal = () => {
+            throw new Error("state read failed")
+        }
+        const { peer, cursors } = peerServing(() => ({ transactions: [tx(1)], nextCursor: 5, hasMore: true }))
+        await syncL2PSWithPeer(peer, "subnet-1")
+        rowRefusal = () => null
+        await syncL2PSWithPeer(peer, "subnet-1")
+        expect(cursors.slice(0, 2)).toEqual([0, 0])
+        expect(addTransaction).toHaveBeenCalled()
+    })
+
+    it("does not take an unstaked peer that claims participation as a participant", async () => {
+        staked = false
+        const peer = {
+            identity: "free-key",
+            call: jest.fn(async () => ({ result: 200, response: { participating: true } })),
+        }
+        const found = await discoverL2PSParticipants([peer as never], ["subnet-x"])
+        expect(found.get("subnet-x")).toEqual([])
+    })
+})
+

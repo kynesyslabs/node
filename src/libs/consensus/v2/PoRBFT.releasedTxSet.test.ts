@@ -874,7 +874,7 @@ describe("the first round l2psSettlement is active in", () => {
         expect(stored.rows).toEqual([later])
     }, 30000)
 
-    it("judges the pooled batches with the commit-lock mutex and the pool lock free, then deletes under both, before it reads its pool", async () => {
+    it("judges the pooled batches with the commit-lock mutex and the pool lock free, then starts deletion with only the commit-lock mutex, before it reads its pool", async () => {
         const config = forks(["blockCaps"])
         config.l2psSettlement.activationHeight = HEAD
         getSharedState.forkConfig = config
@@ -914,7 +914,7 @@ describe("the first round l2psSettlement is active in", () => {
         await Promise.all(probes)
         expect(seen).toEqual([
             { step: "judge", pool: "free", mutex: "free" },
-            { step: "deletes", pool: "held", mutex: "held" },
+            { step: "deletes", pool: "free", mutex: "held" },
         ])
         expect(atRead[0]).toEqual([])
         expect(stored.queries).toBe(1)

@@ -1,5 +1,5 @@
 import fs from "node:fs"
-import { withAdmissionCaller } from "src/libs/network/admissionCaller"
+import { gossipTxCaller, withAdmissionCaller } from "src/libs/network/admissionCaller"
 import net from "node:net"
 import path from "node:path"
 import { spawn, ChildProcess } from "node:child_process"
@@ -809,7 +809,12 @@ export class GossipManager {
                 continue
             }
             const topic = msg.type === "message" ? String(msg.topic) : null
-            if (topic !== null && !this.claimValidationSlot(topic)) continue
+            if (topic !== null && !this.claimValidationSlot(topic)) {
+                // The sidecar holds a verdict slot for every message it
+                // delivers: a dropped one is answered, or its slot stays held.
+                this.sendVerdict(typeof msg.id === "string" ? msg.id : undefined, "ignore")
+                continue
+            }
             this.onIpcMessage(msg)
                 .catch(e =>
                     log.error(
@@ -1365,7 +1370,9 @@ export class GossipManager {
             )
             this.sendVerdict(id, result)
             if (result !== "accept" || !validityData) return
-            await withAdmissionCaller({ kind: "peer", id: String(from) }, () => this.applyTx(validityData))
+            // Budgets go by the publisher validateTxMessage verified, not the
+            // libp2p author, which is a peer ID anyone can mint.
+            await withAdmissionCaller(gossipTxCaller(validityData), () => this.applyTx(validityData))
         } else if (topic === PRECOMMITS_TOPIC) {
             // Loaded on first use: the precommit gate pulls in the chain and peer modules.
             const { validatePrecommitMessage } = await import("./precommits")

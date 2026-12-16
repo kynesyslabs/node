@@ -100,6 +100,7 @@ mockBoth("libs/blockchain/chainDb", () => ({
 }))
 const senderOf = (row: any) => String(row.content.from).toLowerCase()
 const tableRepo = {
+    manager: { getRepository: () => ({ find: async () => [{ pubkey: SENDER, nonce: 4 }] }) },
     find: async (options: any = {}) => {
         const where = options.where ?? {}
         return [...table.values()]
@@ -111,7 +112,7 @@ const tableRepo = {
     query: async (_sql: string, [senders]: [string[]]) =>
         [...table.values()]
             .filter(row => senders.includes(senderOf(row)))
-            .map(row => ({ hash: row.hash, sender: senderOf(row), nonce: String(row.content.nonce), type: row.content.type })),
+            .map(row => ({ hash: row.hash, nonce_content: row.content, sender: senderOf(row), nonce: String(row.content.nonce), type: row.content.type })),
     delete: async (where: { hash: { value: string[] } }) => {
         for (const hash of where.hash.value) table.delete(hash)
         return { affected: where.hash.value.length }
@@ -140,7 +141,7 @@ const { endRoundTxs, resetRoundTxs } = await import("./roundTxs")
 
 const SENDER = "0x" + "ab".repeat(32)
 
-function row(hash: string, nonce: number) {
+function row(hash: string, nonce?: number) {
     return {
         hash,
         status: "pending",
@@ -148,12 +149,12 @@ function row(hash: string, nonce: number) {
         blockNumber: HEAD,
         content: {
             reference_block: HEAD,
-            type: "native",
+            type: nonce === undefined ? "instantMessaging" : "native",
             from: SENDER,
             from_ed25519_address: SENDER,
-            nonce,
+            nonce: nonce ?? 5,
             timestamp: 1_700_000_000_000,
-            gcr_edits: [{ type: "nonce", account: SENDER }],
+            gcr_edits: nonce === undefined ? [] : [{ type: "nonce", account: SENDER }],
         },
     } as any
 }
@@ -162,7 +163,7 @@ function row(hash: string, nonce: number) {
 // of the 64 others ahead of it.
 const listed = row("0x" + "ff".repeat(32), 5)
 const betterRanked = () =>
-    Array.from({ length: getMempoolLimits().maxPerSender }, (_, i) => row("0x" + i.toString(16).padStart(64, "0"), 5))
+    Array.from({ length: getMempoolLimits().maxPerSender }, (_, i) => row("0x" + i.toString(16).padStart(64, "0")))
 
 /** The round's pool as a node reads it, and what it judges from it. */
 async function judgeOwnPool() {
@@ -291,7 +292,7 @@ describe("a transaction the secretary listed, held for the round under the per-s
 
         endRoundTxs(HEIGHT)
         // One more row of the sender arrives: the cap now ranks all 66 again
-        await Mempool.receive([row("0x" + "0f".repeat(32), 5)])
+        await Mempool.receive([row("0x" + "0f".repeat(32))])
 
         expect(pool.has(listed.hash)).toBe(false)
         expect((await getTxsByHashes({ hashes: [listed.hash] })).result).toBe(404)

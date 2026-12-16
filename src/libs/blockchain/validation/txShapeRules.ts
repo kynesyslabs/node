@@ -58,6 +58,15 @@ const EMPTY_PAYLOAD_SEAT_TYPES: ReadonlySet<string> = new Set([
     "validatorExit",
 ])
 const ACCOUNT = /^0x[0-9a-f]{64}$/
+/** Longest validator `connectionUrl`: a host name (253) and a port fit with room for the scheme. */
+export const VALIDATOR_CONNECTION_URL_MAX = 300
+/** Longest Solana field a stake or challenge carries: a base58 signature is at most 88 characters. */
+const SOLANA_FIELD_MAX = 128
+/** Longest decimal stake amount: far past any supply, in OS units. */
+const STAKE_AMOUNT_MAX = 40
+const STAKE_KEYS: ReadonlySet<string> = new Set(["amount", "connectionUrl", "nft"])
+const NFT_KEYS: ReadonlySet<string> = new Set(["mint", "owner", "proofTx"])
+const CHALLENGE_KEYS: ReadonlySet<string> = new Set(["validator", "evidenceTx", "proofTx"])
 /** A positive OS amount a transaction row holds: at most 38 digits. */
 const OS_DIGITS = /^[1-9]\d{0,37}$/
 
@@ -232,6 +241,72 @@ export function validatorUnstakeExitPayloadRefusal(tx: TxView): string | null {
     return null
 }
 
+function isPresent(value: unknown): boolean {
+    return value !== undefined && value !== null
+}
+
+function boundedString(value: unknown, max: number): boolean {
+    return typeof value === "string" && value.length > 0 && value.length <= max
+}
+
+function unknownKey(value: Record<string, unknown>, allowed: ReadonlySet<string>): string | null {
+    return Object.keys(value).find(key => !allowed.has(key)) ?? null
+}
+
+/**
+ * Why a `validatorStake` or `validatorChallenge` transaction's `data` is not
+ * `[type, payload]` with only the fields that type reads, each a bounded
+ * string, or null; null for every other type. A stake's `connectionUrl` is
+ * stored for the validator and served to every reader of the validator list.
+ */
+export function validatorStakeChallengePayloadRefusal(tx: TxView): string | null {
+    const content = contentOf(tx)
+    const type = content?.type
+    if (type !== "validatorStake" && type !== "validatorChallenge") return null
+    const data = content!.data
+    if (!Array.isArray(data) || data.length !== 2 || data[0] !== type) {
+        return `${type} data must be [${JSON.stringify(type)}, payload]`
+    }
+    const payload = data[1]
+    if (!isPlainObject(payload)) return `${type} payload must be an object`
+    if (type === "validatorChallenge") {
+        const extra = unknownKey(payload, CHALLENGE_KEYS)
+        if (extra !== null) return `validatorChallenge payload carries an unknown field ${JSON.stringify(extra)}`
+        if (typeof payload.validator !== "string" || !ACCOUNT.test(payload.validator)) {
+            return "validatorChallenge validator must be a lowercase 0x-prefixed 32-byte address"
+        }
+        for (const field of ["evidenceTx", "proofTx"] as const) {
+            if (!boundedString(payload[field], SOLANA_FIELD_MAX)) {
+                return `validatorChallenge ${field} must be a string of 1 to ${SOLANA_FIELD_MAX} characters`
+            }
+        }
+        return null
+    }
+    const extra = unknownKey(payload, STAKE_KEYS)
+    if (extra !== null) return `validatorStake payload carries an unknown field ${JSON.stringify(extra)}`
+    if (!boundedString(payload.amount, STAKE_AMOUNT_MAX)) {
+        return `validatorStake amount must be a string of 1 to ${STAKE_AMOUNT_MAX} characters`
+    }
+    if (isPresent(payload.connectionUrl) && (
+        typeof payload.connectionUrl !== "string" ||
+        Buffer.byteLength(payload.connectionUrl, "utf8") > VALIDATOR_CONNECTION_URL_MAX
+    )) {
+        return `validatorStake connectionUrl must be a string of at most ${VALIDATOR_CONNECTION_URL_MAX} bytes`
+    }
+    if (isPresent(payload.nft)) {
+        const nft = payload.nft
+        if (!isPlainObject(nft)) return "validatorStake nft must be an object"
+        const nftExtra = unknownKey(nft, NFT_KEYS)
+        if (nftExtra !== null) return `validatorStake nft carries an unknown field ${JSON.stringify(nftExtra)}`
+        for (const field of NFT_KEYS) {
+            if (!boundedString(nft[field], SOLANA_FIELD_MAX)) {
+                return `validatorStake nft.${field} must be a string of 1 to ${SOLANA_FIELD_MAX} characters`
+            }
+        }
+    }
+    return null
+}
+
 /** Checks a `pqc_identity_assign` payload against the PQC algorithm, field, and entry count bounds. */
 export function pqcAssignPayloadRefusal(tx: TxView): string | null {
     const content = contentOf(tx)
@@ -248,6 +323,7 @@ export function txShapeRefusal(tx: TxView): string | null {
         identityContextRefusal(tx) ??
         d402PayloadRefusal(tx) ??
         validatorUnstakeExitPayloadRefusal(tx) ??
+        validatorStakeChallengePayloadRefusal(tx) ??
         storagePayloadRefusal(tx) ??
         zkAttestationProofRefusal(tx) ??
         pqcAssignPayloadRefusal(tx)

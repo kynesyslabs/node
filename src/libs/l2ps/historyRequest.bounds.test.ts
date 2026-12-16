@@ -58,4 +58,36 @@ describe("history request bounds", () => {
             expect(parseHistoryRequest({ ...base(), ...extra }, Date.now(), () => ({}))).toMatchObject({ result: 400 })
         }
     })
+
+    it("refuses padded, leading-zero and trailing-character timestamps in both v1 and v2", () => {
+        const now = Date.now()
+        const ts = String(now)
+        const invalidTimestamps: unknown[] = [
+            ts + "A".repeat(100_000),
+            "0".repeat(100_000) + ts,
+            "0" + ts,
+            "00",
+            ts + "abc",
+            ts + ":1",
+            ts + " ",
+            " " + ts,
+            "+" + ts,
+            ts + ".0",
+            now + 0.5,
+            -now,
+        ]
+        for (const timestamp of invalidTimestamps) {
+            for (const extra of [{}, { signatureVersion: 2, host: ADDRESS }]) {
+                const { parsed, hinted } = refusedBeforeHint({ ...base(), ...extra, timestamp })
+                expect(parsed).toMatchObject({ result: 400 })
+                expect(hinted).toBe(false)
+            }
+        }
+    })
+
+    it("accepts canonical decimal string and safe-integer timestamps", () => {
+        const now = Date.now()
+        expect(isRefusal(parseHistoryRequest({ ...base(), timestamp: now.toString() }, now, () => ({})))).toBe(false)
+        expect(isRefusal(parseHistoryRequest({ ...base(), timestamp: now }, now, () => ({})))).toBe(false)
+    })
 })

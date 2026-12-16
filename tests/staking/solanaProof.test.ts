@@ -551,21 +551,23 @@ describe("verifyCurrentOwner across endpoints", () => {
         expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
     })
 
-    it("holds back two held answers behind one host that read gone at a later slot", async () => {
-        // Two hosts still at slot 40 have not seen the transfer the third read at 150
+    it("does not let one host that read gone at a later slot hold back two that agree", async () => {
         const stale = { ...holds, context: { slot: 40 } }
         use(stale, stale, { context: { slot: 150 }, holds: false })
-        const r = await verifyCurrentOwner(MINT, OWNER, fresh)
-        expect(r.status).toBe("unreachable")
-        expect((r as { reason: string }).reason).toContain("later slot")
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 40 })
+        // Again and again: it never holds the seat, however often it disagrees
+        for (let i = 0; i < 3; i++) {
+            use({ ...holds, context: { slot: 200 + i } }, { ...holds, context: { slot: 200 + i } }, { context: { slot: 260 + i }, holds: false })
+            expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("valid")
+        }
         // Caught up, they see the transfer too
         use({ ...empty, context: { slot: 950 } }, { ...empty, context: { slot: 950 } }, { context: { slot: 950 }, holds: false })
         expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
     })
 
-    it("outvotes a host that keeps naming a slot ahead once the others are past its first one", async () => {
+    it("outvotes a host that keeps naming a slot ahead", async () => {
         use({ ...holds, context: { slot: 1000 } }, { ...holds, context: { slot: 1000 } }, { context: { slot: 1100 }, holds: false })
-        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1000 })
         use({ ...holds, context: { slot: 1200 } }, { ...holds, context: { slot: 1200 } }, { context: { slot: 1300 }, holds: false })
         expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1200 })
         // Asked again on the same answers, it still outvotes the host
@@ -584,13 +586,13 @@ describe("verifyCurrentOwner across endpoints", () => {
         use(lead(1000), lead(1000), { context: { slot: 1000 + OWNER_SLOT_MAX_LEAD + 1 }, holds: false })
         expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1000 })
         use(lead(2000), lead(2000), { context: { slot: 2000 + OWNER_SLOT_MAX_LEAD }, holds: false })
-        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 2000 })
     })
 
     it("refuses on two hosts that say gone against one that says held", async () => {
         use(empty, empty, holds)
-        // The held answer is at a later slot than both: held back once
-        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
+        // The held answer is at a later slot than both: one host does not hold the verdict back
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
         use(empty, empty, { ...holds, context: { slot: 5 } })
         expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
     })

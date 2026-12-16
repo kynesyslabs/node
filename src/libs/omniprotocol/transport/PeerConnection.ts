@@ -48,6 +48,7 @@ import {
     UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
     LATE_ANSWERS_MAX,
     UNSOLICITED_REPLIES_PER_MINUTE,
+    CONNECTION_REPLY_MAX_BYTES,
 } from "../constants"
 import { omniBufferBudget, omniUnsentBudget, partialFrameDeadlineMs } from "./bufferBudget"
 import { omniAuthFailures } from "./authFailures"
@@ -302,14 +303,21 @@ export class PeerConnection extends EventEmitter {
             // OUTBOUND connection - will connect later
             this.origin = "outbound"
             this._state = ConnectionState.UNINITIALIZED
+            // The peer we dial has proven nothing either: it gets the pre-auth
+            // frame cap, and only an answer to a request of ours may be full size.
+            this.framer.setMaxPayloadSize(PREAUTH_MAX_PAYLOAD_SIZE)
+            this.framer.setLargeFrameAllowance(
+                (opcode, sequence) =>
+                    opcode === 0xff && sequence !== CONNECTION_REPLY_SEQUENCE && this.awaitsResponse(sequence),
+            )
             // An answer no request of ours waits for, or one larger than its
             // request allows, is dropped from its header, before its body is
-            // read.
-            this.framer.setUnwantedReply(
-                (sequence, payloadLength) =>
-                    sequence !== CONNECTION_REPLY_SEQUENCE &&
-                    (!this.awaitsResponse(sequence) ||
-                        this.overReplyCap(sequence, payloadLength)),
+            // read. The connection reply is the server's capacity refusal: a
+            // small first frame, never a later or larger one.
+            this.framer.setUnwantedReply((sequence, payloadLength) =>
+                sequence === CONNECTION_REPLY_SEQUENCE
+                    ? this.receivedReply || payloadLength > CONNECTION_REPLY_MAX_BYTES
+                    : !this.awaitsResponse(sequence) || this.overReplyCap(sequence, payloadLength),
             )
         }
     }
@@ -1099,7 +1107,10 @@ export class PeerConnection extends EventEmitter {
             if (
                 error instanceof FrameTooLargeError &&
                     (this._state === ConnectionState.PENDING_AUTH ||
-                        error.kind === "nodeCall")
+                        error.kind === "nodeCall" ||
+                        // A node we dialled sends us answers, which are
+                        // never oversized unless it means to flood us.
+                        (this.origin === "outbound" && error.kind === "connection"))
             ) {
                 // The rest of an oversized frame cannot be read as new headers.
                 log.warning(
@@ -1327,8 +1338,11 @@ export class PeerConnection extends EventEmitter {
     }
 
     private discardUnmatchedReply(): Promise<void> | void {
+        // On a connection we dialled, late answers to our timed-out requests
+        // are expected; past those the peer is held to the unsolicited limit.
+        if (this.origin === "outbound") return this.noteUnsolicitedReply()
         // Late or rerouted answers can arrive in bursts after a timeout or disconnect.
-        if (this.origin === "outbound" || this.provenValidator) return
+        if (this.provenValidator) return
 
         const now = performance.now()
         const times = this.unmatchedReplyTimes

@@ -78,6 +78,18 @@ const unstakeExit = async (
     ;(tx.content as any).data = data
     return onTheWire(tx)
 }
+/** A stake or challenge body as an SDK builder ships it (built on unstake: those builders read the network). */
+const seatTx = async (
+    type: "validatorStake" | "validatorChallenge",
+    payload: unknown,
+): Promise<Transaction> => {
+    const tx = await DemosTransactions.unstake(demos)
+    ;(tx.content as any).type = type
+    ;(tx.content as any).data = [type, payload]
+    return onTheWire(tx)
+}
+const NFT = { mint: "M".repeat(44), owner: "O".repeat(44), proofTx: "P".repeat(88) }
+const CHALLENGE = { validator: PEER, evidenceTx: "E".repeat(88), proofTx: "P".repeat(88) }
 const STORE = "stor-" + "ab".repeat(20)
 /**
  * A storage program create. The SDK signer cannot price some of these bodies
@@ -169,6 +181,38 @@ async function malformed(): Promise<Array<[Transaction, string]>> {
             await unstakeExit("validatorUnstake", ["other", {}]),
             'validatorUnstake data must be ["validatorUnstake", {}]',
         ],
+        [
+            await seatTx("validatorStake", { amount: "0", connectionUrl: "https://n.example", pad: "x".repeat(4096) }),
+            'validatorStake payload carries an unknown field "pad"',
+        ],
+        [
+            await seatTx("validatorStake", { amount: "0", connectionUrl: "https://" + "a".repeat(4 * 1024 * 1024) }),
+            "validatorStake connectionUrl must be a string of at most 300 bytes",
+        ],
+        [
+            await seatTx("validatorStake", { amount: "1".repeat(41), connectionUrl: "https://n.example" }),
+            "validatorStake amount must be a string of 1 to 40 characters",
+        ],
+        [
+            await seatTx("validatorStake", { amount: "0", connectionUrl: "https://n.example", nft: { ...NFT, pad: 1 } }),
+            'validatorStake nft carries an unknown field "pad"',
+        ],
+        [
+            await seatTx("validatorStake", { amount: "0", connectionUrl: "https://n.example", nft: { ...NFT, proofTx: "P".repeat(129) } }),
+            "validatorStake nft.proofTx must be a string of 1 to 128 characters",
+        ],
+        [
+            await seatTx("validatorChallenge", { ...CHALLENGE, evidenceTx: "E".repeat(4096) }),
+            "validatorChallenge evidenceTx must be a string of 1 to 128 characters",
+        ],
+        [
+            await seatTx("validatorChallenge", { ...CHALLENGE, validator: PEER.toUpperCase() }),
+            "validatorChallenge validator must be a lowercase 0x-prefixed 32-byte address",
+        ],
+        [
+            await seatTx("validatorChallenge", { ...CHALLENGE, note: "x" }),
+            'validatorChallenge payload carries an unknown field "note"',
+        ],
     ]
 }
 
@@ -183,6 +227,9 @@ async function wellFormed(): Promise<Transaction[]> {
         await builtStorage({ encoding: "binary", data: "AAAA" }),
         onTheWire(await DemosTransactions.unstake(demos)),
         onTheWire(await DemosTransactions.validatorExit(demos)),
+        await seatTx("validatorStake", { amount: "0", connectionUrl: "https://n.example:53550", nft: NFT }),
+        await seatTx("validatorStake", { amount: "5000000000", connectionUrl: "https://n.example" }),
+        await seatTx("validatorChallenge", CHALLENGE),
     ]
 }
 

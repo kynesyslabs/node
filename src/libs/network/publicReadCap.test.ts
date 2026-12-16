@@ -90,7 +90,10 @@ describe("public read cap", () => {
 
     it("marks a validator's key for the caps that keep a share for validators", async () => {
         expect(await trustedCallerKey(VALIDATOR, "203.0.113.8")).toBe(`trusted:key:${VALIDATOR}`)
-        expect(await trustedCallerKey("bb".repeat(32), "203.0.113.8")).toBe(`key:${"bb".repeat(32)}`)
+        // Keys are free: other signers are counted by their address.
+        expect(await trustedCallerKey("bb".repeat(32), "203.0.113.8")).toBe("ip:203.0.113.8")
+        expect(await trustedCallerKey("cc".repeat(32), "203.0.113.8")).toBe("ip:203.0.113.8")
+        expect(await trustedCallerKey("bb".repeat(32))).toBe(`key:${"bb".repeat(32)}`)
         expect(await trustedCallerKey("", "203.0.113.8")).toBe("ip:203.0.113.8")
     })
 })

@@ -69,13 +69,6 @@ export function txFetchBudgetMs(hashCount: number): number {
 }
 
 /**
- * How long a sync batch's fetch goes on after its fast sync was aborted: an
- * honest batch finishes within it and is applied, a stalling source loses
- * the lock it holds soon after.
- */
-export const ABORTED_TX_FETCH_GRACE_MS = 10_000
-
-/**
  * The blocks of a batch the node asked for, in order: numbers from `start`,
  * at most `limit`, each linked to the one before by `previousHash`. Kept up
  * to the first block that breaks the run, so a source cannot append blocks

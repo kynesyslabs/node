@@ -1,7 +1,7 @@
 import Hashing from "src/libs/crypto/hashing"
 
 import type { AuthContext } from "./authContext"
-import { CLIENT_JSON_LIMITS, parseBoundedJson, topLevelMemberIs } from "./boundedJson"
+import { BULK_PEER_METHODS, CLIENT_JSON_LIMITS, parseBoundedJson, topLevelMemberIs } from "./boundedJson"
 import { reserveMergeBytes } from "./mergeBudget"
 import { audienceKey, LARGE_BODY_METHOD } from "./peerHttpAuth"
 import { broadcastSizeRefusal } from "./rpcRateLimit"
@@ -136,9 +136,12 @@ export async function readRpcBody(
         if (oversize) return { ok: false, status: 413, error: oversize }
     }
 
-    // A validator's body (a pool merge, a block push) combines many
+    // A validator's pool merge or consensus message combines many
     // transactions, each held to the client bound when it entered a pool.
-    const limits = trustedSender ? undefined : CLIENT_JSON_LIMITS
+    // Its other calls are one request each, held like a client's.
+    const bulk =
+        trustedSender && [...BULK_PEER_METHODS].some(method => topLevelMemberIs(text, "method", method))
+    const limits = bulk ? undefined : CLIENT_JSON_LIMITS
     let payload: unknown
     try {
         payload = parseBoundedJson(text, limits)

@@ -114,6 +114,11 @@ export const UNSIGNED_NODE_CALL_TRACKED_IPS = 10_000
  * for, past the late answers of our timed-out requests, before we close it.
  */
 export const UNSOLICITED_REPLIES_PER_MINUTE = 64
+/**
+ * Largest connection reply (sequence 0) a node we dial may send: the
+ * server's capacity refusal is a short JSON error, sent once before anything else.
+ */
+export const CONNECTION_REPLY_MAX_BYTES = 1024
 /** Most timed-out requests per connection whose late answers are not counted. */
 export const LATE_ANSWERS_MAX = 256
 

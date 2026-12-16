@@ -143,7 +143,7 @@ function installFastClock() {
             cancelled: false,
         }
         timers.push(timer)
-        void pump()
+        if (!draining) realSetTimeout(pump, 0)
         return timer as any
     }) as unknown as typeof setTimeout
     globalThis.clearTimeout = ((timer: any) => {
@@ -366,9 +366,9 @@ describe("boot fast sync peer selection", () => {
             onBatch: () => {
                 track("b")()
                 // An unexhausted candidate arrives once both tricklers have
-                // failed (60.9 s each) and a's 60 s cooldown has expired,
+                // finished (60.05 s each) and a's 60 s cooldown has expired,
                 // during the 500 ms pause before the next requestBlocks round.
-                globalThis.setTimeout(() => peers.push(c), 61_000)
+                globalThis.setTimeout(() => peers.push(c), 60_250)
             },
         })
         peers.push(b)
@@ -470,6 +470,58 @@ describe("boot fast sync peer selection", () => {
         expect(clock.now - t0).toBeGreaterThan(txFetchBudgetMs(25))
         expect(Chain.insertBlock).toHaveBeenCalledTimes(1)
         expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
+    })
+
+    it("catches up from a validator across four full batches", async () => {
+        getSharedState.batchSyncBlockSize = 3
+        const blocks = Array.from({ length: 12 }, (_, i) =>
+            makeBlock(
+                HEIGHT + i,
+                [],
+                i === 0 ? "parent-hash" : `block-hash-${HEIGHT + i - 1}`,
+            ),
+        )
+        const validator = bootPeer("full-validator", blocks, [])
+        const other = bootPeer("other-full-source", blocks, [])
+        const manager = PeerManager.getInstance()
+        spyOn(manager, "getAll").mockReturnValue([other, validator])
+        spyOn(manager, "isKnownValidator").mockImplementation(id => id === validator.identity)
+        acceptBlocks([])
+
+        await fastSync([], "index.ts")
+
+        expect(other.batches()).toBe(0)
+        expect(validator.batches()).toBe(4)
+        expect(Chain.insertBlock).toHaveBeenCalledTimes(12)
+        expect(getSharedState.lastBlockNumber).toBe(HEIGHT + 11)
+    })
+
+    it("shares one transaction deadline across consecutive blocks and retries from the saved head", async () => {
+        getSharedState.batchSyncBlockSize = 2
+        const tx = makeSignedTx(alice, bob, { height: HEIGHT, nonce: 1 })
+        const second = makeSignedTx(alice, bob, { height: HEIGHT + 1, nonce: 2 })
+        const blocks = [
+            makeBlock(HEIGHT, [tx.hash], "parent-hash"),
+            makeBlock(HEIGHT + 1, [second.hash], `block-hash-${HEIGHT}`),
+        ]
+        const heads: number[] = []
+        const peer = bootPeer("shared-deadline", blocks, [], {
+            onBatch: n => {
+                heads.push(getSharedState.lastBlockNumber)
+                if (n > 1) getSharedState.isShuttingDown = true
+            },
+        })
+        peer.call.mockImplementation(async () => {
+            await wait(35_000)
+            return { result: 200, response: [clone(peer.call.mock.calls.length === 1 ? tx : second)] }
+        })
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([peer])
+        acceptBlocks([tx])
+        const start = clock.now
+        await fastSync([], "index.ts")
+        expect(heads).toEqual([HEIGHT - 1, HEIGHT])
+        expect(Chain.insertBlock).toHaveBeenCalledTimes(1)
+        expect(clock.now - start).toBeLessThan(65_000)
     })
 
     it("keeps boot syncing past ten minutes from a sole honest slow peer whose batches stay inside their budget", async () => {

@@ -12,7 +12,8 @@ import "./__fixtures__/omniTestMocks"
 const { PeerConnection } = await import("./PeerConnection")
 const { ConnectionState } = await import("./types")
 const { MessageFramer } = await import("./MessageFramer")
-const { UNSOLICITED_REPLIES_PER_MINUTE } = await import("../constants")
+const { UNSOLICITED_REPLIES_PER_MINUTE, PREAUTH_MAX_PAYLOAD_SIZE } = await import("../constants")
+const { CONNECTION_REPLY_SEQUENCE } = await import("./types")
 
 class FakeSocket extends EventEmitter {
     remoteAddress = "203.0.113.80"
@@ -154,3 +155,52 @@ describe("an answer sent on another connection of the same peer", () => {
         }
     })
 })
+
+describe("connection replies and large frames on an outbound connection", () => {
+    it("drops repeated connection replies from their header and closes once the peer keeps sending them", async () => {
+        const { conn, socket, close } = outbound()
+        const checks = spyOn(MessageFramer.prototype as any, "validateChecksum")
+        ;(conn as any).receivedReply = true
+        for (let i = 0; i < UNSOLICITED_REPLIES_PER_MINUTE - 1; i++) {
+            socket.emit("data", answer(CONNECTION_REPLY_SEQUENCE, 64 * 1024))
+        }
+        expect(checks).not.toHaveBeenCalled()
+        expect(close).not.toHaveBeenCalled()
+        socket.emit("data", answer(CONNECTION_REPLY_SEQUENCE, 64 * 1024))
+        expect(close).toHaveBeenCalledTimes(1)
+        checks.mockRestore()
+    })
+
+    it("drops a first connection reply larger than a capacity refusal, and closes on one past the pre-auth size", async () => {
+        const { socket, close } = outbound()
+        const checks = spyOn(MessageFramer.prototype as any, "validateChecksum")
+        socket.emit("data", answer(CONNECTION_REPLY_SEQUENCE, 64 * 1024))
+        expect(close).not.toHaveBeenCalled()
+        socket.emit("data", answer(CONNECTION_REPLY_SEQUENCE, 16 * 1024 * 1024 - 64).subarray(0, 64 * 1024))
+        expect(checks).not.toHaveBeenCalled()
+        expect(close).toHaveBeenCalledTimes(1)
+        checks.mockRestore()
+    })
+
+    it("holds requests from the peer to the pre-auth size; an awaited answer may still be full size", async () => {
+        const { conn, socket, close } = outbound()
+        const big = MessageFramer.encodeMessage(
+            { version: 1, opcode: 0x10, sequence: 5, payloadLength: PREAUTH_MAX_PAYLOAD_SIZE + 1 },
+            Buffer.alloc(PREAUTH_MAX_PAYLOAD_SIZE + 1),
+        )
+        const ends = spyOn(socket, "end")
+        socket.emit("data", big.subarray(0, 64 * 1024))
+        expect((conn as any).framer.buffer.length).toBe(0)
+        expect(ends.mock.calls.length + close.mock.calls.length + (socket.destroyed ? 1 : 0)).toBeGreaterThan(0)
+
+        const { conn: other, socket: otherSocket, close: otherClose } = outbound()
+        const reply = other.send(0x00, Buffer.from("{}"), { timeout: 5_000 })
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const sequence = (other as any).inFlightRequests.keys().next().value as number
+        otherSocket.emit("data", answer(sequence, PREAUTH_MAX_PAYLOAD_SIZE + 1))
+        expect((await reply).length).toBe(PREAUTH_MAX_PAYLOAD_SIZE + 1)
+        expect(otherClose).not.toHaveBeenCalled()
+        void conn
+    })
+})
+

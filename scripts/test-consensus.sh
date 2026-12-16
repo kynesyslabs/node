@@ -97,6 +97,7 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/storableRows.test.ts
     src/libs/blockchain/gcr/gcr.balanceOrThrow.test.ts
     src/libs/blockchain/mempool.balanceCheck.test.ts
+    src/libs/network/mergeQueue.test.ts
     src/libs/blockchain/mempool.caps.test.ts
     src/libs/blockchain/mempool.seatGossip.test.ts
     src/libs/blockchain/mempool.nonceIntegrity.test.ts
@@ -142,6 +143,7 @@ SUITE_FILES=(
     sidecar/src/blockPolicy.test.js
     src/libs/gossip/inflight.test.ts
     src/libs/gossip/heightsValidator.test.ts
+    sidecar/src/sourceBudget.test.js
     sidecar/src/verdicts.test.js
     src/libs/gossip/sidecarHealth.test.ts
     src/libs/gossip/sidecarLimits.test.ts
@@ -265,6 +267,7 @@ SUITE_FILES=(
     tests/web2/dahrSessionCap.test.ts
     tests/web2/web2ProxyRequestLimits.test.ts
     src/libs/network/web2ProxyRequestRpc.test.ts
+    src/libs/abstraction/telegramAttestation.test.ts
     src/libs/abstraction/web2/domainLookup.test.ts
     src/libs/abstraction/web2/githubToken.test.ts
     scripts/test-consensus.registration.test.ts
@@ -295,6 +298,9 @@ SUITE_FILES=(
     src/libs/network/manageGCRRoutines.syncPush.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts
     src/libs/l2ps/innerTxDecrypt.test.ts
+    src/libs/l2ps/syncedRowRefusal.test.ts
+    src/libs/l2ps/l2psSyncPaging.test.ts
+    src/libs/network/handlers/l2psSyncAdversarial.test.ts
     src/libs/network/routines/transactions/handleL2PSChainId.test.ts
     src/libs/l2ps/l2psAggregatorSettlement.test.ts
     src/libs/l2ps/l2psAggregatorTeardown.test.ts

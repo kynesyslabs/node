@@ -57,6 +57,7 @@ mock.module("src/libs/network/manageBridge", () => ({
     __esModule: true,
     default: jest.fn(),
 }))
+mock.module("@/forks/releasedTxSetGate", () => ({ releasedTxSetActive: () => nonceIntegrity }))
 const realForks = await import("@/forks")
 mock.module("@/forks", () => ({
     ...realForks,
@@ -111,6 +112,7 @@ function installPool() {
     m.checkTransactionByHash = async (hash: string) => pool.some(h => h.hash === hash)
 
     const store = {
+        query: async () => pool.map(h => ({ hash: h.hash, nonce_content: h.tx.content, confirmed: confirmedNonce })),
         save: async (row: Record<string, any>) => {
             pool.push({ hash: row.hash, tx: row })
             return { ...row }
@@ -127,15 +129,20 @@ function installPool() {
         createQueryBuilder: () => {
             const params: Record<string, unknown> = {}
             const builder = {
+                delete: () => builder,
+                from: () => builder,
+                returning: () => builder,
+                execute: async () => {
+                    const removed = pool.filter(h => params.hashes
+                        ? (params.hashes as string[]).includes(h.hash)
+                        : Number(h.tx.reference_block) < Number(params.cutoff))
+                    pool = pool.filter(h => !removed.includes(h))
+                    return {
+                        affected: removed.length,
+                        raw: removed.map(h => ({ hash: h.hash, account: nonceAccountOf(h) })),
+                    }
+                },
                 select: () => builder,
-                getRawMany: async () =>
-                    pool
-                        .filter(
-                            h =>
-                                nonceAccountOf(h) === params.account &&
-                                Number(h.tx.reference_block) >= Number(params.cutoff),
-                        )
-                        .map(h => ({ nonce: h.tx.nonce })),
                 where: (_sql: string, p: Record<string, unknown>) => (Object.assign(params, p), builder),
                 andWhere: (_sql: string, p: Record<string, unknown>) => (Object.assign(params, p), builder),
                 getCount: async () =>
@@ -186,6 +193,7 @@ const gossip = (tx: any) => Mempool.addTransactionWithLock(tx, undefined, { orig
 
 beforeEach(() => {
     Mempool.gapped.clear()
+    sharedState.lastBlockNumber = 100
     pool = []
     confirmedNonce = 7
     lockedOn = []
@@ -205,13 +213,36 @@ describe("nonce admission under nonceIntegrity", () => {
         expect(accountLookups).toEqual([{ where: { pubkey: SENDER.toLowerCase() } }])
     })
 
-    it("reads the confirmed nonce under the sender key as signed, and locks case-insensitively", async () => {
+    it("uses the same canonical signer for the nonce read and lock", async () => {
         const tx = await signed(8)
-        const mixed = "0x" + SENDER.slice(2, 10).toUpperCase() + SENDER.slice(10)
+        const mixed = SENDER.slice(2, 10).toUpperCase() + SENDER.slice(10)
         tx.content.from_ed25519_address = mixed
         expect((await rpc(tx)).error).toBe("")
-        expect(accountLookups).toEqual([{ where: { pubkey: mixed } }])
+        expect(accountLookups).toEqual([{ where: { pubkey: SENDER.toLowerCase() } }])
         expect(lockedOn).toEqual([`nonce:${SENDER.toLowerCase()}`])
+    })
+
+    it("groups both signer spellings for pending nonces and the watcher", async () => {
+        const first = await signed(8)
+        first.content.from_ed25519_address = SENDER.slice(2)
+        expect((await rpc(first)).error).toBe("")
+        expect((await gossip(await signed(8, 4n))).error).not.toBe("")
+        const repo = Mempool.repo as any
+        const read = repo.query
+        repo.query = async (sql: string) => sql.includes("AS nonce_content") ? read() : [
+            { sender: SENDER.slice(2), signer: SENDER.slice(2), nonce: "9", reference: 100 },
+        ]
+        expect(await Mempool.hasPendingChallenge(PEER)).toBe(true)
+        expect(accountLookups.at(-1)).toEqual({ where: { pubkey: SENDER.toLowerCase() } })
+    })
+
+    it("checks persisted rows even when none are stale or executed", async () => {
+        const tx = await signed(9)
+        pool.push({ hash: tx.hash, tx })
+        const repo = Mempool.repo as any
+        repo.find = async () => pool.map(h => h.tx)
+        await Mempool.cleanMempool()
+        expect(pool).toHaveLength(0)
     })
 
     it("admits a gap inside the window, out of order", async () => {
@@ -240,6 +271,39 @@ describe("nonce admission under nonceIntegrity", () => {
         expect(Mempool.gapped.has(pool.at(-1)!.hash)).toBe(false)
     })
 
+    for (const reason of ["expiry", "removal"]) {
+        it("drops unbudgeted successors after predecessor " + reason, async () => {
+            const first = await signed(8)
+            first.content.reference_block = first.reference_block = 99
+            expect((await rpc(first)).error).toBe("")
+            expect((await gossip(await signed(9))).error).toBe("")
+            expect((await rpc(await signed(10))).error).toBe("")
+            expect(Mempool.gapped.bytes).toBe(0)
+            const { getDroppedTx, __clearDroppedTxs } = await import("./droppedTransactions")
+            __clearDroppedTxs()
+            const successors = pool.slice(1)
+            if (reason === "expiry") {
+                sharedState.lastBlockNumber = 101
+                await Mempool.pruneAfterBlock(101, [])
+            } else {
+                await Mempool.removeTransactionsByHashes([first.hash])
+            }
+            expect(pool).toHaveLength(0)
+            for (const row of successors) {
+                expect(getDroppedTx(row.hash)?.reason).toBe("nonce_stranded")
+            }
+        })
+    }
+
+    it("keeps successors when the removed nonce has been confirmed", async () => {
+        const first = await signed(8)
+        expect((await rpc(first)).error).toBe("")
+        expect((await rpc(await signed(9))).error).toBe("")
+        confirmedNonce = 8
+        await Mempool.removeTransactionsByHashes([first.hash])
+        expect(pool.map(h => h.tx.nonce)).toEqual([9])
+    })
+
     it("offers the txs waiting on an unsent nonce first when a paying tx needs room", async () => {
         const m = Mempool as any
         expect((await rpc(await signed(12))).error).toBe("")
@@ -255,8 +319,9 @@ describe("nonce admission under nonceIntegrity", () => {
     it("holds back a watcher's challenge only for a pending one that can execute", async () => {
         const m = Mempool as any
         let rows: Array<{ sender: string; signer: string; nonce: string }> = []
-        m.repo.query = async () => rows
-        const challenge = (nonce: number) => ({ sender: SENDER.toLowerCase(), signer: SENDER, nonce: String(nonce) })
+        const read = m.repo.query
+        m.repo.query = async (sql: string) => sql.includes("AS nonce_content") ? read() : rows
+        const challenge = (nonce: number) => ({ sender: SENDER.toLowerCase(), signer: SENDER, nonce: String(nonce), reference: 100 })
 
         rows = [challenge(8)]
         expect(await Mempool.hasPendingChallenge("0xseat")).toBe(true)
@@ -267,6 +332,30 @@ describe("nonce admission under nonceIntegrity", () => {
         expect(await Mempool.hasPendingChallenge("0xseat")).toBe(true)
         // At or below the confirmed nonce it is spent already.
         rows = [challenge(7)]
+        expect(await Mempool.hasPendingChallenge("0xseat")).toBe(false)
+    })
+
+    it("counts only current signed predecessors that spend a nonce", async () => {
+        const first = await signed(8)
+        const second = await signed(9)
+        second.content.type = "validatorChallenge"
+        pool.push({ hash: first.hash, tx: { ...first, nonce: 8 } })
+        first.content.reference_block = 98
+        expect((await rpc(second)).error).toMatch(/next nonce/)
+        first.content.reference_block = 100
+        first.content.type = "identity"
+        first.content.data = ["awardPoints"]
+        expect((await rpc(second)).error).toMatch(/next nonce/)
+    })
+
+    it("requires a current signed challenge reference at intake and on watch", async () => {
+        const tx = await signed(8)
+        tx.content.type = "validatorChallenge"
+        tx.content.reference_block = 98
+        expect((await rpc(tx)).error).toMatch(/reference/)
+        ;(Mempool.repo as any).query = async () => [
+            { sender: SENDER.toLowerCase(), signer: SENDER, nonce: "8", reference: 98 },
+        ]
         expect(await Mempool.hasPendingChallenge("0xseat")).toBe(false)
     })
 

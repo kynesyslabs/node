@@ -203,7 +203,7 @@ describe("getL2PSTransactions", () => {
         const omniRead = async (peerIdentity: string) => decodeNodeCallResponse(await handleNodeCall({
             message: { payload }, context: { peerIdentity, isAuthenticated: true, remoteAddress: "192.0.2.2" },
         } as any) as Buffer)
-        const signed = keys.map(key => read(key))
+        const signed = keys.map((key, i) => read(key, `203.0.113.${i + 1}`))
         await new Promise(resolve => setTimeout(resolve, 10))
         const active = getSubnetTransactions.mock.calls.length
         refreshValidatorKeys.mockClear()

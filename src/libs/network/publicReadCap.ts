@@ -43,11 +43,13 @@ export async function isTrustedSender(sender: string): Promise<boolean> {
 
 /**
  * A caller key that marks validators and this node as `trusted:`, so caps
- * with a shared share for outsiders keep the rest for them.
+ * with a shared share for outsiders keep the rest for them. Anyone else is
+ * counted by address, as public reads are: keys are free.
  */
 export async function trustedCallerKey(sender: string, clientIP?: string): Promise<string> {
-    const key = callerKey(sender, clientIP)
-    return (await isTrustedSender(sender)) ? `trusted:${key}` : key
+    return (await isTrustedSender(sender))
+        ? `trusted:${callerKey(sender, clientIP)}`
+        : publicCallerKey(sender, clientIP)
 }
 
 /**

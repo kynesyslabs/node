@@ -6,7 +6,12 @@ import { canonicalizeKey } from "@/features/l2ps-messaging/keys"
 import type { NodeCallHandler } from "./types"
 import type { L2PSTransaction } from "@/model/entities/L2PSTransactions"
 import { resolveHistoryEntry, subnetDecryptor } from "@/libs/l2ps/historyPayload"
-import { historyAuthMessageV2, readPageValue, type HistoryPageParams } from "@/libs/l2ps/historyAuth"
+import {
+    historyAuthMessageV2,
+    MAX_HISTORY_AUTH_MESSAGE_BYTES,
+    readPageValue,
+    type HistoryPageParams,
+} from "@/libs/l2ps/historyAuth"
 import { isRefusal, parseHistoryRequest } from "@/libs/l2ps/historyRequest"
 import { L2PS_GATE_REFUSAL, l2psOff } from "@/forks/l2psGate"
 import { L2PS_UID_MAX_LENGTH } from "@/libs/l2ps/settlement/encoding"
@@ -100,8 +105,15 @@ export interface L2PSAccountHistoryResponse {
     nextOffset: number
 }
 
-/** Verifies an ed25519 signature given as hex, with or without a 0x prefix; any failure to decode is a failed check. */
-async function signatureVerifies(message: string, signature: string, address: string): Promise<boolean> {
+/** Verifies an ed25519 signature over a bounded history message given as hex, with or without a 0x prefix. */
+export async function verifyHistorySignature(
+    message: string,
+    signature: string,
+    address: string,
+): Promise<boolean> {
+    if (Buffer.byteLength(message, "utf8") > MAX_HISTORY_AUTH_MESSAGE_BYTES) {
+        return false
+    }
     const strip = (hex: string) => (hex.startsWith("0x") ? hex.slice(2) : hex)
     const Cryptography = (await import("../../crypto/cryptography")).default
     try {
@@ -119,10 +131,15 @@ async function signatureVerifies(message: string, signature: string, address: st
  * signature that verifies. The legacy form leaves the host and the page
  * parameters unsigned and is kept only so existing clients keep working.
  */
-function signedHistoryMessage(data: Record<string, any>, isV2: boolean, page: HistoryPageParams): string {
+function signedHistoryMessage(
+    data: Record<string, any>,
+    isV2: boolean,
+    page: HistoryPageParams,
+    timestamp: string,
+): string {
     return isV2
-        ? historyAuthMessageV2(data.l2psUid, data.address, String(data.timestamp), data.host, page)
-        : `getL2PSHistory:${data.l2psUid}:${data.address}:${data.timestamp}`
+        ? historyAuthMessageV2(data.l2psUid, data.address, timestamp, data.host, page)
+        : `getL2PSHistory:${data.l2psUid}:${data.address}:${timestamp}`
 }
 
 /**
@@ -372,11 +389,16 @@ const handlers: Record<string, NodeCallHandler> = {
             if (parsed.extra !== undefined) response.extra = parsed.extra
             return response
         }
-        const { isV2, page: { limit, offset, since } } = parsed
+        const { isV2, page: { limit, offset, since }, timestamp } = parsed
 
         try {
-            const expectedMessage = signedHistoryMessage(data, isV2, { limit, offset, since })
-            const isValid = await signatureVerifies(expectedMessage, data.signature, data.address)
+            const expectedMessage = signedHistoryMessage(data, isV2, { limit, offset, since }, timestamp)
+            if (Buffer.byteLength(expectedMessage, "utf8") > MAX_HISTORY_AUTH_MESSAGE_BYTES) {
+                response.result = 400
+                response.response = "Signed history message exceeds maximum size."
+                return response
+            }
+            const isValid = await verifyHistorySignature(expectedMessage, data.signature, data.address)
 
             if (!isValid) {
                 response.result = 403

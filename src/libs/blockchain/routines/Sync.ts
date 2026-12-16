@@ -76,7 +76,6 @@ import { BLOCK_TXS_MAX_BYTES, TRANSACTION_STATUS, TX_REPLY_MAX_BYTES } from "@/u
 import { orderDeterministically } from "@/libs/consensus/v2/routines/deterministicOrder"
 import Hashing from "@/libs/crypto/hashing"
 import {
-    ABORTED_TX_FETCH_GRACE_MS,
     contiguousBatch,
     fetchTxsInBatches,
     txFetchBudgetMs,
@@ -217,8 +216,7 @@ function rememberExhaustedBootSource(identity: string): void {
     )
 }
 
-// Prefers peers that can serve the whole batch; random within tier,
-// cooled-down peers only as a last resort.
+// Prefer available validators, then full batches within the selected pool.
 function selectSyncPeer(
     startBlock: number,
     batchSize: number,
@@ -234,32 +232,22 @@ function selectSyncPeer(
         )
     if (candidates.length === 0) return null
 
-    const fullBatch = candidates.filter(
-        p => peerHeight(p) >= startBlock + batchSize - 1,
-    )
-    const preferWarm = (peers: Peer[]) => {
-        const warm = peers.filter(p => !isCoolingDown(p))
-        return warm.length > 0 ? warm : peers
-    }
-    const tier =
-        fullBatch.length > 0 ? preferWarm(fullBatch) : preferWarm(candidates)
+    const warm = candidates.filter(p => !isCoolingDown(p))
+    let pool = warm.length ? warm : candidates
     if (getSharedState.fastSyncCount === 0) {
-        const fresh = tier.filter(p => !bootExhausted.has(p.identity))
-        // A free key costs nothing to make, so a booting node asks staked
-        // validators first: keys made by the thousand cannot each spend a
-        // batch budget before an honest source is tried.
-        const validators = fresh.filter(p => peerManager.isKnownValidator(p.identity))
-        const pool = validators.length > 0 ? validators : fresh
-        if (pool.length > 0) {
-            return pool[Math.floor(Math.random() * pool.length)]
+        const fresh = pool.filter(p => !bootExhausted.has(p.identity))
+        if (!fresh.length) {
+            return [...pool].sort(
+                (a, b) => bootExhausted.get(a.identity)! - bootExhausted.get(b.identity)!,
+            )[0]
         }
-        return [...tier].sort(
-            (a, b) =>
-                (bootExhausted.get(a.identity) ?? 0) -
-                (bootExhausted.get(b.identity) ?? 0),
-        )[0]
+        pool = fresh
     }
-    return tier[Math.floor(Math.random() * tier.length)]
+    const validators = pool.filter(p => peerManager.isKnownValidator(p.identity))
+    if (validators.length) pool = validators
+    const full = pool.filter(p => peerHeight(p) >= startBlock + batchSize - 1)
+    if (full.length) pool = full
+    return pool[Math.floor(Math.random() * pool.length)]
 }
 
 const FAST_SYNC_TIMEOUT_MS = 30_000
@@ -647,19 +635,23 @@ export async function fetchMissingFromSigners(
     txs: Transaction[],
     servedBy: Peer | undefined,
     deadline: number,
+    batch?: SyncBatch,
 ): Promise<Set<string>> {
     const missingTxs = new Set(block.content.ordered_transactions).difference(
         new Set(txs.map(tx => tx.hash)),
     )
-    const queue = await signerFetchList(block, servedBy, deadline)
+    const list = () => signerFetchList(block, servedBy, deadline)
+    const queue = batch ? await batch.read(list) : await list()
     const worker = async () => {
         while (missingTxs.size > 0 && Date.now() < deadline) {
             const peer = queue.shift()
             if (!peer) return
             let served: Transaction[]
             try {
-                served = await askTxsForBlock(block, peer, deadline)
+                const fetch = () => askTxsForBlock(block, peer, deadline, batch?.stopped)
+                served = batch ? await batch.read(fetch) : await fetch()
             } catch (e) {
+                if (e instanceof BatchStopped) throw e
                 log.debug(
                     `[fastSync] signer ${peer.identity} did not serve block ${block.number} txs: ${getErrorMessage(e)}`,
                 )
@@ -684,6 +676,7 @@ async function verifyBlockAttrs(
     txs: Transaction[],
     servedBy?: Peer,
     fetchDeadline?: number,
+    batch?: SyncBatch,
 ) {
     // NODE_CRITICAL_DEBUG (DO NOT REMOVE COMMENTED OUT CODE):
 
@@ -698,6 +691,7 @@ async function verifyBlockAttrs(
             txs,
             servedBy,
             fetchDeadline ?? Date.now() + SIGNER_TX_FETCH_BUDGET_MS,
+            batch,
         )
 
         if (missingTxs.size > 0) {
@@ -1038,6 +1032,7 @@ export async function syncBlock(
 export async function askTxsForBlocksBatch(
     blocks: Block[],
     peer: Peer,
+    syncBatch?: SyncBatch,
 ): Promise<Record<string, Transaction>> {
     // Extract all unique transaction hashes from all blocks
     const allTxHashes = blocks.flatMap(
@@ -1053,15 +1048,12 @@ export async function askTxsForBlocksBatch(
     // Fetch transactions in batches; a reply cut by its byte cap is asked
     // again for the rest, so no block of the batch goes without its txs.
     const txMap: Record<string, Transaction> = {}
-    // Bounded: a source serving one hash per reply held the sync lock for
-    // hours; a fast sync that timed out or a stopping node ends it too.
-    const started = Date.now()
-    const deadline = started + txFetchBudgetMs(uniqueTxHashes.length)
+    const deadline = syncBatch?.deadline ?? Date.now() + txFetchBudgetMs(uniqueTxHashes.length)
     const complete = await fetchTxsInBatches(
         uniqueTxHashes,
         getSharedState.batchSyncTxSize,
         async batch => {
-            const txResponse = await peer.call(
+            const request = () => peer.call(
                 {
                     method: "nodeCall",
                     params: [
@@ -1074,14 +1066,17 @@ export async function askTxsForBlocksBatch(
                 },
                 false,
             )
+            const txResponse = syncBatch ? await syncBatch.read(request) : await request()
             if (txResponse.result === 429 &&
                 (txResponse.extra as any)?.code === "NODE_CALL_BUSY") {
+                if (syncBatch && ++syncBatch.busyRetries > 3) throw new BatchStopped()
                 return { retryAfterMs: (txResponse.extra as any).retryAfterMs ?? 10_000 }
             }
             // Older peers may close an unsigned socket at their auth timeout.
             if (txResponse.result === 503 &&
                 (txResponse.extra as any)?.code === "ECONNRESET" &&
                 (txResponse.extra as any)?.transport === "omni") {
+                if (syncBatch && ++syncBatch.busyRetries > 3) throw new BatchStopped()
                 return { retryAfterMs: 1_000 }
             }
             if (
@@ -1111,20 +1106,11 @@ export async function askTxsForBlocksBatch(
         },
         {
             deadline,
-            stop: () =>
-                batchDownloadIsStopping() ||
-                (getSharedState.fastSyncAborted &&
-                    Date.now() - started >= ABORTED_TX_FETCH_GRACE_MS),
+            stop: syncBatch?.stopped ?? batchIsStopping,
         },
     )
+    syncBatch?.check()
     if (!complete) {
-        if (
-            getSharedState.fastSyncCount === 0 &&
-            !batchDownloadIsStopping() &&
-            Date.now() >= deadline
-        ) {
-            rememberExhaustedBootSource(peer.identity)
-        }
         log.warning(
             `[askTxsForBlocksBatch] stopped asking ${peer.identity} with ${uniqueTxHashes.length - Object.keys(txMap).length} of ${uniqueTxHashes.length} transactions missing`,
         )
@@ -1153,6 +1139,7 @@ async function resolveForkedBlock(
     blockNumber: number,
     rejectedHash: string,
     excludeIdentities: Set<string>,
+    batch: SyncBatch,
 ): Promise<ForkRecoveryResult | null> {
     const selfId = getSharedState.publicKeyHex
     const candidates = peerManager
@@ -1183,7 +1170,7 @@ async function resolveForkedBlock(
         ],
     }
 
-    const settled = await Promise.allSettled(
+    const settled = await batch.read(() => Promise.allSettled(
         candidates.map(async candidate => {
             const res = await Promise.race([
                 candidate.call(request, false),
@@ -1203,7 +1190,7 @@ async function resolveForkedBlock(
             }
             return { block, candidate }
         }),
-    )
+    ))
 
     const variants = new Map<string, { block: Block; peers: Peer[] }>()
     for (const result of settled) {
@@ -1230,7 +1217,7 @@ async function resolveForkedBlock(
         (a, b) => b.peers.length - a.peers.length,
     )
 
-    const recoveryDeadline = Date.now() + FORK_RECOVERY_TX_BUDGET_MS
+    const recoveryDeadline = Math.min(batch.deadline, Date.now() + FORK_RECOVERY_TX_BUDGET_MS)
     for (const variant of ordered) {
         const verdict = await verifyBlock(variant.block as never)
         if (!verdict.valid) {
@@ -1248,16 +1235,18 @@ async function resolveForkedBlock(
                 return null
             }
             try {
-                const txs = await askTxsForBlock(
+                const txs = await batch.read(() => askTxsForBlock(
                     variant.block,
                     source,
                     Math.min(recoveryDeadline, Date.now() + SIGNER_TX_FETCH_BUDGET_MS),
-                )
+                    batch.stopped,
+                ))
                 log.info(
                     `[forkRecovery] Recovered block ${blockNumber} (${variant.block.hash}) from ${source.identity}`,
                 )
                 return { block: variant.block, txs, peer: source }
             } catch (e) {
+                batch.check()
                 log.error(
                     `[forkRecovery] Failed to fetch txs from ${source.identity}: ${e instanceof Error ? e.message : String(e)}`,
                 )
@@ -1281,8 +1270,10 @@ async function resolveForkedBlock(
 async function applySyncedBlock(
     block: Block,
     blockTxs: Transaction[],
-    next?: Block,
+    next: Block | undefined,
+    batch: SyncBatch,
 ): Promise<boolean> {
+    batch.check()
     await assertNoUnreconciledGcrState()
 
     const exists = await Chain.getBlockByNumber(block.number)
@@ -1293,9 +1284,16 @@ async function applySyncedBlock(
 
     // Merge peerlist
     await mergePeerlist(block)
-    await verifyBlockAttrs(block, blockTxs)
-
-    await applyVerifiedBlock(block, blockTxs, next)
+    batch.check()
+    await verifyBlockAttrs(
+        block,
+        blockTxs,
+        undefined,
+        Math.min(batch.deadline, Date.now() + SIGNER_TX_FETCH_BUDGET_MS),
+        batch,
+    )
+    batch.check()
+    await applyVerifiedBlock(block, blockTxs, next, batch)
 
     log.info(
         `[batchDownloadBlocks] Block ${block.number} inserted successfully`,
@@ -1545,6 +1543,7 @@ async function applyVerifiedBlock(
     block: Block,
     txs: Transaction[],
     next?: Block,
+    batch?: SyncBatch,
 ): Promise<void> {
     if (!getSharedState.runMainLoop) {
         throw new Error("[applySyncedBlock] refusing block apply during shutdown")
@@ -1564,6 +1563,7 @@ async function applyVerifiedBlock(
     const plan = await planBlockOutcome(block, txs)
 
     await trackBlockApply(async () => {
+        batch?.check()
         if (!getSharedState.runMainLoop) {
             throw new Error("[applySyncedBlock] refusing GCR apply during shutdown")
         }
@@ -1651,8 +1651,9 @@ async function verifySyncedBlock(
     peer: Peer | undefined,
     fetchDeadline?: number,
     stop: () => boolean = batchDownloadIsStopping,
-    repairBudget?: BatchRepairBudget,
+    batch?: SyncBatch,
 ): Promise<BlockVerification | "cancelled" | "repair-timeout"> {
+    const repairBudget = batch?.repair
     const verdict = await verifyBlock(block as never)
     if (verdict.valid || !verdict.parentResultsMismatch || !peer) return verdict
 
@@ -1679,7 +1680,8 @@ async function verifySyncedBlock(
         if (Date.now() >= deadline) {
             return repairBudget ? "repair-timeout" : verdict
         }
-        const served = await askTxsForBlock(parent as never, peer, deadline, stop)
+        const fetch = () => askTxsForBlock(parent as never, peer, deadline, stop)
+        const served = batch ? await batch.read(fetch) : await fetch()
         if (stop()) return "cancelled"
         if (Date.now() >= deadline) {
             return repairBudget ? "repair-timeout" : verdict
@@ -1723,6 +1725,7 @@ async function verifySyncedBlock(
 async function fetchChildBlock(
     peer: Peer,
     parent: Block,
+    batch: SyncBatch,
 ): Promise<Block | null | undefined> {
     const number = parent.number + 1
     if (!isForkActive(FINALITY_FORK, number)) return undefined
@@ -1739,7 +1742,7 @@ async function fetchChildBlock(
             ],
         },
         true,
-        { protocol: "http", sleepTime: 1000, retries: 3, allowedCodes: [404] },
+        { protocol: "http", sleepTime: 1000, retries: 3, allowedCodes: [404], stopRetry: batch.stopped },
     )
     const served =
         response.result === 200 && Array.isArray(response.response)
@@ -1753,8 +1756,50 @@ function batchDownloadIsStopping(): boolean {
     return !getSharedState.runMainLoop || getSharedState.isShuttingDown
 }
 
-function batchRepairIsStopping(): boolean {
+function batchIsStopping(): boolean {
     return batchDownloadIsStopping() || getSharedState.fastSyncAborted
+}
+
+class BatchStopped extends Error {}
+
+class SyncBatch {
+    readonly started = Date.now()
+    deadline = this.started + txFetchBudgetMs(0)
+    readonly repair: BatchRepairBudget = {}
+    busyRetries = 0
+
+    private cancelled = false
+
+    stopped = () => {
+        this.cancelled ||= batchIsStopping() || Date.now() >= this.deadline
+        return this.cancelled
+    }
+
+    check = () => {
+        if (this.stopped()) throw new BatchStopped()
+    }
+
+    // Only race reads. Once block edits start, finish them under syncLock.
+    async read<T>(request: () => Promise<T>): Promise<T> {
+        this.check()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+            return await Promise.race([
+                request(),
+                new Promise<never>((_, reject) => {
+                    const poll = () => {
+                        if (this.stopped()) return reject(new BatchStopped())
+                        const left = this.deadline - Date.now()
+                        timer = setTimeout(poll, getSharedState.fastSyncCount ? Math.min(100, left) : left)
+                    }
+                    poll()
+                }),
+            ])
+        } finally {
+            clearTimeout(timer)
+            this.check()
+        }
+    }
 }
 
 type BatchRepairBudget = { deadline?: number }
@@ -1773,6 +1818,7 @@ async function recoverRejectedBatchBlock(
     block: Block,
     peer: Peer,
     verdict: BlockVerification,
+    batch: SyncBatch,
 ): Promise<never> {
     log.error(
         `[batchDownloadBlocks] Rejecting block ${block.number} (${block.hash}): ${verdict.reason}`,
@@ -1782,7 +1828,9 @@ async function recoverRejectedBatchBlock(
         block.number,
         block.hash,
         new Set([peer.identity]),
+        batch,
     )
+    batch.check()
 
     if (!recovered) {
         throw new ForkedPeerError(
@@ -1792,10 +1840,7 @@ async function recoverRejectedBatchBlock(
     }
 
     try {
-        const child = await fetchChildBlock(
-            recovered.peer,
-            recovered.block,
-        )
+        const child = await batch.read(() => fetchChildBlock(recovered.peer, recovered.block, batch))
         // Without its child the block is synced on the next round
         // from the recovery source, together with the child
         if (child !== null) {
@@ -1803,9 +1848,11 @@ async function recoverRejectedBatchBlock(
                 recovered.block,
                 recovered.txs,
                 child,
+                batch,
             )
         }
     } catch (error) {
+        batch.check()
         if (!(error instanceof SyncBlockRejectedError)) throw error
         log.error(
             `[batchDownloadBlocks] Recovered block ${block.number} from ${recovered.peer.identity} rejected: ${error.message}`,
@@ -1833,31 +1880,25 @@ async function processBatchBlock(
     /** The first block's transactions, fetched once it verified. */
     txMap: Record<string, Transaction>,
     peer: Peer,
-    cancelRepair: () => false,
-    repairBudget: BatchRepairBudget,
+    batch: SyncBatch,
 ): Promise<BatchDownloadResult> {
-    if (batchDownloadIsStopping()) {
-        log.info(
-            `[batchDownloadBlocks] Shutdown in progress, stopping before block ${block.number}`,
-        )
-        return false
-    }
-
+    batch.check()
     // Hash + signature quorum on EACH historical block before insert
     // (height-stable signer set), and before its transactions are fetched
-    const verdict = await verifySyncedBlock(block, peer, undefined, batchRepairIsStopping, repairBudget)
-    if (verdict === "cancelled") return cancelRepair()
+    const verdict = await verifySyncedBlock(block, peer, batch.deadline, batch.stopped, batch)
+    batch.check()
+    if (verdict === "cancelled") throw new BatchStopped()
     if (verdict === "repair-timeout") {
         cooldownPeer(peer.identity, "parent repair unfinished at the batch repair timeout")
         return "repair-timeout"
     }
     if (!verdict.valid) {
-        await recoverRejectedBatchBlock(block, peer, verdict)
+        await recoverRejectedBatchBlock(block, peer, verdict, batch)
     }
 
     // Fetched per block and dropped once it is applied, so a batch holds
     // one block's transactions at a time
-    const served = index > 0 ? await askTxsForBlocksBatch([block], peer) : txMap
+    const served = index > 0 ? await askTxsForBlocksBatch([block], peer, batch) : txMap
     const blockTxs = block.content.ordered_transactions
         .map(txHash => served[txHash])
         .filter(tx => !!tx)
@@ -1868,8 +1909,10 @@ async function processBatchBlock(
             block,
             blockTxs,
             sorted[index + 1] ?? tailChild,
+            batch,
         )
     } catch (error) {
+        batch.check()
         if (!(error instanceof SyncBlockRejectedError)) throw error
         log.error(
             `[batchDownloadBlocks] Rejecting block ${block.number} (${block.hash}) from ${peer.identity}: ${error.message}`,
@@ -1929,8 +1972,7 @@ async function batchDownloadBlocks(
     peer: Peer,
     startBlock: number,
     endBlock: number,
-    cancelRepair: () => false,
-    repairBudget: BatchRepairBudget = {},
+    batch: SyncBatch,
 ): Promise<BatchDownloadResult> {
     const batchSize = Math.min(
         getSharedState.batchSyncBlockSize,
@@ -1963,12 +2005,13 @@ async function batchDownloadBlocks(
     }
 
     // 413 comes back at once: the batch is shrunk below, not resent as is
-    const blocksResponse = await peer.longCall(blocksRequest, true, {
+    const blocksResponse = await batch.read(() => peer.longCall(blocksRequest, true, {
         protocol: "http",
         sleepTime: 1000,
         retries: 3,
         allowedCodes: [413],
-    })
+        stopRetry: batch.stopped,
+    }))
 
     // Handle errors
     if (blocksResponse.result === 400) {
@@ -1987,7 +2030,7 @@ async function batchDownloadBlocks(
             `[batchDownloadBlocks] ${limit} blocks from ${peer.identity} exceed the reply cap; asking for ${smaller}`,
         )
         rememberShrunkBatch(peer, smaller)
-        return batchDownloadBlocks(peer, startBlock, endBlock, cancelRepair, repairBudget)
+        return batchDownloadBlocks(peer, startBlock, endBlock, batch)
     }
 
     if (blocksResponse.result !== 200) {
@@ -2010,7 +2053,7 @@ async function batchDownloadBlocks(
             `[batchDownloadBlocks] ${peer.identity} served ${smaller} of ${limit} blocks, not from ${startBlock}; asking for ${smaller}`,
         )
         rememberShrunkBatch(peer, smaller)
-        return batchDownloadBlocks(peer, startBlock, endBlock, cancelRepair, repairBudget)
+        return batchDownloadBlocks(peer, startBlock, endBlock, batch)
     }
     // Only the first block is verified before the transactions are fetched,
     // so the rest must be the run asked for: extra or unlinked blocks would
@@ -2037,17 +2080,23 @@ async function batchDownloadBlocks(
     // is verified before any transaction is fetched. A later block's are
     // fetched only once it verifies (processBatchBlock): an unverified block
     // could name anything for the node to fetch and hold.
-    if (batchDownloadIsStopping()) return false
-    const first = await verifySyncedBlock(sorted[0], peer, undefined, batchRepairIsStopping, repairBudget)
-    if (first === "cancelled") return cancelRepair()
+    const hashes = sorted.reduce((sum, block) => {
+        const names = block.content?.ordered_transactions
+        return sum + (Array.isArray(names) ? names.length : 0)
+    }, 0)
+    batch.deadline = batch.started + txFetchBudgetMs(hashes)
+    batch.check()
+    const first = await verifySyncedBlock(sorted[0], peer, batch.deadline, batch.stopped, batch)
+    batch.check()
+    if (first === "cancelled") throw new BatchStopped()
     if (first === "repair-timeout") {
         cooldownPeer(peer.identity, "parent repair unfinished at the batch repair timeout")
         return "repair-timeout"
     }
-    if (!first.valid) await recoverRejectedBatchBlock(sorted[0], peer, first)
-    const txMap = await askTxsForBlocksBatch([sorted[0]], peer)
+    if (!first.valid) await recoverRejectedBatchBlock(sorted[0], peer, first, batch)
+    const txMap = await askTxsForBlocksBatch([sorted[0]], peer, batch)
 
-    const tailChild = await fetchChildBlock(peer, sorted.at(-1))
+    const tailChild = await batch.read(() => fetchChildBlock(peer, sorted.at(-1), batch))
     // A tail left out still serves as the child of the block before it.
     const ordered = tailChild === null ? sorted.slice(0, -1) : sorted
     if (tailChild === null) {
@@ -2064,8 +2113,7 @@ async function batchDownloadBlocks(
             tailChild,
             txMap,
             peer,
-            cancelRepair,
-            repairBudget,
+            batch,
         )
         if (processed !== true) return processed
     }
@@ -2164,9 +2212,7 @@ async function requestBlocks(): Promise<boolean> {
     }
 
     while (getSharedState.lastBlockNumber < latestBlock()) {
-        // A run whose race in fastSync has timed out stops between batches,
-        // keeping what it applied, so it releases syncLock
-        if (getSharedState.fastSyncAborted) return false
+        if (batchIsStopping()) return false
         // if (latestBlock() === SecretaryManager.lastBlockRef) {
         //     log.debug("Attempting to sync consensus block, returning ...")
         //     return true
@@ -2183,37 +2229,43 @@ async function requestBlocks(): Promise<boolean> {
 
         try {
             // Download batch of blocks
-            let repairCancelled = false
-            const ok = await batchDownloadBlocks(peer, startBlock, endBlock, () => {
-                repairCancelled = true
-                return false
-            })
-            if (repairCancelled) {
-                if (getSharedState.fastSyncAborted) {
-                    cooldownPeer(peer.identity, "parent repair unfinished at the fast sync timeout")
-                }
-                return false
-            }
+            const ok = await batchDownloadBlocks(peer, startBlock, endBlock, new SyncBatch())
             if (!getSharedState.runMainLoop) return false
             if (ok !== true) {
                 if (ok === false) discreditAdvertisedHeight(peer)
                 seenPeers.add(peer.identity)
                 const next = findNextAvailablePeer(seenPeers)
-                if (!next) {
-                    log.error("[requestBlocks] No more peers available to sync")
-                    return false
-                }
+                if (!next) return latestBlock() === getSharedState.lastBlockNumber
                 peer = next
                 continue
             }
             creditAdvertisedHeight(peer)
             // Trigger L2PS sync
             triggerL2PSSync(peer)
+            if (peerHeight(peer) <= getSharedState.lastBlockNumber) {
+                const next = findNextAvailablePeer(seenPeers)
+                if (!next) return latestBlock() === getSharedState.lastBlockNumber
+                peer = next
+            }
 
             log.debug(
                 `[requestBlocks] Batch sync completed. Current block: ${getSharedState.lastBlockNumber}`,
             )
         } catch (error) {
+            if (error instanceof BatchStopped) {
+                if (batchDownloadIsStopping()) {
+                    log.info(`[batchDownloadBlocks] Shutdown in progress, stopping before block ${getSharedState.lastBlockNumber + 1}`)
+                    return false
+                }
+                cooldownPeer(peer.identity, "batch budget reached")
+                if (getSharedState.fastSyncAborted) return false
+                if (getSharedState.fastSyncCount === 0) rememberExhaustedBootSource(peer.identity)
+                seenPeers.add(peer.identity)
+                const next = findNextAvailablePeer(seenPeers)
+                if (!next) return false
+                peer = next
+                continue
+            }
             if (error instanceof CommittedBlockFollowUpError) return false
             if (!getSharedState.runMainLoop) return false
             // Neither cooled nor discredited: the peer served nothing wrong
@@ -2230,7 +2282,11 @@ async function requestBlocks(): Promise<boolean> {
                     "[requestBlocks] Reached end of available blocks on peer",
                 )
                 discreditAdvertisedHeight(peer)
-                break
+                seenPeers.add(peer.identity)
+                const next = findNextAvailablePeer(seenPeers)
+                if (!next) break
+                peer = next
+                continue
             }
 
             // Handle a forked peer: continue from the recovery source,
@@ -2588,8 +2644,7 @@ async function fastSyncRoutine(peers: Peer[] = []) {
     }
 
     while (!(await requestBlocks())) {
-        if (getSharedState.isShuttingDown || getSharedState.fastSyncAborted)
-            return false
+        if (batchIsStopping()) return false
         log.debug(
             "[fastSync] Request blocks failed, retrying ... ⛔️⛔️⛔️⛔️⛔️⛔️⛔️⛔️",
         )

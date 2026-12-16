@@ -28,6 +28,23 @@ export const MAX_JSON_DEPTH = TX_MAX_NESTING + 16
  */
 export const JSON_BYTES_PER_CONTAINER = 6
 
+/**
+ * Bytes of a client's request per array or object it may open. At six bytes
+ * a 4 MiB body of `[0,0],` costs twice a body of bare numbers to parse (and
+ * over 100 ms on a validator's CPU); at sixteen, it costs what the numbers
+ * do. One request's transaction, call or storage data opens one per 100
+ * bytes or more; only combined documents (merges, blocks) need the six.
+ */
+export const CLIENT_JSON_BYTES_PER_CONTAINER = 16
+
+/**
+ * Methods whose body combines many requests (a pool merge, consensus
+ * messages carrying blocks): only a proven validator's call on one of these
+ * is parsed without the client bounds. Its other calls, a ping, a peer list,
+ * a node call, are one request each.
+ */
+export const BULK_PEER_METHODS: ReadonlySet<string> = new Set(["mempool", "consensus_routine"])
+
 /** Containers any document may open, however short. */
 export const MIN_JSON_CONTAINERS = 4096
 
@@ -68,6 +85,7 @@ export const CLIENT_JSON_MAX_MEMBERS = 4 * CLIENT_JSON_MAX_MEMBERS_PER_OBJECT
 
 /** The bounds a client's request body is parsed under. */
 export const CLIENT_JSON_LIMITS: Readonly<JsonLimits> = Object.freeze({
+    bytesPerContainer: CLIENT_JSON_BYTES_PER_CONTAINER,
     maxKeyNames: CLIENT_JSON_MAX_KEY_NAMES,
     maxMembers: CLIENT_JSON_MAX_MEMBERS,
     maxMembersPerObject: CLIENT_JSON_MAX_MEMBERS_PER_OBJECT,
@@ -84,6 +102,8 @@ export class JsonShapeError extends SyntaxError {
 export interface JsonLimits {
     maxDepth?: number
     maxContainers?: number
+    /** When maxContainers is absent: bytes per container (JSON_BYTES_PER_CONTAINER by default). */
+    bytesPerContainer?: number
     /**
      * Distinct member names a document may use, array indices ("0", "1"...)
      * not counted. JSON.parse pays most for names it has not seen in the
@@ -135,7 +155,7 @@ export function jsonShapeProblem(text: string, limits?: JsonLimits): string | nu
     const maxDepth = limits?.maxDepth ?? MAX_JSON_DEPTH
     const maxContainers = limits?.maxContainers ?? Math.max(
         MIN_JSON_CONTAINERS,
-        Math.floor(text.length / JSON_BYTES_PER_CONTAINER),
+        Math.floor(text.length / (limits?.bytesPerContainer ?? JSON_BYTES_PER_CONTAINER)),
     )
     const maxKeyNames = limits?.maxKeyNames
     const names = maxKeyNames === undefined ? null : (limits?.seenNames ?? new Set<string>())

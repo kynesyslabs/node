@@ -33,6 +33,7 @@ import {
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 
 import { parseTopicLimits, topicValidatorsFor, withinTopicLimit } from "./limits.js"
+import { SourceBudget, TX_SOURCE_BUDGET } from "./sourceBudget.js"
 import { keepScoreOnReconnect, peerScoring, VERDICT_TIMEOUT_MS, Verdicts } from "./verdicts.js"
 
 // v3: a message carries an id the parent answers with a verdict, which a v2
@@ -247,8 +248,9 @@ const blockPolicy = new BlockPolicy(Date.now, Number.isInteger(sourceBlockBurst)
     : {})
 // Before any subscription, so no message is forwarded unchecked. A block is
 // held to its size bound before the known-block check parses it.
+const txSources = new SourceBudget(TX_SOURCE_BUDGET)
 const topicValidators = topicValidatorsFor(ALL_TOPICS, topicLimits, noteOversized, {
-    [TXS_TOPIC]: validateTxDepth,
+    [TXS_TOPIC]: (peer, msg) => txSources.take(peer, msg.data.length) ? validateTxDepth(peer, msg) : "ignore",
     [BLOCKS_TOPIC]: (peer, msg) => blockPolicy.validate(peer, msg),
     [PRECOMMITS_TOPIC]: validatePrecommitShape,
 })
@@ -315,6 +317,9 @@ pubsub.addEventListener("gossipsub:message", (evt) => {
     inboundSinceLastStats[msg.topic] = (inboundSinceLastStats[msg.topic] ?? 0) + 1
     lastInboundAt = Date.now()
     const held = verdicts.hold(msg.topic, msgId, propagationSource.toString())
+    // A transaction the node cannot judge now is dropped, not handed over
+    // to be parsed anyway; blocks and heights still go, as sync relies on them.
+    if (!held && msg.topic === TXS_TOPIC) return
     send({
         type: "message",
         topic: msg.topic,

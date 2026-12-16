@@ -134,3 +134,32 @@ describe("content no serializer can write", () => {
         // four times in all: slower than the default 5 s on CI runners.
     }, 30_000)
 })
+
+describe("gasless identity txs in a full block", () => {
+    const identity = (from: number, nonce: number) => {
+        const t = tx(from, nonce)
+        t.content.type = "identity"
+        return t
+    }
+
+    it("leave the room to paying txs first and take only what is left", () => {
+        const caps = { maxTxs: 10, maxContentBytes: Number.MAX_SAFE_INTEGER }
+        const free = Array.from({ length: 40 }, (_, i) => identity(1000 + i, 1))
+        const paying = Array.from({ length: 8 }, (_, i) => tx(i, 1))
+        const picked = selectBlockTransactions(orderDeterministically([...free, ...paying]), 7, false, caps)
+        expect(picked).toHaveLength(10)
+        expect(picked.filter((t: any) => t.content.type === "native")).toHaveLength(8)
+    })
+
+    it("keep a sender's nonces contiguous: a paying tx behind its own identity tx waits with it", () => {
+        const caps = { maxTxs: 2, maxContentBytes: Number.MAX_SAFE_INTEGER }
+        const mixed = [identity(1, 1), tx(1, 2)]
+        const picked = selectBlockTransactions(orderDeterministically([...mixed, tx(2, 1), tx(3, 1)]), 7, false, caps)
+        expect(picked.map((t: any) => t.content.from)).not.toContain(sender(1))
+    })
+
+    it("are taken as before when the block has room for everything", () => {
+        const all = orderDeterministically([identity(1, 1), tx(2, 1)])
+        expect(selectBlockTransactions(all, 7, false)).toEqual(all)
+    })
+})

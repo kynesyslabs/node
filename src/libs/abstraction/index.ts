@@ -22,6 +22,12 @@ import Chain from "../blockchain/chain"
 import fs from "fs"
 import { getSharedState } from "@/utilities/sharedState"
 import TxValidatorPool from "../blockchain/validation/txValidatorPool"
+import {
+    noteRefusedSignature,
+    signatureMemoKey,
+    signatureRefusedBefore,
+    telegramAttestationSizeRefusal,
+} from "./telegramAttestation"
 
 /**
  * Verifies telegram dual signature attestation (user + bot signatures)
@@ -66,6 +72,12 @@ async function verifyTelegramProof(
                 message: "Invalid telegram attestation format",
             }
         }
+
+        const sizeRefusal = telegramAttestationSizeRefusal(
+            telegramAttestation.payload,
+            (telegramAttestation.signature as { data?: unknown }).data,
+        )
+        if (sizeRefusal) return { success: false, message: sizeRefusal }
 
         // REVIEW: Enhanced input validation with type safety and normalization
         // Validate attestation data types first (trusted source should have proper format)
@@ -154,6 +166,20 @@ async function verifyTelegramProof(
 
         // Prepare the message that was signed (stringify the payload for consistent hashing)
         const messageToVerify = JSON.stringify(attestationPayload)
+        const memoKey = signatureMemoKey(
+            String(botAddress),
+            String(signature.type),
+            signature.data,
+            messageToVerify,
+            String(attestationPayload.public_key),
+            String(attestationPayload.signature),
+        )
+        if (signatureRefusedBefore(memoKey)) {
+            return {
+                success: false,
+                message: "Telegram attestation signature verification failed before",
+            }
+        }
 
         // Both signatures are checked in this thread, not on the worker pool:
         // apply re-checks a Telegram link, and a pool that is busy or down
@@ -166,6 +192,7 @@ async function verifyTelegramProof(
         })
 
         if (!botSignatureValid) {
+            noteRefusedSignature(memoKey)
             return {
                 success: false,
                 message: "Bot signature verification failed",
@@ -182,6 +209,7 @@ async function verifyTelegramProof(
         })
 
         if (!userSignatureValid) {
+            noteRefusedSignature(memoKey)
             return {
                 success: false,
                 message: "User challenge signature verification failed",

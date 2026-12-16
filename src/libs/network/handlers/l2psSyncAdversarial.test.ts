@@ -17,6 +17,10 @@ const joined = ["sync-a", "sync-b", "sync-c"]
 const subnets = Array.from({ length: 11 }, (_, i) => `joined-${i + 1}`)
 const addTransaction = jest.fn(async (_uid: string) => ({ success: true }))
 
+// Sources here are staked and rows valid: what is under test is paging.
+jest.mock("../../consensus/stakedSet", () => ({ isStaked: async () => true }))
+jest.mock("../../l2ps/syncedRowRefusal", () => ({ syncedL2PSRowRefusal: async () => null }))
+
 mockHandlerModules({
     executor: { getSubnetTransactions },
     mempool: { getByUID, addTransaction },

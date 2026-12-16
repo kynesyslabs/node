@@ -47,7 +47,8 @@ const { PeerConnection } = await import("../transport/PeerConnection")
 const { MessageFramer } = await import("../transport/MessageFramer")
 const { SignatureVerifier } = await import("./verifier")
 const { ReplayCache } = await import("./replayCache")
-const { SignatureMode } = await import("./types")
+const { timestampedSignedData } = await import("./signedData")
+const { SignatureAlgorithm, SignatureMode } = await import("./types")
 const { OmniOpcode } = await import("../protocol/opcodes")
 
 class FakeSocket extends EventEmitter {
@@ -87,6 +88,41 @@ async function sentFrame(opcode = OmniOpcode.NODE_CALL, payload = Buffer.from("h
     const framer = new MessageFramer()
     framer.addData(socket.written[0])
     return framer.extractMessage()!
+}
+
+function signedFrame(
+    keyPair: { publicKey: Buffer; privateKey: Buffer },
+    timestamp: number,
+    payload: Buffer,
+    sequence: number,
+    opcode = OmniOpcode.PROTO_PING,
+) {
+    const header = { version: 1, opcode, sequence, payloadLength: payload.length }
+    const signedData = timestampedSignedData(
+        OUR_GENESIS,
+        US,
+        opcode,
+        sequence,
+        timestamp,
+        payload,
+    )
+    const signature = Buffer.from(
+        forge.pki.ed25519.sign({
+            message: signedData,
+            privateKey: keyPair.privateKey,
+        }),
+    )
+    return {
+        header,
+        payload,
+        auth: {
+            algorithm: SignatureAlgorithm.ED25519,
+            signatureMode: SignatureMode.SIGN_TIMESTAMPED_PAYLOAD_HASH,
+            timestamp,
+            identity: keyPair.publicKey,
+            signature,
+        },
+    }
 }
 
 const verify = (m: any) => SignatureVerifier.verify(m.auth, m.header, m.payload, true)
@@ -148,6 +184,37 @@ describe("Omni auth replay cache under a flood of free keys", () => {
             const again = await verify(m)
             expect(again.valid).toBe(false)
             expect(again.error).toMatch(/replay/i)
+        } finally {
+            verifier.replayCache = real
+            stakedKeys.clear()
+        }
+    })
+
+    it("admits concurrent same-millisecond frames from a key after future-dated traffic from other keys", async () => {
+        const verifier = SignatureVerifier as any
+        const real = verifier.replayCache
+        verifier.replayCache = new ReplayCache(5 * 60_000, 4, 4, 8)
+        try {
+            const now = Date.now()
+            const other = keys()
+            const peer = keys()
+            stakedKeys.add("0x" + peer.publicKey.toString("hex"))
+
+            for (let i = 0; i < 20; i++) {
+                const f = signedFrame(other, now + 290_000 + i, Buffer.from(`f-${i}`), i + 1)
+                expect((await verify(f)).valid).toBe(true)
+            }
+
+            const first = signedFrame(peer, now, Buffer.from("p-1"), 101)
+            const second = signedFrame(peer, now, Buffer.from("p-2"), 102)
+            const earlier = signedFrame(peer, now - 5, Buffer.from("p-0"), 100)
+            expect((await verify(first)).valid).toBe(true)
+            expect((await verify(second)).valid).toBe(true)
+            expect((await verify(earlier)).valid).toBe(true)
+
+            const replay = await verify(first)
+            expect(replay.valid).toBe(false)
+            expect(replay.error).toMatch(/replay/i)
         } finally {
             verifier.replayCache = real
             stakedKeys.clear()
@@ -228,12 +295,13 @@ describe("ReplayCache", () => {
     it("still refuses a replay of an early-evicted frame when every sender slot is taken", () => {
         const cache = new ReplayCache(WINDOW, 1, 2)
         expect(cache.admit("a", "da", 1000, 1000)).toBe("admitted")
-        // b's entry pushes a's out of the one-entry cache into a's floor.
+        expect(cache.admit("a", "da2", 1001, 1001)).toBe("admitted")
         expect(cache.admit("b", "db", 1001, 1001)).toBe("admitted")
-        // A third sender would need a slot while a's floor is live: refused,
-        // not made room for by forgetting a.
+        // A third sender would need a slot while a's floor and b's entry are live:
+        // refused, not made room for by dropping a live record.
         expect(cache.admit("c", "dc", 1002, 1002)).toBe("full")
         expect(cache.admit("a", "da", 1000, 1010)).toBe("replayed")
+        expect(cache.admit("a", "da2", 1001, 1010)).toBe("replayed")
         expect(cache.admit("b", "db", 1001, 1010)).toBe("replayed")
         expect(cache.admit("a", "dn", 1005, 1010)).toBe("admitted")
     })
@@ -307,8 +375,101 @@ describe("ReplayCache", () => {
             for (const [lid, digest, lts] of live) {
                 if (lts >= now - WINDOW) expect(cache.admit(lid, digest, lts, now)).toBe("replayed")
             }
-            expect(cache.size).toBeLessThanOrEqual(8)
+            expect(cache.size).toBeLessThanOrEqual(6 * 2 * 8)
             expect(cache.senders).toBeLessThanOrEqual(6)
         }
+    })
+
+    it("isolates each sender's entries and floor from future-dated entries of other keys", () => {
+        const cache = new ReplayCache(WINDOW, 4, 4, 8)
+        const now = 10_000
+
+        // Fill other keys with future-dated entries well past the per-sender bound.
+        for (let k = 0; k < 4; k++) {
+            for (let i = 0; i < 12; i++) {
+                cache.admit(`other-${k}`, `x-${k}-${i}`, now + WINDOW - 1, now)
+            }
+        }
+
+        // Both a reserved sender and an active unreserved sender keep their own present state.
+        expect(cache.admit("peer", "p1", now, now, true)).toBe("admitted")
+        expect(cache.admit("peer", "p2", now, now, true)).toBe("admitted")
+        expect(cache.admit("peer", "p0", now - 5, now, true)).toBe("admitted")
+        expect(cache.admit("other-0", "o1", now, now)).toBe("replayed") // other-0 overflowed its own future cap
+        // Replays from every sender remain refused.
+        expect(cache.admit("peer", "p1", now, now, true)).toBe("replayed")
+        expect(cache.admit("peer", "p2", now, now, true)).toBe("replayed")
+        expect(cache.admit("other-0", "x-0-0", now + WINDOW - 1, now)).toBe("replayed")
+        expect(cache.admit("other-0", "x-0-11", now + WINDOW - 1, now)).toBe("replayed")
+    })
+
+    it("isolates an active unreserved sender from other keys' future-dated entries", () => {
+        const cache = new ReplayCache(WINDOW, 4, 5)
+        const now = 10_000
+
+        expect(cache.admit("active", "a1", now, now)).toBe("admitted")
+        for (let k = 0; k < 4; k++) {
+            for (let i = 0; i < 12; i++) {
+                cache.admit(`other-${k}`, `x-${k}-${i}`, now + WINDOW - 1, now)
+            }
+        }
+
+        expect(cache.admit("active", "a2", now, now)).toBe("admitted")
+        expect(cache.admit("active", "a0", now - 5, now)).toBe("admitted")
+        expect(cache.admit("active", "a1", now, now)).toBe("replayed")
+    })
+
+    it("does not count future-dated entries toward eviction of a sender's present entries", () => {
+        const cache = new ReplayCache(WINDOW, 3, 4)
+        const now = 10_000
+
+        for (let i = 0; i < 3; i++) {
+            expect(cache.admit("a", `f${i}`, now + WINDOW - 1, now)).toBe("admitted")
+        }
+        // Present entries use their own per-sender cap and are not evicted by future ones.
+        expect(cache.admit("a", "p1", now, now)).toBe("admitted")
+        expect(cache.admit("a", "p2", now, now)).toBe("admitted")
+        expect(cache.admit("a", "p0", now - 2, now)).toBe("admitted")
+        // Every recorded present and future digest is still refused on replay.
+        expect(cache.admit("a", "p1", now, now)).toBe("replayed")
+        expect(cache.admit("a", "f0", now + WINDOW - 1, now)).toBe("replayed")
+    })
+
+    it("keeps tracked keys and entries bounded across many keys while keeping reserved keys admitted", () => {
+        const cache = new ReplayCache(WINDOW, 4, 5, 8)
+        const now = 10_000
+
+        let refusedFull = 0
+        for (let k = 0; k < 40; k++) {
+            for (let i = 0; i < 10; i++) {
+                const ts = i % 2 === 0 ? now + i : now + WINDOW - 1
+                const res = cache.admit(`key-${k}`, `d-${k}-${i}`, ts, now)
+                if (res === "full") refusedFull++
+            }
+        }
+
+        expect(refusedFull).toBeGreaterThan(0)
+        expect(cache.senders).toBe(5)
+        expect(cache.size).toBeLessThanOrEqual(5 * 2 * 4)
+
+        // Reserved keys remain admitted with their own bound even when unreserved slots are full.
+        for (let i = 0; i < 8; i++) {
+            expect(cache.admit("validator", `v-${i}`, now, now, true)).toBe("admitted")
+        }
+        expect(cache.senders).toBe(6)
+        expect(cache.admit("validator", "v-0", now, now, true)).toBe("replayed")
+        expect(cache.admit("new-unreserved", "u-0", now, now, false)).toBe("full")
+
+        // Promoting an existing unreserved sender to reserved releases its unreserved slot.
+        expect(cache.admit("key-0", "promoted", now + WINDOW, now, true)).toBe("admitted")
+        expect(cache.admit("new-unreserved", "u-0", now, now, false)).toBe("admitted")
+        expect(cache.senders).toBe(7)
+        expect(cache.admit("still-full", "u-1", now, now, false)).toBe("full")
+
+        // Once the window passes, expired senders and entries are released.
+        const later = now + 2 * WINDOW + 1
+        expect(cache.admit("fresh", "m0", later, later)).toBe("admitted")
+        expect(cache.senders).toBe(1)
+        expect(cache.size).toBe(1)
     })
 })

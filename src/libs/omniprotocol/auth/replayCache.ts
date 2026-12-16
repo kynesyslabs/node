@@ -1,63 +1,59 @@
 export type AdmitResult = "admitted" | "replayed" | "full"
 
+export const DEFAULT_MAX_ENTRIES_PER_SENDER = 128
+export const DEFAULT_MAX_SENDERS = 2_048
+export const DEFAULT_MAX_RESERVED_ENTRIES_PER_SENDER = 1_024
+
 /**
  * Remembers which authenticated messages have been accepted while their
  * timestamps are still inside the freshness window, so each is accepted once.
  *
- * Memory is capped. When the entry cap forces an entry out before its window
- * ends, the sender's floor is raised to that entry's timestamp and anything
- * from that sender at or below it is refused, so an early eviction never
- * reopens a replay.
+ * Replay state is kept per sender key. Each sender tracks its own seen
+ * digests, present (`timestamp <= now`) and future (`timestamp > now`) entry
+ * heaps, and eviction floor, so entries from one sender never evict another
+ * sender's entries or raise another sender's floor, and future-dated entries
+ * do not count toward evicting present ones. When a sender exceeds its own
+ * entry bound, its earliest entry in that bucket is evicted and raises that
+ * sender's floor to that timestamp, refusing anything from that sender at or
+ * below it so early eviction never reopens a replay.
  *
- * Every record belongs to one sender and is checked against that sender only:
- * nothing one sender sends, and no timestamp it picks (the verifier accepts
- * them up to the skew ahead), moves the cutoff for anyone else. The number of
- * senders with live records is capped instead. A live record is never
- * dropped, so a sender that would need a new slot while every slot is live is
- * refused ("full") until one expires; senders that already hold a slot are
- * not affected. A reserved sender (a staked validator) is never refused for
- * room: keys cost nothing, so the sender table can be filled by anyone, and
- * the validator set bounds how far reserved senders take it past the cap.
+ * The number of unreserved sender keys with live records is capped at
+ * `maxSenders`. Live records are never dropped; a new unreserved sender is
+ * refused ("full") while all unreserved slots hold live records. Reserved
+ * senders are admitted regardless of the unreserved sender cap and use the
+ * reserved per-sender entry bound.
  *
- * Records expire by timestamp, not by arrival: the verifier accepts
- * timestamps up to the skew on either side, so arrival order says nothing
- * about which record leaves the window first. Entries and floors are kept in
- * min-heaps by timestamp, so pruning takes exactly the expired ones and early
- * eviction takes the entry closest to expiry.
+ * Records expire by timestamp, not by arrival. A per-sender expiry min-heap
+ * tracks each sender's earliest live timestamp so expired entries, floors,
+ * and sender slots are pruned in timestamp order.
  */
 export class ReplayCache {
-    private readonly seen = new Map<string, Entry>()
-    /** The entries of `seen`, earliest timestamp on top. */
-    private readonly entryHeap = new MinHeap<Entry>()
-    private readonly floors = new Map<string, number>()
-    /**
-     * Floors by value, earliest on top. A raise pushes the new value and
-     * leaves the old one behind; an item whose value is no longer the
-     * sender's floor is skipped when it surfaces.
-     */
-    private readonly floorHeap = new MinHeap<{ identity: string; timestamp: number; seq: number }>()
-    /** Live records (entries plus a floor) per sender; a sender holds a slot while it has any. */
-    private readonly records = new Map<string, number>()
+    private readonly sendersMap = new Map<string, SenderState>()
+    /** Earliest live timestamp per sender for O(log n) expiration pruning. */
+    private readonly expiryHeap = new MinHeap<SenderExpiry>()
+    private unreservedSenders = 0
+    private totalEntries = 0
     private seq = 0
 
     constructor(
         private readonly windowMs: number,
-        private readonly maxEntries = 100_000,
-        private readonly maxSenders = 50_000,
+        private readonly maxEntriesPerSender = DEFAULT_MAX_ENTRIES_PER_SENDER,
+        private readonly maxSenders = DEFAULT_MAX_SENDERS,
+        private readonly maxReservedEntriesPerSender = maxEntriesPerSender,
     ) {}
 
     get size(): number {
-        return this.seen.size
+        return this.totalEntries
     }
 
     get senders(): number {
-        return this.records.size
+        return this.sendersMap.size
     }
 
     /**
      * "admitted" when this message is new and is now recorded; "replayed"
      * when it was seen before or falls under the sender's floor; "full" when
-     * the sender holds no slot and none is free.
+     * an unreserved sender holds no slot and none is free.
      */
     admit(
         identity: string,
@@ -68,88 +64,193 @@ export class ReplayCache {
     ): AdmitResult {
         this.prune(now)
 
-        const floor = this.floors.get(identity)
-        if (floor !== undefined && timestamp <= floor) return "replayed"
-
-        const key = identity + ":" + digest
-        if (this.seen.has(key)) return "replayed"
-        if (
-            !reserved &&
-            !this.records.has(identity) &&
-            this.records.size >= this.maxSenders
-        ) {
-            return "full"
+        let sender = this.sendersMap.get(identity)
+        if (sender) {
+            if (reserved && !sender.reserved) {
+                sender.reserved = true
+                this.unreservedSenders--
+            }
+            this.promoteFutureEntries(sender, now)
+            if (sender.floor !== undefined && timestamp <= sender.floor) {
+                return "replayed"
+            }
+            if (sender.seen.has(digest)) return "replayed"
+        } else {
+            if (!reserved && this.unreservedSenders >= this.maxSenders) {
+                return "full"
+            }
+            sender = {
+                identity,
+                reserved,
+                seen: new Set<string>(),
+                presentHeap: new MinHeap<SenderEntry>(),
+                futureHeap: new MinHeap<SenderEntry>(),
+                floor: undefined,
+                nextExpiry: timestamp,
+            }
+            this.sendersMap.set(identity, sender)
+            if (!reserved) this.unreservedSenders++
+            this.pushExpiry(identity, timestamp)
         }
 
-        const entry: Entry = { key, identity, timestamp, seq: this.seq++ }
-        this.seen.set(key, entry)
-        this.entryHeap.push(entry)
-        this.hold(identity)
+        const entry: SenderEntry = { digest, timestamp, seq: this.seq++ }
+        sender.seen.add(digest)
+        this.totalEntries++
 
-        // The evicted entry's sender already holds a slot, so this never
-        // needs a new one and never drops a live record.
-        while (this.seen.size > this.maxEntries) this.evictEarliest()
+        const limit = this.entryLimit(sender)
+        if (timestamp > now) {
+            sender.futureHeap.push(entry)
+            while (sender.futureHeap.size > limit) {
+                this.evictEarliest(sender, sender.futureHeap)
+            }
+        } else {
+            sender.presentHeap.push(entry)
+            while (sender.presentHeap.size > limit) {
+                this.evictEarliest(sender, sender.presentHeap)
+            }
+        }
+
+        if (timestamp < sender.nextExpiry) {
+            sender.nextExpiry = timestamp
+            this.pushExpiry(identity, timestamp)
+        }
         return "admitted"
+    }
+
+    private entryLimit(sender: SenderState): number {
+        return sender.reserved
+            ? this.maxReservedEntriesPerSender
+            : this.maxEntriesPerSender
     }
 
     private prune(now: number): void {
         const cutoff = now - this.windowMs
-        for (let top = this.entryHeap.peek(); top && top.timestamp < cutoff; top = this.entryHeap.peek()) {
-            this.entryHeap.pop()
-            this.seen.delete(top.key)
-            this.release(top.identity)
-        }
-        for (let top = this.floorHeap.peek(); top && top.timestamp < cutoff; top = this.floorHeap.peek()) {
-            this.floorHeap.pop()
-            if (this.floors.get(top.identity) !== top.timestamp) continue
-            this.floors.delete(top.identity)
-            this.release(top.identity)
-        }
-    }
+        for (
+            let top = this.expiryHeap.peek();
+            top && top.timestamp < cutoff;
+            top = this.expiryHeap.peek()
+        ) {
+            this.expiryHeap.pop()
+            const sender = this.sendersMap.get(top.identity)
+            if (!sender || top.timestamp !== sender.nextExpiry) continue
 
-    private evictEarliest(): void {
-        const entry = this.entryHeap.pop()
-        if (!entry) return
-        this.seen.delete(entry.key)
-
-        const { identity, timestamp } = entry
-        const previous = this.floors.get(identity)
-        if (previous === undefined) this.hold(identity)
-        if (previous === undefined || timestamp > previous) {
-            this.floors.set(identity, timestamp)
-            this.floorHeap.push({ identity, timestamp, seq: this.seq++ })
-            // Superseded values wait in the heap until they expire; rebuild
-            // before they outnumber the floors, so the heap stays within a
-            // constant of the floor count.
-            if (this.floorHeap.size > 2 * this.floors.size + 64) {
-                this.floorHeap.reset(
-                    [...this.floors].map(([id, ts]) => ({
-                        identity: id,
-                        timestamp: ts,
-                        seq: this.seq++,
-                    })),
-                )
+            this.pruneSender(sender, cutoff)
+            const next = this.earliestTimestamp(sender)
+            if (next === undefined) {
+                this.removeSender(sender)
+            } else {
+                sender.nextExpiry = next
+                this.pushExpiry(sender.identity, next)
             }
         }
-        this.release(identity)
     }
 
-    private hold(identity: string): void {
-        this.records.set(identity, (this.records.get(identity) ?? 0) + 1)
+    private pruneSender(sender: SenderState, cutoff: number): void {
+        this.pruneHeap(sender, sender.presentHeap, cutoff)
+        this.pruneHeap(sender, sender.futureHeap, cutoff)
+        if (sender.floor !== undefined && sender.floor < cutoff) {
+            sender.floor = undefined
+        }
     }
 
-    private release(identity: string): void {
-        const left = (this.records.get(identity) ?? 0) - 1
-        if (left > 0) this.records.set(identity, left)
-        else this.records.delete(identity)
+    private pruneHeap(
+        sender: SenderState,
+        heap: MinHeap<SenderEntry>,
+        cutoff: number,
+    ): void {
+        for (
+            let top = heap.peek();
+            top && top.timestamp < cutoff;
+            top = heap.peek()
+        ) {
+            heap.pop()
+            if (sender.seen.delete(top.digest)) this.totalEntries--
+        }
+    }
+
+    private promoteFutureEntries(sender: SenderState, now: number): void {
+        let promoted = false
+        for (
+            let top = sender.futureHeap.peek();
+            top && top.timestamp <= now;
+            top = sender.futureHeap.peek()
+        ) {
+            sender.futureHeap.pop()
+            sender.presentHeap.push(top)
+            promoted = true
+        }
+        if (promoted) {
+            const limit = this.entryLimit(sender)
+            while (sender.presentHeap.size > limit) {
+                this.evictEarliest(sender, sender.presentHeap)
+            }
+        }
+    }
+
+    private evictEarliest(
+        sender: SenderState,
+        heap: MinHeap<SenderEntry>,
+    ): void {
+        const entry = heap.pop()
+        if (!entry) return
+        if (sender.seen.delete(entry.digest)) this.totalEntries--
+        if (sender.floor === undefined || entry.timestamp > sender.floor) {
+            sender.floor = entry.timestamp
+        }
+    }
+
+    private earliestTimestamp(sender: SenderState): number | undefined {
+        let earliest = sender.floor
+        const present = sender.presentHeap.peek()?.timestamp
+        if (present !== undefined && (earliest === undefined || present < earliest)) {
+            earliest = present
+        }
+        const future = sender.futureHeap.peek()?.timestamp
+        if (future !== undefined && (earliest === undefined || future < earliest)) {
+            earliest = future
+        }
+        return earliest
+    }
+
+    private removeSender(sender: SenderState): void {
+        if (!sender.reserved) this.unreservedSenders--
+        this.sendersMap.delete(sender.identity)
+    }
+
+    private pushExpiry(identity: string, timestamp: number): void {
+        this.expiryHeap.push({ identity, timestamp, seq: this.seq++ })
+        if (this.expiryHeap.size > 2 * this.sendersMap.size + 64) {
+            this.expiryHeap.reset(
+                [...this.sendersMap.values()].map(sender => ({
+                    identity: sender.identity,
+                    timestamp: sender.nextExpiry,
+                    seq: this.seq++,
+                })),
+            )
+        }
     }
 }
 
-interface Entry {
-    key: string
+interface SenderEntry {
+    digest: string
+    timestamp: number
+    seq: number
+}
+
+interface SenderExpiry {
     identity: string
     timestamp: number
     seq: number
+}
+
+interface SenderState {
+    readonly identity: string
+    reserved: boolean
+    readonly seen: Set<string>
+    readonly presentHeap: MinHeap<SenderEntry>
+    readonly futureHeap: MinHeap<SenderEntry>
+    floor: number | undefined
+    nextExpiry: number
 }
 
 /** Binary min-heap by timestamp, ties broken by insertion. */

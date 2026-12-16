@@ -6,13 +6,17 @@ import { READ_PAGE_MAX_BYTES, TX_REPLY_ROW_OVERHEAD_BYTES } from "src/utilities/
 // Nested lookups share a refusal even if a handler translates the exception.
 export class BlockReadBudget {
     refused = false
-    private remaining = READ_PAGE_MAX_BYTES
+    private remaining: number
+
+    constructor(readonly limit = READ_PAGE_MAX_BYTES) {
+        this.remaining = limit
+    }
 
     needsReplyCheck(value: unknown): boolean {
         // Unmetered results have no size estimate. Otherwise reserve room
         // for the envelope and array separators between candidate transactions.
         const separators = Array.isArray(value) ? value.length : 0
-        return this.remaining === READ_PAGE_MAX_BYTES ||
+        return this.remaining === this.limit ||
             this.remaining <= TX_REPLY_ROW_OVERHEAD_BYTES + separators
     }
 

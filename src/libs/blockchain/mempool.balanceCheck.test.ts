@@ -5,7 +5,7 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
 import { getSharedState } from "@/utilities/sharedState"
-import { installPoolStorageMocks, installPoolValidationMocks } from "./mempool.fixtures"
+import { installPoolStorageMocks, installPoolValidationMocks, validatedHashes } from "./mempool.fixtures"
 
 const inserted = installPoolStorageMocks()
 const balances = new Map<string, bigint>()
@@ -38,6 +38,11 @@ mock.module("src/libs/blockchain/gcr/gcr", () => ({
             balanceReads.push(address)
             if (balanceReadError) throw balanceReadError
             return balances.get(address.toLowerCase()) ?? 0n
+        },
+        getAccountBalancesOrThrow: async (addresses: string[]) => {
+            balanceReads.push(...addresses)
+            if (balanceReadError) throw balanceReadError
+            return new Map(addresses.map(address => [address, balances.get(address.toLowerCase()) ?? 0n]))
         },
         getAccountNonce: async () => 7,
     },
@@ -236,7 +241,7 @@ beforeEach(() => {
         },
     }
     // A gossiped transaction that enters the pool is one the next check reads
-    ;(Mempool as any).addTransaction = async (tx: Transaction) => {
+    ;(Mempool as any).storeTransaction = async (tx: Transaction) => {
         await Promise.resolve()
         pooled.push(tx)
         return { confirmationBlock: 101, error: null }
@@ -312,6 +317,23 @@ describe("Mempool.receive fee-payer balance check", () => {
         await Mempool.receive([mergeRow(st)], false)
         expect(inserted).toHaveLength(0)
         expect(balanceReads).toEqual([SENDER.toLowerCase()])
+    })
+
+    it("refuses a peer's unfunded tx before its signature is checked, reading balances in one batch", async () => {
+        balances.set(SENDER.toLowerCase(), 3n)
+        const st = await buildStorageTx()
+        validatedHashes.length = 0
+        await Mempool.receive([mergeRow(st)], false, { mergePeer: "peer-a" })
+        expect(inserted).toHaveLength(0)
+        expect(validatedHashes).not.toContain(st.hash)
+        expect(balanceReads).toEqual([SENDER.toLowerCase()])
+    })
+
+    it("logs a few of a batch's refusals and counts the rest", () => {
+        logged.length = 0
+        ;(Mempool as any).logRefusals(Array.from({ length: 50 }, (_, i) => [`0x${i}`, "unfunded"]))
+        expect(logged).toHaveLength(4)
+        expect(logged[3]).toContain("47 more")
     })
 
     it("fails the merge and keeps the pool unchanged on a balance read error", async () => {

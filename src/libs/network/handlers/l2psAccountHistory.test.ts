@@ -6,6 +6,7 @@
  */
 
 import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { MAX_HISTORY_AUTH_MESSAGE_BYTES } from "@/libs/l2ps/historyAuth"
 import { PUBLIC_READ_PAGE_MAX_BYTES, READ_PAGE_MAX_BYTES } from "src/utilities/constants"
 
 const getAccountTransactions = jest.fn()
@@ -35,12 +36,13 @@ jest.mock("@/libs/l2ps/parallelNetworks", () => ({
     },
 }))
 
-jest.mock("src/utilities/sharedState", () => ({ getSharedState: {} }))
+const NODE_KEY = "0x" + "ab".repeat(32)
+jest.mock("src/utilities/sharedState", () => ({ getSharedState: { publicKeyHex: NODE_KEY } }))
 
 // Every log level is a no-op; the handler's logging is not under test here.
 jest.mock("src/utilities/logger", () => ({ __esModule: true, default: new Proxy({}, { get: () => jest.fn() }) }))
 
-const { l2psHandlers } = await import("./l2psHandlers")
+const { l2psHandlers, verifyHistorySignature } = await import("./l2psHandlers")
 
 const structured = {
     data: ["native", { message: "rfq", envelope: { id: "chan-1", sig: "0xabc" } }],
@@ -202,5 +204,62 @@ describe("getL2PSAccountTransactions", () => {
         expect(response.result).toBe(403)
         expect(getAccountTransactions).not.toHaveBeenCalled()
         expect(decryptTx).not.toHaveBeenCalled()
+    })
+
+    it("refuses padded, leading-zero and trailing-character timestamps before signature verification", async () => {
+        const now = Date.now()
+        const ts = now.toString()
+        const invalidTimestamps = [
+            ts + "A".repeat(100_000),
+            "0".repeat(100_000) + ts,
+            "0" + ts,
+            ts + "abc",
+            ts + ":extra",
+        ]
+        for (const timestamp of invalidTimestamps) {
+            for (const extra of [{}, { signatureVersion: 2, host: NODE_KEY }]) {
+                verify.mockClear()
+                const response: any = {}
+                await l2psHandlers.getL2PSAccountTransactions(
+                    { ...request(), ...extra, timestamp } as any,
+                    response,
+                    "",
+                )
+                expect(response.result).toBe(400)
+                expect(verify).not.toHaveBeenCalled()
+                expect(getAccountTransactions).not.toHaveBeenCalled()
+            }
+        }
+    })
+
+    it("passes bounded signed messages to verify for honest v1 and v2 requests", async () => {
+        getAccountTransactions.mockResolvedValue([])
+        const ts = Date.now().toString()
+        for (const extra of [{}, { signatureVersion: 2, host: NODE_KEY }]) {
+            verify.mockClear()
+            const response: any = {}
+            await l2psHandlers.getL2PSAccountTransactions(
+                { ...request(), ...extra, timestamp: ts } as any,
+                response,
+                "",
+            )
+            expect(response.result).toBe(200)
+            expect(verify).toHaveBeenCalledTimes(1)
+            const [signedMessage] = verify.mock.calls[0] as unknown as [string]
+            expect(Buffer.byteLength(signedMessage, "utf8")).toBeLessThanOrEqual(MAX_HISTORY_AUTH_MESSAGE_BYTES)
+        }
+    })
+
+    it("refuses a signed message exceeding the byte bound before calling verify", async () => {
+        const req = request()
+        const oversized = "a".repeat(MAX_HISTORY_AUTH_MESSAGE_BYTES + 1)
+        const okOversized = await verifyHistorySignature(oversized, req.signature, req.address)
+        expect(okOversized).toBe(false)
+        expect(verify).not.toHaveBeenCalled()
+
+        const atLimit = "a".repeat(MAX_HISTORY_AUTH_MESSAGE_BYTES)
+        const okAtLimit = await verifyHistorySignature(atLimit, req.signature, req.address)
+        expect(okAtLimit).toBe(true)
+        expect(verify).toHaveBeenCalledTimes(1)
     })
 })

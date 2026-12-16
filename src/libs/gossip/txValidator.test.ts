@@ -77,6 +77,35 @@ describe("validateTxMessage origin budget", () => {
         verify.mockImplementation(async () => true)
         expect((await validateTxMessage(envelope(TXS_ORIGIN_BURST + 1), "honest")).result).toBe("accept")
     })
+
+    it("charges the origin before parsing, so messages refused after the parse still use it up", async () => {
+        // Each refused for a reason found only after parsing: a known envelope
+        verify.mockImplementation(async () => true)
+        expect((await validateTxMessage(envelope(0), "replayer")).result).toBe("accept")
+        for (let i = 1; i < TXS_ORIGIN_BURST; i++) {
+            expect((await validateTxMessage(envelope(0), "replayer")).result).toBe("ignore")
+        }
+        const parse = spyOn(JSON, "parse")
+        try {
+            expect((await validateTxMessage(envelope(0), "replayer")).result).toBe("ignore")
+            expect(parse).not.toHaveBeenCalled()
+        } finally {
+            parse.mockRestore()
+        }
+    })
+
+    it("rejects a tx with no signed reference block, so the peer that sent it loses score", async () => {
+        const bare = new TextEncoder().encode(
+            JSON.stringify({
+                data: { valid: true, reference_block: 100, transaction: { hash: "0x" + "ee".repeat(32), content: {} } },
+                signature: { type: "ed25519", data: "0x" + "bb".repeat(64) },
+                rpc_public_key: { type: "ed25519", data: PUBLISHER },
+                relay_signature: { type: "ed25519", data: "0x" + "dd".repeat(64) },
+            }),
+        )
+        expect((await validateTxMessage(bare, "sloppy")).result).toBe("reject")
+        expect(verify).not.toHaveBeenCalled()
+    })
 })
 
 function signedEnvelope(

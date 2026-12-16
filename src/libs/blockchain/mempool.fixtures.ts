@@ -42,12 +42,18 @@ export function installPoolStorageMocks(mockInsert = true): Array<Record<string,
  * What remains is the edit binding and the type rules. Call before importing
  * the mempool.
  */
+/** Hashes the mocked validator pool was asked to verify, in order. */
+export const validatedHashes: string[] = []
+
 export function installPoolValidationMocks(): void {
     mock.module("src/libs/blockchain/validation/txValidatorPool", () => ({
         __esModule: true,
         default: {
             getInstance: () => ({
-                validate: async (txs: Array<{ hash: string }>) => txs.map(t => ({ valid: true, hash: t.hash })),
+                validate: async (txs: Array<{ hash: string }>) => {
+                    validatedHashes.push(...txs.map(t => t.hash))
+                    return txs.map(t => ({ valid: true, hash: t.hash }))
+                },
                 verifyRelayTx: async (tx: Transaction, refuseSmallOrderEd25519: boolean) => {
                     const { verifySystemRelayTx } = await import("./validation/systemRelayTx")
                     return verifySystemRelayTx(tx, refuseSmallOrderEd25519)

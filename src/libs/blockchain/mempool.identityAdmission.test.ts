@@ -968,11 +968,12 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                         expect(insertedRows.map(r => r.hash)).toEqual(["0xs-edge"])
                     })
 
-                    it("still takes one over the limit that a block with a proof of lock, or a quorum's vouch, decided", async () => {
+                    it("refuses one over the limit on a rebuilt block, a released list or a quorum's vouch too", async () => {
                         await Mempool.receive([sized("0xs-locked", MOST + 1, 1450)], false, { rebuild: true })
                         await Mempool.receive([sized("0xs-vouched", MOST + 1)], false, { vouched: true })
-                        await Mempool.receive([bare("0xs-locked-row", MOST, txWireBytes)], false, { rebuild: true })
-                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-locked", "0xs-vouched", "0xs-locked-row"])
+                        await Mempool.receive([sized("0xs-both", MOST + 1)], false, { rebuild: true, vouched: true })
+                        await Mempool.receive([sized("0xs-fits", MOST, 1450)], false, { rebuild: true })
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-fits"])
                     })
 
                     it("does not hold other transactions to it", async () => {

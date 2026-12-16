@@ -11,7 +11,7 @@ import { decodeNodeCallRequest, encodeNodeCallRequest } from "src/libs/omniproto
 
 const names = (n: number, from = 0) =>
     Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${from + i}`, 0]))
-const flatBody = (n: number) => JSON.stringify({ method: "nodeCall", params: [names(n)] })
+const flatBody = (n: number, method = "nodeCall") => JSON.stringify({ method, params: [names(n)] })
 const request = (body: string) => new Request("http://node/", { method: "POST", body })
 const unsigned = { verified: false, bodyHash: null }
 const MAX = 8 * 1024 * 1024
@@ -27,8 +27,11 @@ describe("client JSON name bound", () => {
 
     it("reads a body within it, and a trusted sender's body past it", async () => {
         expect(await readRpcBody(request(flatBody(1000)), unsigned, MAX)).toMatchObject({ ok: true })
-        const big = flatBody(CLIENT_JSON_MAX_KEY_NAMES + 1)
+        const big = flatBody(CLIENT_JSON_MAX_KEY_NAMES + 1, "mempool")
         expect(await readRpcBody(request(big), unsigned, MAX, undefined, true)).toMatchObject({ ok: true })
+        // A validator's call that is one request is held like a client's
+        const single = flatBody(CLIENT_JSON_MAX_KEY_NAMES + 1)
+        expect(await readRpcBody(request(single), unsigned, MAX, undefined, true)).toMatchObject({ ok: false, status: 400 })
     })
 
     it("holds an Omni node call's parameters to one bound together", () => {
@@ -38,7 +41,9 @@ describe("client JSON name bound", () => {
         expect(Object.keys(client.params[0] as object)).toHaveLength(half)
         // A refused parameter decodes as an empty object, as malformed JSON does.
         expect(client.params[1]).toEqual({})
-        const trusted = decodeNodeCallRequest(buffer, true)
+        expect(decodeNodeCallRequest(buffer, true).params[1]).toEqual({})
+        const merge = encodeNodeCallRequest({ method: "mempool", params: [names(half), names(half, half)] })
+        const trusted = decodeNodeCallRequest(merge, true)
         expect(Object.keys(trusted.params[1] as object)).toHaveLength(half)
     })
 })

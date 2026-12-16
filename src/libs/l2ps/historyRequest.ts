@@ -18,11 +18,17 @@ export interface HistoryRequest {
     /** Chosen by the request, never inferred from the signature. */
     isV2: boolean
     page: HistoryPageParams
+    /** Canonical decimal millisecond timestamp string. */
+    timestamp: string
 }
 
 const MAX_LIMIT = 1000
 /** The longest DNS name; a v2 host is the node's key or its hostname. */
 const MAX_HOST_LENGTH = 253
+/** Maximum decimal digits for a millisecond timestamp (covers safe integers). */
+const MAX_TIMESTAMP_DIGITS = 16
+/** Canonical non-negative decimal integer without leading zeros or trailing characters. */
+const CANONICAL_TIMESTAMP = /^(0|[1-9]\d{0,15})$/
 /** An ed25519 public key, the only key a history signature verifies under. */
 const ACCOUNT_HEX = /^(0x)?[0-9a-fA-F]{64}$/
 /** An ed25519 signature. */
@@ -84,19 +90,34 @@ function checkSignatureShape(data: Record<string, any>): HistoryRefusal | null {
     return null
 }
 
-function checkTimestamp(timestamp: unknown, now: number): HistoryRefusal | null {
-    const requestTime =
-        typeof timestamp === "string" || typeof timestamp === "number"
-            ? Number.parseInt(String(timestamp), 10)
-            : Number.NaN
+function parseCanonicalTimestamp(timestamp: unknown): { value: number; canonical: string } | null {
+    if (typeof timestamp === "number") {
+        if (!Number.isSafeInteger(timestamp) || timestamp < 0) return null
+        return { value: timestamp, canonical: String(timestamp) }
+    }
+    if (typeof timestamp === "string") {
+        if (timestamp.length === 0 || timestamp.length > MAX_TIMESTAMP_DIGITS) return null
+        if (!CANONICAL_TIMESTAMP.test(timestamp)) return null
+        const value = Number(timestamp)
+        if (!Number.isSafeInteger(value)) return null
+        return { value, canonical: timestamp }
+    }
+    return null
+}
+
+function checkTimestamp(timestamp: unknown, now: number): string | HistoryRefusal {
+    const parsed = parseCanonicalTimestamp(timestamp)
+    if (!parsed) {
+        return refuse(400, "Malformed timestamp.")
+    }
     if (
-        Number.isNaN(requestTime) ||
-        now - requestTime > REQUEST_MAX_AGE_MS ||
-        requestTime > now + REQUEST_MAX_AHEAD_MS
+        parsed.value <= 0 ||
+        now - parsed.value > REQUEST_MAX_AGE_MS ||
+        parsed.value > now + REQUEST_MAX_AHEAD_MS
     ) {
         return refuse(401, "Request expired or invalid timestamp.")
     }
-    return null
+    return parsed.canonical
 }
 
 /**
@@ -130,7 +151,7 @@ function checkV2Binding(data: Record<string, any>, page: HistoryPageParams): His
     // The message is joined with ":", so a segment that can carry one would
     // let two different requests produce the same string.
     if (
-        !/^\d+$/.test(String(data.timestamp)) ||
+        parseCanonicalTimestamp(data.timestamp) === null ||
         data.l2psUid.includes(":") ||
         data.address.includes(":")
     ) {
@@ -159,7 +180,7 @@ export function parseHistoryRequest(
     now: number,
     hint: () => unknown,
 ): HistoryRequest | HistoryRefusal {
-    if (!data.l2psUid || !data.address) {
+    if (!data || typeof data !== "object" || !data.l2psUid || !data.address) {
         return refuse(400, "L2PS UID and address are required")
     }
     const subject = checkSubject(data)
@@ -167,8 +188,10 @@ export function parseHistoryRequest(
     if (!data.signature || !data.timestamp) {
         return refuse(401, "Authentication required. Provide signature and timestamp.", hint())
     }
-    const refusal = checkTypes(data) ?? checkSignatureShape(data) ?? checkTimestamp(data.timestamp, now)
-    if (refusal) return refusal
+    const shapeRefusal = checkTypes(data) ?? checkSignatureShape(data)
+    if (shapeRefusal) return shapeRefusal
+    const timestamp = checkTimestamp(data.timestamp, now)
+    if (typeof timestamp !== "string") return timestamp
 
     // An explicit null is a malformed version, not an omitted one, so it is
     // refused rather than quietly served with the weaker legacy form. Version
@@ -184,5 +207,5 @@ export function parseHistoryRequest(
 
     const page = applyPage(data, isV2)
     const binding = isV2 ? checkV2Binding(data, page) : null
-    return binding ?? { isV2, page }
+    return binding ?? { isV2, page, timestamp }
 }
