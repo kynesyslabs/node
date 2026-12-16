@@ -22,6 +22,13 @@ export const SEAT_TX_RATE_WINDOW_MS = 60_000
 export const MAX_PENDING_SEAT_TXS_PER_SENDER = 2
 
 /**
+ * Seat transactions of one sender a block takes, predecessors included. A
+ * peer's merge is not held to the pool cap, so without it one validator's
+ * chain of seat txs could take every seat slot of each block.
+ */
+export const SEAT_TXS_PER_SENDER_PER_BLOCK = MAX_PENDING_SEAT_TXS_PER_SENDER
+
+/**
  * Intake token buckets for seat txs reading Solana (burst 6, 1 per 2 s): one
  * for RPC clients and one for gossip peers, so a stream of dummy stakes from
  * clients cannot keep stakes and challenges other nodes relay from being

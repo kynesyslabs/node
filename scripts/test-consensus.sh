@@ -256,6 +256,7 @@ SUITE_FILES=(
     testing/state-snapshot/verify-snapshot.test.ts
     src/features/staking/seatProofSlot.apply.test.ts
     src/features/staking/seatProofSlots.test.ts
+    tests/staking/nftEntrance.test.ts
     tests/staking/proofSubmit.test.ts
     tests/staking/seatAdmission.test.ts
     tests/staking/seatHolderChallenge.test.ts

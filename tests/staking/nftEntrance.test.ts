@@ -235,6 +235,21 @@ describe("topping up", () => {
         expect(solana.proof).not.toHaveBeenCalled()
     })
 
+    it("refuses an active seat's top-up that changes nothing", async () => {
+        asMock(GCR.getGCRValidatorStatus).mockResolvedValue(seat({ connection_url: "https://v.example" }) as never)
+        const same = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({}))
+        expect(same.valid).toBe(false)
+        expect(same.message).toContain("must set a new connectionUrl")
+        const none = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ connectionUrl: undefined }))
+        expect(none.valid).toBe(false)
+        expect((await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ connectionUrl: "https://w.example" }))).valid).toBe(true)
+        // On an unstaking seat it re-activates the seat
+        asMock(GCR.getGCRValidatorStatus).mockResolvedValue(
+            seat({ status: VALIDATOR_STATUS_UNSTAKING, connection_url: "https://v.example" }) as never,
+        )
+        expect((await ValidatorsManagement.manageValidatorStakeTx(stakeTx({}))).valid).toBe(true)
+    })
+
     it("refuses any proof, even for the seat's own mint, since it would go unchecked", async () => {
         asMock(GCR.getGCRValidatorStatus).mockResolvedValue(seat() as never)
         const r = await ValidatorsManagement.manageValidatorStakeTx(stakeTx({ nft }))
