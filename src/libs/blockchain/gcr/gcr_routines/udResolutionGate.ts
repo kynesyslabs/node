@@ -8,6 +8,9 @@ import {
 } from "./udRpcBounds"
 import type { UdCaller, UdLane } from "./udResolutionGate.types"
 
+/** A caller that names no lane: admission's pool, without a per-client key. */
+export const DEFAULT_UD_CALLER: Readonly<UdCaller> = Object.freeze({ lane: "admission" })
+
 interface Flight {
     run: Promise<unknown>
 }
@@ -68,7 +71,7 @@ export async function gatedResolution<T>(
     domain: string,
     resolve: () => Promise<T>,
     now = Date.now,
-    caller: UdCaller = { lane: "admission" },
+    caller: UdCaller = DEFAULT_UD_CALLER,
 ): Promise<T> {
     if (caller.lane === "public") {
         const hit = hits.get(domain)
@@ -87,13 +90,9 @@ export async function gatedResolution<T>(
     if (refusal) throw new Error(refusal)
 
     const release = holdSlots(caller)
-    let run: Promise<T>
-    try {
-        run = resolve()
-    } catch (error) {
-        release()
-        throw error
-    }
+    // An async wrapper turns a synchronous throw into a rejection, so the
+    // slots are given back on that path too.
+    const run = (async () => resolve())()
     const settled = run
         .then(value => {
             remember(hits, UD_HIT_CACHE_MAX, domain, { until: now() + UD_HIT_TTL_MS, value })

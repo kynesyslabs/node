@@ -6,7 +6,7 @@ import readGCRForUser from "./readGCRForUser"
 import { detectSignatureType } from "./signatureDetector"
 import { SolanaDomainResolver } from "./udSolanaResolverHelper"
 import { udEvmRequest } from "./udRpcBounds"
-import { gatedResolution } from "./udResolutionGate"
+import { DEFAULT_UD_CALLER, gatedResolution } from "./udResolutionGate"
 import type { UdCaller } from "./udResolutionGate.types"
 import { runningAdmissionMode } from "@/libs/identity/admissionDeadline"
 import { checkUdDomain } from "./udDomain"
@@ -306,7 +306,7 @@ export class UDIdentityManager {
      */
     public static async resolveUDDomain(
         domain: string,
-        caller: UdCaller = { lane: "admission" },
+        caller: UdCaller = DEFAULT_UD_CALLER,
     ): Promise<UnifiedDomainResolution> {
         checkUdDomain(domain)
         return gatedResolution(domain, () => this.resolveUncached(domain), Date.now, caller)
