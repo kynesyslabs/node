@@ -29,6 +29,12 @@ export interface ParsedRequest {
     target: string
     version: string
     headers: HeaderLine[]
+    /**
+     * Whether the server answers this request alone: its head hides no
+     * byte, or it reveals `Connection: close` before its first hidden byte.
+     * A hidden value could otherwise end it and carry a second request.
+     */
+    answeredAlone: boolean
 }
 
 export interface ParsedResponse {
@@ -52,6 +58,13 @@ export type Parsed<T> = { ok: true; value: T } | { ok: false; reason: string }
  */
 export interface TranscriptRules {
     singleExchange?: boolean
+    /**
+     * Under singleExchange: the request is answered alone (see
+     * ParsedRequest.answeredAlone). When it is not, a response may hide a
+     * value only behind a revealed Content-Length: a hidden Set-Cookie value
+     * could hold the end of one response and the head of the next.
+     */
+    requestAnsweredAlone?: boolean
 }
 
 /** Response headers whose value may stay hidden under singleExchange. */
@@ -229,7 +242,25 @@ export function parseAuthedRequest(
             return fail("a request with a body hides a whole header line")
         }
     }
-    return { ok: true, value: { method, target, version, headers: headers.value } }
+    const answeredAlone = closedBeforeHidden(bytes, mask, rest, bodyStart)
+    return { ok: true, value: { method, target, version, headers: headers.value, answeredAlone } }
+}
+
+/**
+ * Whether [0, headEnd) hides no byte, or a revealed `Connection: close`
+ * header line, line end included, comes before its first hidden byte. Such
+ * a line is this request's: no blank line can come before it unrevealed.
+ * The server then closes after its response and reads no other request.
+ */
+function closedBeforeHidden(bytes: Uint8Array, mask: Uint8Array, lines: [number, number][], headEnd: number): boolean {
+    const firstHidden = mask.subarray(0, headEnd).indexOf(0)
+    if (firstHidden < 0) return true
+    for (const [start, end] of lines) {
+        if (end + 2 > firstHidden) return false
+        const line = /^connection:[ \t]*(.*?)[ \t]*$/i.exec(latin1(bytes, start, end))
+        if (line && line[1].split(",").some(option => option.trim().toLowerCase() === "close")) return true
+    }
+    return false
 }
 
 // Only Content-Length framing: a hidden chunked body could hide where it
@@ -331,7 +362,32 @@ function responseHeadAt(
             ? { ok: true as const, value: [] }
             : headersOf(bytes, mask, rest[0][0], end, rules, HIDDEN_RESPONSE_VALUES)
     if (headers.ok === false) return fail(headers.reason)
+    if (rules.singleExchange && rules.requestAnsweredAlone === false) {
+        const hidden = hiddenNotBehindLength(bytes, mask, rest, end + 4)
+        if (hidden) return fail(hidden)
+    }
     return { ok: true, value: { status: Number(status[1]), headers: headers.value, next: end + 4 } }
+}
+
+/**
+ * Why a response to a request not answered alone may not hide what it
+ * hides, or null. A hidden value must come after a revealed Content-Length
+ * of this response: that length then ends the transcript at this response's
+ * body (responseEnd), so no second response can follow the hidden span.
+ */
+function hiddenNotBehindLength(
+    bytes: Uint8Array,
+    mask: Uint8Array,
+    lines: [number, number][],
+    next: number,
+): string | null {
+    const firstHidden = mask.subarray(0, next).indexOf(0)
+    if (firstHidden < 0) return null
+    for (const [start, end] of lines) {
+        if (end + 2 > firstHidden) break
+        if (/^content-length:/i.test(latin1(bytes, start, end))) return null
+    }
+    return "a response value is hidden before a revealed Content-Length, and the request does not reveal Connection: close before its hidden bytes"
 }
 
 function responseHeadsOf(

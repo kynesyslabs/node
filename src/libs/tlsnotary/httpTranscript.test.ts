@@ -353,6 +353,58 @@ describe("singleExchange rules", () => {
     })
 })
 
+describe("singleExchange: a hidden value spanning two exchanges", () => {
+    const BIND = "x-demos-bind: v\r\n"
+    // Request 1 ends inside its hidden Authorization value, which carries a
+    // second request; no Connection: close comes before it.
+    const SENT = `${GET}authorization: [Bearer x\r\n\r\nGET /users/victim HTTP/1.1\r\nauthorization: Bearer x]\r\n${BIND}\r\n`
+    const SENT_CLOSED = `${GET}connection: close\r\nauthorization: [Bearer x]\r\n${BIND}\r\n`
+    // Response 1's tail and response 2's head hidden as one Set-Cookie value.
+    const BRIDGED =
+        'HTTP/1.1 200 OK\r\nset-cookie: [s=1\r\ncontent-length: 2\r\n\r\n{}HTTP/1.1 200 OK\r\nset-cookie: t=2]\r\n' +
+        'content-length: 18\r\n\r\n{"login":"victim"}'
+    const request = (sent: string) => {
+        const r = parseAuthedRequest(transcript(sent), { singleExchange: true })
+        if (!r.ok) throw new Error(r.reason)
+        return r.value
+    }
+    const rulesFor = (sent: string) => ({ singleExchange: true, requestAnsweredAlone: request(sent).answeredAlone })
+
+    it("tells a request the server answers alone from one that may carry a second", () => {
+        expect(request(SENT).answeredAlone).toBe(false)
+        expect(request(SENT_CLOSED).answeredAlone).toBe(true)
+        expect(request(`${GET}${BIND}connection: close\r\n\r\n`).answeredAlone).toBe(true)
+        expect(request(`${GET}authorization: [Bearer x]\r\nconnection: close\r\n\r\n`).answeredAlone).toBe(false)
+        expect(request(`${GET}connection: keep-alive, Close\r\nauthorization: [x]\r\n\r\n`).answeredAlone).toBe(true)
+        expect(request(`${GET}x-connection: close\r\nauthorization: [x]\r\n\r\n`).answeredAlone).toBe(false)
+    })
+
+    it("refuses response 2's body read through a hidden Set-Cookie value, which the rules accepted", () => {
+        expect(body(parseAuthedResponse(transcript(BRIDGED), { singleExchange: true }))).toBe('{"login":"victim"}')
+        expect(body(parseAuthedResponse(transcript(BRIDGED), rulesFor(SENT)))).toContain("Connection: close")
+        expect(reason(parseAuthedResponseHead(transcript(BRIDGED), "GET", rulesFor(SENT)))).toContain(
+            "Connection: close",
+        )
+    })
+
+    it("lets a value hide behind this response's revealed Content-Length, which then ends the transcript", () => {
+        const honest = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nset-cookie: [s=1]\r\n\r\n{}"
+        expect(body(parseAuthedResponse(transcript(honest), rulesFor(SENT)))).toBe("{}")
+        const bridged =
+            'HTTP/1.1 200 OK\r\ncontent-length: 2\r\nset-cookie: [s=1\r\n\r\n{}HTTP/1.1 200 OK\r\nset-cookie: t=2]\r\n' +
+            'content-length: 18\r\n\r\n{"login":"victim"}'
+        expect(body(parseAuthedResponse(transcript(bridged), rulesFor(SENT)))).toContain("framing header repeated")
+        const chunked = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nset-cookie: [s=1]\r\n\r\n2\r\n{}\r\n0\r\n\r\n"
+        expect(body(parseAuthedResponse(transcript(chunked), rulesFor(SENT)))).toContain("Connection: close")
+    })
+
+    it("lets any response hide Set-Cookie values when the request is answered alone", () => {
+        const chunked = "HTTP/1.1 200 OK\r\nset-cookie: [s=1]\r\ntransfer-encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"
+        expect(body(parseAuthedResponse(transcript(chunked), rulesFor(SENT_CLOSED)))).toBe("{}")
+        expect(reason(parseAuthedResponseHead(transcript(chunked), "GET", rulesFor(SENT_CLOSED)))).toBe("accepted")
+    })
+})
+
 describe("singleExchange on the recorded vectors", () => {
     const dir = join(import.meta.dir, "../../../testing/tlsn-vectors")
     const accepted = readdirSync(dir).filter(name => {
