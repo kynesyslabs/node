@@ -19,7 +19,9 @@ const [current] = vectors
 const { chainIdentity } = current.trustedNode
 const { height: number, blockHash: hash } = current.observedBlock
 const block = { number, hash } as Awaited<ReturnType<typeof Chain.getBlockByNumber>>
+const previousGenesis = getSharedState.genesisBlockHash
 const previousHeight = getSharedState.lastBlockNumber
+const previousHash = getSharedState.lastBlockHash
 const derivePublicKey = ed25519.getPublicKeyAsync
 const derive = spyOn(ed25519, "getPublicKeyAsync")
 const warning = spyOn(log, "warning").mockImplementation(() => {})
@@ -41,7 +43,9 @@ beforeEach(() => {
     // verification still use the real TEST-ONLY fixture and Ed25519.
     derive.mockReset().mockResolvedValue(new Uint8Array(32).fill(1))
     getSharedState.keypair = { publicKey: identity, privateKey: null }
+    getSharedState.genesisBlockHash = chainIdentity
     getSharedState.lastBlockNumber = number
+    getSharedState.lastBlockHash = hash
     warning.mockClear()
     info.mockClear()
     genesis.mockReset().mockResolvedValue(chainIdentity)
@@ -55,7 +59,9 @@ beforeEach(() => {
 
 afterAll(() => {
     getSharedState.keypair = null
+    getSharedState.genesisBlockHash = previousGenesis
     getSharedState.lastBlockNumber = previousHeight
+    getSharedState.lastBlockHash = previousHash
     derive.mockRestore()
     warning.mockRestore()
     info.mockRestore()
@@ -88,12 +94,13 @@ test("SDK body reaches the registered nodeCall and reads the published block onc
 
 test("signs genesis while block one awaits publication, with or without a registry", async () => {
     getSharedState.lastBlockNumber = 0
+    getSharedState.lastBlockHash = chainIdentity
     for (const registry of [path, ""]) {
         process.env.DACS_ENROLLMENT_REGISTRY_FILE = registry
         head.mockResolvedValueOnce({ number: 0, hash: chainIdentity } as typeof block)
         expect((await prove(data)).response).toMatchObject({ height: 0, blockHash: chainIdentity })
         expect(head).toHaveBeenLastCalledWith(0)
-        head.mockResolvedValueOnce({ number: 1, hash } as typeof block)
+        head.mockResolvedValueOnce({ number: 1, hash: chainIdentity } as typeof block)
         await refused(data, 503, "enrollment_block_unavailable")
     }
     head.mockClear()
@@ -205,8 +212,64 @@ async function configured(text: string) {
     return handler.default as typeof prove
 }
 
+for (const registry of [path, ""]) describe(registry ? "configured registry" : "empty registry", () => {
+    beforeEach(() => {
+        process.env.DACS_ENROLLMENT_REGISTRY_FILE = registry
+    })
+
+    test("refuses TP-1 genesis after a private boot or without a boot genesis", async () => {
+        getSharedState.lastBlockNumber = 0
+        getSharedState.lastBlockHash = chainIdentity
+        head.mockResolvedValue({ number: 0, hash: chainIdentity } as typeof block)
+        for (const boot of [rig.chainIdentity, "", null]) {
+            getSharedState.genesisBlockHash = boot
+            await refused(data, 503, "enrollment_chain_unavailable")
+        }
+        expect(head).not.toHaveBeenCalled()
+    })
+
+    test("refuses a matching private profile and database after a TP-1 boot", async () => {
+        const handler = await configured(JSON.stringify(rig))
+        genesis.mockResolvedValue(rig.chainIdentity)
+        getSharedState.lastBlockNumber = 0
+        getSharedState.lastBlockHash = rig.chainIdentity
+        head.mockResolvedValue({ number: 0, hash: rig.chainIdentity } as typeof block)
+        writeFileSync(path, JSON.stringify([{ ...rows[0], entry: { ...rows[0].entry, profile: rig } }]))
+        expect(await handler(data)).toMatchObject({ result: 503, response: { error: "enrollment_chain_unavailable" } })
+        expect(head).not.toHaveBeenCalled()
+    })
+
+    test("refuses an unavailable database genesis before reading the head", async () => {
+        genesis.mockRejectedValueOnce(new Error("database offline"))
+        await refused(data, 503, "enrollment_chain_unavailable")
+        expect(head).not.toHaveBeenCalled()
+    })
+
+    test("refuses a different hash at the published height", async () => {
+        head.mockResolvedValueOnce({ number, hash: "ef".repeat(32) } as typeof block)
+        await refused(data, 503, "enrollment_block_unavailable")
+        expect(head).toHaveBeenCalledWith(number)
+    })
+
+    test("refuses a missing published hash before reading the head", async () => {
+        getSharedState.lastBlockHash = ""
+        await refused(data, 503, "enrollment_block_unavailable")
+        expect(head).not.toHaveBeenCalled()
+    })
+
+    test("uses the number and hash published together before the lookup", async () => {
+        head.mockImplementationOnce(async () => {
+            getSharedState.lastBlockNumber = number + 1
+            getSharedState.lastBlockHash = "ef".repeat(32)
+            return block
+        })
+        expect((await prove(data)).response).toMatchObject({ height: number, blockHash: hash })
+    })
+})
+
 test("pins one canonical rig profile, checks genesis and every row, and signs the matching entry", async () => {
     const handler = await configured(JSON.stringify(rig))
+    getSharedState.genesisBlockHash = rig.chainIdentity
     expect(await handler(data)).toMatchObject({ result: 503, response: { error: "enrollment_chain_unavailable" } })
     expect(head).not.toHaveBeenCalled()
     genesis.mockResolvedValue(rig.chainIdentity)

@@ -156,8 +156,11 @@ export default async function getParticipantEnrollmentProof(data: unknown): Prom
 
         const profile = await (profilePromise ??= loadProfile())
         if (!profile) return unavailable("enrollment_profile_unavailable")
-        const chainIdentity = await Chain.getGenesisBlockHash()
-        if (chainIdentity !== profile.chainIdentity) return unavailable("enrollment_chain_unavailable")
+        const chainIdentity = getSharedState.genesisBlockHash
+        if (!chainIdentity || chainIdentity !== profile.chainIdentity ||
+            (await Chain.getGenesisBlockHash().catch(() => null)) !== chainIdentity) {
+            return unavailable("enrollment_chain_unavailable")
+        }
         const { block, rows } = await enrollmentSnapshot(process.env.DACS_ENROLLMENT_REGISTRY_FILE)
         const height = block?.number
         const blockHash = block?.hash

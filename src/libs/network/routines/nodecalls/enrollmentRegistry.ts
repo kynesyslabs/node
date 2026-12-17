@@ -70,12 +70,13 @@ export async function readEnrollmentProfile(path: string): Promise<unknown> {
 }
 
 // getLastBlock falls back to the highest stored row at zero. A committed
-// successor may still be waiting for publication, so always pin the number.
+// successor may still be waiting for publication. Pin the published number
+// and hash together so a replacement at the same height cannot be signed.
 async function publishedBlock() {
-    const height = getSharedState.lastBlockNumber
-    if (!Number.isSafeInteger(height) || height < 0 || Object.is(height, -0)) return null
+    const { lastBlockNumber: height, lastBlockHash: hash } = getSharedState
+    if (!hash || !Number.isSafeInteger(height) || height < 0 || Object.is(height, -0)) return null
     const block = await Chain.getBlockByNumber(height)
-    return block?.number === height ? block : null
+    return block?.number === height && block.hash === hash ? block : null
 }
 
 // Bracket the single published head read with checks on the same local
