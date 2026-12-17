@@ -66,6 +66,12 @@ export interface TranscriptRules {
      * response and the head of the next.
      */
     requestAnsweredAlone?: boolean
+    /**
+     * Under singleExchange, for a request not answered alone: the method of
+     * the request the response answers. A response to HEAD has no body, so
+     * its Content-Length bounds nothing; unset counts as such a method.
+     */
+    requestMethod?: string
 }
 
 /** Response headers whose value may stay hidden under singleExchange. */
@@ -369,7 +375,7 @@ function responseHeadAt(
             : headersOf(bytes, mask, rest[0][0], end, rules, HIDDEN_RESPONSE_VALUES)
     if (headers.ok === false) return fail(headers.reason)
     if (rules.singleExchange && rules.requestAnsweredAlone !== true) {
-        const hidden = hiddenNotBehindLength(bytes, mask, Number(status[1]), rest, at, end + 4)
+        const hidden = hiddenNotBehindLength(bytes, mask, Number(status[1]), rules.requestMethod, rest, at, end + 4)
         if (hidden) return fail(hidden)
     }
     return { ok: true, value: { status: Number(status[1]), headers: headers.value, next: end + 4 } }
@@ -381,13 +387,15 @@ function responseHeadAt(
  * Content-Length (which responseEnd then holds to end the transcript), and
  * the response must hide fewer bytes than that length: a span joining this
  * response to a second one would hold this whole body, so the second
- * response's own framing cannot hide inside it. An interim response has no
- * body to bound a hidden span by.
+ * response's own framing cannot hide inside it. A response without a body
+ * (interim, 204, 304, or to HEAD or an unknown method) has none to bound a
+ * hidden span by.
  */
 function hiddenNotBehindLength(
     bytes: Uint8Array,
     mask: Uint8Array,
     status: number,
+    requestMethod: string | undefined,
     lines: [number, number][],
     at: number,
     next: number,
@@ -397,7 +405,8 @@ function hiddenNotBehindLength(
     if (firstHidden < 0) return null
     const refusal =
         "a response hides a value outside its revealed Content-Length, and the request does not reveal Connection: close before its hidden bytes"
-    if (status < 200) return refusal
+    const bodiless = status < 200 || status === 204 || status === 304
+    if (bodiless || requestMethod === undefined || requestMethod.toUpperCase() === "HEAD") return refusal
     let hiddenBytes = 0
     for (const byte of head) if (!byte) hiddenBytes++
     for (const [start, end] of lines) {
@@ -444,7 +453,7 @@ export function parseAuthedResponseHead(
 ): Parsed<{ status: number; interim: HeaderLine[][]; headers: HeaderLine[] }> {
     const { bytes } = recv
     const mask = maskOf(recv)
-    const heads = responseHeadsOf(bytes, mask, rules)
+    const heads = responseHeadsOf(bytes, mask, { ...rules, requestMethod })
     if (heads.ok === false) return fail(heads.reason)
     const { interim, final } = heads.value
     const end = responseEnd(bytes, mask, final, requestMethod)

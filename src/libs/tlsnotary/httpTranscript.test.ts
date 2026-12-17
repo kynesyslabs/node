@@ -370,7 +370,10 @@ describe("singleExchange: a hidden value spanning two exchanges", () => {
         if (!r.ok) throw new Error(r.reason)
         return r.value
     }
-    const rulesFor = (sent: string) => ({ singleExchange: true, requestAnsweredAlone: request(sent).answeredAlone })
+    const rulesFor = (sent: string) => {
+        const r = request(sent)
+        return { singleExchange: true, requestAnsweredAlone: r.answeredAlone, requestMethod: r.method }
+    }
 
     it("tells a request the server answers alone from one that may carry a second", () => {
         expect(request(SENT).answeredAlone).toBe(false)
@@ -426,6 +429,33 @@ describe("singleExchange: a hidden value spanning two exchanges", () => {
             `HTTP/1.1 200 OK\r\ncontent-length: 2\r\nset-cookie: [s=1\r\n\r\n{}HTTP/1.1 200 OK\r\nset-cookie: t=2]\r\n` +
             `content-length: ${VICTIM.length}\r\n\r\n${VICTIM}`
         expect(body(parseAuthedResponse(transcript(twoLengths), rulesFor(SENT)))).not.toBe(VICTIM)
+    })
+
+    it("lets no bodiless response hide a value for a request not answered alone", () => {
+        // Two HEAD responses joined in one hidden Set-Cookie value.
+        const head = (cookie: string) =>
+            `HTTP/1.1 200 OK\r\ncontent-length: 1000\r\nset-cookie: [${cookie}]\r\n\r\n`
+        const bridged = head("a=1\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 1000\r\nset-cookie: b=2")
+        const headSent = SENT.replace(/^GET /, "HEAD ")
+        expect(reason(parseAuthedResponseHead(transcript(bridged), "HEAD", { singleExchange: true, requestAnsweredAlone: true }))).toBe(
+            "accepted",
+        )
+        expect(reason(parseAuthedResponseHead(transcript(bridged), "HEAD", rulesFor(headSent)))).toContain(
+            "Connection: close",
+        )
+        expect(reason(parseAuthedResponseHead(transcript(head("a=1")), "HEAD", rulesFor(headSent)))).toContain(
+            "Connection: close",
+        )
+        for (const status of ["204 No Content", "304 Not Modified"]) {
+            const recv = `HTTP/1.1 ${status}\r\ncontent-length: 1000\r\nset-cookie: [a=1]\r\n\r\n`
+            expect(reason(parseAuthedResponseHead(transcript(recv), "GET", rulesFor(SENT)))).toContain("Connection: close")
+        }
+        // No method given: no length is trusted.
+        const honest = `HTTP/1.1 200 OK\r\ncontent-length: ${VICTIM.length}\r\nset-cookie: [s=1]\r\n\r\n${VICTIM}`
+        expect(body(parseAuthedResponse(transcript(honest), { singleExchange: true, requestAnsweredAlone: false }))).toContain(
+            "Connection: close",
+        )
+        expect(body(parseAuthedResponse(transcript(honest), rulesFor(SENT)))).toBe(VICTIM)
     })
 
     it("lets no interim response hide a value for a request not answered alone", () => {

@@ -216,7 +216,7 @@ export function judgeIdentityTranscript(
 
     const response = parseAuthedResponse(
         { bytes: p.recv, authed: p.recvAuthed },
-        { ...rules, requestAnsweredAlone: req.answeredAlone },
+        { ...rules, requestAnsweredAlone: req.answeredAlone, requestMethod: req.method },
     )
     if (response.ok === false) return refuse(`response: ${response.reason}`)
     for (const block of [...response.value.interim, response.value.headers]) {
