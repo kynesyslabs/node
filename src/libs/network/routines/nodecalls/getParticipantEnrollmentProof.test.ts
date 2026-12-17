@@ -1,8 +1,10 @@
 import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test"
-import { getPublicKeyAsync, verifyAsync } from "@noble/ed25519"
+import * as ed25519 from "@noble/ed25519"
 import { mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import Chain from "src/libs/blockchain/chain"
+import log from "src/utilities/logger"
+import { getSharedState } from "src/utilities/sharedState"
 import { manageNodeCall } from "../../manageNodeCall"
 import { readRpcBody } from "../../rpcBody"
 import prove, { enrollmentSigningBytes } from "./getParticipantEnrollmentProof"
@@ -16,10 +18,15 @@ const [current] = vectors
 const { chainIdentity } = current.trustedNode
 const { height: number, blockHash: hash } = current.observedBlock
 const block = { number, hash } as Awaited<ReturnType<typeof Chain.getLastBlock>>
+const derivePublicKey = ed25519.getPublicKeyAsync
+const derive = spyOn(ed25519, "getPublicKeyAsync")
+const warning = spyOn(log, "warning").mockImplementation(() => {})
+const identity = new Uint8Array(32)
 const genesis = spyOn(Chain, "getGenesisBlockHash")
 const head = spyOn(Chain, "getLastBlock")
 const data = { version: 1, ...current.request }
 const { listingPin } = data
+const nfdPin = { ...listingPin, listingId: listingPin.listingId.normalize("NFD") }
 const message = "getParticipantEnrollmentProof"
 const nodeCall = { message, data }
 const body = JSON.stringify({ method: "nodeCall", params: [nodeCall] })
@@ -27,6 +34,11 @@ const parse = (text: string) => readRpcBody(new Request("http://node/", { method
     { verified: false, bodyHash: null }, 1024 * 1024)
 
 beforeEach(() => {
+    // Stub only the key comparison for positive cases. Signing and signature
+    // verification still use the real TEST-ONLY fixture and Ed25519.
+    derive.mockReset().mockResolvedValue(new Uint8Array(32).fill(1))
+    getSharedState.keypair = { publicKey: identity, privateKey: null }
+    warning.mockClear()
     genesis.mockReset().mockResolvedValue(chainIdentity)
     head.mockReset().mockResolvedValue(block)
     process.env.DACS_ENROLLMENT_ATTESTATION_KEY = seedHex
@@ -36,6 +48,9 @@ beforeEach(() => {
 })
 
 afterAll(() => {
+    getSharedState.keypair = null
+    derive.mockRestore()
+    warning.mockRestore()
     head.mockRestore()
     genesis.mockRestore()
     delete process.env.DACS_ENROLLMENT_ATTESTATION_KEY
@@ -63,8 +78,8 @@ test("SDK body reaches the registered nodeCall and reads the published block onc
 
 test("refuses ambiguous HTTP input and extra nodeCall fields or parameters", async () => {
     for (const raw of [
-        body.replace('"version":1', '"version":0,"vers\\u0069on":1'),
-        body.replace('"listingId":', '"listingId":"other","listingId":'),
+        body.replace("\"version\":1", "\"version\":0,\"vers\\u0069on\":1"),
+        body.replace("\"listingId\":", "\"listingId\":\"other\",\"listingId\":"),
         JSON.stringify({ method: "nodeCall", params: [{ ...nodeCall, extra: true }] }),
         JSON.stringify({ method: "nodeCall", params: [nodeCall, nodeCall] }),
     ]) expect(await parse(raw)).toMatchObject({ ok: false, status: 400 })
@@ -76,6 +91,9 @@ describe("closed request", () => {
         version: { ...data, version: 2 }, stringVersion: { ...data, version: "1" },
         emptySeller: { ...data, sellerClaim: "" }, sellerType: { ...data, sellerClaim: {} },
         emptyParticipant: { ...data, participantClaim: "" }, participantType: { ...data, participantClaim: 1 },
+        nfdSeller: { ...data, sellerClaim: "Cafe\u0301" },
+        nfdParticipant: { ...data, participantClaim: "Cafe\u0301" },
+        nfdListing: { ...data, listingPin: nfdPin },
         surrogate: { ...data, sellerClaim: "\ud800" }, longClaim: { ...data, sellerClaim: "a".repeat(1024 ** 2) },
         upperNonce: { ...data, nonce: "A".repeat(64) }, shortNonce: { ...data, nonce: "a".repeat(63) },
         longNonce: { ...data, nonce: "a".repeat(65) }, nonHexNonce: { ...data, nonce: "g".repeat(64) },
@@ -116,6 +134,23 @@ test("missing and invalid attestation key fail before reading chain state", asyn
     expect(genesis).not.toHaveBeenCalled()
 })
 
+test("refuses the TEST-ONLY seed in either hex case before chain reads", async () => {
+    for (const seed of [seedHex, seedHex.toUpperCase()]) {
+        process.env.DACS_ENROLLMENT_ATTESTATION_KEY = seed
+        derive.mockImplementationOnce(derivePublicKey)
+        await refused(data, 503, "enrollment_attestation_test_key")
+    }
+    expect(genesis).not.toHaveBeenCalled()
+})
+
+test("refuses a matching or unavailable node identity before chain reads", async () => {
+    derive.mockResolvedValueOnce(identity)
+    await refused(data, 503, "enrollment_attestation_identity_key")
+    getSharedState.keypair = null
+    await refused(data, 503, "enrollment_identity_unavailable")
+    expect(genesis).not.toHaveBeenCalled()
+})
+
 test("unapproved genesis, unavailable chain, invalid height and hash fail closed", async () => {
     genesis.mockResolvedValueOnce("00".repeat(32))
     await refused(data, 503)
@@ -132,15 +167,15 @@ test("unapproved genesis, unavailable chain, invalid height and hash fail closed
 
 for (const vector of vectors) test("signed vector " + vector.name, async () => {
     const { envelope, trustedNode, request, name, signedBytesHex } = vector
-    const key = await getPublicKeyAsync(Buffer.from(seedHex, "hex"))
+    const key = await derivePublicKey(Buffer.from(seedHex, "hex"))
     expect(Buffer.from(key).toString("base64url")).toBe(trustedNode.publicKey)
     const { signature, ...unsigned } = envelope.response
     const sig = Buffer.from(signature, "base64url")
-    expect(await verifyAsync(sig, Buffer.from(signedBytesHex, "hex"), key)).toBe(true)
+    expect(await ed25519.verifyAsync(sig, Buffer.from(signedBytesHex, "hex"), key)).toBe(true)
     const bytes = enrollmentSigningBytes(unsigned)
     const intact = name !== "changed-entry"
     expect(bytes.toString("hex") === signedBytesHex).toBe(intact)
-    expect(await verifyAsync(sig, bytes, key)).toBe(intact)
+    expect(await ed25519.verifyAsync(sig, bytes, key)).toBe(intact)
     const actual = await prove({ version: 1, ...unsigned.request })
     expect(actual).toEqual(intact ? envelope : current.envelope)
     const { signature: actualSignature, ...signed } = actual.response
@@ -150,18 +185,34 @@ for (const vector of vectors) test("signed vector " + vector.name, async () => {
     else if (intact) expect(unsigned.request).not.toEqual(request)
 })
 
-test("unset registry, absent file, or any mismatch signs a complete empty set", async () => {
+test("unset registry or any mismatch signs a complete empty set", async () => {
     const empty = { result: 200, response: { entries: [], complete: true, signature: expect.any(String) } }
     for (const change of [
         { sellerClaim: data.sellerClaim + " " }, { participantClaim: "other" },
-        { listingPin: { ...listingPin, listingId: listingPin.listingId.normalize("NFC") } },
+        { listingPin: { ...listingPin, listingId: listingPin.listingId + " " } },
         { listingPin: { ...listingPin, contentHash: "aa".repeat(32) } },
         { listingPin: { ...listingPin, version: 3 } },
     ]) expect(await prove({ ...data, ...change })).toMatchObject(empty)
-    rmSync(path)
-    expect(await prove(data)).toMatchObject(empty)
     delete process.env.DACS_ENROLLMENT_REGISTRY_FILE
     expect(await prove(data)).toMatchObject(empty)
+})
+
+test("missing configured file or parent refuses and logs only the reason code", async () => {
+    rmSync(path)
+    for (const location of [path, join(dir, "missing", "registry.json")]) {
+        process.env.DACS_ENROLLMENT_REGISTRY_FILE = location
+        await refused(data, 503, "enrollment_registry_missing")
+    }
+    expect(head).not.toHaveBeenCalled()
+    const message = "[getParticipantEnrollmentProof] enrollment_registry_missing"
+    expect(warning.mock.calls).toEqual([[message], [message]])
+})
+
+test("refuses an NFC current row paired with an NFD revocation of the same Listing", async () => {
+    const row = rows[0]
+    const revoked = { ...row, listingPin: nfdPin, entry: { ...row.entry, revoked: true } }
+    writeFileSync(path, JSON.stringify([row, revoked]))
+    await refused(data, 503, "enrollment_unavailable")
 })
 
 test("keeps all conflicts and revoked matches up to 16, never truncates", async () => {
@@ -179,7 +230,9 @@ test("any bad row refuses the whole registry, even for an unrelated claim", asyn
     const { entry } = row
     for (const invalid of [
         null, { ...row, extra: 1 }, { ...row, sellerClaim: "" }, { ...row, listingPin: {} },
+        { ...row, sellerClaim: "Cafe\u0301" }, { ...row, listingPin: nfdPin },
         ...[null, { ...entry, extra: 1 }, { ...entry, claim: "" }, { ...entry, evidence: "" },
+            { ...entry, claim: "Cafe\u0301" }, { ...entry, evidence: "Cafe\u0301" },
             { ...entry, evidence: "\ud800" }, { ...entry, revoked: 0 }, { ...entry, modules: [] },
             { ...entry, profile: { ...entry.profile, revision: "other" } },
             { ...entry, modules: { ...entry.modules, CORE: "other" } },
@@ -191,7 +244,7 @@ test("any bad row refuses the whole registry, even for an unrelated claim", asyn
 })
 
 test("rejects malformed, ambiguous, invalid UTF-8 and oversized files", async () => {
-    for (const content of ["", "{}", "[", JSON.stringify(rows).replace('"entry":', '"entry":{},"entry":'),
+    for (const content of ["", "{}", "[", JSON.stringify(rows).replace("\"entry\":", "\"entry\":{},\"entry\":"),
         Buffer.from([91, 34, 255, 34, 93]), "[]".padEnd(1024 ** 2 + 1)]) {
         writeFileSync(path, content)
         await refused(data, 503)
@@ -223,13 +276,12 @@ test("replacement during the head read refuses the snapshot", async () => {
     await refused(data, 503)
 })
 
-test("an absent file appearing during the head read cannot yield a signed empty set", async () => {
-    rmSync(path)
+test("a registry disappearing during the head read refuses the snapshot", async () => {
     head.mockImplementationOnce(async () => {
-        writeFileSync(path, JSON.stringify(rows))
+        rmSync(path)
         return block
     })
-    await refused(data, 503)
+    await refused(data, 503, "enrollment_registry_missing")
 })
 
 test("preserves literal replacement characters but refuses invalid UTF-8", async () => {

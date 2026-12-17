@@ -7,7 +7,7 @@ export function uniqueMembers(text: string, value: unknown): boolean {
     for (let i = 0; i < text.length; i++) {
         const c = text[i]
         if (quoted && c === "\\") i++
-        else if (c === '"') quoted = !quoted
+        else if (c === "\"") quoted = !quoted
         else if (!quoted && c === ":") count++
     }
     function visit(item: unknown) {

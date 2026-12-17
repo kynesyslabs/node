@@ -1,14 +1,19 @@
-import { signAsync } from "@noble/ed25519"
+import { getPublicKeyAsync, signAsync } from "@noble/ed25519"
 import type { RPCResponse } from "@kynesyslabs/demosdk/types"
 import Chain from "src/libs/blockchain/chain"
 import { jcsCanonicalize } from "src/libs/crypto/jcs"
-import { enrollmentSnapshot } from "./enrollmentRegistry"
+import log from "src/utilities/logger"
+import { getSharedState } from "src/utilities/sharedState"
+import { EnrollmentRegistryMissing, enrollmentSnapshot } from "./enrollmentRegistry"
 import { answer, refusal } from "./finalityShared"
 
 const DOMAIN = "dacs-enrollment-answer/v1\n"
 const MAX_BYTES = 1024 * 1024
 const MAX_ENTRIES = 16
 const HEX64 = /^[0-9a-f]{64}$/
+
+// Public key of the committed TEST-ONLY-ed25519.json fixture.
+const TEST_PUBLIC_KEY = "_ECeCjV3jseKvQXX1Wdz-mVanIPj9bypqEGk-RYuNvE"
 
 // DACS SDK wire/profile.ts, TP1_APPROVED_IDENTITY_RECORD and TESTNET_PROFILE_TP1.
 const PROFILE = {
@@ -45,10 +50,11 @@ function closed(value: unknown, keys: string[]): value is Record<string, unknown
         Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
 }
 
-// Preserve exact claim spelling. Like SDK JCS, reject unpaired surrogates
-// before canonicalizing (the node's JCS would otherwise escape them).
+// Exact matching must agree with the NFC values in the signed bytes.
+// Reject alternate spellings and unpaired surrogates before selecting rows.
 function nonempty(value: unknown): value is string {
-    return typeof value === "string" && value.length > 0 && !/[\ud800-\udfff]/u.test(value)
+    return typeof value === "string" && value.length > 0 &&
+        !/[\ud800-\udfff]/u.test(value) && value === value.normalize("NFC")
 }
 
 function hex64(value: unknown): value is string {
@@ -101,36 +107,51 @@ export function enrollmentSigningBytes(unsigned: unknown): Buffer {
     return Buffer.from(DOMAIN + jcsCanonicalize(unsigned), "utf8")
 }
 
+function unavailable(reason: string): RPCResponse {
+    // Log only a fixed code, never the seed, file path or exception.
+    log.warning(`[getParticipantEnrollmentProof] ${reason}`)
+    return refusal(503, reason)
+}
+
 export default async function getParticipantEnrollmentProof(data: unknown): Promise<RPCResponse> {
     const request = parseRequest(data)
     if (!request) return refusal(400, "invalid_enrollment_request")
 
     const key = process.env.DACS_ENROLLMENT_ATTESTATION_KEY
-    if (!key) return refusal(503, "enrollment_attestation_key_not_configured")
-    if (!/^[0-9a-fA-F]{64}$/.test(key)) return refusal(503, "invalid_enrollment_attestation_key")
+    if (!key) return unavailable("enrollment_attestation_key_not_configured")
+    if (!/^[0-9a-fA-F]{64}$/.test(key)) return unavailable("invalid_enrollment_attestation_key")
 
     try {
+        const seed = Buffer.from(key, "hex")
+        const publicKey = Buffer.from(await getPublicKeyAsync(seed))
+        if (publicKey.toString("base64url") === TEST_PUBLIC_KEY) {
+            return unavailable("enrollment_attestation_test_key")
+        }
+        const identity = getSharedState.keypair?.publicKey
+        if (!(identity instanceof Uint8Array)) return unavailable("enrollment_identity_unavailable")
+        if (publicKey.equals(identity)) return unavailable("enrollment_attestation_identity_key")
+
         const chainIdentity = await Chain.getGenesisBlockHash()
-        if (chainIdentity !== PROFILE.chainIdentity) return refusal(503, "enrollment_chain_unavailable")
+        if (chainIdentity !== PROFILE.chainIdentity) return unavailable("enrollment_chain_unavailable")
         const { block, rows } = await enrollmentSnapshot(process.env.DACS_ENROLLMENT_REGISTRY_FILE)
         const height = block?.number
         const blockHash = block?.hash
         if (!Number.isSafeInteger(height) || height < 0 || Object.is(height, -0) || !hex64(blockHash) ||
-            (height === 0 && blockHash !== chainIdentity)) return refusal(503, "enrollment_block_unavailable")
+            (height === 0 && blockHash !== chainIdentity)) return unavailable("enrollment_block_unavailable")
 
         const entries = matchingEntries(rows, request)
-        if (entries.length > MAX_ENTRIES) return refusal(503, "enrollment_answer_too_large")
+        if (entries.length > MAX_ENTRIES) return unavailable("enrollment_answer_too_large")
         const unsigned = { version: 1, request, chainIdentity, height, blockHash, complete: true, entries }
         const bytes = enrollmentSigningBytes(unsigned)
         // The SDK bounds both the signing input and the entire HTTP reply.
         const reply = answer({ ...unsigned, signature: "" })
         if (bytes.length > MAX_BYTES || Buffer.byteLength(JSON.stringify(reply)) + 86 > MAX_BYTES) {
-            return refusal(503, "enrollment_answer_too_large")
+            return unavailable("enrollment_answer_too_large")
         }
-        const signature = await signAsync(bytes, Buffer.from(key, "hex"))
+        const signature = await signAsync(bytes, seed)
         return answer({ ...unsigned, signature: Buffer.from(signature).toString("base64url") })
-    } catch {
-        // Never expose local paths, registry contents or signing diagnostics.
-        return refusal(503, "enrollment_unavailable")
+    } catch (error) {
+        if (error instanceof EnrollmentRegistryMissing) return unavailable("enrollment_registry_missing")
+        return unavailable("enrollment_unavailable")
     }
 }

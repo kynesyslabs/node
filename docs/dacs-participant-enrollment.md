@@ -1,7 +1,8 @@
 # Signed participant enrollment on TP-1 testnet
 
-Send a JSON-RPC `nodeCall` with one parameter. Generate a fresh 32-byte nonce
-for each call. The values below are examples.
+Send a JSON-RPC `nodeCall` with one plain `{message, data}` parameter, as the
+DACS SDK does. The generic `demos.nodeCall()` helper adds extra fields that
+the HTTP endpoint rejects. Generate a fresh 32-byte nonce for each call.
 
 ```json
 {
@@ -13,7 +14,7 @@ for each call. The values below are examples.
       "sellerClaim": "did:demos:agent:test-seller",
       "participantClaim": "did:demos:agent:current",
       "listingPin": {
-        "listingId": "Cafe\u0301 / 🍵",
+        "listingId": "Café / 🍵",
         "version": 2,
         "contentHash": "abababababababababababababababababababababababababababababababab"
       },
@@ -23,7 +24,10 @@ for each call. The values below are examples.
 }
 ```
 
-Claims are nonempty strings compared exactly. The Listing id has 1–256 UTF-16
+All request and registry strings must already be in Unicode NFC, including
+claims, Listing IDs and evidence. A non-NFC request returns RPC result 400.
+A single non-NFC row invalidates the entire registry, even for unrelated
+claims. Claims are nonempty strings compared exactly. The Listing id has 1–256 UTF-16
 code units and its version is a positive safe integer. Both hex fields require
 64 lowercase digits. The signed request echoes the four fields after `version`.
 
@@ -34,8 +38,13 @@ as `DACS_ENROLLMENT_ATTESTATION_KEY` (32 random bytes, 64 hex digits). Keep it
 separate from all node identity, seller and buyer keys. Without it this read
 returns 503 with `enrollment_attestation_key_not_configured`. Startup is unchanged.
 
-With the variable set, run this from the installed node checkout to print only
-the public key.
+The node refuses the committed test seed (`enrollment_attestation_test_key`)
+and any seed that derives its own identity key (`enrollment_attestation_identity_key`).
+It also refuses to sign if it cannot check the identity (`enrollment_identity_unavailable`).
+All three return RPC result 503.
+
+This command requires Node.js. With the variable set, run it from the
+installed node checkout to print only the public key.
 
 ```sh
 node --input-type=module <<'JS'
@@ -65,11 +74,19 @@ The participant is `entry.claim`. Keep the example's exact TP-1 profile and
 modules, supply nonempty evidence and set `revoked` to a boolean.
 The method is public. Include only information suitable for public disclosure.
 
+With Docker Compose, set both variables in the Compose environment. Mount the
+registry directory read-only under `services.node.volumes`, for example
+`- /srv/dacs/registry:/registry:ro`. Set `DACS_ENROLLMENT_REGISTRY_FILE` to
+the container path, for example `/registry/enrollments.json`. Mounting the
+directory lets the node see atomic file replacements.
+
 Publish updates by atomic file replacement. The node validates the entire
 snapshot and checks the file identity and metadata around one published head
 read. It includes every exact match in file order, including conflicts and
-revocations. An unset path, missing file or no matches yields a signed complete
-empty set. Invalid or changing data, more than 16 matches, or a reply exceeding
+revocations. An unset or empty path, or a valid file with no matches, yields
+a signed complete empty set. A missing configured file or directory returns
+RPC result 503 with `enrollment_registry_missing`. The node logs the refusal
+code locally. Invalid or changing data, more than 16 matches, or a reply exceeding
 1 MiB yields an error. The registry is local to this operator. The signature
 attests its contents at that observation and carries no consensus finality.
 

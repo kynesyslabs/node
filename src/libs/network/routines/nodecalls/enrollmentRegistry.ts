@@ -1,5 +1,5 @@
 import { constants } from "node:fs"
-import { open, stat, type FileHandle } from "node:fs/promises"
+import { open, type FileHandle } from "node:fs/promises"
 import { join, parse, resolve, sep } from "node:path"
 import Chain from "src/libs/blockchain/chain"
 import { parseBoundedJson } from "../../boundedJson"
@@ -8,10 +8,12 @@ import { uniqueMembers } from "./enrollmentJson"
 const MAX_FILE_BYTES = 1024 * 1024
 const { O_RDONLY, O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = constants
 
+export class EnrollmentRegistryMissing extends Error {}
+
 // Walk from the root with pinned directory descriptors on Linux. No path
 // component supplied by the operator may be a symlink, including the leaf.
 // Nonblocking open lets us reject a FIFO without waiting for a writer.
-async function openRegistry(path: string): Promise<FileHandle | null> {
+async function openRegistry(path: string): Promise<FileHandle> {
     if (!O_NOFOLLOW || !O_DIRECTORY) throw new Error("No no-follow support for enrollment registry")
     const absolute = resolve(path)
     const cwd = process.cwd() + sep
@@ -31,10 +33,7 @@ async function openRegistry(path: string): Promise<FileHandle | null> {
         return await open(join(base, name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-            // An unavailable descriptor filesystem is a read error, never
-            // evidence that an operator has an empty registry.
-            if (directory && process.platform === "linux") await stat(base)
-            return null
+            throw new EnrollmentRegistryMissing()
         }
         throw error
     } finally {
@@ -64,23 +63,23 @@ export async function enrollmentSnapshot(path: string | undefined) {
     if (!path) return { block: await Chain.getLastBlock(), rows: [] }
     const file = await openRegistry(path)
     try {
-        const before = await file?.stat({ bigint: true })
-        if (before && !before.isFile()) throw new Error("Expected a regular enrollment registry")
-        const rows = file ? await readRows(file, Number(before.size)) : []
+        const before = await file.stat({ bigint: true })
+        if (!before.isFile()) throw new Error("Expected a regular enrollment registry")
+        const rows = await readRows(file, Number(before.size))
         const block = await Chain.getLastBlock()
         const current = await openRegistry(path)
         try {
-            const after = await current?.stat({ bigint: true })
+            const after = await current.stat({ bigint: true })
             if (
-                before?.dev !== after?.dev || before?.ino !== after?.ino ||
-                before?.size !== after?.size || before?.ctimeNs !== after?.ctimeNs ||
-                before?.mtimeNs !== after?.mtimeNs
+                before.dev !== after.dev || before.ino !== after.ino ||
+                before.size !== after.size || before.ctimeNs !== after.ctimeNs ||
+                before.mtimeNs !== after.mtimeNs
             ) throw new Error("Enrollment registry changed")
         } finally {
-            await current?.close()
+            await current.close()
         }
         return { block, rows }
     } finally {
-        await file?.close()
+        await file.close()
     }
 }

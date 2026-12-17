@@ -2,7 +2,7 @@
     {
         "sellerClaim": "did:demos:agent:test-seller",
         "listingPin": {
-            "listingId": "Café / 🍵",
+            "listingId": "Café / 🍵",
             "version": 2,
             "contentHash": "abababababababababababababababababababababababababababababababab"
         },
@@ -23,14 +23,14 @@
                 "DACS-4": "0.8",
                 "DACS-5": "0.5"
             },
-            "evidence": "test:\n\"café\"\\\u0007",
+            "evidence": "test:\n\"café\"\\\u0007",
             "revoked": false
         }
     },
     {
         "sellerClaim": "did:demos:agent:test-seller",
         "listingPin": {
-            "listingId": "Café / 🍵",
+            "listingId": "Café / 🍵",
             "version": 2,
             "contentHash": "abababababababababababababababababababababababababababababababab"
         },
