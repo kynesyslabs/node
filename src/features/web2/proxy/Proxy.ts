@@ -15,6 +15,7 @@ import {
     refreshNetworkNodeAddresses,
 } from "src/libs/network/nodeAddresses"
 import { PEER_AUTH_HEADERS } from "src/libs/network/peerHttpAuth"
+import { DAHR_RELAY_HEADER } from "src/libs/network/relayMarker"
 import {
     IWeb2Request,
     IWeb2Result,
@@ -636,9 +637,11 @@ export class Proxy {
         targetHeaders: IWeb2Request["raw"]["headers"],
         targetAuthorization: string,
     ): IWeb2Request["raw"]["headers"] {
-        // Base headers - only essential ones
+        // Base headers - only essential ones. The relay marker tells a node of
+        // this network reached on any address to refuse the request.
         const headers: IWeb2Request["raw"]["headers"] = {
             "x-dahr-session-id": this._dahrSessionId,
+            [DAHR_RELAY_HEADER]: "1",
         }
 
         // Convert all targetHeaders values to strings. A request carrying a
@@ -650,6 +653,7 @@ export class Proxy {
         const signedPeerRequest = names.has("identity") && names.has("signature")
         for (const [key, value] of Object.entries(targetHeaders)) {
             if (signedPeerRequest && PEER_AUTH_HEADERS.has(key.toLowerCase())) continue
+            if (key.toLowerCase() === DAHR_RELAY_HEADER) continue
             if (Array.isArray(value)) {
                 headers[key] = value.join(", ")
             } else if (value !== undefined) {

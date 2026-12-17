@@ -184,6 +184,22 @@ beforeEach(() => {
     sharedState.genesisBlockHash = OUR_GENESIS
 })
 
+describe("a request the DAHR relay sent", () => {
+    it("is refused before dispatch, signed or not, from any address", async () => {
+        const { body, headers } = await capture(hello("http://me.example:53550"))
+        for (const [name, extra] of [
+            ["signed", headers],
+            ["unsigned", {}],
+        ] as const) {
+            for (const marker of ["x-demos-dahr-relay", "X-Demos-Dahr-Relay"]) {
+                const res = await deliver(body, { ...extra, [marker]: "1" }, "45.13.233.188")
+                expect(res.status, `${name} ${marker}`).toBe(403)
+            }
+        }
+        expect(dispatched).toEqual([])
+    })
+})
+
 describe("peer HTTP auth", () => {
     it("delivers a peer request as sent, as its signer", async () => {
         const { body, headers } = await capture(hello("http://me.example:53550"))

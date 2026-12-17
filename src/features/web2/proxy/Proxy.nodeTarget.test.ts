@@ -80,7 +80,7 @@ describe("the DAHR relay and this network's nodes", () => {
             "",
         )
         expect(Object.keys(headers).map(k => k.toLowerCase()).sort()).toEqual(
-            ["accept", "accept-encoding", "x-dahr-session-id"],
+            ["accept", "accept-encoding", "x-dahr-session-id", "x-demos-dahr-relay"],
         )
     })
 
