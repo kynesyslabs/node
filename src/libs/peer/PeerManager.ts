@@ -10,6 +10,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 */
 
 import fs from "fs"
+import { mayDialGossipOf } from "../gossip/gossipDialGate"
 import crypto from "node:crypto"
 import Peer from "./Peer"
 import log from "src/utilities/logger"
@@ -1312,7 +1313,7 @@ export default class PeerManager {
                 peer,
             )
 
-            PeerManager.dialAdvertisedGossip(response.extra.gossip)
+            PeerManager.dialAdvertisedGossip(peer.identity, response.extra.gossip)
 
             const knownUrl = (
                 peerman.getPeer(peer.identity) ??
@@ -1354,18 +1355,20 @@ export default class PeerManager {
         return { peers: [], verdict: "unreachable" }
     }
 
-    private static dialAdvertisedGossip(gossip: unknown): void {
+    private static dialAdvertisedGossip(identity: string, gossip: unknown): void {
         const multiaddr = (gossip as { multiaddr?: unknown } | undefined)
             ?.multiaddr
         if (typeof multiaddr !== "string") {
             return
         }
-        void import("../gossip/GossipManager").then(
-            ({ default: gossipManager }) => {
-                if (gossipManager.isEnabled()) {
-                    gossipManager.getInstance().dial([multiaddr])
-                }
-            },
+        void (async () => {
+            if (!(await mayDialGossipOf(identity))) return
+            const { default: gossipManager } = await import("../gossip/GossipManager")
+            if (gossipManager.isEnabled()) {
+                gossipManager.getInstance().dial([multiaddr])
+            }
+        })().catch(error =>
+            log.warning(`[PEERMANAGER] gossip dial-back to ${identity} skipped: ${error}`),
         )
     }
 

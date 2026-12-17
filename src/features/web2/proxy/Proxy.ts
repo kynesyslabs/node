@@ -7,8 +7,14 @@ import dns from "node:dns/promises"
 import { Config } from "src/config"
 import {
     isPublicAddress,
-    publicOnlyLookup,
+    makePublicOnlyLookup,
+    systemLookupAll,
 } from "src/utilities/outboundAddress"
+import {
+    isNetworkNodeAddress,
+    refreshNetworkNodeAddresses,
+} from "src/libs/network/nodeAddresses"
+import { PEER_AUTH_HEADERS } from "src/libs/network/peerHttpAuth"
 import {
     IWeb2Request,
     IWeb2Result,
@@ -39,6 +45,10 @@ export interface Web2FetchMeter {
  * and handling various protocols and authentication.
  */
 /** A status Node's writeHead accepts: an integer from 100 to 999. */
+// Public, and not one of this network's nodes: a request the relay sends to
+// a node arrives from this node's address.
+const relayLookup = makePublicOnlyLookup(systemLookupAll, isNetworkNodeAddress)
+
 function isRelayableStatus(status: number | undefined): status is number {
     return Number.isInteger(status) && (status as number) >= 100 && (status as number) <= 999
 }
@@ -364,21 +374,17 @@ export class Proxy {
                 try {
                     // If hostname is already an IP, just check it; otherwise resolve all
                     const ipVersion = net.isIP(targetHostname)
-                    if (ipVersion) {
-                        if (isDisallowedAddress(targetHostname)) {
-                            throw new Error(
-                                "Target resolves to a private/link-local/loopback address",
-                            )
-                        }
-                    } else {
-                        const answers = await dns.lookup(targetHostname, {
-                            all: true,
-                        })
-                        if (answers.some(a => isDisallowedAddress(a.address))) {
-                            throw new Error(
-                                "Target resolves to a private/link-local/loopback address",
-                            )
-                        }
+                    const addresses = ipVersion
+                        ? [targetHostname]
+                        : (await dns.lookup(targetHostname, { all: true })).map(a => a.address)
+                    if (addresses.some(isDisallowedAddress)) {
+                        throw new Error(
+                            "Target resolves to a private/link-local/loopback address",
+                        )
+                    }
+                    await refreshNetworkNodeAddresses()
+                    if (addresses.some(isNetworkNodeAddress)) {
+                        throw new Error("Target is a node of this network")
                     }
                 } catch (e) {
                     reject(e)
@@ -390,10 +396,10 @@ export class Proxy {
             const agent =
                 targetProtocol === "https:"
                     ? new https.Agent({
-                          lookup: publicOnlyLookup,
+                          lookup: relayLookup,
                           rejectUnauthorized: this._sslConfig.verifyCertificates,
                       })
-                    : new http.Agent({ lookup: publicOnlyLookup })
+                    : new http.Agent({ lookup: relayLookup })
             // One relay per session, whatever order the calls come in
             this._agent?.destroy()
             this._agent = agent
@@ -635,8 +641,11 @@ export class Proxy {
             "x-dahr-session-id": this._dahrSessionId,
         }
 
-        // Convert all targetHeaders values to strings
+        // Convert all targetHeaders values to strings. A node's own request
+        // headers are never relayed: they would carry the caller's signed
+        // peer request on from this node.
         for (const [key, value] of Object.entries(targetHeaders)) {
+            if (PEER_AUTH_HEADERS.has(key.toLowerCase())) continue
             if (Array.isArray(value)) {
                 headers[key] = value.join(", ")
             } else if (value !== undefined) {

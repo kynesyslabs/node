@@ -1,0 +1,127 @@
+import dns from "node:dns/promises"
+import net from "node:net"
+
+/**
+ * The addresses of this network's nodes: every known peer (online and
+ * offline), the seeds, the validators at the head and this node itself. A
+ * relay a caller points (the DAHR proxy) must not reach them: a request it
+ * forwards to a node arrives from this node's address, which the other
+ * nodes trust as a validator's.
+ */
+
+/** How long a resolved set is reused before the next relay refreshes it. */
+export const NODE_ADDRESS_TTL_MS = 30_000
+
+/** Bound on one refresh's name lookups, so a slow resolver cannot hold a relay. */
+export const NODE_ADDRESS_LOOKUP_TIMEOUT_MS = 2_000
+
+let known = new net.BlockList()
+let refreshedAt = Number.NEGATIVE_INFINITY
+let refreshing: Promise<void> | null = null
+
+/** An IP literal as BlockList checks it; IPv4-mapped IPv6 as its IPv4. */
+function ipOf(address: string): { ip: string; family: "ipv4" | "ipv6" } | null {
+    const bare = address.replace(/^\[(.*)\]$/, "$1")
+    const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(bare)
+    const ip = mapped ? mapped[1] : bare
+    const family = net.isIP(ip)
+    if (family === 0) return null
+    return { ip, family: family === 6 ? "ipv6" : "ipv4" }
+}
+
+function hostOf(url: unknown): string | null {
+    if (typeof url !== "string" || url.length === 0) return null
+    try {
+        return new URL(url).hostname.replace(/^\[(.*)\]$/, "$1") || null
+    } catch {
+        return null
+    }
+}
+
+/** `work`'s answer, or none once NODE_ADDRESS_LOOKUP_TIMEOUT_MS has passed or it failed. */
+async function bounded(work: Promise<unknown[]>): Promise<unknown[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<unknown[]>(resolve => {
+        timer = setTimeout(() => resolve([]), NODE_ADDRESS_LOOKUP_TIMEOUT_MS)
+    })
+    const answer = await Promise.race([work.catch(() => []), timeout])
+    clearTimeout(timer)
+    return answer
+}
+
+async function lookupAll(host: string): Promise<string[]> {
+    const answers = await bounded(dns.lookup(host, { all: true }))
+    return answers.map(a => (a as { address: string }).address)
+}
+
+async function peerUrls(): Promise<unknown[]> {
+    const { PeerManager } = await import("src/libs/peer")
+    const peerman = PeerManager.getInstance()
+    return [
+        ...peerman.getAll(),
+        ...Object.values(peerman.getOfflinePeers()),
+        ...peerman.getSeedPeers(),
+    ].map(peer => peer?.connection?.string)
+}
+
+async function ownUrl(): Promise<unknown[]> {
+    const { getSharedState } = await import("src/utilities/sharedState")
+    return [getSharedState.exposedUrl]
+}
+
+async function validatorUrls(): Promise<unknown[]> {
+    const { getSharedState } = await import("src/utilities/sharedState")
+    const { default: GCR } = await import("src/libs/blockchain/gcr/gcr")
+    const rows = (await GCR.getGCRValidatorsAtBlock(
+        getSharedState.lastBlockNumber ?? 0,
+    )) as Array<{ connection_url?: string | null }>
+    return rows.map(row => row?.connection_url)
+}
+
+async function rebuild(): Promise<void> {
+    // A slow database or resolver costs a relay at most the bound; the
+    // sources that answered still count.
+    const sources = await Promise.all(
+        [peerUrls(), ownUrl(), validatorUrls()].map(source => bounded(source)),
+    )
+    const hosts = new Set<string>()
+    for (const url of sources.flat()) {
+        const host = hostOf(url)
+        if (host) hosts.add(host.toLowerCase())
+    }
+    const resolved = await Promise.all(
+        [...hosts].map(host => (ipOf(host) ? [host] : lookupAll(host))),
+    )
+    const next = new net.BlockList()
+    for (const address of resolved.flat()) {
+        const parsed = ipOf(address)
+        if (parsed) next.addAddress(parsed.ip, parsed.family)
+    }
+    known = next
+    refreshedAt = Date.now()
+}
+
+/**
+ * Brings the set up to date when it is older than NODE_ADDRESS_TTL_MS.
+ * Concurrent callers share one refresh. A failed source leaves the others.
+ */
+export async function refreshNetworkNodeAddresses(now = Date.now()): Promise<void> {
+    if (now - refreshedAt < NODE_ADDRESS_TTL_MS) return
+    refreshing ??= rebuild().finally(() => {
+        refreshing = null
+    })
+    await refreshing
+}
+
+/** Whether `address`, an IP literal, is one of this network's nodes as last refreshed. */
+export function isNetworkNodeAddress(address: string): boolean {
+    const parsed = ipOf(address)
+    return parsed !== null && known.check(parsed.ip, parsed.family)
+}
+
+/** Test hook: forget the set. */
+export function __resetNetworkNodeAddresses(): void {
+    known = new net.BlockList()
+    refreshedAt = Number.NEGATIVE_INFINITY
+    refreshing = null
+}

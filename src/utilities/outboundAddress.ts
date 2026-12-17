@@ -59,6 +59,15 @@ export class DisallowedAddressError extends Error {
     }
 }
 
+/** A public address the caller still must not connect to: a node of this network. */
+export class NodeAddressError extends Error {
+    readonly code = "ENODEADDR"
+    constructor(host: string) {
+        super(`Target ${host} is a node of this network`)
+        this.name = "NodeAddressError"
+    }
+}
+
 export type LookupAll = (
     hostname: string,
     cb: (err: Error | null, addresses: dns.LookupAddress[]) => void,
@@ -75,6 +84,7 @@ export const systemLookupAll: LookupAll = (hostname, cb) =>
  */
 export function makePublicOnlyLookup(
     resolveAll: LookupAll = systemLookupAll,
+    isNodeAddress?: (address: string) => boolean,
 ): net.LookupFunction {
     return function publicOnlyLookup(
         hostname: string,
@@ -96,6 +106,9 @@ export function makePublicOnlyLookup(
                 addresses.some(a => !isPublicAddress(a.address))
             ) {
                 return cb(new DisallowedAddressError(hostname))
+            }
+            if (isNodeAddress && addresses.some(a => isNodeAddress(a.address))) {
+                return cb(new NodeAddressError(hostname))
             }
             if (wantAll) return cb(null, addresses)
             cb(null, addresses[0].address, addresses[0].family)

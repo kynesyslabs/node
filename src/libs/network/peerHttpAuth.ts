@@ -24,6 +24,19 @@ export const AUDIENCE_HEADER = "audience"
  */
 export const RPC_METHOD_HEADER = "rpc-method"
 
+/**
+ * Every header a node's signed request carries (Peer.call). A relay this
+ * node runs for a caller never forwards them.
+ */
+export const PEER_AUTH_HEADERS: ReadonlySet<string> = new Set([
+    "identity",
+    "signature",
+    "timestamp",
+    BODY_HASH_HEADER,
+    AUDIENCE_HEADER,
+    RPC_METHOD_HEADER,
+])
+
 /** The only method a validator may send a body past the public limit for: the mempool merge. */
 export const LARGE_BODY_METHOD = "mempool"
 
