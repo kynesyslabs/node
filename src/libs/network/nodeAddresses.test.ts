@@ -17,7 +17,7 @@ mock.module("src/utilities/sharedState", () => ({
 let validatorRead: () => Promise<unknown[]> = async () => [{ connection_url: "http://45.13.233.188:53550" }]
 mock.module("src/libs/blockchain/gcr/gcr", () => ({
     __esModule: true,
-    default: { getGCRValidatorsAtBlock: () => validatorRead() },
+    default: { getGCRValidatorsAtBlockOrThrow: () => validatorRead() },
 }))
 
 const { __resetNetworkNodeAddresses, isNetworkNodeAddress, refreshNetworkNodeAddresses } = await import(
@@ -57,15 +57,17 @@ describe("network node addresses", () => {
         expect(isNetworkNodeAddress("45.13.233.200")).toBe(true)
     })
 
-    it("keeps what it knew when a source fails, and tries again at the next relay", async () => {
+    it("keeps what it knew when a source fails, and tries again a few seconds later", async () => {
         await refreshNetworkNodeAddresses(1_000_000)
         validatorRead = async () => {
             throw new Error("db down")
         }
-        await refreshNetworkNodeAddresses(Number.MAX_SAFE_INTEGER)
+        await refreshNetworkNodeAddresses(2_000_000)
         expect(isNetworkNodeAddress("45.13.233.188")).toBe(true)
         validatorRead = async () => [{ connection_url: "http://45.13.233.201:53550" }]
-        await refreshNetworkNodeAddresses(Number.MAX_SAFE_INTEGER)
+        await refreshNetworkNodeAddresses(2_000_001)
+        expect(isNetworkNodeAddress("45.13.233.201")).toBe(false)
+        await refreshNetworkNodeAddresses(2_010_000)
         expect(isNetworkNodeAddress("45.13.233.201")).toBe(true)
         expect(isNetworkNodeAddress("45.13.233.188")).toBe(false)
     })

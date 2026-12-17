@@ -12,13 +12,16 @@ import net from "node:net"
 /** How long a resolved set is reused before the next relay refreshes it. */
 export const NODE_ADDRESS_TTL_MS = 30_000
 
+/** How soon a refresh that missed a source or a name is tried again. */
+export const NODE_ADDRESS_RETRY_MS = 5_000
+
 /** Bound on one refresh's name lookups, so a slow resolver cannot hold a relay. */
 export const NODE_ADDRESS_LOOKUP_TIMEOUT_MS = 2_000
 
 let known = new net.BlockList()
 /** The addresses `known` holds, kept so a partial refresh can carry them over. */
 let knownAddresses: string[] = []
-let refreshedAt = Number.NEGATIVE_INFINITY
+let nextRefreshAt = Number.NEGATIVE_INFINITY
 let refreshing: Promise<void> | null = null
 
 /** An IP literal as BlockList checks it; IPv4-mapped IPv6 as its IPv4. */
@@ -74,13 +77,14 @@ async function ownUrl(): Promise<unknown[]> {
 async function validatorUrls(): Promise<unknown[]> {
     const { getSharedState } = await import("src/utilities/sharedState")
     const { default: GCR } = await import("src/libs/blockchain/gcr/gcr")
-    const rows = (await GCR.getGCRValidatorsAtBlock(
+    // The throwing read: a failed query must not read as "no validators".
+    const rows = (await GCR.getGCRValidatorsAtBlockOrThrow(
         getSharedState.lastBlockNumber ?? 0,
     )) as Array<{ connection_url?: string | null }>
     return rows.map(row => row?.connection_url)
 }
 
-async function rebuild(): Promise<void> {
+async function rebuild(now: number): Promise<void> {
     // A slow database or resolver costs a relay at most the bound; the
     // sources that answered still count.
     const sources = await Promise.all(
@@ -109,7 +113,7 @@ async function rebuild(): Promise<void> {
     }
     known = next
     knownAddresses = [...addresses]
-    if (complete) refreshedAt = Date.now()
+    nextRefreshAt = now + (complete ? NODE_ADDRESS_TTL_MS : NODE_ADDRESS_RETRY_MS)
 }
 
 /**
@@ -117,8 +121,8 @@ async function rebuild(): Promise<void> {
  * Concurrent callers share one refresh. A failed source leaves the others.
  */
 export async function refreshNetworkNodeAddresses(now = Date.now()): Promise<void> {
-    if (now - refreshedAt < NODE_ADDRESS_TTL_MS) return
-    refreshing ??= rebuild().finally(() => {
+    if (now < nextRefreshAt) return
+    refreshing ??= rebuild(now).finally(() => {
         refreshing = null
     })
     await refreshing
@@ -134,6 +138,6 @@ export function isNetworkNodeAddress(address: string): boolean {
 export function __resetNetworkNodeAddresses(): void {
     known = new net.BlockList()
     knownAddresses = []
-    refreshedAt = Number.NEGATIVE_INFINITY
+    nextRefreshAt = Number.NEGATIVE_INFINITY
     refreshing = null
 }
