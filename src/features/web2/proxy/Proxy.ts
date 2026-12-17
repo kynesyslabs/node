@@ -641,11 +641,15 @@ export class Proxy {
             "x-dahr-session-id": this._dahrSessionId,
         }
 
-        // Convert all targetHeaders values to strings. A node's own request
-        // headers are never relayed: they would carry the caller's signed
-        // peer request on from this node.
+        // Convert all targetHeaders values to strings. A request carrying a
+        // node's signed-request headers (an `identity` with a `signature`)
+        // loses all of them: relayed, they would carry the caller's signed
+        // peer request on from this node. Another API's lone `Signature`
+        // or `Timestamp` is left alone.
+        const names = new Set(Object.keys(targetHeaders).map(k => k.toLowerCase()))
+        const signedPeerRequest = names.has("identity") && names.has("signature")
         for (const [key, value] of Object.entries(targetHeaders)) {
-            if (PEER_AUTH_HEADERS.has(key.toLowerCase())) continue
+            if (signedPeerRequest && PEER_AUTH_HEADERS.has(key.toLowerCase())) continue
             if (Array.isArray(value)) {
                 headers[key] = value.join(", ")
             } else if (value !== undefined) {

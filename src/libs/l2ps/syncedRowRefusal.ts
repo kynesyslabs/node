@@ -38,6 +38,8 @@ export async function syncedL2PSRowRefusal(
     const structured = Transaction.structured(inner)
     if (!structured.valid) return structured.message
     const signed = await Transaction.validateSignature(inner, inner.content.from, innerTxSignatureDomain(inner))
+    // Busy is "cannot judge now": the row is fetched again, not refused.
+    if (signed.busy) throw new Error(signed.message)
     if (!signed.success) return signed.message || "inner signature does not verify"
     if (!Transaction.isCoherent(inner)) return "inner transaction hash mismatch"
     if (inner.hash !== originalHash) return "decrypted hash differs from the original hash"

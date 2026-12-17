@@ -16,6 +16,8 @@ export const NODE_ADDRESS_TTL_MS = 30_000
 export const NODE_ADDRESS_LOOKUP_TIMEOUT_MS = 2_000
 
 let known = new net.BlockList()
+/** The addresses `known` holds, kept so a partial refresh can carry them over. */
+let knownAddresses: string[] = []
 let refreshedAt = Number.NEGATIVE_INFINITY
 let refreshing: Promise<void> | null = null
 
@@ -38,20 +40,20 @@ function hostOf(url: unknown): string | null {
     }
 }
 
-/** `work`'s answer, or none once NODE_ADDRESS_LOOKUP_TIMEOUT_MS has passed or it failed. */
-async function bounded(work: Promise<unknown[]>): Promise<unknown[]> {
+/** `work`'s answer, or null once NODE_ADDRESS_LOOKUP_TIMEOUT_MS has passed or it failed. */
+async function bounded(work: Promise<unknown[]>): Promise<unknown[] | null> {
     let timer: ReturnType<typeof setTimeout> | undefined
-    const timeout = new Promise<unknown[]>(resolve => {
-        timer = setTimeout(() => resolve([]), NODE_ADDRESS_LOOKUP_TIMEOUT_MS)
+    const timeout = new Promise<null>(resolve => {
+        timer = setTimeout(() => resolve(null), NODE_ADDRESS_LOOKUP_TIMEOUT_MS)
     })
-    const answer = await Promise.race([work.catch(() => []), timeout])
+    const answer = await Promise.race([work.catch(() => null), timeout])
     clearTimeout(timer)
     return answer
 }
 
-async function lookupAll(host: string): Promise<string[]> {
+async function lookupAll(host: string): Promise<string[] | null> {
     const answers = await bounded(dns.lookup(host, { all: true }))
-    return answers.map(a => (a as { address: string }).address)
+    return answers?.map(a => (a as { address: string }).address) ?? null
 }
 
 async function peerUrls(): Promise<unknown[]> {
@@ -92,13 +94,22 @@ async function rebuild(): Promise<void> {
     const resolved = await Promise.all(
         [...hosts].map(host => (ipOf(host) ? [host] : lookupAll(host))),
     )
-    const next = new net.BlockList()
+    // An unanswered source or name is not "no such node": the addresses
+    // known before stay, and the next relay tries again.
+    const complete = !sources.includes(null) && !resolved.includes(null)
+    const addresses = new Set<string>(complete ? [] : knownAddresses)
     for (const address of resolved.flat()) {
+        const parsed = address === null ? null : ipOf(address)
+        if (parsed) addresses.add(parsed.ip)
+    }
+    const next = new net.BlockList()
+    for (const address of addresses) {
         const parsed = ipOf(address)
         if (parsed) next.addAddress(parsed.ip, parsed.family)
     }
     known = next
-    refreshedAt = Date.now()
+    knownAddresses = [...addresses]
+    if (complete) refreshedAt = Date.now()
 }
 
 /**
@@ -122,6 +133,7 @@ export function isNetworkNodeAddress(address: string): boolean {
 /** Test hook: forget the set. */
 export function __resetNetworkNodeAddresses(): void {
     known = new net.BlockList()
+    knownAddresses = []
     refreshedAt = Number.NEGATIVE_INFINITY
     refreshing = null
 }

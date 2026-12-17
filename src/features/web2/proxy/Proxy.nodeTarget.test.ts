@@ -83,4 +83,10 @@ describe("the DAHR relay and this network's nodes", () => {
             ["accept", "accept-encoding", "x-dahr-session-id"],
         )
     })
+
+    it("leaves another API's own Signature and Timestamp headers alone", () => {
+        const headers = newProxy().createHeaders("GET", { Signature: "s", Timestamp: "1" }, "")
+        expect(headers.Signature).toBe("s")
+        expect(headers.Timestamp).toBe("1")
+    })
 })

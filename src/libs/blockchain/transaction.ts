@@ -221,7 +221,7 @@ export default class Transaction implements ITransaction {
         tx: Transaction,
         sender: string = null,
         domain?: TxSignatureDomain,
-    ): Promise<{ success: boolean; message: string }> {
+    ): Promise<{ success: boolean; message: string; busy?: boolean }> {
         // INFO: Ensure tx signer is the sender of the tx request
         // TIP: This function is also called without the sender to validate mempool txs
         if (
@@ -255,7 +255,7 @@ export default class Transaction implements ITransaction {
             )
         } catch (error) {
             if (!(error instanceof PoolBusyError)) throw error
-            return { success: false, message: "Signature verification is busy, retry later" }
+            return { success: false, message: "Signature verification is busy, retry later", busy: true }
         }
 
         return {

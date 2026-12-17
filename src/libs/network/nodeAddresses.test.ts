@@ -56,4 +56,17 @@ describe("network node addresses", () => {
         await refreshNetworkNodeAddresses(Number.MAX_SAFE_INTEGER)
         expect(isNetworkNodeAddress("45.13.233.200")).toBe(true)
     })
+
+    it("keeps what it knew when a source fails, and tries again at the next relay", async () => {
+        await refreshNetworkNodeAddresses(1_000_000)
+        validatorRead = async () => {
+            throw new Error("db down")
+        }
+        await refreshNetworkNodeAddresses(Number.MAX_SAFE_INTEGER)
+        expect(isNetworkNodeAddress("45.13.233.188")).toBe(true)
+        validatorRead = async () => [{ connection_url: "http://45.13.233.201:53550" }]
+        await refreshNetworkNodeAddresses(Number.MAX_SAFE_INTEGER)
+        expect(isNetworkNodeAddress("45.13.233.201")).toBe(true)
+        expect(isNetworkNodeAddress("45.13.233.188")).toBe(false)
+    })
 })
