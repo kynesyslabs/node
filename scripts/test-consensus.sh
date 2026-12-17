@@ -187,6 +187,7 @@ SUITE_FILES=(
     src/libs/network/serverRpcSeatIntakeLocal.test.ts
     src/libs/network/routines/nodecalls/finalityProofCalls.test.ts
     src/libs/network/routines/nodecalls/getFinalizedHead.test.ts
+    src/libs/network/routines/nodecalls/getParticipantEnrollmentProof.test.ts
     src/libs/network/routines/nodecalls/getTxsByHashes.test.ts
     src/libs/network/routines/nodecalls/pageReads.test.ts
     src/libs/network/routines/nodecalls/readApi.test.ts

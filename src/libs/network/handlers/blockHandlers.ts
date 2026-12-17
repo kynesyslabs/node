@@ -6,6 +6,7 @@ import getPreviousHashFromBlockHash from "../routines/nodecalls/getPreviousHashF
 import getBlockHeaderByNumber from "../routines/nodecalls/getBlockHeaderByNumber"
 import getBlockHeaderByHash from "../routines/nodecalls/getBlockHeaderByHash"
 import getBlockByNumber from "../routines/nodecalls/getBlockByNumber"
+import getParticipantEnrollmentProof from "../routines/nodecalls/getParticipantEnrollmentProof"
 import getBlockByHash from "../routines/nodecalls/getBlockByHash"
 import getBlocks from "../routines/nodecalls/getBlocks"
 import getFinalizedHead from "../routines/nodecalls/getFinalizedHead"
@@ -139,6 +140,8 @@ export const blockHandlers: Record<string, NodeCallHandler> = {
     getValidatorSet: async (data, _response) => {
         return await getValidatorSet(data)
     },
+
+    getParticipantEnrollmentProof: singleBlock(getParticipantEnrollmentProof),
 
     getBlockByNumber: singleBlock(async (data, _response) => {
         return await getBlockByNumber(data)

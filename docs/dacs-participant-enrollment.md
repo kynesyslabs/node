@@ -1,0 +1,82 @@
+# Signed participant enrollment on TP-1 testnet
+
+Send a JSON-RPC `nodeCall` with one parameter. Generate a fresh 32-byte nonce
+for each call. The values below are examples.
+
+```json
+{
+  "method": "nodeCall",
+  "params": [{
+    "message": "getParticipantEnrollmentProof",
+    "data": {
+      "version": 1,
+      "sellerClaim": "did:demos:agent:test-seller",
+      "participantClaim": "did:demos:agent:current",
+      "listingPin": {
+        "listingId": "Cafe\u0301 / 🍵",
+        "version": 2,
+        "contentHash": "abababababababababababababababababababababababababababababababab"
+      },
+      "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+    }
+  }]
+}
+```
+
+Claims are nonempty strings compared exactly. The Listing id has 1–256 UTF-16
+code units and its version is a positive safe integer. Both hex fields require
+64 lowercase digits. The signed request echoes the four fields after `version`.
+
+## Operator setup
+
+Provision a fresh, dedicated Ed25519 seed in the node's secret environment
+as `DACS_ENROLLMENT_ATTESTATION_KEY` (32 random bytes, 64 hex digits). Keep it
+separate from all node identity, seller and buyer keys. Without it this read
+returns 503 with `enrollment_attestation_key_not_configured`. Startup is unchanged.
+
+With the variable set, run this from the installed node checkout to print only
+the public key.
+
+```sh
+node --input-type=module <<'JS'
+import { getPublicKeyAsync } from "@noble/ed25519"
+const seed = process.env.DACS_ENROLLMENT_ATTESTATION_KEY
+if (!/^[0-9a-fA-F]{64}$/.test(seed ?? "")) throw new Error("Invalid seed")
+console.log(Buffer.from(await getPublicKeyAsync(Buffer.from(seed, "hex"))).toString("base64url"))
+JS
+```
+
+Publish those 43 unpadded canonical base64url characters (32 raw public bytes)
+with the endpoint and TP-1 genesis hash in your authenticated operator channel.
+Sellers verify the announcement independently and pin the string as
+`enrollmentAttestationKey`. Announce both old and new public keys and the
+cutover time there before rotation. At cutover restart with the new seed and
+have sellers explicitly update the pin. A changed key fails verification
+until repinned. Never pin a key from an RPC response or a test fixture.
+
+## Registry and snapshot
+
+Set `DACS_ENROLLMENT_REGISTRY_FILE` to an operator-controlled local file
+(relative paths start at the node working directory). Use a regular UTF-8
+JSON file up to 1 MiB with no links in the path. Follow the
+[registry example](../src/libs/network/routines/nodecalls/__fixtures__/enrollment/registry.json).
+Each array row has exactly `sellerClaim`, `listingPin`, and `entry`.
+The participant is `entry.claim`. Keep the example's exact TP-1 profile and
+modules, supply nonempty evidence and set `revoked` to a boolean.
+The method is public. Include only information suitable for public disclosure.
+
+Publish updates by atomic file replacement. The node validates the entire
+snapshot and checks the file identity and metadata around one published head
+read. It includes every exact match in file order, including conflicts and
+revocations. An unset path, missing file or no matches yields a signed complete
+empty set. Invalid or changing data, more than 16 matches, or a reply exceeding
+1 MiB yields an error. The registry is local to this operator. The signature
+attests its contents at that observation and carries no consensus finality.
+
+Success has `result: 200`, `require_reply: false`, `extra: ""` and the signed
+`response`. The Ed25519 input is UTF-8 `dacs-enrollment-answer/v1`, one LF,
+then SDK canonical JSON of the response without `signature`. The signature is
+unpadded base64url. Verify against the pin and independently read
+`getBlockByNumber` at the signed height on the same connection.
+[Signed examples](../src/libs/network/routines/nodecalls/__fixtures__/enrollment/vectors.json)
+include the original signed bytes even when an entry was subsequently changed.

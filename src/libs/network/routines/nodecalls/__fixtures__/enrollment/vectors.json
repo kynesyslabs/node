@@ -1,0 +1,415 @@
+[
+    {
+        "name": "current",
+        "expected": "verified",
+        "trustedNode": {
+            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+            "publicKey": "_ECeCjV3jseKvQXX1Wdz-mVanIPj9bypqEGk-RYuNvE"
+        },
+        "request": {
+            "sellerClaim": "did:demos:agent:test-seller",
+            "participantClaim": "did:demos:agent:current",
+            "listingPin": {
+                "listingId": "Café / 🍵",
+                "version": 2,
+                "contentHash": "abababababababababababababababababababababababababababababababab"
+            },
+            "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        },
+        "observedBlock": {
+            "height": 314,
+            "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "signedBytesHex": "646163732d656e726f6c6c6d656e742d616e737765722f76310a7b22626c6f636b48617368223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c22636f6d706c657465223a747275652c22656e7472696573223a5b7b22636c61696d223a226469643a64656d6f733a6167656e743a63757272656e74222c2265766964656e6365223a22746573743a5c6e5c22636166c3a95c225c5c5c7530303037222c226d6f64756c6573223a7b22434f5245223a22302e33222c22444143532d31223a22302e37222c22444143532d32223a22302e36222c22444143532d33223a22302e35222c22444143532d34223a22302e38222c22444143532d35223a22302e35227d2c2270726f66696c65223a7b2262617365223a2264343563306132393230303662326664326534306432646265306364376564353138616430663230222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c226964223a22646163732d746573746e65742d747031222c2270696e56657273696f6e223a22646163732d64656d6f732d746573746e65742d6964656e746974792f323032362d31302d3231222c227265766973696f6e223a2254502d31227d2c227265766f6b6564223a66616c73657d5d2c22686569676874223a3331342c2272657175657374223a7b226c697374696e6750696e223a7b22636f6e74656e7448617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c226c697374696e674964223a22436166c3a9202f20f09f8db5222c2276657273696f6e223a327d2c226e6f6e6365223a2265666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566222c227061727469636970616e74436c61696d223a226469643a64656d6f733a6167656e743a63757272656e74222c2273656c6c6572436c61696d223a226469643a64656d6f733a6167656e743a746573742d73656c6c6572227d2c2276657273696f6e223a317d",
+        "envelope": {
+            "result": 200,
+            "response": {
+                "version": 1,
+                "request": {
+                    "sellerClaim": "did:demos:agent:test-seller",
+                    "participantClaim": "did:demos:agent:current",
+                    "listingPin": {
+                        "listingId": "Café / 🍵",
+                        "version": 2,
+                        "contentHash": "abababababababababababababababababababababababababababababababab"
+                    },
+                    "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+                },
+                "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                "height": 314,
+                "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                "complete": true,
+                "entries": [
+                    {
+                        "claim": "did:demos:agent:current",
+                        "profile": {
+                            "id": "dacs-testnet-tp1",
+                            "revision": "TP-1",
+                            "base": "d45c0a292006b2fd2e40d2dbe0cd7ed518ad0f20",
+                            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                            "pinVersion": "dacs-demos-testnet-identity/2026-10-21"
+                        },
+                        "modules": {
+                            "CORE": "0.3",
+                            "DACS-1": "0.7",
+                            "DACS-2": "0.6",
+                            "DACS-3": "0.5",
+                            "DACS-4": "0.8",
+                            "DACS-5": "0.5"
+                        },
+                        "evidence": "test:\n\"café\"\\\u0007",
+                        "revoked": false
+                    }
+                ],
+                "signature": "pu1Mq2-Ed6BiYue3FcHzUjiujg6BrlVEzmc5Y3pd3P0Py9MqQqOFWQYjSpvfoK43Tt7Ytsm-MXscjrMx7hRZBg"
+            },
+            "extra": "",
+            "require_reply": false
+        }
+    },
+    {
+        "name": "empty",
+        "expected": "verified",
+        "trustedNode": {
+            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+            "publicKey": "_ECeCjV3jseKvQXX1Wdz-mVanIPj9bypqEGk-RYuNvE"
+        },
+        "request": {
+            "sellerClaim": "did:demos:agent:test-seller",
+            "participantClaim": "no-entry",
+            "listingPin": {
+                "listingId": "Café / 🍵",
+                "version": 2,
+                "contentHash": "abababababababababababababababababababababababababababababababab"
+            },
+            "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        },
+        "observedBlock": {
+            "height": 314,
+            "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "signedBytesHex": "646163732d656e726f6c6c6d656e742d616e737765722f76310a7b22626c6f636b48617368223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c22636f6d706c657465223a747275652c22656e7472696573223a5b5d2c22686569676874223a3331342c2272657175657374223a7b226c697374696e6750696e223a7b22636f6e74656e7448617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c226c697374696e674964223a22436166c3a9202f20f09f8db5222c2276657273696f6e223a327d2c226e6f6e6365223a2265666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566222c227061727469636970616e74436c61696d223a226e6f2d656e747279222c2273656c6c6572436c61696d223a226469643a64656d6f733a6167656e743a746573742d73656c6c6572227d2c2276657273696f6e223a317d",
+        "envelope": {
+            "result": 200,
+            "response": {
+                "version": 1,
+                "request": {
+                    "sellerClaim": "did:demos:agent:test-seller",
+                    "participantClaim": "no-entry",
+                    "listingPin": {
+                        "listingId": "Café / 🍵",
+                        "version": 2,
+                        "contentHash": "abababababababababababababababababababababababababababababababab"
+                    },
+                    "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+                },
+                "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                "height": 314,
+                "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                "complete": true,
+                "entries": [],
+                "signature": "MM01h8S_UHR2r5xd4ipnkPLLeZW7Ey6ueIOECfKXjpeF4uCX4yWlsEBb4ta9FCWRYGFqtLTwG5LC96Py8NMnBw"
+            },
+            "extra": "",
+            "require_reply": false
+        }
+    },
+    {
+        "name": "revoked",
+        "expected": "verified",
+        "trustedNode": {
+            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+            "publicKey": "_ECeCjV3jseKvQXX1Wdz-mVanIPj9bypqEGk-RYuNvE"
+        },
+        "request": {
+            "sellerClaim": "did:demos:agent:test-seller",
+            "participantClaim": "did:demos:agent:revoked",
+            "listingPin": {
+                "listingId": "Café / 🍵",
+                "version": 2,
+                "contentHash": "abababababababababababababababababababababababababababababababab"
+            },
+            "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        },
+        "observedBlock": {
+            "height": 314,
+            "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "signedBytesHex": "646163732d656e726f6c6c6d656e742d616e737765722f76310a7b22626c6f636b48617368223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c22636f6d706c657465223a747275652c22656e7472696573223a5b7b22636c61696d223a226469643a64656d6f733a6167656e743a7265766f6b6564222c2265766964656e6365223a2277697468647261776e222c226d6f64756c6573223a7b22434f5245223a22302e33222c22444143532d31223a22302e37222c22444143532d32223a22302e36222c22444143532d33223a22302e35222c22444143532d34223a22302e38222c22444143532d35223a22302e35227d2c2270726f66696c65223a7b2262617365223a2264343563306132393230303662326664326534306432646265306364376564353138616430663230222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c226964223a22646163732d746573746e65742d747031222c2270696e56657273696f6e223a22646163732d64656d6f732d746573746e65742d6964656e746974792f323032362d31302d3231222c227265766973696f6e223a2254502d31227d2c227265766f6b6564223a747275657d5d2c22686569676874223a3331342c2272657175657374223a7b226c697374696e6750696e223a7b22636f6e74656e7448617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c226c697374696e674964223a22436166c3a9202f20f09f8db5222c2276657273696f6e223a327d2c226e6f6e6365223a2265666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566222c227061727469636970616e74436c61696d223a226469643a64656d6f733a6167656e743a7265766f6b6564222c2273656c6c6572436c61696d223a226469643a64656d6f733a6167656e743a746573742d73656c6c6572227d2c2276657273696f6e223a317d",
+        "envelope": {
+            "result": 200,
+            "response": {
+                "version": 1,
+                "request": {
+                    "sellerClaim": "did:demos:agent:test-seller",
+                    "participantClaim": "did:demos:agent:revoked",
+                    "listingPin": {
+                        "listingId": "Café / 🍵",
+                        "version": 2,
+                        "contentHash": "abababababababababababababababababababababababababababababababab"
+                    },
+                    "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+                },
+                "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                "height": 314,
+                "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                "complete": true,
+                "entries": [
+                    {
+                        "claim": "did:demos:agent:revoked",
+                        "profile": {
+                            "id": "dacs-testnet-tp1",
+                            "revision": "TP-1",
+                            "base": "d45c0a292006b2fd2e40d2dbe0cd7ed518ad0f20",
+                            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                            "pinVersion": "dacs-demos-testnet-identity/2026-10-21"
+                        },
+                        "modules": {
+                            "CORE": "0.3",
+                            "DACS-1": "0.7",
+                            "DACS-2": "0.6",
+                            "DACS-3": "0.5",
+                            "DACS-4": "0.8",
+                            "DACS-5": "0.5"
+                        },
+                        "evidence": "withdrawn",
+                        "revoked": true
+                    }
+                ],
+                "signature": "2i6iB_vSo_W6V7prIR-M6fWJVv3wgyStiEUe8gHSddRRcmzNiB_dJgNzqxV7EpeyxxHINjCVKMwJMbdapbTQDg"
+            },
+            "extra": "",
+            "require_reply": false
+        }
+    },
+    {
+        "name": "changed-entry",
+        "expected": "enrollment_unverified",
+        "trustedNode": {
+            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+            "publicKey": "_ECeCjV3jseKvQXX1Wdz-mVanIPj9bypqEGk-RYuNvE"
+        },
+        "request": {
+            "sellerClaim": "did:demos:agent:test-seller",
+            "participantClaim": "did:demos:agent:current",
+            "listingPin": {
+                "listingId": "Café / 🍵",
+                "version": 2,
+                "contentHash": "abababababababababababababababababababababababababababababababab"
+            },
+            "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        },
+        "observedBlock": {
+            "height": 314,
+            "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "signedBytesHex": "646163732d656e726f6c6c6d656e742d616e737765722f76310a7b22626c6f636b48617368223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c22636f6d706c657465223a747275652c22656e7472696573223a5b7b22636c61696d223a226469643a64656d6f733a6167656e743a63757272656e74222c2265766964656e6365223a22746573743a5c6e5c22636166c3a95c225c5c5c7530303037222c226d6f64756c6573223a7b22434f5245223a22302e33222c22444143532d31223a22302e37222c22444143532d32223a22302e36222c22444143532d33223a22302e35222c22444143532d34223a22302e38222c22444143532d35223a22302e35227d2c2270726f66696c65223a7b2262617365223a2264343563306132393230303662326664326534306432646265306364376564353138616430663230222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c226964223a22646163732d746573746e65742d747031222c2270696e56657273696f6e223a22646163732d64656d6f732d746573746e65742d6964656e746974792f323032362d31302d3231222c227265766973696f6e223a2254502d31227d2c227265766f6b6564223a66616c73657d5d2c22686569676874223a3331342c2272657175657374223a7b226c697374696e6750696e223a7b22636f6e74656e7448617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c226c697374696e674964223a22436166c3a9202f20f09f8db5222c2276657273696f6e223a327d2c226e6f6e6365223a2265666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566222c227061727469636970616e74436c61696d223a226469643a64656d6f733a6167656e743a63757272656e74222c2273656c6c6572436c61696d223a226469643a64656d6f733a6167656e743a746573742d73656c6c6572227d2c2276657273696f6e223a317d",
+        "envelope": {
+            "result": 200,
+            "response": {
+                "version": 1,
+                "request": {
+                    "sellerClaim": "did:demos:agent:test-seller",
+                    "participantClaim": "did:demos:agent:current",
+                    "listingPin": {
+                        "listingId": "Café / 🍵",
+                        "version": 2,
+                        "contentHash": "abababababababababababababababababababababababababababababababab"
+                    },
+                    "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+                },
+                "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                "height": 314,
+                "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                "complete": true,
+                "entries": [
+                    {
+                        "claim": "did:demos:agent:current",
+                        "profile": {
+                            "id": "dacs-testnet-tp1",
+                            "revision": "TP-1",
+                            "base": "d45c0a292006b2fd2e40d2dbe0cd7ed518ad0f20",
+                            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                            "pinVersion": "dacs-demos-testnet-identity/2026-10-21"
+                        },
+                        "modules": {
+                            "CORE": "0.3",
+                            "DACS-1": "0.7",
+                            "DACS-2": "0.6",
+                            "DACS-3": "0.5",
+                            "DACS-4": "0.8",
+                            "DACS-5": "0.5"
+                        },
+                        "evidence": "changed",
+                        "revoked": false
+                    }
+                ],
+                "signature": "pu1Mq2-Ed6BiYue3FcHzUjiujg6BrlVEzmc5Y3pd3P0Py9MqQqOFWQYjSpvfoK43Tt7Ytsm-MXscjrMx7hRZBg"
+            },
+            "extra": "",
+            "require_reply": false
+        }
+    },
+    {
+        "name": "other-seller",
+        "expected": "enrollment_unverified",
+        "trustedNode": {
+            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+            "publicKey": "_ECeCjV3jseKvQXX1Wdz-mVanIPj9bypqEGk-RYuNvE"
+        },
+        "request": {
+            "sellerClaim": "did:demos:agent:test-seller",
+            "participantClaim": "did:demos:agent:current",
+            "listingPin": {
+                "listingId": "Café / 🍵",
+                "version": 2,
+                "contentHash": "abababababababababababababababababababababababababababababababab"
+            },
+            "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        },
+        "observedBlock": {
+            "height": 314,
+            "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "signedBytesHex": "646163732d656e726f6c6c6d656e742d616e737765722f76310a7b22626c6f636b48617368223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c22636f6d706c657465223a747275652c22656e7472696573223a5b5d2c22686569676874223a3331342c2272657175657374223a7b226c697374696e6750696e223a7b22636f6e74656e7448617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c226c697374696e674964223a22436166c3a9202f20f09f8db5222c2276657273696f6e223a327d2c226e6f6e6365223a2265666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566222c227061727469636970616e74436c61696d223a226469643a64656d6f733a6167656e743a63757272656e74222c2273656c6c6572436c61696d223a226469643a64656d6f733a6167656e743a746573742d73656c6c65722d6f74686572227d2c2276657273696f6e223a317d",
+        "envelope": {
+            "result": 200,
+            "response": {
+                "version": 1,
+                "request": {
+                    "sellerClaim": "did:demos:agent:test-seller-other",
+                    "participantClaim": "did:demos:agent:current",
+                    "listingPin": {
+                        "listingId": "Café / 🍵",
+                        "version": 2,
+                        "contentHash": "abababababababababababababababababababababababababababababababab"
+                    },
+                    "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+                },
+                "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                "height": 314,
+                "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                "complete": true,
+                "entries": [],
+                "signature": "DC-MVLPHBTdX_5cwKXIEyEQA1vu_MPSN7-oB0vzNjxNokzCbRIp9yj4DcBbcz9Z8_QwVhiFBcmFsg0PWRQ4bBQ"
+            },
+            "extra": "",
+            "require_reply": false
+        }
+    },
+    {
+        "name": "other-listing",
+        "expected": "enrollment_unverified",
+        "trustedNode": {
+            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+            "publicKey": "_ECeCjV3jseKvQXX1Wdz-mVanIPj9bypqEGk-RYuNvE"
+        },
+        "request": {
+            "sellerClaim": "did:demos:agent:test-seller",
+            "participantClaim": "did:demos:agent:current",
+            "listingPin": {
+                "listingId": "Café / 🍵",
+                "version": 2,
+                "contentHash": "abababababababababababababababababababababababababababababababab"
+            },
+            "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        },
+        "observedBlock": {
+            "height": 314,
+            "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "signedBytesHex": "646163732d656e726f6c6c6d656e742d616e737765722f76310a7b22626c6f636b48617368223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c22636f6d706c657465223a747275652c22656e7472696573223a5b5d2c22686569676874223a3331342c2272657175657374223a7b226c697374696e6750696e223a7b22636f6e74656e7448617368223a2234323432343234323432343234323432343234323432343234323432343234323432343234323432343234323432343234323432343234323432343234323432222c226c697374696e674964223a22436166c3a9202f20f09f8db5222c2276657273696f6e223a327d2c226e6f6e6365223a2265666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566222c227061727469636970616e74436c61696d223a226469643a64656d6f733a6167656e743a63757272656e74222c2273656c6c6572436c61696d223a226469643a64656d6f733a6167656e743a746573742d73656c6c6572227d2c2276657273696f6e223a317d",
+        "envelope": {
+            "result": 200,
+            "response": {
+                "version": 1,
+                "request": {
+                    "sellerClaim": "did:demos:agent:test-seller",
+                    "participantClaim": "did:demos:agent:current",
+                    "listingPin": {
+                        "listingId": "Café / 🍵",
+                        "version": 2,
+                        "contentHash": "4242424242424242424242424242424242424242424242424242424242424242"
+                    },
+                    "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+                },
+                "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                "height": 314,
+                "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                "complete": true,
+                "entries": [],
+                "signature": "jxfDmfe-WTWK7Anh_w0tJq7SqD1PhLz1KLi2qGoqMp316h4uW3mEyv29gdrv7J7IfqkMqWVlae-JSH8eRE_2CQ"
+            },
+            "extra": "",
+            "require_reply": false
+        }
+    },
+    {
+        "name": "wrong-nonce",
+        "expected": "enrollment_unverified",
+        "trustedNode": {
+            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+            "publicKey": "_ECeCjV3jseKvQXX1Wdz-mVanIPj9bypqEGk-RYuNvE"
+        },
+        "request": {
+            "sellerClaim": "did:demos:agent:test-seller",
+            "participantClaim": "did:demos:agent:current",
+            "listingPin": {
+                "listingId": "Café / 🍵",
+                "version": 2,
+                "contentHash": "abababababababababababababababababababababababababababababababab"
+            },
+            "nonce": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        },
+        "observedBlock": {
+            "height": 314,
+            "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "signedBytesHex": "646163732d656e726f6c6c6d656e742d616e737765722f76310a7b22626c6f636b48617368223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c22636f6d706c657465223a747275652c22656e7472696573223a5b7b22636c61696d223a226469643a64656d6f733a6167656e743a63757272656e74222c2265766964656e6365223a22746573743a5c6e5c22636166c3a95c225c5c5c7530303037222c226d6f64756c6573223a7b22434f5245223a22302e33222c22444143532d31223a22302e37222c22444143532d32223a22302e36222c22444143532d33223a22302e35222c22444143532d34223a22302e38222c22444143532d35223a22302e35227d2c2270726f66696c65223a7b2262617365223a2264343563306132393230303662326664326534306432646265306364376564353138616430663230222c22636861696e4964656e74697479223a2264353962353463326637303330356530336433613765346434363966333832393566666534653461363263623539623966383837303537643065356361346263222c226964223a22646163732d746573746e65742d747031222c2270696e56657273696f6e223a22646163732d64656d6f732d746573746e65742d6964656e746974792f323032362d31302d3231222c227265766973696f6e223a2254502d31227d2c227265766f6b6564223a66616c73657d5d2c22686569676874223a3331342c2272657175657374223a7b226c697374696e6750696e223a7b22636f6e74656e7448617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c226c697374696e674964223a22436166c3a9202f20f09f8db5222c2276657273696f6e223a327d2c226e6f6e6365223a2230313031303130313031303130313031303130313031303130313031303130313031303130313031303130313031303130313031303130313031303130313031222c227061727469636970616e74436c61696d223a226469643a64656d6f733a6167656e743a63757272656e74222c2273656c6c6572436c61696d223a226469643a64656d6f733a6167656e743a746573742d73656c6c6572227d2c2276657273696f6e223a317d",
+        "envelope": {
+            "result": 200,
+            "response": {
+                "version": 1,
+                "request": {
+                    "sellerClaim": "did:demos:agent:test-seller",
+                    "participantClaim": "did:demos:agent:current",
+                    "listingPin": {
+                        "listingId": "Café / 🍵",
+                        "version": 2,
+                        "contentHash": "abababababababababababababababababababababababababababababababab"
+                    },
+                    "nonce": "0101010101010101010101010101010101010101010101010101010101010101"
+                },
+                "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                "height": 314,
+                "blockHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                "complete": true,
+                "entries": [
+                    {
+                        "claim": "did:demos:agent:current",
+                        "profile": {
+                            "id": "dacs-testnet-tp1",
+                            "revision": "TP-1",
+                            "base": "d45c0a292006b2fd2e40d2dbe0cd7ed518ad0f20",
+                            "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                            "pinVersion": "dacs-demos-testnet-identity/2026-10-21"
+                        },
+                        "modules": {
+                            "CORE": "0.3",
+                            "DACS-1": "0.7",
+                            "DACS-2": "0.6",
+                            "DACS-3": "0.5",
+                            "DACS-4": "0.8",
+                            "DACS-5": "0.5"
+                        },
+                        "evidence": "test:\n\"café\"\\\u0007",
+                        "revoked": false
+                    }
+                ],
+                "signature": "RT-VsVZB7Ejt2j7qlHbqpz2bpw71L_NDkDsDEJkVucik5MIA2katGMk1E5eHAGBUny6RT9mMyYSGSKoctxioBQ"
+            },
+            "extra": "",
+            "require_reply": false
+        }
+    }
+]
