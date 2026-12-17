@@ -85,9 +85,9 @@ describe("checkTxAdmissible", () => {
 
     it("passes the request sender through to signature validation", async () => {
         await checkTxAdmissible(tx(100), { head: 100, sender: "0xabc" })
-        expect(txStatics.validateSignature).toHaveBeenCalledWith(expect.anything(), "0xabc", undefined, true)
+        expect(txStatics.validateSignature).toHaveBeenCalledWith(expect.anything(), "0xabc")
         await checkTxAdmissible(tx(100), { head: 100 })
-        expect(txStatics.validateSignature).toHaveBeenLastCalledWith(expect.anything(), null, undefined, true)
+        expect(txStatics.validateSignature).toHaveBeenLastCalledWith(expect.anything(), null)
     })
 
     it("surfaces the signature failure message", async () => {
@@ -104,5 +104,22 @@ describe("checkTxAdmissible", () => {
         mempool.checkTransactionByHash.mockImplementation(async () => ({ hash: "h1" }))
         expect((await checkTxAdmissible(tx(100), { head: 100 })).ok).toBe(true)
         expect((await checkTxAdmissible(tx(100), { head: 100, checkMempool: true })).code).toBe("in_mempool")
+    })
+})
+
+describe("checkTxAdmissible on a resent transaction", () => {
+    beforeEach(() => {
+        txStatics.validateSignature.mockClear()
+        chain.checkTxExists.mockImplementation(async () => false)
+        mempool.checkTransactionByHash.mockImplementation(async () => null)
+    })
+
+    it("refuses one already on chain or in the mempool before verifying its signature again", async () => {
+        chain.checkTxExists.mockImplementation(async () => true)
+        expect((await checkTxAdmissible(tx(100), { head: 100 })).code).toBe("on_chain")
+        chain.checkTxExists.mockImplementation(async () => false)
+        mempool.checkTransactionByHash.mockImplementation(async () => ({ hash: "h1" }) as never)
+        expect((await checkTxAdmissible(tx(100), { head: 100, checkMempool: true })).code).toBe("in_mempool")
+        expect(txStatics.validateSignature).not.toHaveBeenCalled()
     })
 })
