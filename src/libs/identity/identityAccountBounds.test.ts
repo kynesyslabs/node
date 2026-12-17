@@ -1,7 +1,7 @@
 /**
- * One account's stored identities are bounded in count and bytes: a new
- * link past either bound is refused at apply, while a removal and the
- * rollback of a removal (which restores what a block held) still apply.
+ * One account's stored identities are bounded in count and bytes, measured
+ * on the state an edit leaves: growth past a bound is refused, an in-place
+ * replacement or a shrink is not.
  */
 import { describe, expect, it } from "bun:test"
 
@@ -9,15 +9,11 @@ import {
     IDENTITY_ACCOUNT_MAX_BYTES,
     IDENTITY_ACCOUNT_MAX_ENTRIES,
     countIdentityEntries,
-    identityAccountRefusal,
+    identityAccountGrowthRefusal,
+    identityAccountSize,
 } from "./identityAccountBounds"
 
-const filled = (n: number) => ({
-    xm: { eth: { mainnet: Array.from({ length: n }, (_, i) => ({ address: `0x${i}` })) } },
-    web2: {},
-    pqc: {},
-    ud: [],
-})
+const size = (entries: number, bytes = 100) => ({ entries, bytes })
 
 describe("identity account bounds", () => {
     it("counts the entries of every list in the tree", () => {
@@ -26,9 +22,24 @@ describe("identity account bounds", () => {
         expect(countIdentityEntries(null)).toBe(0)
     })
 
-    it("refuses a link past the entry bound or the byte bound", () => {
-        expect(identityAccountRefusal(filled(IDENTITY_ACCOUNT_MAX_ENTRIES - 1), { a: 1 })).toBeNull()
-        expect(identityAccountRefusal(filled(IDENTITY_ACCOUNT_MAX_ENTRIES), { a: 1 })).toContain("already holds")
-        expect(identityAccountRefusal(filled(1), { blob: "x".repeat(IDENTITY_ACCOUNT_MAX_BYTES) })).toContain("exceed")
+    it("measures bytes as the stored JSON, separators included", () => {
+        const ud = { ud: [{ domain: "a" }, { domain: "b" }] }
+        expect(identityAccountSize(ud)).toEqual({ entries: 2, bytes: JSON.stringify(ud).length })
+    })
+
+    it("refuses growth past the entry bound, a multi-entry link included", () => {
+        const max = IDENTITY_ACCOUNT_MAX_ENTRIES
+        expect(identityAccountGrowthRefusal(size(max - 1), size(max))).toBeNull()
+        expect(identityAccountGrowthRefusal(size(max - 1), size(max + 1))).toContain("entries")
+        expect(identityAccountGrowthRefusal(size(max), size(max))).toBeNull()
+        expect(identityAccountGrowthRefusal(size(max + 5), size(max + 4))).toBeNull()
+    })
+
+    it("refuses growth past the byte bound, not a replacement or a shrink", () => {
+        const max = IDENTITY_ACCOUNT_MAX_BYTES
+        expect(identityAccountGrowthRefusal(size(1, max - 10), size(2, max))).toBeNull()
+        expect(identityAccountGrowthRefusal(size(1, max - 10), size(2, max + 1))).toContain("bytes")
+        expect(identityAccountGrowthRefusal(size(1, max + 50), size(1, max + 50))).toBeNull()
+        expect(identityAccountGrowthRefusal(size(1, max + 50), size(1, max + 40))).toBeNull()
     })
 })

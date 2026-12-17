@@ -485,8 +485,19 @@ describe("an account at its identity bound", () => {
         const before = structuredClone(acc.identities)
         const result = await apply(web2Add("dave", "8"), acc)
         expect(result.success).toBe(false)
-        expect(result.message).toContain("already holds 256 identities")
+        expect(result.message).toContain("would exceed 256 entries")
         expect(acc.identities).toEqual(before)
+    })
+
+    it("still refreshes a score in place", async () => {
+        const acc = full()
+        const address = "0x" + "bb".repeat(20)
+        acc.identities.nomis = { evm: { mainnet: [{ address, score: 1, scoreType: 0, lastSyncedAt: "x" }] } }
+        const refresh = edit("nomis", "add", { chain: "evm", subchain: "mainnet", address, score: 2, scoreType: 0 })
+        const result = await apply(refresh, acc)
+        expect(result.success).toBe(true)
+        expect(acc.identities.nomis.evm.mainnet).toHaveLength(1)
+        expect(acc.identities.nomis.evm.mainnet[0].score).toBe(2)
     })
 
     it("still applies a removal and the undo of a removal", async () => {

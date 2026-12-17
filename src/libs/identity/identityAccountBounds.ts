@@ -26,19 +26,33 @@ export function countIdentityEntries(identities: unknown): number {
     return count
 }
 
-function jsonBytes(value: unknown): number {
-    return Buffer.byteLength(JSON.stringify(value ?? null) ?? "null", "utf8")
+/** The size of one account's stored identities: entries and bytes as JSON. */
+export interface IdentityAccountSize {
+    entries: number
+    bytes: number
+}
+
+export function identityAccountSize(identities: unknown): IdentityAccountSize {
+    return {
+        entries: countIdentityEntries(identities),
+        bytes: Buffer.byteLength(JSON.stringify(identities ?? null) ?? "null", "utf8"),
+    }
 }
 
 /**
- * Why an account holding `identities` may not take one more link carrying
- * `data`, or null.
+ * Why an edit that took the stored identities from `before` to `after` may
+ * not stand, or null. Only growth past a bound is refused: an upsert that
+ * replaces a record in place, or any change that shrinks an account already
+ * past a bound, still applies.
  */
-export function identityAccountRefusal(identities: unknown, data: unknown): string | null {
-    if (countIdentityEntries(identities) >= IDENTITY_ACCOUNT_MAX_ENTRIES) {
-        return `Account already holds ${IDENTITY_ACCOUNT_MAX_ENTRIES} identities`
+export function identityAccountGrowthRefusal(
+    before: IdentityAccountSize,
+    after: IdentityAccountSize,
+): string | null {
+    if (after.entries > IDENTITY_ACCOUNT_MAX_ENTRIES && after.entries > before.entries) {
+        return `Account identities would exceed ${IDENTITY_ACCOUNT_MAX_ENTRIES} entries`
     }
-    if (jsonBytes(identities) + jsonBytes(data) > IDENTITY_ACCOUNT_MAX_BYTES) {
+    if (after.bytes > IDENTITY_ACCOUNT_MAX_BYTES && after.bytes > before.bytes) {
         return `Account identities would exceed ${IDENTITY_ACCOUNT_MAX_BYTES} bytes`
     }
     return null
