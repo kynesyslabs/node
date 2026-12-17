@@ -23,6 +23,11 @@ const { generateSelfSignedCert } = await import("@/libs/omniprotocol/tls/certifi
 const { Web2FetchLimiter, WEB2_FETCH_LIMITED } = await import("@/features/web2/web2FetchLimiter")
 const { withAdmissionDeadline } = await import("@/libs/identity/admissionDeadline")
 const { withAdmissionCaller } = await import("@/libs/network/admissionCaller")
+const { Config } = await import("@/config")
+
+// The origin below is a self-signed localhost server: only the dev setting
+// lets a domain proof reach it.
+const insecureBefore = process.env.WEB2_INSECURE_TLS
 
 let dir: string
 let server: https.Server
@@ -32,6 +37,8 @@ let accepted = 0
 const timers = new Set<ReturnType<typeof setInterval>>()
 
 beforeAll(async () => {
+    process.env.WEB2_INSECURE_TLS = "true"
+    Config.resetInstance()
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "domain-deadline-"))
     const { certPath, keyPath } = await generateSelfSignedCert(path.join(dir, "cert.pem"), path.join(dir, "key.pem"), {
         commonName: "localhost",
@@ -56,6 +63,9 @@ beforeAll(async () => {
 })
 
 afterAll(() => {
+    if (insecureBefore === undefined) delete process.env.WEB2_INSECURE_TLS
+    else process.env.WEB2_INSECURE_TLS = insecureBefore
+    Config.resetInstance()
     for (const timer of timers) clearInterval(timer)
     server.closeAllConnections?.()
     server.close()

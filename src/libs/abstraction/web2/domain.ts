@@ -5,7 +5,7 @@ import ipaddr from "ipaddr.js"
 import { Web2ProofParser, DOMAIN_PROOF_PATH, type Web2Claim } from "./parsers"
 import { WEB2_REQUEST_TIMEOUT_MS } from "./boundedFetch"
 import { SigningAlgorithm } from "@kynesyslabs/demosdk/types"
-import SharedState from "@/utilities/sharedState"
+import { Config } from "@/config"
 import log from "src/utilities/logger"
 
 // Defined in ./parsers (the format choke point) and re-exported here so the
@@ -17,7 +17,7 @@ const MAX_PROOF_BYTES = 4096
 /** A host the caller names must resolve within this, or the fetch fails. */
 const DNS_LOOKUP_DEADLINE_MS = 5_000
 
-/** Non-public ranges tolerated only outside production (for local testing). */
+/** Non-public ranges tolerated only with the dev setting WEB2_INSECURE_TLS. */
 const DEV_ALLOWED_RANGES = new Set(["loopback", "private", "uniqueLocal"])
 
 /**
@@ -30,10 +30,11 @@ const DEV_ALLOWED_RANGES = new Set(["loopback", "private", "uniqueLocal"])
  *
  * - link-local (incl. metadata), multicast, broadcast, reserved and CGNAT are
  *   blocked in ALL environments;
- * - loopback / private / unique-local are blocked in production but allowed
- *   in dev, so local hosts (e.g. localhost) stay testable.
+ * - loopback / private / unique-local are blocked unless the node sets the
+ *   dev setting WEB2_INSECURE_TLS (refused with PROD=true), so a node that
+ *   only forgot PROD=true still cannot be pointed at its own network.
  *
- * @param allowLocal Permit loopback/private/unique-local (true outside prod).
+ * @param allowLocal Permit loopback/private/unique-local.
  */
 async function resolveAndValidateHost(
     hostname: string,
@@ -87,9 +88,9 @@ async function resolveAndValidateHost(
  * the requested hostname — so a successful fetch is itself proof that the
  * content was served from a host presenting a valid cert for that domain.
  *
- * In production, certificate validation and the SSRF public-address check are
- * enforced; both are relaxed in dev so local self-signed hosts (e.g. localhost)
- * can be tested.
+ * Certificate validation and the SSRF public-address check are enforced
+ * unless the node sets WEB2_INSECURE_TLS, a dev setting refused with
+ * PROD=true, so local self-signed hosts (e.g. localhost) can be tested.
  *
  * @param url Full proof URL, e.g. https://example.com/.well-known/demos-cci.txt
  * @returns The trimmed file body and the verified hostname.
@@ -103,15 +104,15 @@ export async function fetchDomainProof(
         throw new Error("Domain proof URL must use https")
     }
 
-    const isProd = SharedState.getInstance().PROD
+    const insecure = Config.getInstance().outbound.web2InsecureTls === true
     // The deadline covers the lookup too: the request gets only what is left.
     const started = Date.now()
 
     // SSRF guard: block internal / metadata targets. Loopback/private hosts are
-    // permitted only in dev so local test servers (localhost) remain reachable.
+    // permitted only with the dev setting, so local test servers stay reachable.
     const pinned = await resolveAndValidateHost(
         parsed.hostname,
-        !isProd,
+        insecure,
         Math.min(DNS_LOOKUP_DEADLINE_MS, deadlineMs),
     )
     const remainingMs = deadlineMs - (Date.now() - started)
@@ -122,7 +123,7 @@ export async function fetchDomainProof(
     // the original hostname, so the Host header and TLS SNI / cert validation
     // are unchanged; only the address the socket dials is forced.
     const agent = new https.Agent({
-        rejectUnauthorized: isProd,
+        rejectUnauthorized: !insecure,
         lookup: (
             _hostname: string,
             options: { all?: boolean },
