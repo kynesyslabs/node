@@ -759,6 +759,9 @@ function assertOutboundSane(config: AppConfig): void {
     if (o.web2InsecureTls && config.core.prod) {
         problems.push("WEB2_INSECURE_TLS is a dev setting and is refused with PROD=true")
     }
+    if (o.tlsnotaryAllowPrivateTargets && config.core.prod) {
+        problems.push("TLSNOTARY_ALLOW_PRIVATE_TARGETS is a dev setting and is refused with PROD=true")
+    }
     if (problems.length > 0) {
         throw new Error(
             `[config] invalid outbound request configuration:\n  - ${problems.join("\n  - ")}`,
