@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import { gossipTxCaller, withAdmissionCaller } from "src/libs/network/admissionCaller"
+import { mayDialGossipOf } from "./gossipDialGate"
 import net from "node:net"
 import path from "node:path"
 import { spawn, ChildProcess } from "node:child_process"
@@ -408,7 +409,9 @@ export class GossipManager {
         if (this.started && staked) this.setTxSubscription(true)
         const addrs = new Set<string>()
         for (const peer of PeerManager.getInstance().getAll()) {
-            for (const a of peer.gossip?.addrs ?? []) addrs.add(a)
+            if (!peer.gossip?.addrs?.length) continue
+            if (!(await mayDialGossipOf(peer.identity).catch(() => false))) continue
+            for (const a of peer.gossip.addrs) addrs.add(a)
         }
         if (addrs.size > 0) {
             this.send({ type: "dial", addrs: [...addrs] })
@@ -1472,10 +1475,12 @@ export class GossipManager {
                 known.peerId !== record.peerId ||
                 known.addrs.join(",") !== record.addrs.join(",")
             ) {
-                log.debug(
-                    `[GOSSIP] new transport binding for ${record.pubkey}: peerId ${record.peerId}, dialing advertised addrs`,
-                )
-                this.dial(record.addrs)
+                if (await mayDialGossipOf(record.pubkey).catch(() => false)) {
+                    log.debug(
+                        `[GOSSIP] new transport binding for ${record.pubkey}: peerId ${record.peerId}, dialing advertised addrs`,
+                    )
+                    this.dial(record.addrs)
+                }
             }
         } else if (record.url) {
             this.helloUnknownPeer(record.pubkey, record.url)

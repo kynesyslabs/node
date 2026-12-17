@@ -48,7 +48,18 @@ export interface TxSignatureDomain {
      * where `ed25519SmallOrderRefusal` is active. Absent, the library decides.
      */
     ed25519SmallOrderRefusal?: boolean
+    /**
+     * Verify ed25519 signatures through node:crypto instead of the library's
+     * pure-JS verify, which holds the thread for milliseconds. The two accept
+     * the same signatures once isRefusedEd25519 has run (both check
+     * [S]B = R + [k]A on the same bytes, the preimage being UTF-8 text the
+     * library round-trips unchanged). Set on the main-thread admission paths.
+     */
+    ed25519Native?: boolean
 }
+
+/** Verifies a non-ed25519 signature somewhere other than the calling thread. */
+export type OtherSignatureVerifier = (signed: Parameters<typeof ucrypto.verify>[0]) => Promise<boolean>
 
 const LEGACY_DOMAIN: TxSignatureDomain = { active: false, chainId: 0 }
 
@@ -147,18 +158,23 @@ export async function validateTxSignature(
     tx: Transaction,
     hint: PqcIdentityHint,
     domain: TxSignatureDomain = LEGACY_DOMAIN,
+    verifyOther?: OtherSignatureVerifier,
 ): Promise<TxValidationResult> {
     let ed25519SignatureVerified = false
     const signedBytes =
         domain.l2psUid === undefined
             ? txSignaturePreimage(tx.hash, domain.chainId, domain.active)
             : l2psTxSignaturePreimage(tx.hash, domain.chainId, domain.l2psUid)
-    const verify = async (signed: Parameters<typeof ucrypto.verify>[0]) =>
-        !(
-            domain.ed25519SmallOrderRefusal &&
-            signed.algorithm === "ed25519" &&
-            isRefusedEd25519(signed.publicKey, signed.signature)
-        ) && (await ucrypto.verify(signed))
+    const verify = async (signed: Parameters<typeof ucrypto.verify>[0]): Promise<boolean> => {
+        if (signed.algorithm !== "ed25519") {
+            return verifyOther ? verifyOther(signed) : ucrypto.verify(signed)
+        }
+        const publicKey = signed.publicKey as Uint8Array
+        const signature = signed.signature as Uint8Array
+        if (domain.ed25519SmallOrderRefusal && isRefusedEd25519(publicKey, signature)) return false
+        if (domain.ed25519Native) return verifyEd25519Native(signed.message, signature, publicKey)
+        return ucrypto.verify(signed)
+    }
 
     if (tx.signature.type !== "ed25519") {
         if (!tx.ed25519_signature) {

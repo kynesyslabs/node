@@ -4,10 +4,27 @@
  */
 import { describe, expect, it, jest } from "bun:test"
 
-const getL2PS = jest.fn(async () => null)
+const getL2PS = jest.fn(async (): Promise<unknown> => null)
 jest.mock("@/libs/l2ps/parallelNetworks", () => ({
     __esModule: true,
     default: { getInstance: () => ({ getL2PS, loadL2PS: async () => null }) },
+}))
+const inner = { hash: "ab".repeat(32), content: { from: "0x" + "11".repeat(32) } }
+jest.mock("@/libs/l2ps/innerTxDecrypt", () => ({
+    decryptInnerTx: async () => inner,
+    innerTxSignatureDomain: () => ({ active: true, chainId: 1, l2psUid: "subnet-1" }),
+}))
+const signature = jest.fn(async (): Promise<{ success: boolean; message: string; busy?: boolean }> => ({
+    success: true,
+    message: "",
+}))
+jest.mock("src/libs/blockchain/transaction", () => ({
+    __esModule: true,
+    default: {
+        structured: () => ({ valid: true, message: "" }),
+        validateSignature: signature,
+        isCoherent: () => true,
+    },
 }))
 
 const { syncedL2PSRowRefusal } = await import("./syncedRowRefusal")
@@ -26,5 +43,15 @@ describe("syncedL2PSRowRefusal", () => {
 
     it("refuses a row of a subnet this node cannot decrypt", async () => {
         expect(await syncedL2PSRowRefusal("subnet-1", row("subnet-1"), "ab".repeat(32))).toBe("subnet not joined")
+    })
+
+    it("asks for a row again when the signature check is busy, rather than refuse it", async () => {
+        getL2PS.mockImplementation(async () => ({}))
+        expect(await syncedL2PSRowRefusal("subnet-1", row("subnet-1"), "ab".repeat(32))).toBeNull()
+        signature.mockImplementation(async () => ({ success: false, message: "busy", busy: true }))
+        await expect(syncedL2PSRowRefusal("subnet-1", row("subnet-1"), "ab".repeat(32))).rejects.toThrow("busy")
+        signature.mockImplementation(async () => ({ success: false, message: "bad signature" }))
+        expect(await syncedL2PSRowRefusal("subnet-1", row("subnet-1"), "ab".repeat(32))).toBe("bad signature")
+        getL2PS.mockImplementation(async () => null)
     })
 })

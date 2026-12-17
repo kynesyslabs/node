@@ -14,7 +14,13 @@ const allowLoopback = () => ({
     __esModule: true,
     isPublicAddress: () => true,
     publicOnlyLookup: undefined,
+    makePublicOnlyLookup: () => undefined,
+    systemLookupAll: undefined,
 })
+mock.module("src/libs/network/nodeAddresses", () => ({
+    refreshNetworkNodeAddresses: async () => {},
+    isNetworkNodeAddress: () => false,
+}))
 // The relay's modules import these by both specifiers.
 for (const root of ["@/utilities", "src/utilities"]) {
     mockLogger(`${root}/logger`)
