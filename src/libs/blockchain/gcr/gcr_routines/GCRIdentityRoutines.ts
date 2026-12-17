@@ -1814,7 +1814,7 @@ export default class GCRIdentityRoutines {
             github: { server: "api.github.com", pathPrefix: "/user" },
             discord: { server: "discord.com", pathPrefix: "/api/users/@me" },
             telegram: {
-                server: process.env.TLSN_TELEGRAM_BACKEND_HOST ?? "telegram-backend",
+                server: process.env.TLSN_TELEGRAM_BACKEND_HOST || "telegram-backend",
                 pathPrefix: "/api/telegram/user",
             },
         }
