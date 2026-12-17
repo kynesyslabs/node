@@ -1,6 +1,7 @@
 import type { L2PSTransaction, Transaction } from "@kynesyslabs/demosdk/types"
 import { hexToUint8Array, ucrypto } from "@kynesyslabs/demosdk/encryption"
-import { isRefusedEd25519 } from "@/libs/crypto/ed25519Refusal"
+import { verifyEd25519Native } from "@/libs/crypto/ed25519Native"
+import { PoolBusyError } from "@/libs/blockchain/validation/txValidatorPool.errors"
 import { l2psTxSignaturePreimage, txSignaturePreimage } from "@/libs/crypto/txSignaturePreimage"
 import { serializeTxContent } from "@/libs/crypto/txContentSerializer"
 import Hashing from "@/libs/crypto/hashing"
@@ -40,6 +41,8 @@ export type InnerTxUse = "admit" | "stored"
 
 export const INNER_TX_NOT_DOMAIN_SIGNED =
     "Decrypted transaction signature does not cover this chain's signature domain"
+export const INNER_TX_SIGNATURE_DOES_NOT_VERIFY = "Decrypted transaction signature does not verify"
+export const L2PS_ENVELOPE_WITHOUT_NONCE = "L2PS envelope without a per-call nonce is refused"
 
 /** Inner transactions opened under the L2PS domain, with the domain they were verified under. */
 const l2psDomainSigned = new WeakMap<object, TxSignatureDomain>()
@@ -101,6 +104,8 @@ export async function decryptInnerTx(
     try {
         return await openInnerTx(l2ps, encryptedTx, use, context)
     } catch (error) {
+        // A full verify pool says nothing about the envelope.
+        if (error instanceof PoolBusyError) throw error
         if (!refused) {
             refused = new Map()
             refusedEnvelopes.set(l2ps, refused)
@@ -151,22 +156,29 @@ async function openInnerTx(
     use: InnerTxUse,
     { active, chainId }: { active: boolean; chainId: number },
 ): Promise<Transaction> {
-    if (!active) return await l2ps.decryptTx(encryptedTx)
     const uid = envelopePayload(encryptedTx)?.l2ps_uid
-    let inner: Transaction
-    try {
-        inner = await l2ps.decryptTx(encryptedTx, { chainId })
-    } catch (error) {
-        // The SDK refuses a preimage it does not know; open the envelope here
-        // and let the node's rule decide.
-        const opened = await openSealed(l2ps, encryptedTx)
-        const form = opened && (await signedForm(opened, chainId, uid))
-        if (!opened || !form) throw error
-        return accepted(opened, form, use, chainId, uid)
+    // The node opens a sealed envelope and checks the inner signature itself:
+    // the SDK's decryptTx verifies with the pure-JS library on the main
+    // thread, and one DemosWork script may open dozens of envelopes.
+    const opened = await openSealed(l2ps, encryptedTx)
+    if (!opened) {
+        if (use === "admit" && isEnvelope(encryptedTx) && envelopePayload(encryptedTx)?.nonce === undefined) {
+            throw new Error(L2PS_ENVELOPE_WITHOUT_NONCE)
+        }
+        // Not a sealed envelope this subnet opens: the SDK refuses it, before
+        // any signature check, with its own reason. A row stored before
+        // per-call nonces is opened by the SDK as it always was.
+        return active ? await l2ps.decryptTx(encryptedTx, { chainId }) : await l2ps.decryptTx(encryptedTx)
     }
-    const form = await signedForm(inner, chainId, uid)
-    if (!form) throw new Error(INNER_TX_NOT_DOMAIN_SIGNED)
-    return accepted(inner, form, use, chainId, uid)
+    if (!active) {
+        if (!(await signedOver(opened, txSignaturePreimage(opened.hash, chainId, false)))) {
+            throw new Error(INNER_TX_SIGNATURE_DOES_NOT_VERIFY)
+        }
+        return opened
+    }
+    const form = await signedForm(opened, chainId, uid)
+    if (!form) throw new Error(INNER_TX_SIGNATURE_DOES_NOT_VERIFY)
+    return accepted(opened, form, use, chainId, uid)
 }
 
 type SignedForm = "domain" | "subnet" | "legacy"
@@ -229,21 +241,28 @@ async function openSealed(l2ps: InnerTxDecryptor, encryptedTx: L2PSTransaction):
     }
 }
 
-/** Whether `tx.content.from` signed `message` with `tx.signature`. */
+/**
+ * Whether `tx.content.from` signed `message` with `tx.signature`: ed25519
+ * through node:crypto, any other algorithm in a verify worker when the pool
+ * runs (PoolBusyError when it is full, which is not a verdict).
+ */
 async function signedOver(tx: Transaction, message: Uint8Array): Promise<boolean> {
+    let publicKey: Uint8Array
+    let signature: Uint8Array
     try {
-        const publicKey = hexToUint8Array(tx.content.from as string)
-        const signature = hexToUint8Array(tx.signature.data)
-        if (tx.signature.type === "ed25519" && isRefusedEd25519(publicKey, signature)) {
-            return false
-        }
-        return await ucrypto.verify({
-            algorithm: tx.signature.type,
-            message,
-            publicKey,
-            signature,
-        })
+        publicKey = hexToUint8Array(tx.content.from as string)
+        signature = hexToUint8Array(tx.signature.data)
     } catch {
+        return false
+    }
+    if (tx.signature.type === "ed25519") return verifyEd25519Native(message, signature, publicKey)
+    const signed = { algorithm: tx.signature.type, message, publicKey, signature }
+    const { default: TxValidatorPool } = await import("@/libs/blockchain/validation/txValidatorPool")
+    const pool = TxValidatorPool.getInstance()
+    try {
+        return pool.isRunning() ? await pool.verifyUnlessBusy(signed) : await ucrypto.verify(signed)
+    } catch (error) {
+        if (error instanceof PoolBusyError) throw error
         // A malformed key or signature, or an unknown algorithm, is a
         // signature that does not verify.
         return false
