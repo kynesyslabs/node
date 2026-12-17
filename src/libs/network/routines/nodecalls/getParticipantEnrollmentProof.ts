@@ -1,10 +1,11 @@
 import { getPublicKeyAsync, signAsync } from "@noble/ed25519"
 import type { RPCResponse } from "@kynesyslabs/demosdk/types"
+import { createHash } from "node:crypto"
 import Chain from "src/libs/blockchain/chain"
 import { jcsCanonicalize } from "src/libs/crypto/jcs"
 import log from "src/utilities/logger"
 import { getSharedState } from "src/utilities/sharedState"
-import { EnrollmentRegistryMissing, enrollmentSnapshot } from "./enrollmentRegistry"
+import { EnrollmentRegistryMissing, enrollmentSnapshot, readEnrollmentProfile } from "./enrollmentRegistry"
 import { answer, refusal } from "./finalityShared"
 
 const DOMAIN = "dacs-enrollment-answer/v1\n"
@@ -82,7 +83,29 @@ function matches(value: unknown, expected: Record<string, string>) {
         Object.entries(expected).every(([key, text]) => value[key] === text)
 }
 
-function matchingEntries(rows: unknown[], request: EnrollmentRequest) {
+// Pin the first load (including failure) across concurrent requests. The
+// SDK's rig mode changes only the genesis and pin, never the protocol tuple.
+let profilePromise: Promise<typeof PROFILE | null> | undefined
+
+async function loadProfile(): Promise<typeof PROFILE | null> {
+    const path = process.env.DACS_ENROLLMENT_PROFILE_FILE
+    if (!path) return PROFILE
+    const value = await readEnrollmentProfile(path).catch(() => null)
+    if (!closed(value, Object.keys(PROFILE)) || value.id !== PROFILE.id ||
+        value.revision !== PROFILE.revision || value.base !== PROFILE.base ||
+        !hex64(value.chainIdentity) || !nonempty(value.pinVersion)) return null
+    const { chainIdentity, pinVersion } = value
+    if (chainIdentity === PROFILE.chainIdentity
+        ? pinVersion !== PROFILE.pinVersion
+        : !/^rig\/[0-9a-f]{64}$/.test(pinVersion)) return null
+
+    const profile = { ...PROFILE, chainIdentity, pinVersion }
+    const hash = createHash("sha256").update(jcsCanonicalize(profile)).digest("hex")
+    log.info(`[getParticipantEnrollmentProof] profile sha256=${hash}`)
+    return profile
+}
+
+function matchingEntries(rows: unknown[], request: EnrollmentRequest, profile: typeof PROFILE) {
     const entries = []
     for (const row of rows) {
         if (!closed(row, ["sellerClaim", "listingPin", "entry"]) ||
@@ -90,7 +113,7 @@ function matchingEntries(rows: unknown[], request: EnrollmentRequest) {
         const { entry, listingPin } = row
         if (!closed(entry, ["claim", "profile", "modules", "evidence", "revoked"]) ||
             !nonempty(entry.claim) || !nonempty(entry.evidence) || typeof entry.revoked !== "boolean" ||
-            !matches(entry.profile, PROFILE) || !matches(entry.modules, MODULES)) {
+            !matches(entry.profile, profile) || !matches(entry.modules, MODULES)) {
             throw new Error("Invalid enrollment entry")
         }
         if (row.sellerClaim === request.sellerClaim && entry.claim === request.participantClaim &&
@@ -131,15 +154,17 @@ export default async function getParticipantEnrollmentProof(data: unknown): Prom
         if (!(identity instanceof Uint8Array)) return unavailable("enrollment_identity_unavailable")
         if (publicKey.equals(identity)) return unavailable("enrollment_attestation_identity_key")
 
+        const profile = await (profilePromise ??= loadProfile())
+        if (!profile) return unavailable("enrollment_profile_unavailable")
         const chainIdentity = await Chain.getGenesisBlockHash()
-        if (chainIdentity !== PROFILE.chainIdentity) return unavailable("enrollment_chain_unavailable")
+        if (chainIdentity !== profile.chainIdentity) return unavailable("enrollment_chain_unavailable")
         const { block, rows } = await enrollmentSnapshot(process.env.DACS_ENROLLMENT_REGISTRY_FILE)
         const height = block?.number
         const blockHash = block?.hash
         if (!Number.isSafeInteger(height) || height < 0 || Object.is(height, -0) || !hex64(blockHash) ||
             (height === 0 && blockHash !== chainIdentity)) return unavailable("enrollment_block_unavailable")
 
-        const entries = matchingEntries(rows, request)
+        const entries = matchingEntries(rows, request, profile)
         if (entries.length > MAX_ENTRIES) return unavailable("enrollment_answer_too_large")
         const unsigned = { version: 1, request, chainIdentity, height, blockHash, complete: true, entries }
         const bytes = enrollmentSigningBytes(unsigned)

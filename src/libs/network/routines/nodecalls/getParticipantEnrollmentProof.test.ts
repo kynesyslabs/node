@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import * as ed25519 from "@noble/ed25519"
+import { createHash } from "node:crypto"
 import { mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import Chain from "src/libs/blockchain/chain"
@@ -17,13 +18,15 @@ const path = join(dir, "registry.json")
 const [current] = vectors
 const { chainIdentity } = current.trustedNode
 const { height: number, blockHash: hash } = current.observedBlock
-const block = { number, hash } as Awaited<ReturnType<typeof Chain.getLastBlock>>
+const block = { number, hash } as Awaited<ReturnType<typeof Chain.getBlockByNumber>>
+const previousHeight = getSharedState.lastBlockNumber
 const derivePublicKey = ed25519.getPublicKeyAsync
 const derive = spyOn(ed25519, "getPublicKeyAsync")
 const warning = spyOn(log, "warning").mockImplementation(() => {})
+const info = spyOn(log, "info").mockImplementation(() => {})
 const identity = new Uint8Array(32)
 const genesis = spyOn(Chain, "getGenesisBlockHash")
-const head = spyOn(Chain, "getLastBlock")
+const head = spyOn(Chain, "getBlockByNumber")
 const data = { version: 1, ...current.request }
 const { listingPin } = data
 const nfdPin = { ...listingPin, listingId: listingPin.listingId.normalize("NFD") }
@@ -38,23 +41,29 @@ beforeEach(() => {
     // verification still use the real TEST-ONLY fixture and Ed25519.
     derive.mockReset().mockResolvedValue(new Uint8Array(32).fill(1))
     getSharedState.keypair = { publicKey: identity, privateKey: null }
+    getSharedState.lastBlockNumber = number
     warning.mockClear()
+    info.mockClear()
     genesis.mockReset().mockResolvedValue(chainIdentity)
     head.mockReset().mockResolvedValue(block)
     process.env.DACS_ENROLLMENT_ATTESTATION_KEY = seedHex
     process.env.DACS_ENROLLMENT_REGISTRY_FILE = path
+    delete process.env.DACS_ENROLLMENT_PROFILE_FILE
     rmSync(path, { force: true })
     writeFileSync(path, JSON.stringify(rows))
 })
 
 afterAll(() => {
     getSharedState.keypair = null
+    getSharedState.lastBlockNumber = previousHeight
     derive.mockRestore()
     warning.mockRestore()
+    info.mockRestore()
     head.mockRestore()
     genesis.mockRestore()
     delete process.env.DACS_ENROLLMENT_ATTESTATION_KEY
     delete process.env.DACS_ENROLLMENT_REGISTRY_FILE
+    delete process.env.DACS_ENROLLMENT_PROFILE_FILE
     rmSync(dir, { recursive: true, force: true })
 })
 
@@ -74,6 +83,23 @@ test("SDK body reaches the registered nodeCall and reads the published block onc
     expect(reply).toEqual(current.envelope)
     expect(genesis).toHaveBeenCalledTimes(1)
     expect(head).toHaveBeenCalledTimes(1)
+    expect(head).toHaveBeenCalledWith(number)
+})
+
+test("signs genesis while block one awaits publication, with or without a registry", async () => {
+    getSharedState.lastBlockNumber = 0
+    for (const registry of [path, ""]) {
+        process.env.DACS_ENROLLMENT_REGISTRY_FILE = registry
+        head.mockResolvedValueOnce({ number: 0, hash: chainIdentity } as typeof block)
+        expect((await prove(data)).response).toMatchObject({ height: 0, blockHash: chainIdentity })
+        expect(head).toHaveBeenLastCalledWith(0)
+        head.mockResolvedValueOnce({ number: 1, hash } as typeof block)
+        await refused(data, 503, "enrollment_block_unavailable")
+    }
+    head.mockClear()
+    getSharedState.lastBlockNumber = -1
+    await refused(data, 503, "enrollment_block_unavailable")
+    expect(head).not.toHaveBeenCalled()
 })
 
 test("refuses ambiguous HTTP input and extra nodeCall fields or parameters", async () => {
@@ -161,8 +187,71 @@ test("unapproved genesis, unavailable chain, invalid height and hash fail closed
         head.mockResolvedValueOnce(invalid as typeof block)
         await refused(data, 503)
     }
-    head.mockResolvedValueOnce({ number: 0, hash: chainIdentity } as typeof block)
-    expect((await prove(data)).response.height).toBe(0)
+    getSharedState.lastBlockNumber = 0
+    head.mockResolvedValueOnce({ number: 0, hash } as typeof block)
+    await refused(data, 503, "enrollment_block_unavailable")
+})
+
+const tp1 = rows[0].entry.profile
+const rig = { ...tp1, chainIdentity: "ab".repeat(32), pinVersion: "rig/" + "cd".repeat(32) }
+const profilePath = join(dir, "profile.json")
+
+// Each module instance models a fresh process with its own first-use cache.
+let instance = 0
+async function configured(text: string) {
+    writeFileSync(profilePath, text)
+    process.env.DACS_ENROLLMENT_PROFILE_FILE = profilePath
+    const handler = await import(`./getParticipantEnrollmentProof.ts?profile=${++instance}`)
+    return handler.default as typeof prove
+}
+
+test("pins one canonical rig profile, checks genesis and every row, and signs the matching entry", async () => {
+    const handler = await configured(JSON.stringify(rig))
+    expect(await handler(data)).toMatchObject({ result: 503, response: { error: "enrollment_chain_unavailable" } })
+    expect(head).not.toHaveBeenCalled()
+    genesis.mockResolvedValue(rig.chainIdentity)
+    rmSync(profilePath)
+    const entry = { ...rows[0].entry, profile: rig }
+    const row = { ...rows[0], entry }
+    writeFileSync(path, JSON.stringify([row, rows[1]]))
+    expect((await handler(data)).result).toBe(503)
+    writeFileSync(path, JSON.stringify([row]))
+    const reply = await handler(data)
+    expect(reply).toMatchObject({ result: 200, response: { chainIdentity: rig.chainIdentity, entries: [entry] } })
+    const { signature, ...unsigned } = reply.response
+    const key = await derivePublicKey(Buffer.from(seedHex, "hex"))
+    expect(await ed25519.verifyAsync(Buffer.from(signature, "base64url"), enrollmentSigningBytes(unsigned), key)).toBe(true)
+    const digest = createHash("sha256").update(JSON.stringify(rig, Object.keys(rig).sort())).digest("hex")
+    expect(info.mock.calls).toEqual([[`[getParticipantEnrollmentProof] profile sha256=${digest}`]])
+})
+
+test("invalid profiles and TP-1 relabels refuse even an empty registry until restart", async () => {
+    delete process.env.DACS_ENROLLMENT_REGISTRY_FILE
+    for (const text of [
+        "{", "null", "[]", JSON.stringify({ ...rig, modules: rows[0].entry.modules }),
+        JSON.stringify(rig).replace("{", "{\"id\":\"other\","),
+        ...[{ chainIdentity: "AA".repeat(32) }, { chainIdentity: "ab" }, { pinVersion: "rig/00" },
+            { pinVersion: "Cafe\u0301" }, { base: "ab".repeat(20) }, { id: undefined },
+        ].map(change => JSON.stringify({ ...rig, ...change })),
+        ...[{ id: "other" }, { revision: "other" }, { pinVersion: rig.pinVersion }]
+            .map(change => JSON.stringify({ ...tp1, ...change })),
+    ]) {
+        const handler = await configured(text)
+        expect(await handler(data)).toMatchObject({ result: 503, response: { error: "enrollment_profile_unavailable" } })
+        writeFileSync(profilePath, JSON.stringify(tp1))
+        expect((await handler(data)).result).toBe(503)
+    }
+    expect(genesis).not.toHaveBeenCalled()
+    expect(info).not.toHaveBeenCalled()
+})
+
+test("a missing profile cannot fall back to TP-1, but an explicit TP-1 file preserves the vector", async () => {
+    const text = JSON.stringify(tp1)
+    const missing = await configured(text)
+    rmSync(profilePath)
+    expect(await missing(data)).toMatchObject({ result: 503, response: { error: "enrollment_profile_unavailable" } })
+    const explicit = await configured(text)
+    expect(await explicit(data)).toEqual(current.envelope)
 })
 
 for (const vector of vectors) test("signed vector " + vector.name, async () => {

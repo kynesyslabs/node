@@ -1,4 +1,4 @@
-# Signed participant enrollment on TP-1 testnet
+# Signed participant enrollment
 
 Send a JSON-RPC `nodeCall` with one plain `{message, data}` parameter, as the
 DACS SDK does. The generic `demos.nodeCall()` helper adds extra fields that
@@ -63,6 +63,35 @@ cutover time there before rotation. At cutover restart with the new seed and
 have sellers explicitly update the pin. A changed key fails verification
 until repinned. Never pin a key from an RPC response or a test fixture.
 
+## Optional profile for private test networks only
+
+Leave `DACS_ENROLLMENT_PROFILE_FILE` unset or empty for TP-1. For a private
+network, generate and verify the signed SDK rig profile first. Use the same
+attestation public key and genesis on both sides. Point the node setting at
+a separate JSON file containing just the five fields below. Start with the
+example registry's `entry.profile` and replace the two placeholders.
+
+```json
+{
+  "id": "dacs-testnet-tp1",
+  "revision": "TP-1",
+  "base": "d45c0a292006b2fd2e40d2dbe0cd7ed518ad0f20",
+  "chainIdentity": "<private genesis hash>",
+  "pinVersion": "rig/<sha256 of the canonical signed SDK rig profile>"
+}
+```
+
+Both hashes use 64 lowercase hex digits. Copy the SDK's digest of the exact
+signed file bytes. Keep the module tuple unchanged in the registry. The node
+checks the configured genesis against its own on every read and accepts the
+TP-1 genesis only with the original TP-1 profile. Unknown or duplicate keys,
+malformed values, non-NFC strings and a mismatched genesis yield RPC result 503.
+
+Use the same file and mount rules as for the registry. The first use caches
+the profile or its failure until restart. A successful load logs the SHA-256
+of the five-field profile in canonical JSON. This local digest differs from
+the signed SDK file digest in `pinVersion`. Restart after any profile change.
+
 ## Registry and snapshot
 
 Set `DACS_ENROLLMENT_REGISTRY_FILE` to an operator-controlled local file
@@ -70,11 +99,11 @@ Set `DACS_ENROLLMENT_REGISTRY_FILE` to an operator-controlled local file
 JSON file up to 1 MiB with no links in the path. Follow the
 [registry example](../src/libs/network/routines/nodecalls/__fixtures__/enrollment/registry.json).
 Each array row has exactly `sellerClaim`, `listingPin`, and `entry`.
-The participant is `entry.claim`. Keep the example's exact TP-1 profile and
-modules, supply nonempty evidence and set `revoked` to a boolean.
+The participant is `entry.claim`. Every row must match the selected profile
+and the example's modules. Supply nonempty evidence and set `revoked` to a boolean.
 The method is public. Include only information suitable for public disclosure.
 
-With Docker Compose, set both variables in the Compose environment. Mount the
+With Docker Compose, set the variables in the Compose environment. Mount the
 registry directory read-only under `services.node.volumes`, for example
 `- /srv/dacs/registry:/registry:ro`. Set `DACS_ENROLLMENT_REGISTRY_FILE` to
 the container path, for example `/registry/enrollments.json`. Mounting the
@@ -82,7 +111,9 @@ directory lets the node see atomic file replacements.
 
 Publish updates by atomic file replacement. The node validates the entire
 snapshot and checks the file identity and metadata around one published head
-read. It includes every exact match in file order, including conflicts and
+read. At published height zero it reads genesis even if block one is already
+stored. A missing or mismatched block returns RPC result 503. The answer
+includes every exact match in file order, including conflicts and
 revocations. An unset or empty path, or a valid file with no matches, yields
 a signed complete empty set. A missing configured file or directory returns
 RPC result 503 with `enrollment_registry_missing`. The node logs the refusal

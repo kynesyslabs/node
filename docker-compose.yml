@@ -167,6 +167,7 @@ services:
       # Optional DACS participant enrollment (see docs/dacs-participant-enrollment.md)
       DACS_ENROLLMENT_ATTESTATION_KEY: ${DACS_ENROLLMENT_ATTESTATION_KEY:-}
       DACS_ENROLLMENT_REGISTRY_FILE: ${DACS_ENROLLMENT_REGISTRY_FILE:-}
+      DACS_ENROLLMENT_PROFILE_FILE: ${DACS_ENROLLMENT_PROFILE_FILE:-}
       # Network & ports
       RPC_PORT: ${RPC_PORT:-53550}
       # Empty means the node's own default (see .env.example). RPC_BIND stays
