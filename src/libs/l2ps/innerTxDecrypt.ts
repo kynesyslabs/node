@@ -163,7 +163,7 @@ async function openInnerTx(
     const opened = await openSealed(l2ps, encryptedTx)
     if (opened && "refused" in opened) throw new Error(`Decryption failed: ${opened.refused}`)
     let inner: Transaction
-    if (opened) {
+    if (opened && "tx" in opened) {
         inner = opened.tx
     } else {
         if (use === "admit" && isEnvelope(encryptedTx) && envelopePayload(encryptedTx)?.nonce === undefined) {
