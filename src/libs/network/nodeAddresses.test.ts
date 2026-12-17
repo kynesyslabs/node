@@ -39,6 +39,16 @@ describe("network node addresses", () => {
         expect(isNetworkNodeAddress("example.com")).toBe(false)
     })
 
+    it("holds every address this host's interfaces carry, advertised or not", async () => {
+        const os = await import("node:os")
+        await refreshNetworkNodeAddresses()
+        const own = Object.values(os.networkInterfaces())
+            .flatMap(entries => entries ?? [])
+            .map(entry => entry.address.replace(/%.*$/, ""))
+        expect(own.length).toBeGreaterThan(0)
+        for (const address of own) expect(isNetworkNodeAddress(address)).toBe(true)
+    })
+
     it("keeps the other sources when the validator read fails", async () => {
         validatorRead = async () => {
             throw new Error("db down")
