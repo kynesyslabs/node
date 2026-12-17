@@ -33,6 +33,7 @@ import {
     rollbackTLSNIdentityRemove,
 } from "./routines"
 import type { EditPlace } from "./routines/removedIdentities"
+import { identityAccountRefusal } from "@/libs/identity/identityAccountBounds"
 
 export default class GCRIdentityRoutines {
     static async apply(
@@ -91,6 +92,13 @@ export default class GCRIdentityRoutines {
                         place,
                     )
             }
+        }
+
+        // A new link (not a rollback, which restores what a block held) is
+        // refused once the account is at its bound.
+        if (!identityEdit.isRollback && identityEdit.operation === "add" && identityEdit.context !== "points") {
+            const refusal = identityAccountRefusal(accountGCR.identities, identityEdit.data)
+            if (refusal) return { success: false, message: refusal }
         }
 
         let operation = identityEdit.operation

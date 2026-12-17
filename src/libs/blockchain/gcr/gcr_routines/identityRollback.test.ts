@@ -466,3 +466,36 @@ describe("undo records", () => {
         expect(acc.identities).toEqual(before)
     })
 })
+
+describe("an account at its identity bound", () => {
+    const full = () => {
+        const acc = account()
+        acc.identities.xm.evm.mainnet = Array.from({ length: 256 }, (_, i) => ({
+            address: "0x" + i.toString(16).padStart(40, "0"),
+            signature: "0xsig",
+            publicKey: "",
+            timestamp: 1,
+            signedData: "a",
+        }))
+        return acc
+    }
+
+    it("refuses a new link and leaves the account as it was", async () => {
+        const acc = full()
+        const before = structuredClone(acc.identities)
+        const result = await apply(web2Add("dave", "8"), acc)
+        expect(result.success).toBe(false)
+        expect(result.message).toContain("already holds 256 identities")
+        expect(acc.identities).toEqual(before)
+    })
+
+    it("still applies a removal and the undo of a removal", async () => {
+        const acc = full()
+        const remove = edit("web2", "remove", { context: "github", username: "alice", userId: 99 })
+        expect((await apply(remove, acc)).success).toBe(true)
+        expect(acc.identities.web2.github).toHaveLength(0)
+        const undone = await undo(remove, acc)
+        expect(undone.success).toBe(true)
+        expect(acc.identities.web2.github).toHaveLength(1)
+    })
+})
