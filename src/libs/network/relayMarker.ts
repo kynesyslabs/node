@@ -8,6 +8,20 @@
  */
 export const DAHR_RELAY_HEADER = "x-demos-dahr-relay"
 
+/**
+ * Hop-by-hop request headers a caller may not set: a `Connection` header
+ * naming the marker would make a reverse proxy in front of a node drop it.
+ */
+export const HOP_BY_HOP_HEADERS: ReadonlySet<string> = new Set([
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+])
+
 /** The reply to a request the DAHR relay sent to a node. */
 export const RELAYED_REQUEST_REFUSED = "Requests relayed by a DAHR session are not served"
 

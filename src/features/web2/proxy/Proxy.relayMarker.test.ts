@@ -47,12 +47,12 @@ afterEach(async () => {
     }
 })
 
-/** An origin that answers with the relay marker values it received. */
-async function markersAtOrigin(targetHeaders: Record<string, string>): Promise<string[]> {
+/** The values of `name` an origin receives from the relay. */
+async function markersAtOrigin(targetHeaders: Record<string, string>, name = "x-demos-dahr-relay"): Promise<string[]> {
     const server = http.createServer((req, res) => {
         const values: string[] = []
         for (let i = 0; i < req.rawHeaders.length; i += 2) {
-            if (req.rawHeaders[i].toLowerCase() === "x-demos-dahr-relay") values.push(req.rawHeaders[i + 1])
+            if (req.rawHeaders[i].toLowerCase() === name) values.push(req.rawHeaders[i + 1])
         }
         req.resume()
         req.on("end", () => {
@@ -91,6 +91,17 @@ describe("the DAHR relay marker", () => {
     it("replaces a value the caller sets, in any letter case", async () => {
         for (const name of ["x-demos-dahr-relay", "X-Demos-Dahr-Relay", "X-DEMOS-DAHR-RELAY"]) {
             expect(await markersAtOrigin({ [name]: "0" })).toEqual(["1"])
+        }
+    })
+
+    it("cannot be named hop-by-hop by the caller, so no proxy before a node drops it", async () => {
+        for (const value of ["x-demos-dahr-relay", "close, X-Demos-Dahr-Relay"]) {
+            expect(await markersAtOrigin({ Connection: value })).toEqual(["1"])
+            const connection = await markersAtOrigin({ Connection: value }, "connection")
+            expect(connection.join(",").toLowerCase()).not.toContain("x-demos-dahr-relay")
+        }
+        for (const name of ["Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Upgrade"]) {
+            expect(await markersAtOrigin({ [name]: "x-demos-dahr-relay" }, name.toLowerCase())).toEqual([])
         }
     })
 })
