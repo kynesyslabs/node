@@ -2309,7 +2309,7 @@ describe("the RPC simulation of a TLSN identity link", () => {
             return { success: true, message: "" }
         }
         const xmRemove = link(GITHUB.hex)
-        xmRemove.content.data[1] = { method: "xm_identity_remove", context: "xm", payload: {} }
+        xmRemove.content.data[1] = { method: "xm_identity_remove", context: "xm", payload: { chain: "evm", subchain: "mainnet", isEVM: true, targetAddress: "0x" + "aa".repeat(20) } }
         const unlink = link(GITHUB.hex)
         unlink.content.data[1] = { method: "tlsn_identity_remove", context: "tlsn", payload: { context: "github", username: CLAIM.username } }
         // Before tlsnVerified (and tlsnProofEnforcement) the check reads the structure of a claim its recv bytes carry.

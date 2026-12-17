@@ -96,7 +96,7 @@ export default class GCRIdentityRoutines {
 
         // A new link (not a rollback, which restores what a block held) is
         // refused once the account is at its bound.
-        if (!identityEdit.isRollback && identityEdit.operation === "add" && identityEdit.context !== "points") {
+        if (!identityEdit.isRollback && identityEdit.operation === "add" && (identityEdit.context as string) !== "points") {
             const refusal = identityAccountRefusal(accountGCR.identities, identityEdit.data)
             if (refusal) return { success: false, message: refusal }
         }
