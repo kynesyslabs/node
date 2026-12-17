@@ -60,9 +60,10 @@ export interface TranscriptRules {
     singleExchange?: boolean
     /**
      * Under singleExchange: the request is answered alone (see
-     * ParsedRequest.answeredAlone). When it is not, a response may hide a
-     * value only behind a revealed Content-Length: a hidden Set-Cookie value
-     * could hold the end of one response and the head of the next.
+     * ParsedRequest.answeredAlone); unset counts as not. When it is not, a
+     * response may hide a value only behind a revealed Content-Length longer
+     * than what it hides: a hidden Set-Cookie value could hold the end of one
+     * response and the head of the next.
      */
     requestAnsweredAlone?: boolean
 }
@@ -247,18 +248,23 @@ export function parseAuthedRequest(
 }
 
 /**
- * Whether [0, headEnd) hides no byte, or a revealed `Connection: close`
- * header line, line end included, comes before its first hidden byte. Such
- * a line is this request's: no blank line can come before it unrevealed.
- * The server then closes after its response and reads no other request.
+ * Whether [0, headEnd) hides no byte, or its first Connection header line
+ * reads exactly `close` and, line end included, comes before its first
+ * hidden byte, with no bare CR or LF before it. Such a line is this
+ * request's: no line end can come before it unrevealed. The server then
+ * closes after its response and reads no other request.
  */
 function closedBeforeHidden(bytes: Uint8Array, mask: Uint8Array, lines: [number, number][], headEnd: number): boolean {
     const firstHidden = mask.subarray(0, headEnd).indexOf(0)
     if (firstHidden < 0) return true
     for (const [start, end] of lines) {
         if (end + 2 > firstHidden) return false
+        // A lenient server splits at a bare CR or LF: this line could then
+        // end the request.
+        if (bytes.subarray(start, end).some(b => b === CR || b === LF)) return false
         const line = /^connection:[ \t]*(.*?)[ \t]*$/i.exec(latin1(bytes, start, end))
-        if (line && line[1].split(",").some(option => option.trim().toLowerCase() === "close")) return true
+        // The first Connection line decides, as servers that read only it do.
+        if (line) return line[1].toLowerCase() === "close"
     }
     return false
 }
@@ -362,8 +368,8 @@ function responseHeadAt(
             ? { ok: true as const, value: [] }
             : headersOf(bytes, mask, rest[0][0], end, rules, HIDDEN_RESPONSE_VALUES)
     if (headers.ok === false) return fail(headers.reason)
-    if (rules.singleExchange && rules.requestAnsweredAlone === false) {
-        const hidden = hiddenNotBehindLength(bytes, mask, rest, end + 4)
+    if (rules.singleExchange && rules.requestAnsweredAlone !== true) {
+        const hidden = hiddenNotBehindLength(bytes, mask, Number(status[1]), rest, at, end + 4)
         if (hidden) return fail(hidden)
     }
     return { ok: true, value: { status: Number(status[1]), headers: headers.value, next: end + 4 } }
@@ -371,23 +377,35 @@ function responseHeadAt(
 
 /**
  * Why a response to a request not answered alone may not hide what it
- * hides, or null. A hidden value must come after a revealed Content-Length
- * of this response: that length then ends the transcript at this response's
- * body (responseEnd), so no second response can follow the hidden span.
+ * hides, or null. A hidden value must come after this response's revealed
+ * Content-Length (which responseEnd then holds to end the transcript), and
+ * the response must hide fewer bytes than that length: a span joining this
+ * response to a second one would hold this whole body, so the second
+ * response's own framing cannot hide inside it. An interim response has no
+ * body to bound a hidden span by.
  */
 function hiddenNotBehindLength(
     bytes: Uint8Array,
     mask: Uint8Array,
+    status: number,
     lines: [number, number][],
+    at: number,
     next: number,
 ): string | null {
-    const firstHidden = mask.subarray(0, next).indexOf(0)
+    const head = mask.subarray(at, next)
+    const firstHidden = head.indexOf(0)
     if (firstHidden < 0) return null
+    const refusal =
+        "a response hides a value outside its revealed Content-Length, and the request does not reveal Connection: close before its hidden bytes"
+    if (status < 200) return refusal
+    let hiddenBytes = 0
+    for (const byte of head) if (!byte) hiddenBytes++
     for (const [start, end] of lines) {
-        if (end + 2 > firstHidden) break
-        if (/^content-length:/i.test(latin1(bytes, start, end))) return null
+        if (end + 2 > at + firstHidden) break
+        const length = /^content-length:[ \t]*([0-9]{1,9})[ \t]*$/i.exec(latin1(bytes, start, end))
+        if (length) return hiddenBytes < Number(length[1]) ? null : refusal
     }
-    return "a response value is hidden before a revealed Content-Length, and the request does not reveal Connection: close before its hidden bytes"
+    return refusal
 }
 
 function responseHeadsOf(
