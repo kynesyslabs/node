@@ -3,6 +3,7 @@ import Transaction from "src/libs/blockchain/transaction"
 import ParallelNetworks from "@/libs/l2ps/parallelNetworks"
 import { decryptInnerTx, innerTxSignatureDomain } from "@/libs/l2ps/innerTxDecrypt"
 import { isValidL2PSTxHash } from "@/libs/l2ps/txHash"
+import { PoolBusyError } from "@/libs/blockchain/validation/txValidatorPool.errors"
 
 /**
  * Throws when a row cannot be judged now (a state read failed); the caller
@@ -31,6 +32,8 @@ export async function syncedL2PSRowRefusal(
     try {
         inner = await decryptInnerTx(instance, l2psTx, "admit")
     } catch (e) {
+        // Busy is "cannot judge now", as for the signature check below.
+        if (e instanceof PoolBusyError) throw e
         return `does not decrypt: ${e instanceof Error ? e.message : String(e)}`
     }
     if (!inner?.content?.from) return "decrypted transaction has no sender"

@@ -3,6 +3,7 @@
  * was asked for, checked as a submission is before any decrypt.
  */
 import { describe, expect, it, jest } from "bun:test"
+import { PoolBusyError } from "@/libs/blockchain/validation/txValidatorPool.errors"
 
 const getL2PS = jest.fn(async (): Promise<unknown> => null)
 jest.mock("@/libs/l2ps/parallelNetworks", () => ({
@@ -10,8 +11,9 @@ jest.mock("@/libs/l2ps/parallelNetworks", () => ({
     default: { getInstance: () => ({ getL2PS, loadL2PS: async () => null }) },
 }))
 const inner = { hash: "ab".repeat(32), content: { from: "0x" + "11".repeat(32) } }
+let decrypt: () => Promise<unknown> = async () => inner
 jest.mock("@/libs/l2ps/innerTxDecrypt", () => ({
-    decryptInnerTx: async () => inner,
+    decryptInnerTx: async () => await decrypt(),
     innerTxSignatureDomain: () => ({ active: true, chainId: 1, l2psUid: "subnet-1" }),
 }))
 const signature = jest.fn(async (): Promise<{ success: boolean; message: string; busy?: boolean }> => ({
@@ -53,5 +55,24 @@ describe("syncedL2PSRowRefusal", () => {
         signature.mockImplementation(async () => ({ success: false, message: "bad signature" }))
         expect(await syncedL2PSRowRefusal("subnet-1", row("subnet-1"), "ab".repeat(32))).toBe("bad signature")
         getL2PS.mockImplementation(async () => null)
+    })
+
+    it("asks for a row again when decrypting finds the verify pool full, and refuses what does not decrypt", async () => {
+        getL2PS.mockImplementation(async () => ({}))
+        try {
+            decrypt = async () => {
+                throw new PoolBusyError()
+            }
+            await expect(syncedL2PSRowRefusal("subnet-1", row("subnet-1"), "ab".repeat(32))).rejects.toBeInstanceOf(
+                PoolBusyError,
+            )
+            decrypt = async () => {
+                throw new Error("bad tag")
+            }
+            expect(await syncedL2PSRowRefusal("subnet-1", row("subnet-1"), "ab".repeat(32))).toBe("does not decrypt: bad tag")
+        } finally {
+            decrypt = async () => inner
+            getL2PS.mockImplementation(async () => null)
+        }
     })
 })

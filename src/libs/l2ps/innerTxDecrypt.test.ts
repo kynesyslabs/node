@@ -13,7 +13,7 @@ import { mockLogger } from "@/utilities/testSupport/coreMocks"
 mockLogger()
 
 import type { L2PS } from "@kynesyslabs/demosdk/l2ps"
-import type { Transaction } from "@kynesyslabs/demosdk/types"
+import type { L2PSTransaction, Transaction } from "@kynesyslabs/demosdk/types"
 import { cloneDefaultForkConfig } from "@/forks/forkConfig"
 import { getSharedState } from "@/utilities/sharedState"
 import { l2psTxSignaturePreimage } from "@/libs/crypto/txSignaturePreimage"
@@ -293,6 +293,60 @@ describe("the inner signature check of an opened envelope", () => {
             expect(spy).not.toHaveBeenCalled()
         } finally {
             spy.mockRestore()
+        }
+    })
+
+    /** `inner`'s envelope with `plaintext` sealed in place of the inner transaction's JSON. */
+    async function resealed(inner: Transaction, plaintext: string): Promise<L2PSTransaction> {
+        const envelope = structuredClone(await sealed(l2ps, inner))
+        const bytes = await l2ps.encryptBytes(new TextEncoder().encode(plaintext))
+        Object.assign((envelope.content.data as any)[1], {
+            encrypted_data: bytes.ciphertext,
+            tag: bytes.tag,
+            nonce: bytes.nonce,
+        })
+        return envelope
+    }
+
+    it("refuses a sealed envelope it cannot open itself, never handing it to the library", async () => {
+        const inner = await settledTransfer(await domainSigner(), UID)
+        const deep = JSON.stringify(inner).replace(/\}$/, `,"x":${"[".repeat(5000)}${"]".repeat(5000)}}`)
+        const spy = jest.spyOn(l2ps, "decryptTx")
+        try {
+            for (const plaintext of [deep, `\uFEFF${JSON.stringify(inner)}`]) {
+                for (const use of ["admit", "stored"] as const) {
+                    await expect(decryptInnerTx(l2ps, await resealed(inner, plaintext), use)).rejects.toThrow(
+                        "Decryption failed",
+                    )
+                }
+            }
+            expect(spy).not.toHaveBeenCalled()
+        } finally {
+            spy.mockRestore()
+        }
+    })
+
+    it("opens the same plaintext resealed, so the refusals above are the plaintext's", async () => {
+        const inner = await settledTransfer(await domainSigner(), UID)
+        const opened = await decryptInnerTx(l2ps, await resealed(inner, JSON.stringify(inner)), "admit")
+        expect(opened.hash).toBe(inner.hash)
+    })
+
+    it("throws a full verify pool, which no caller may take as a refusal", async () => {
+        const { default: TxValidatorPool } = await import("@/libs/blockchain/validation/txValidatorPool")
+        const { PoolBusyError } = await import("@/libs/blockchain/validation/txValidatorPool.errors")
+        const pool = TxValidatorPool.getInstance() as any
+        const running = jest.spyOn(pool, "isRunning").mockReturnValue(true)
+        const busy = jest.spyOn(pool, "verifyUnlessBusy").mockRejectedValue(new PoolBusyError())
+        try {
+            const inner = await settledTransfer(await domainSigner(), UID)
+            const envelope = await sealed(l2ps, { ...inner, signature: { ...inner.signature, type: "falcon" } } as Transaction)
+            for (let i = 0; i < 2; i++) {
+                await expect(decryptInnerTx(l2ps, envelope, "admit")).rejects.toBeInstanceOf(PoolBusyError)
+            }
+        } finally {
+            running.mockRestore()
+            busy.mockRestore()
         }
     })
 

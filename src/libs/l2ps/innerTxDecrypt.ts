@@ -161,24 +161,30 @@ async function openInnerTx(
     // the SDK's decryptTx verifies with the pure-JS library on the main
     // thread, and one DemosWork script may open dozens of envelopes.
     const opened = await openSealed(l2ps, encryptedTx)
-    if (!opened) {
+    if (opened && "refused" in opened) throw new Error(`Decryption failed: ${opened.refused}`)
+    let inner: Transaction
+    if (opened) {
+        inner = opened.tx
+    } else {
         if (use === "admit" && isEnvelope(encryptedTx) && envelopePayload(encryptedTx)?.nonce === undefined) {
             throw new Error(L2PS_ENVELOPE_WITHOUT_NONCE)
         }
-        // Not a sealed envelope this subnet opens: the SDK refuses it, before
-        // any signature check, with its own reason. A row stored before
-        // per-call nonces is opened by the SDK as it always was.
-        return active ? await l2ps.decryptTx(encryptedTx, { chainId }) : await l2ps.decryptTx(encryptedTx)
+        // Not sealed with a per-call nonce: a row stored before per-call
+        // nonces opens as it always did, and under the fork the node's rule
+        // still decides.
+        if (!active) return await l2ps.decryptTx(encryptedTx)
+        inner = await l2ps.decryptTx(encryptedTx, { chainId })
     }
     if (!active) {
-        if (!(await signedOver(opened, txSignaturePreimage(opened.hash, chainId, false)))) {
+        if (!(await signedOver(inner, txSignaturePreimage(inner.hash, chainId, false)))) {
             throw new Error(INNER_TX_SIGNATURE_DOES_NOT_VERIFY)
         }
-        return opened
+        return inner
     }
-    const form = await signedForm(opened, chainId, uid)
-    if (!form) throw new Error(INNER_TX_SIGNATURE_DOES_NOT_VERIFY)
-    return accepted(opened, form, use, chainId, uid)
+    const form = await signedForm(inner, chainId, uid)
+    // The SDK checked its signature already: then the form is what fails.
+    if (!form) throw new Error(opened ? INNER_TX_SIGNATURE_DOES_NOT_VERIFY : INNER_TX_NOT_DOMAIN_SIGNED)
+    return accepted(inner, form, use, chainId, uid)
 }
 
 type SignedForm = "domain" | "subnet" | "legacy"
@@ -213,32 +219,41 @@ function envelopePayload(encryptedTx: L2PSTransaction): Record<string, unknown> 
 
 /**
  * The inner transaction of an envelope sealed with a per-call nonce, when its
- * hash is the envelope's `original_hash` and its content hashes to it, else
- * null. The signature is not checked here.
+ * hash is the envelope's `original_hash` and its content hashes to it, or
+ * why not. Null when the envelope is not of that kind (or the decryptor
+ * cannot open it). The signature is not checked here.
  */
-async function openSealed(l2ps: InnerTxDecryptor, encryptedTx: L2PSTransaction): Promise<Transaction | null> {
+async function openSealed(
+    l2ps: InnerTxDecryptor,
+    encryptedTx: L2PSTransaction,
+): Promise<{ tx: Transaction } | { refused: string } | null> {
     const payload = envelopePayload(encryptedTx)
     const { l2ps_uid, encrypted_data, tag, nonce } = payload ?? {}
-    if (
-        !l2ps.decryptBytes ||
-        typeof l2ps_uid !== "string" ||
-        typeof encrypted_data !== "string" ||
-        typeof tag !== "string" ||
-        typeof nonce !== "string"
-    ) {
-        return null
+    if (!l2ps.decryptBytes || typeof nonce !== "string") return null
+    if (typeof l2ps_uid !== "string" || typeof encrypted_data !== "string" || typeof tag !== "string") {
+        return { refused: "malformed sealed payload" }
     }
+    let inner: Transaction
     try {
         const bytes = await l2ps.decryptBytes({ l2ps_uid, ciphertext: encrypted_data, tag, nonce })
-        const inner = parseBoundedJson<Transaction>(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
-        if (typeof inner?.hash !== "string" || inner.hash !== payload?.original_hash) return null
-        // The two forms decryptTx accepts: before and after osDenomination.
-        const hashes = [false, true].some(postFork => Hashing.sha256(serializeTxContent(inner.content, postFork)) === inner.hash)
-        return hashes ? inner : null
-    } catch {
-        // Authentication, parse or serialization failure: not such an envelope.
-        return null
+        // A byte order mark is kept, as the SDK's decoder keeps it: JSON
+        // then refuses it.
+        inner = parseBoundedJson<Transaction>(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes))
+    } catch (error) {
+        return { refused: error instanceof Error ? error.message : String(error) }
     }
+    if (typeof inner?.hash !== "string" || inner.hash !== payload?.original_hash) {
+        return { refused: "Decrypted transaction hash mismatch" }
+    }
+    // The two forms decryptTx accepts: before and after osDenomination.
+    const hashes = [false, true].some(postFork => {
+        try {
+            return Hashing.sha256(serializeTxContent(inner.content, postFork)) === inner.hash
+        } catch {
+            return false
+        }
+    })
+    return hashes ? { tx: inner } : { refused: "Decrypted transaction content does not match its hash" }
 }
 
 /**

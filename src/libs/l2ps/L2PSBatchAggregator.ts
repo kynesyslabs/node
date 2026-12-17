@@ -39,6 +39,7 @@ import { closeSettlementProverPool, proveSettlement } from "./settlement/prover"
 import { nativeTransferFeeOs, type SettlementRecord } from "./settlement/validation"
 import { ensureNetworkParametersCurrent } from "@/libs/blockchain/routines/loadNetworkParameters"
 import { shippedNetworkFee } from "./settlement/batchFee"
+import { PoolBusyError } from "@/libs/blockchain/validation/txValidatorPool.errors"
 
 // Re-export for backward compatibility
 export type { L2PSBatchPayload } from "./types"
@@ -945,6 +946,8 @@ export class L2PSBatchAggregator {
                     // this is where its signature is first judged.
                     inner = await decryptInnerTx(l2ps, row.encrypted_tx as any, "admit")
                 } catch (error) {
+                    // A full verify pool is no verdict: the row stays queued.
+                    if (error instanceof PoolBusyError) throw error
                     return { ok: false, reason: `cannot decrypt: ${getErrorMessage(error)}` }
                 }
                 return openSettlementTransfer(inner as any, row.hash)
