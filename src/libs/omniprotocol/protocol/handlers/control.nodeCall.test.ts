@@ -4,7 +4,7 @@
  * one global "" bucket across every unsigned Omni caller.
  */
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, spyOn, setSystemTime } from "bun:test"
 import { mockDatasource, mockLogger, mockXmLocalSdk } from "@/utilities/testSupport/coreMocks"
 
 mockXmLocalSdk()
@@ -73,5 +73,32 @@ describe("handleNodeCall gcr_routine Human Passport rate limit", () => {
         }
         expect((await omniHumanPassportClaim(evm(21), "2001:db8:1:2::9")).status).toBe(429)
         expect((await omniHumanPassportClaim(evm(21), "2001:db8:1:3::1")).status).toBe(200)
+    })
+})
+
+describe("handleNodeCall validator pool merge", () => {
+    it("charges the frame to the merge budget before decoding it", async () => {
+        const { __resetMergeBudget, reserveMergeBytes } = await import("@/libs/network/mergeBudget")
+        const serialization = await import("../../serialization/control")
+        const peer = "ab".repeat(32)
+        const payload = encodeNodeCallRequest({ method: "mempool", params: [{ data: [] }] })
+        // The budget refills with the clock; a slow runner would earn a fresh request
+        setSystemTime(new Date(1_800_000_000_000))
+        __resetMergeBudget()
+        for (let size = 4 * 1024 * 1024; size >= 1; size = Math.floor(size / 2)) {
+            while (!reserveMergeBytes(peer, size)) {
+                // spend the budget
+            }
+        }
+        const decode = spyOn(serialization, "decodeNodeCallRequest")
+        const buf = await handleNodeCall({
+            message: { payload },
+            context: { peerIdentity: peer, isAuthenticated: true, isProvenValidator: async () => true },
+        } as never)
+        decode.mockRestore()
+        __resetMergeBudget()
+        setSystemTime()
+        expect(decodeNodeCallResponse(buf).status).toBe(429)
+        expect(decode).not.toHaveBeenCalled()
     })
 })

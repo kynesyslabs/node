@@ -155,6 +155,12 @@ export const BLOCK_MAX_TXS = 1_000
  */
 export const BLOCK_MAX_CONTENT_BYTES = 4 * 1024 * 1024
 /**
+ * Most bytes of gasless identity tx content one block takes, a quarter of
+ * BLOCK_MAX_CONTENT_BYTES: identity work fills no block on its own, and the
+ * rest waits in the pool. Holds several of the largest identity txs.
+ */
+export const BLOCK_MAX_IDENTITY_CONTENT_BYTES = 1024 * 1024
+/**
  * Most bytes of one block's transactions, as served with their signatures:
  * one Omni frame. A sync source serving more for a block is not honest.
  */
@@ -215,6 +221,14 @@ export const TX_REPLY_MAX_BYTES = 12 * 1024 * 1024
 export const PEER_REPLY_BULK_MAX_BYTES = 32 * 1024 * 1024
 export const PEER_REPLY_DEFAULT_MAX_BYTES = 16 * 1024 * 1024
 export const PEER_REPLY_SMALL_MAX_BYTES = 1024 * 1024
+/** A ping answers "pong"; nothing more is read. */
+export const PEER_REPLY_PING_MAX_BYTES = 4 * 1024
+/**
+ * A peer list holds the online table (validators plus at most 1024 other
+ * keys while the set is unknown) at about 0.5 KiB a peer; gossip reads at
+ * most MAX_PEERS_PER_LIST of it.
+ */
+export const PEER_REPLY_PEERLIST_MAX_BYTES = 2 * 1024 * 1024
 /**
  * Distinct member names a small-call reply may use. These replies have a
  * fixed shape (the fork schedule is the largest, with one name per fork),

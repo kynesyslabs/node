@@ -164,3 +164,28 @@ describe("validatorUnstake and validatorExit seat checks under nftValidatorGatin
         expect(await Mempool.gossipSeatRefusal(unstake)).toBeNull()
     })
 })
+
+describe("seat slots per sender", () => {
+    const chained = (from: string, nonce: number, hash: string): Transaction => {
+        const tx = seatTx("validatorUnstake", from, hash)
+        ;(tx.content as any).type = "validatorStake"
+        ;(tx.content as any).nonce = nonce
+        ;(tx.content as any).gcr_edits = [{ type: "nonce", account: from, operation: "add", amount: 1 }]
+        return tx
+    }
+
+    it("takes at most two of one sender's seat txs, predecessors included, leaving the others' slots", async () => {
+        const { recordSeatVerdict } = await import("@/features/staking/seatAdmission")
+        spyOn(GCR, "getAccountNonces").mockResolvedValue({} as never)
+        // Nonces 1-16 of one validator; the lowest hash sits at the end of its chain
+        const flood = Array.from({ length: 16 }, (_, i) =>
+            chained(ACTIVE_VALIDATOR, i + 1, `0x0${(16 - i).toString(16).padStart(2, "0")}`),
+        )
+        const honest = chained(NON_VALIDATOR, 1, "0xff-honest")
+        for (const tx of [...flood, honest]) recordSeatVerdict(tx.hash, { success: true })
+
+        const taken = (await Mempool.boundSeatTransactions([...flood, honest])).map(t => t.hash)
+        expect(taken).toContain(honest.hash)
+        expect(taken.filter(hash => hash !== honest.hash)).toEqual([flood[0].hash, flood[1].hash])
+    })
+})

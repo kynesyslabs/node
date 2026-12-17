@@ -271,7 +271,8 @@ describe("the fee gate for an account that cannot pay the fee", () => {
             for (let i = 0; i < SEAT_INTAKE_BURST; i++) {
                 expect(seatIntakeRefusal(start)).toBeNull()
             }
-            validatorStatus = { status: VALIDATOR_STATUS_ACTIVE, connection_url: "https://node.example" }
+            // A top-up that moves the seat to a new address; one that changes nothing is refused
+            validatorStatus = { status: VALIDATOR_STATUS_ACTIVE, connection_url: "https://old.example" }
             const topUpMsg = await confirm(await seatStake())
             expect(topUpMsg).not.toContain(SEAT_INTAKE_BUSY)
             expect(topUpMsg).toContain("Transaction signature verified")

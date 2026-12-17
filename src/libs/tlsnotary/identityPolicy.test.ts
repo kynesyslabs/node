@@ -213,6 +213,65 @@ describe("identity link under singleExchange", () => {
         if (v.ok === false) expect(v.reason).toContain("hidden whole")
     })
 
+    it("refuses another account's profile read through a hidden token and a hidden Set-Cookie value", () => {
+        const sent =
+            "GET /user HTTP/1.1\r\nhost: api.github.com\r\n" +
+            "authorization: Bearer mine\r\n\r\nGET /users/octocat HTTP/1.1\r\nauthorization: Bearer mine\r\n" +
+            `x-demos-bind: demos-tlsn:v1:github:${SENDER}:${REQUEST_TX}\r\n\r\n`
+        const recv =
+            "HTTP/1.1 200 OK\r\nset-cookie: s=1\r\ncontent-length: 2\r\n\r\n{}" +
+            "HTTP/1.1 200 OK\r\nset-cookie: t=2\r\n" +
+            `content-length: ${BODY.length}\r\n\r\n${BODY}`
+        const hide = (text: string, from: string, to: string): [number, number][] => {
+            const a = text.indexOf(from) + from.length
+            const b = text.indexOf(to, a)
+            return [
+                [0, a],
+                [b, text.length],
+            ]
+        }
+        const p = presentation("/user")
+        p.sent = new TextEncoder().encode(sent)
+        p.sentAuthed = hide(sent, "authorization: ", "\r\nx-demos-bind")
+        p.recv = new TextEncoder().encode(recv)
+        p.recvAuthed = hide(recv, "set-cookie: ", "\r\ncontent-length: " + BODY.length)
+        expect(judgeIdentityTranscript(p, "github", SENDER, undefined, { singleExchange: true })).toEqual({
+            ok: false,
+            reason: expect.stringContaining("Connection: close"),
+        })
+    })
+
+    it("accepts what the SDK sends: Connection: close in many spellings before a hidden token, Set-Cookie hidden", () => {
+        const sent =
+            "GET /user HTTP/1.1\r\nhost: api.github.com\r\n" +
+            "connection: close\r\n".repeat(16) +
+            "authorization: Bearer mine\r\n" +
+            `x-demos-bind: demos-tlsn:v1:github:${SENDER}:${REQUEST_TX}\r\n\r\n`
+        const recv =
+            "HTTP/1.1 200 OK\r\nset-cookie: s=1\r\ntransfer-encoding: chunked\r\n\r\n" +
+            `${BODY.length.toString(16)}\r\n${BODY}\r\n0\r\n\r\n`
+        const hidden = (text: string, after: string, before: string): [number, number][] => {
+            const a = text.indexOf(after) + after.length
+            return [
+                [0, a],
+                [text.indexOf(before, a), text.length],
+            ]
+        }
+        const p = presentation("/user")
+        p.sent = new TextEncoder().encode(sent)
+        p.sentAuthed = hidden(sent, "authorization: ", "\r\nx-demos-bind")
+        p.recv = new TextEncoder().encode(recv)
+        p.recvAuthed = hidden(recv, "set-cookie: ", "\r\ntransfer-encoding")
+        const v = judgeIdentityTranscript(p, "github", SENDER, undefined, { singleExchange: true })
+        expect(v.ok).toBe(true)
+        // The same proof with the token before Connection: close is refused.
+        const late = sent.replace("connection: close\r\n".repeat(16), "")
+            .replace("x-demos-bind", "connection: close\r\nx-demos-bind")
+        p.sent = new TextEncoder().encode(late)
+        p.sentAuthed = hidden(late, "authorization: ", "\r\nconnection: close")
+        expect(judgeIdentityTranscript(p, "github", SENDER, undefined, { singleExchange: true }).ok).toBe(false)
+    })
+
     it("keeps accepting a fully revealed link", () => {
         const v = judgeIdentityTranscript(presentation("/user"), "github", SENDER, undefined, { singleExchange: true })
         expect(v.ok).toBe(true)

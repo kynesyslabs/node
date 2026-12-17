@@ -21,6 +21,8 @@ const { JsonShapeError, parseBoundedJson } = await import("src/libs/network/boun
 const {
     PEER_REPLY_BULK_MAX_BYTES,
     PEER_REPLY_DEFAULT_MAX_BYTES,
+    PEER_REPLY_PEERLIST_MAX_BYTES,
+    PEER_REPLY_PING_MAX_BYTES,
     PEER_REPLY_SMALL_MAX_BYTES,
     PEER_REPLY_SMALL_MAX_KEY_NAMES,
 } = await import("src/utilities/constants")
@@ -64,7 +66,11 @@ describe("peerReplyBound", () => {
         expect(peerCallType({ method: "nodeCall", params: [] })).toBe("nodeCall")
     })
     it("gives health and identity calls a small bound with a name cap", () => {
-        for (const request of [{ method: "ping", params: [] }, nodeCall("getLastBlockNumber"), nodeCall("getNetworkInfo")]) {
+        expect(peerReplyBound({ method: "ping", params: [] })).toEqual({
+            maxBytes: PEER_REPLY_PING_MAX_BYTES,
+            json: { maxKeyNames: PEER_REPLY_SMALL_MAX_KEY_NAMES },
+        })
+        for (const request of [nodeCall("getLastBlockNumber"), nodeCall("getNetworkInfo")]) {
             expect(peerReplyBound(request)).toEqual({
                 maxBytes: PEER_REPLY_SMALL_MAX_BYTES,
                 json: { maxKeyNames: PEER_REPLY_SMALL_MAX_KEY_NAMES },
@@ -74,11 +80,17 @@ describe("peerReplyBound", () => {
     it("gives bulk reads room for a page, and every other call one frame", () => {
         expect(peerReplyBound(nodeCall("getBlocks")).maxBytes).toBe(PEER_REPLY_BULK_MAX_BYTES)
         expect(peerReplyBound({ method: "mempool", params: [] }).maxBytes).toBe(PEER_REPLY_BULK_MAX_BYTES)
-        expect(peerReplyBound(nodeCall("getPeerlist"))).toEqual({ maxBytes: PEER_REPLY_DEFAULT_MAX_BYTES, json: undefined })
+        expect(peerReplyBound(nodeCall("getTransactionResults"))).toEqual({ maxBytes: PEER_REPLY_DEFAULT_MAX_BYTES, json: undefined })
+    })
+    it("reads a peer list as one table, with the name cap", () => {
+        expect(peerReplyBound(nodeCall("getPeerlist"))).toEqual({
+            maxBytes: PEER_REPLY_PEERLIST_MAX_BYTES,
+            json: { maxKeyNames: PEER_REPLY_SMALL_MAX_KEY_NAMES },
+        })
     })
     it("lets a caller lower the bound, never raise it", () => {
         expect(peerReplyBound(nodeCall("getBlocks"), 1024).maxBytes).toBe(1024)
-        expect(peerReplyBound({ method: "ping", params: [] }, PEER_REPLY_BULK_MAX_BYTES).maxBytes).toBe(PEER_REPLY_SMALL_MAX_BYTES)
+        expect(peerReplyBound({ method: "ping", params: [] }, PEER_REPLY_BULK_MAX_BYTES).maxBytes).toBe(PEER_REPLY_PING_MAX_BYTES)
     })
 })
 

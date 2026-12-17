@@ -5,6 +5,10 @@ import IdentityManager from "./identityManager"
 import readGCRForUser from "./readGCRForUser"
 import { detectSignatureType } from "./signatureDetector"
 import { SolanaDomainResolver } from "./udSolanaResolverHelper"
+import { udEvmRequest } from "./udRpcBounds"
+import { DEFAULT_UD_CALLER, gatedResolution } from "./udResolutionGate"
+import type { UdCaller } from "./udResolutionGate.types"
+import { runningAdmissionMode } from "@/libs/identity/admissionDeadline"
 import { checkUdDomain } from "./udDomain"
 import { verifyUdChallenge } from "./udChallenge"
 import { SavedUdIdentity } from "@/model/entities/types/IdentityTypes"
@@ -71,12 +75,13 @@ const UD_RECORD_KEYS = [
  */
 const udProviders = new Map<string, JsonRpcProvider>()
 
-function udProvider(rpcUrl: string, chainId: number): JsonRpcProvider {
+export function udProvider(rpcUrl: string, chainId: number): JsonRpcProvider {
     const key = `${chainId}:${rpcUrl}`
     let provider = udProviders.get(key)
     if (!provider) {
         const network = Network.from(chainId)
-        provider = new JsonRpcProvider(rpcUrl, network, { staticNetwork: network })
+        provider = new JsonRpcProvider(udEvmRequest(rpcUrl), network, { staticNetwork: network })
+        provider.disableCcipRead = true
         udProviders.set(key, provider)
     }
     return provider
@@ -301,8 +306,25 @@ export class UDIdentityManager {
      */
     public static async resolveUDDomain(
         domain: string,
+        caller: UdCaller = DEFAULT_UD_CALLER,
     ): Promise<UnifiedDomainResolution> {
         checkUdDomain(domain)
+        return gatedResolution(domain, () => this.resolveUncached(domain), Date.now, caller)
+    }
+
+    /**
+     * The pool an identity check by `sender` resolves in: admission's on the
+     * RPC confirm path (no admission running) and for gossip, none in the
+     * consensus mempool merge or a rebuild.
+     */
+    private static admissionCaller(sender: string): UdCaller {
+        const mode = runningAdmissionMode()
+        return mode === undefined || mode === "gossip" ? { lane: "admission", client: sender } : { lane: "consensus" }
+    }
+
+    private static async resolveUncached(
+        domain: string,
+    ): Promise<UnifiedDomainResolution> {
         // Convert domain to tokenId using namehash algorithm
         const tokenId = namehash(domain)
 
@@ -433,7 +455,7 @@ export class UDIdentityManager {
             }
 
             // Step 1: Resolve domain to get all authorized addresses
-            const resolution = await this.resolveUDDomain(domain)
+            const resolution = await this.resolveUDDomain(domain, this.admissionCaller(sender))
             log.debug(
                 `Verifying UD domain ${domain}: signing_address=${signingAddress}, signature_type=${signatureType}, network=${resolution.network}, authorized_addresses=${resolution.authorizedAddresses.length}`,
             )
@@ -653,7 +675,7 @@ export class UDIdentityManager {
         identities?: Record<string, Record<string, Record<string, any>[]>>,
     ): Promise<boolean> {
         if (!resolutionData) {
-            resolutionData = await this.resolveUDDomain(domain)
+            resolutionData = await this.resolveUDDomain(domain, this.admissionCaller(address))
         }
 
         if (!identities) {

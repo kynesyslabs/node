@@ -1108,6 +1108,7 @@ export class PeerConnection extends EventEmitter {
                 error instanceof FrameTooLargeError &&
                     (this._state === ConnectionState.PENDING_AUTH ||
                         error.kind === "nodeCall" ||
+                        error.kind === "authBlock" ||
                         // A node we dialled sends us answers, which are
                         // never oversized unless it means to flood us.
                         (this.origin === "outbound" && error.kind === "connection"))

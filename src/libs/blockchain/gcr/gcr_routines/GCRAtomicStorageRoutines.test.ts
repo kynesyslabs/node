@@ -49,6 +49,19 @@ describe("applyAtomicStoragePut", () => {
         expect(programs.size).toBe(0)
     })
 
+    it("refuses a value over an ordinary program's member or value bound", () => {
+        const programs = new Map<string, GCRStorageProgram | null>()
+        const sparse: Record<string, number> = {}
+        for (let i = 0; i <= 8192; i++) sparse[String(i * 1000 + 7)] = 0
+        const members = applyAtomicStoragePut(put({ value: sparse }), programs, false)
+        expect(members.success).toBe(false)
+        expect(members.message).toContain("object members")
+        const empties = applyAtomicStoragePut(put({ value: Array.from({ length: 70000 }, () => ({})) }), programs, false)
+        expect(empties.success).toBe(false)
+        expect(empties.message).toContain("JSON values")
+        expect(programs.size).toBe(0)
+    })
+
     it("refuses a value that is not canonical JSON", () => {
         const programs = new Map<string, GCRStorageProgram | null>()
         const out = applyAtomicStoragePut(put({ value: { ratio: 0.5 }, valueDigest: "x" }), programs, false)

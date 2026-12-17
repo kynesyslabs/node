@@ -266,6 +266,27 @@ describe("the shape rules", () => {
         expect(txShapeRefusal(tx)).toBe("identity method \"points_assign\" is not accepted")
     })
 
+    it("refuse an identity envelope with extra elements or fields, and a removal naming nothing", () => {
+        const idTx = (data: unknown) => ({
+            content: { type: "identity", to: SENDER, from: SENDER, amount: 0, nonce: 8, data },
+        })
+        const env = { context: "ud", method: "ud_identity_remove", payload: { domain: "a.crypto" } }
+        expect(txShapeRefusal(idTx(["identity", env]))).toBeNull()
+        expect(txShapeRefusal(idTx(["identity", env, "x".repeat(1000)]))).toBe('identity data must be ["identity", payload]')
+        expect(txShapeRefusal(idTx(["other", env]))).toBe('identity data must be ["identity", payload]')
+        expect(txShapeRefusal(idTx(["identity", { ...env, padding: "x" }]))).toBe(
+            'identity payload carries an unknown field "padding"',
+        )
+        for (const empty of [undefined, null, "", {}, []]) {
+            expect(txShapeRefusal(idTx(["identity", { ...env, payload: empty }]))).toBe(
+                "ud_identity_remove names no identity to remove",
+            )
+        }
+        expect(
+            txShapeRefusal(idTx(["identity", { context: "pqc", method: "pqc_identity_remove", payload: [] }])),
+        ).toBe("pqc_identity_remove names no identity to remove")
+    })
+
     it("leave a points award to its own rule", () => {
         const award = {
             content: {

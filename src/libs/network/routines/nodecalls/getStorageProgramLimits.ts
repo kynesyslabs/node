@@ -3,6 +3,8 @@ import { STORAGE_HISTORY_BLOCKS } from "src/libs/blockchain/finality/storageHist
 import {
     STORAGE_PROGRAM_FEE_PER_CHUNK,
     STORAGE_PROGRAM_MAX_JSON_DEPTH,
+    STORAGE_PROGRAM_MAX_JSON_VALUES,
+    STORAGE_PROGRAM_MAX_OBJECT_MEMBERS,
     STORAGE_PROGRAM_MAX_SIZE_BYTES,
     STORAGE_PROGRAM_METADATA_MAX_BYTES,
     STORAGE_PROGRAM_PRICING_CHUNK_BYTES,
@@ -25,7 +27,7 @@ const LIMITS_APPLY_FROM_BLOCK = 0
  * The limits a client sizes storage requests by: addresses per
  * getStorageProof, how many recent blocks a proof can anchor at, the largest
  * program and what its size counts, the deepest JSON accepted (a top-level
- * object or array is depth 1), the fee per started pricing chunk (a decimal
+ * object or array is depth 1), the most object members and JSON values, the fee per started pricing chunk (a decimal
  * string, since fees are bigints) and the first block the size and depth
  * limits apply at.
  *
@@ -39,6 +41,11 @@ export default function getStorageProgramLimits(): RPCResponse {
         maxDataBytes: STORAGE_PROGRAM_MAX_SIZE_BYTES,
         measuredOver: STORAGE_DATA_MEASURED_OVER,
         maxJsonDepth: STORAGE_PROGRAM_MAX_JSON_DEPTH,
+        // Over the whole data, the whole metadata, and one written value,
+        // each counted on its own; values count member values and array
+        // elements, containers included.
+        maxObjectMembers: STORAGE_PROGRAM_MAX_OBJECT_MEMBERS,
+        maxJsonValues: STORAGE_PROGRAM_MAX_JSON_VALUES,
         appliesFromBlock: LIMITS_APPLY_FROM_BLOCK,
         maxProgramSizeBytes: STORAGE_PROGRAM_MAX_SIZE_BYTES,
         // Under storageMetadataCap; see forks.storageMetadataCap for its height.

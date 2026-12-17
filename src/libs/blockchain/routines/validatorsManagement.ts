@@ -286,6 +286,17 @@ export default class ValidatorsManagement {
                 message: "A top-up cannot carry an NFT proof",
             }
         }
+        // On an active seat a top-up that sets no new address changes
+        // nothing, and it pays no gas, so it would only take a seat slot.
+        if (
+            existing!.status === VALIDATOR_STATUS_ACTIVE &&
+            (!payload.connectionUrl || payload.connectionUrl === existing!.connection_url)
+        ) {
+            return {
+                valid: false,
+                message: "A top-up of an active seat must set a new connectionUrl",
+            }
+        }
         // A top-up re-activates an unstaking seat, so it passes only while
         // the seat's wallet still holds the NFT: otherwise a seat whose NFT
         // was sold could undo its own unstake and keep sitting.

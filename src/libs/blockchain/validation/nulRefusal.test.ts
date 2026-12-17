@@ -32,6 +32,7 @@ mock.module("src/libs/blockchain/validation/txValidatorPool", () => ({
     __esModule: true,
     default: {
         getInstance: () => ({
+            isRunning: () => false,
             validate: async (txs: any[], isPostFork: boolean, domain: any) =>
                 Promise.all(txs.map(tx => validateTx(tx, null, isPostFork, domain))),
         }),

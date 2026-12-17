@@ -77,3 +77,16 @@ describe("isPublicAddress", () => {
         },
     )
 })
+
+describe("makePublicOnlyLookup with a node-address refusal", () => {
+    it("refuses a public host that is a node of this network", async () => {
+        const { makePublicOnlyLookup, NodeAddressError } = await import("./outboundAddress")
+        const resolve = (host: string, cb: (e: Error | null, a: { address: string; family: number }[]) => void) =>
+            cb(null, [{ address: host === "node.example" ? "45.13.233.189" : "93.184.216.34", family: 4 }])
+        const lookup = makePublicOnlyLookup(resolve, address => address === "45.13.233.189")
+        const run = (host: string) =>
+            new Promise<unknown>(done => (lookup as any)(host, {}, (err: unknown, address: unknown) => done(err ?? address)))
+        expect(await run("node.example")).toBeInstanceOf(NodeAddressError)
+        expect(await run("site.example")).toBe("93.184.216.34")
+    })
+})

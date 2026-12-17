@@ -23,6 +23,7 @@ import {
     calculateDataSize,
     STORAGE_PROGRAM_MAX_JSON_DEPTH,
     STORAGE_PROGRAM_MAX_SIZE_BYTES,
+    storageCountRefusal,
 } from "@/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
 
 type TxView = { content?: unknown }
@@ -48,6 +49,17 @@ export const IDENTITY_METHOD_CONTEXT: ReadonlyMap<string, string> = new Map([
     ["zk_commitmentadd", "zk"],
     ["zk_attestationadd", "zk"],
 ])
+
+/** The keys an identity transaction's payload carries (the SDK's builders). */
+const IDENTITY_ENVELOPE_KEYS: ReadonlySet<string> = new Set(["context", "method", "payload"])
+
+/** Whether a removal's payload names nothing: absent, empty, or an empty list or object. */
+function isEmptyRemoval(value: unknown): boolean {
+    if (value === null || value === undefined || value === "") return true
+    if (Array.isArray(value)) return value.length === 0
+    if (isPlainObject(value)) return Object.keys(value).length === 0
+    return false
+}
 
 /** Longest d402 memo: the SDK's is `resourceId:<id> - <description>`. */
 export const D402_MEMO_MAX = 1024
@@ -99,9 +111,17 @@ export function identityContextRefusal(tx: TxView): string | null {
     const content = contentOf(tx)
     if (content?.type !== "identity") return null
     if (Array.isArray(content.data) && content.data[0] === "awardPoints") return null
+    if (!Array.isArray(content.data) || content.data.length !== 2 || content.data[0] !== "identity") {
+        return 'identity data must be ["identity", payload]'
+    }
     const payload = payloadOf(content)
     if (!isPlainObject(payload)) return "identity payload must be an object"
+    const extra = unknownKey(payload, IDENTITY_ENVELOPE_KEYS)
+    if (extra !== null) return `identity payload carries an unknown field ${JSON.stringify(extra)}`
     const { method, context } = payload
+    if (typeof method === "string" && method.endsWith("_remove") && isEmptyRemoval(payload.payload)) {
+        return `${method} names no identity to remove`
+    }
     const expected = typeof method === "string" ? IDENTITY_METHOD_CONTEXT.get(method) : undefined
     if (expected === undefined) {
         return `identity method ${JSON.stringify(method ?? null)} is not accepted`
@@ -166,8 +186,10 @@ export function bodyFieldsRefusal(tx: TxView): string | null {
  * Why a storage program payload cannot be stored as sent, or null; null for
  * every other type. Every stored value has a leaf in the storage state root,
  * so data of any encoding, metadata and a granular value nest at most
- * STORAGE_PROGRAM_MAX_JSON_DEPTH deep; binary data is a string; metadata is
- * an object; data and metadata together fit the size cap.
+ * STORAGE_PROGRAM_MAX_JSON_DEPTH deep and hold at most
+ * STORAGE_PROGRAM_MAX_OBJECT_MEMBERS object members and
+ * STORAGE_PROGRAM_MAX_JSON_VALUES values; binary data is a string;
+ * metadata is an object; data and metadata together fit the size cap.
  */
 export function storagePayloadRefusal(tx: TxView): string | null {
     const content = contentOf(tx)
@@ -186,9 +208,13 @@ export function storagePayloadRefusal(tx: TxView): string | null {
     const max = STORAGE_PROGRAM_MAX_JSON_DEPTH
     if (nestsDeeperThan(data, max)) return `storage data nests deeper than ${max} levels`
     if (nestsDeeperThan(value, max)) return `storage value nests deeper than ${max} levels`
+    const counts = storageCountRefusal(data, "storage data") ?? storageCountRefusal(value, "storage value")
+    if (counts) return counts
     if (!present(metadata)) return null
     if (!isPlainObject(metadata)) return "storage program metadata must be an object"
     if (nestsDeeperThan(metadata, max)) return `storage metadata nests deeper than ${max} levels`
+    const metadataCounts = storageCountRefusal(metadata, "storage metadata")
+    if (metadataCounts) return metadataCounts
     const dataBytes = present(data)
         ? calculateDataSize(data as Record<string, unknown> | string, encoding)
         : 0

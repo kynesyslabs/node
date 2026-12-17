@@ -10,6 +10,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 */
 
 import fs from "fs"
+import { mayDialGossipOf } from "../gossip/gossipDialGate"
 import crypto from "node:crypto"
 import Peer from "./Peer"
 import log from "src/utilities/logger"
@@ -18,6 +19,7 @@ import { isLoopbackHost, parseNodeUrl } from "src/config"
 import { canonicalIpv6 } from "src/config/nodeUrl"
 import { isPublicAddress, resolvePublicAddress } from "src/utilities/outboundAddress"
 import { peerLookupAll } from "./peerLookup"
+import { peerHostKey, rememberPeerHostAddress } from "./peerHostAddress"
 import { takeHelloBackSlot } from "./helloBackSlots"
 import net from "node:net"
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
@@ -51,7 +53,7 @@ import {
     offlineOverflow,
     MAX_ADDRESS_HISTORY_ENTRIES, ADDRESS_CHANGE_MAX_PER_WINDOW, ADDRESS_CHANGE_RATE_LIMITED,
     ADDRESS_CHANGE_UNVERIFIED, ADDRESS_CHANGE_WINDOW_MS,
-    PEER_HOST_FULL, PEERS_PER_HOST_MAX, peerDestinationHost,
+    PEER_HOST_FULL, PEERS_PER_HOST_MAX, canonicalPeerHost, peerDestinationHost,
 } from "./peerTableLimits"
 
 export const NON_PUBLIC_PEER_URL = "Connection string does not name a public address"
@@ -617,8 +619,9 @@ export default class PeerManager {
         for (const table of [this.peerList, this.offlinePeers]) {
             for (const [key, peer] of Object.entries(table)) {
                 if (key === getSharedState.publicKeyHex || this.isKnownValidator(key)) continue
-                const host = this.destinationOf(peer).host
-                if (!host) continue
+                const name = this.destinationOf(peer).host
+                if (!name) continue
+                const host = peerHostKey(name)
                 const keys = hosts.get(host) ?? new Set<string>()
                 if (!keys.has(key) && keys.size >= PEERS_PER_HOST_MAX) {
                     if (table === this.peerList) this.removeOnlinePeer(key)
@@ -836,12 +839,14 @@ export default class PeerManager {
 
     private countHostPeers(targetHost: string, excludeIdentity: string, ignore?: ReadonlySet<string>): number {
         const excluded = peerIdentityKey(excludeIdentity)
+        const target = peerHostKey(targetHost)
         const counted = new Set<string>()
         for (const list of [this.peerList, this.offlinePeers]) {
             for (const p of Object.values(list)) {
                 const k = peerIdentityKey(p.identity)
                 if (k === excluded || k === getSharedState.publicKeyHex || this.isKnownValidator(k) || ignore?.has(k)) continue
-                if (this.destinationOf(p).host === targetHost) counted.add(k)
+                const host = this.destinationOf(p).host
+                if (host !== null && peerHostKey(host) === target) counted.add(k)
             }
         }
         return counted.size
@@ -877,7 +882,7 @@ export default class PeerManager {
             }
         }
         const targetHost = peerDestinationHost(parsedUrl)
-        const sameHostAsStored = storedParsed !== null && peerDestinationHost(storedParsed) === targetHost
+        const sameHostAsStored = storedParsed !== null && peerHostKey(peerDestinationHost(storedParsed)) === peerHostKey(targetHost)
         if (!sameHostAsStored && !this.isKnownValidator(identity) && this.countHostPeers(targetHost, identity, ignoreForHost) >= PEERS_PER_HOST_MAX) {
             return PEER_HOST_FULL
         }
@@ -933,7 +938,8 @@ export default class PeerManager {
         const url = parseNodeUrl(connection)
         if (!url) return false
         try {
-            await resolvePublicAddress(url.hostname, peerLookupAll)
+            const address = await resolvePublicAddress(url.hostname, peerLookupAll)
+            rememberPeerHostAddress(peerDestinationHost(url), canonicalPeerHost(address))
             return true
         } catch {
             return false
@@ -1307,7 +1313,7 @@ export default class PeerManager {
                 peer,
             )
 
-            PeerManager.dialAdvertisedGossip(response.extra.gossip)
+            PeerManager.dialAdvertisedGossip(peer.identity, response.extra.gossip)
 
             const knownUrl = (
                 peerman.getPeer(peer.identity) ??
@@ -1349,18 +1355,20 @@ export default class PeerManager {
         return { peers: [], verdict: "unreachable" }
     }
 
-    private static dialAdvertisedGossip(gossip: unknown): void {
+    private static dialAdvertisedGossip(identity: string, gossip: unknown): void {
         const multiaddr = (gossip as { multiaddr?: unknown } | undefined)
             ?.multiaddr
         if (typeof multiaddr !== "string") {
             return
         }
-        void import("../gossip/GossipManager").then(
-            ({ default: gossipManager }) => {
-                if (gossipManager.isEnabled()) {
-                    gossipManager.getInstance().dial([multiaddr])
-                }
-            },
+        void (async () => {
+            if (!(await mayDialGossipOf(identity))) return
+            const { default: gossipManager } = await import("../gossip/GossipManager")
+            if (gossipManager.isEnabled()) {
+                gossipManager.getInstance().dial([multiaddr])
+            }
+        })().catch(error =>
+            log.warning(`[PEERMANAGER] gossip dial-back to ${identity} skipped: ${error}`),
         )
     }
 

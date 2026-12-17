@@ -11,6 +11,7 @@ import GCR from "../blockchain/gcr/gcr"
 import { BunServer, cors, json, jsonResponse } from "./bunServer"
 import { RateLimiter } from "./middleware/rateLimiter"
 import { bodyLimit } from "./middleware/bodyLimit"
+import { isDahrRelayed, RELAYED_REQUEST_REFUSED } from "./relayMarker"
 import { isOperatorRequest } from "./operatorAuth"
 import { isMergePeerEligible } from "../consensus/mergePeerEligibility"
 import { Config } from "src/config"
@@ -113,6 +114,14 @@ export async function serverRpcBun() {
     //     log.only(message, false)
     //     return response
     // })
+    // A request the DAHR relay sent on a caller's behalf, refused before
+    // anything is read: it may come from a validator's address.
+    server.use(async (req, next) => {
+        if (isDahrRelayed(req.headers)) {
+            return jsonResponse({ result: 403, response: RELAYED_REQUEST_REFUSED }, 403)
+        }
+        return await next()
+    })
     server.use(cors())
     server.use(rateLimiter.createMiddleware())
     server.use(

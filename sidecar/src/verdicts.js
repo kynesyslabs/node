@@ -25,9 +25,13 @@ export class Verdicts {
         this.timeoutMs = timeoutMs
     }
 
+    // Called with (topic, source, bytes) when the node calls a held message
+    // stale: ignored, but its relaying peer pays extra for it.
+    onStale = () => {}
+
     // Holds a message for the node's verdict (true), or answers it `ignore` at
     // once (false). A source holds at most an eighth of the topic's cap, at least 1.
-    hold(topic, id, source) {
+    hold(topic, id, source, bytes = 0) {
         const cap = this.caps[topic] ?? 0, key = `${topic} ${source}`
         const held = this.held.get(topic) ?? 0, mine = this.held.get(key) ?? 0
         if (!this.connected || held >= cap || mine >= Math.max(1, cap >> 3)) {
@@ -35,20 +39,22 @@ export class Verdicts {
             return false
         }
         const timer = setTimeout(() => this.settle(id, "ignore"), this.timeoutMs)
-        this.#pending.set(id, { topic, key, source, timer })
+        this.#pending.set(id, { topic, key, source, bytes, timer })
         this.held.set(topic, held + 1).set(key, mine + 1)
         return true
     }
 
     /** The verdict on a held message, once; anything but accept or reject is ignore. */
-    settle(id, result) {
+    settle(id, result, stale = false) {
         const entry = this.#pending.get(id)
         if (!this.#pending.delete(id)) return
         clearTimeout(entry.timer)
         const mine = this.held.get(entry.key) - 1
         this.held.set(entry.topic, this.held.get(entry.topic) - 1)
         mine ? this.held.set(entry.key, mine) : this.held.delete(entry.key)
-        this.report(id, entry.source, RESULTS.has(result) ? result : "ignore")
+        const verdict = RESULTS.has(result) ? result : "ignore"
+        if (stale && verdict === "ignore") this.onStale(entry.topic, entry.source, entry.bytes)
+        this.report(id, entry.source, verdict)
     }
 
     /** Messages the node has not judged are not forwarded. */

@@ -48,3 +48,17 @@ describe("metrics bearer token", () => {
         expect((await serve(TOKEN, "/health")).status).toBe(200)
     })
 })
+
+describe("metrics server and the DAHR relay", () => {
+    it("serves nothing the relay sends, /health included, with or without a token", async () => {
+        for (const bearerToken of ["", "secret"]) {
+            for (const path of ["/health", "/metrics", "/"]) {
+                const server = new MetricsServer({ enabled: true, bearerToken }) as any
+                const headers: Record<string, string> = { "X-Demos-Dahr-Relay": "1" }
+                if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`
+                const res: Response = await server.handleRequest(new Request(`http://localhost${path}`, { headers }))
+                expect(res.status).toBe(403)
+            }
+        }
+    })
+})

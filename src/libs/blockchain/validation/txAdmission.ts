@@ -5,6 +5,8 @@ import {
     isWithinPoolWindow,
     signedReferenceBlock,
 } from "src/libs/blockchain/referenceBlockWindow"
+import { pendingTxSignatureContext } from "src/forks/signatureDomainGate"
+import { ed25519RefusedNatively } from "./txValidator"
 
 export type TxAdmissionCode =
     | "structure"
@@ -77,12 +79,11 @@ export async function checkTxAdmissible(
         return { ok: false, code: "coherence", reason: coherence.reason }
     }
 
-    const signature = await Transaction.validateSignature(
-        txObj,
-        options.sender ?? null,
-    )
-    if (!signature.success) {
-        return { ok: false, code: "signature", reason: signature.message }
+    // A signature the native verify refuses is turned away before any
+    // lookup; a resent transaction is refused by the lookups before the full
+    // signature check runs again.
+    if (ed25519RefusedNatively(txObj, pendingTxSignatureContext())) {
+        return { ok: false, code: "signature", reason: "Transaction signature verification failed" }
     }
 
     if (await Chain.checkTxExists(tx.hash)) {
@@ -104,6 +105,11 @@ export async function checkTxAdmissible(
                 reason: "Transaction already in mempool",
             }
         }
+    }
+
+    const signature = await Transaction.validateSignature(txObj, options.sender ?? null)
+    if (!signature.success) {
+        return { ok: false, code: "signature", reason: signature.message }
     }
 
     return { ok: true }

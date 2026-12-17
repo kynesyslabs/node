@@ -30,7 +30,7 @@ jest.mock("./metrics", () => ({ countTxRateLimited: jest.fn(), recordVerdict: je
 const { validateTxMessage, __resetTxEnvelopes, __setTxEnvelopeMemoryCap } = await import(
     "./validators?tx-validator-test" as "./validators"
 )
-const { TXS_ORIGIN_BURST } = await import("./topics")
+const { TXS_MAX_KEY_NAMES, TXS_ORIGIN_BURST, TXS_UNKNOWN_ORIGIN_BYTES_BURST } = await import("./topics")
 
 function envelope(n: number): Uint8Array {
     return new TextEncoder().encode(
@@ -133,6 +133,62 @@ function signedEnvelope(
         ),
     )
 }
+
+describe("validateTxMessage relaying peer and origin lanes", () => {
+    const padded = (n: number, pad: number) =>
+        new TextEncoder().encode(
+            JSON.stringify({ ...JSON.parse(new TextDecoder().decode(envelope(n))), pad: "x".repeat(pad) }),
+        )
+
+    it("charges the relaying peer, however many authors it makes up", async () => {
+        __resetTxEnvelopes()
+        for (let i = 0; i < TXS_ORIGIN_BURST; i++) {
+            expect((await validateTxMessage(envelope(5000 + i), `made-up-${i}`, "relay")).result).toBe("reject")
+        }
+        const parse = spyOn(JSON, "parse")
+        try {
+            expect((await validateTxMessage(envelope(9000), "made-up-new", "relay")).result).toBe("ignore")
+            expect(parse).not.toHaveBeenCalled()
+        } finally {
+            parse.mockRestore()
+        }
+        expect((await validateTxMessage(envelope(9001), "made-up-new", "other-relay")).result).toBe("reject")
+    })
+
+    it("holds unknown authors to one shared byte budget, and leaves a validator's lane open", async () => {
+        __resetTxEnvelopes()
+        const { rememberKnownOrigin, __resetKnownOrigins } = await import("./knownOrigins")
+        let ignored = 0
+        for (let i = 0; i < 64; i++) {
+            const { result } = await validateTxMessage(padded(10_000 + i, 200_000), `fresh-${i}`, `peer-${i}`)
+            if (result === "ignore") ignored++
+        }
+        // 8 MiB of 200 kB messages is 41
+        expect(ignored).toBe(64 - Math.floor(TXS_UNKNOWN_ORIGIN_BYTES_BURST / padded(0, 200_000).length))
+        rememberKnownOrigin(PUBLISHER, "validator-peer")
+        try {
+            expect((await validateTxMessage(padded(20_000, 200_000), "validator-peer", "peer-x")).result).toBe("reject")
+        } finally {
+            __resetKnownOrigins()
+            __resetTxEnvelopes()
+        }
+    })
+
+    it("refuses a message past the member name bound before parsing it", async () => {
+        const names = Object.fromEntries(Array.from({ length: TXS_MAX_KEY_NAMES + 1 }, (_, i) => [`k${i}`, 0]))
+        const message = new TextEncoder().encode(
+            JSON.stringify({ ...JSON.parse(new TextDecoder().decode(envelope(30_000))), names }),
+        )
+        expect(message.length).toBeLessThan(256 * 1024)
+        const parse = spyOn(JSON, "parse")
+        try {
+            expect((await validateTxMessage(message, "named", "named-peer")).result).toBe("reject")
+            expect(parse).not.toHaveBeenCalled()
+        } finally {
+            parse.mockRestore()
+        }
+    })
+})
 
 describe("validateTxMessage relay signature", () => {
     it("ignores an envelope with no relay signature, as a client's confirm envelope is, and charges no publisher budget", async () => {
@@ -270,11 +326,13 @@ describe("validateTxMessage admission", () => {
     it("ignores a tx whose signed reference block is outside the deep window", async () => {
         for (const reference of [0, 1, 200]) {
             const message = signedEnvelope("0x" + "d3".repeat(64), {}, undefined, { hash: hashOf(3), reference })
-            expect((await validateTxMessage(message, "e")).result).toBe("ignore")
+            expect(await validateTxMessage(message, "e")).toStrictEqual({ result: "ignore", stale: true })
         }
         expect(verify).not.toHaveBeenCalled()
         const fresh = signedEnvelope("0x" + "d3".repeat(64), {}, undefined, { hash: hashOf(3), reference: 99 })
-        expect((await validateTxMessage(fresh, "e")).result).toBe("accept")
+        const accepted = await validateTxMessage(fresh, "e")
+        expect(accepted.result).toBe("accept")
+        expect(accepted.stale).toBeUndefined()
     })
 
     it("accepts one of several concurrent copies", async () => {

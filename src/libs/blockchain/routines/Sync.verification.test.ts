@@ -87,6 +87,7 @@ const {
     syncLock,
     askTxsForBlocksBatch,
     askTxsForBlock,
+    __syncPeerSelection,
 } = await import("./Sync")
 
 const HEIGHT = 12
@@ -184,6 +185,7 @@ afterEach(() => {
 })
 
 beforeEach(() => {
+    __syncPeerSelection.reset()
     verifyBlock.mockReset()
     verifyBlock.mockResolvedValue({ valid: true })
     verifyBlockCertificate.mockReset()
@@ -572,6 +574,21 @@ describe("fast sync after a rejected block", () => {
         expect(good.longCall).toHaveBeenCalledTimes(1)
         expect(insertBlock).toHaveBeenCalledTimes(1)
         expect(getSharedState.lastBlockNumber).toBe(HEIGHT)
+    })
+
+    it("asks a lone source again while it cools down, unless it spent a repair budget", () => {
+        const block = makeBlock([])
+        const lone = batchPeer("lone-peer", block, [])
+        spyOn(PeerManager.getInstance(), "getAll").mockReturnValue([lone])
+        __syncPeerSelection.reset()
+        try {
+            __syncPeerSelection.cooldown("lone-peer", "test")
+            expect(__syncPeerSelection.select(HEIGHT, 1)?.identity).toBe("lone-peer")
+            __syncPeerSelection.cooldown("lone-peer", "repair timeout", true)
+            expect(__syncPeerSelection.select(HEIGHT, 1)).toBeNull()
+        } finally {
+            __syncPeerSelection.reset()
+        }
     })
 })
 

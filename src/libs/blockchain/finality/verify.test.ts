@@ -129,6 +129,15 @@ const LEGACY_OS_ARGS_BYTES = serializeTxContent(demSendContent(16, "5000000000")
 const PAYMENT_BYTES = serializeTxContent(transferContent(7, 9_500_000_000n, PAYEE) as never, true)
 const LOW_NONCE_BYTES = serializeTxContent(transferContent(6, 9_500_000_000n, PAYEE) as never, true)
 const OTHER_BYTES = serializeTxContent(transferContent(8, 1_000_000_000n, PAYEE) as never, true)
+/** A native tlsn_request naming a payee and amount it never pays: only its fee moves. */
+const NOT_A_SEND_BYTES = serializeTxContent(
+    {
+        ...transferContent(17, PAYMENT, PAYEE),
+        data: ["native", { nativeOperation: "tlsn_request", args: ["https://example.com/"] }],
+        gcr_edits: [],
+    } as never,
+    true,
+)
 
 const TX = [
     sha256(PAYMENT_BYTES),
@@ -140,6 +149,7 @@ const TX = [
     sha256(ARGS_ONLY_BYTES),
     sha256(DEM_ARGS_BYTES),
     sha256(LEGACY_OS_ARGS_BYTES),
+    sha256(NOT_A_SEND_BYTES),
 ]
 const RESULTS = [
     resultLeafText(TX[0], "confirmed", null),
@@ -151,6 +161,7 @@ const RESULTS = [
     resultLeafText(TX[6], "confirmed", null),
     resultLeafText(TX[7], "confirmed", null),
     resultLeafText(TX[8], "confirmed", null),
+    resultLeafText(TX[9], "confirmed", null),
 ]
 const M = 41
 
@@ -458,6 +469,16 @@ describe("verifyTransactionProof with the transaction", () => {
         const verdict = verifyTransactionProof(withTx(6, ARGS_ONLY_BYTES), trusted, rules, { to: PAYEE, amount: PAYMENT, nonce: 14 })
         expect(verdict.verdict).toBe("final-executed")
         expect(verifyTransactionProof(withTx(6, ARGS_ONLY_BYTES), trusted, rules, { to: MALLORY }).verdict).toBe("invalid")
+    })
+
+    it("refuses a transaction that is not a native send when a payment is expected", () => {
+        const notASend = withTx(9, NOT_A_SEND_BYTES)
+        for (const expected of [{ to: PAYEE, amount: PAYMENT }, { to: PAYEE }, { amount: PAYMENT }]) {
+            const verdict = verifyTransactionProof(notASend, trusted, rules, expected)
+            expect(verdict.verdict).toBe("invalid")
+            expect(verdict.reason).toContain("not a native send")
+        }
+        expect(verifyTransactionProof(notASend, trusted, rules, { nonce: 17 }).verdict).toBe("final-executed")
     })
 
     it("reads a send's args in the denomination its edits are applied in", () => {

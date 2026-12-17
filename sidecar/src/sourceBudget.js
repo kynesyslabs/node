@@ -16,6 +16,23 @@ export class SourceBudget {
 
     /** Charges one message of `bytes` to `peer`; false, charging nothing, when it has not that much left. */
     take(peer, bytes) {
+        const entry = this.#refilled(peer)
+        if (entry.messages < 1 || entry.bytes < bytes) return false
+        entry.messages -= 1
+        entry.bytes -= bytes
+        return true
+    }
+
+    /**
+     * Takes `bytes` from `peer` after the fact, into debt down to one burst, so
+     * a peer that keeps sending what the node ignores waits for the refill.
+     */
+    drain(peer, bytes) {
+        const entry = this.#refilled(peer)
+        entry.bytes = Math.max(-this.spec.byteBurst, entry.bytes - bytes)
+    }
+
+    #refilled(peer) {
         const key = String(peer)
         const now = this.now()
         const { messagesPerSec, messageBurst, bytesPerSec, byteBurst } = this.spec
@@ -27,10 +44,7 @@ export class SourceBudget {
         entry.at = now
         this.sources.set(key, entry)
         if (this.sources.size > MAX_SOURCES) this.sources.delete(this.sources.keys().next().value)
-        if (entry.messages < 1 || entry.bytes < bytes) return false
-        entry.messages -= 1
-        entry.bytes -= bytes
-        return true
+        return entry
     }
 }
 
@@ -39,6 +53,14 @@ export class SourceBudget {
  * (src/libs/gossip/topics.ts, TXS_ORIGIN_*) with a smaller byte burst, so one
  * peer cannot keep the node parsing near-limit messages.
  */
+/**
+ * What a transaction message the node ignored as stale (its reference block
+ * outside the node's window) costs its relaying peer on top of its size. An
+ * honest relay sends few, and only while the node lags; a peer sending
+ * nothing else gets a fifth of the byte rate.
+ */
+export const TX_STALE_PENALTY = 4
+
 export const TX_SOURCE_BUDGET = {
     messagesPerSec: 200,
     messageBurst: 1000,

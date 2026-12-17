@@ -6,6 +6,8 @@ import type { JsonLimits } from "src/libs/network/boundedJson"
 import {
     PEER_REPLY_BULK_MAX_BYTES,
     PEER_REPLY_DEFAULT_MAX_BYTES,
+    PEER_REPLY_PEERLIST_MAX_BYTES,
+    PEER_REPLY_PING_MAX_BYTES,
     PEER_REPLY_SMALL_MAX_BYTES,
     PEER_REPLY_SMALL_MAX_KEY_NAMES,
 } from "src/utilities/constants"
@@ -73,6 +75,15 @@ export function peerCallType(request: RPCRequest): string {
     return typeof inner === "string" ? `${request.method}:${inner}` : request.method
 }
 
+/** Calls whose honest reply is far below their class bound. */
+const TYPE_MAX_BYTES: ReadonlyMap<string, number> = new Map([
+    ["ping", PEER_REPLY_PING_MAX_BYTES],
+    ["nodeCall:getPeerlist", PEER_REPLY_PEERLIST_MAX_BYTES],
+])
+
+/** Calls outside SMALL_CALLS whose replies repeat one fixed shape. */
+const NAME_CAPPED_CALLS: ReadonlySet<string> = new Set(["nodeCall:getPeerlist"])
+
 export interface PeerReplyBound {
     /** Most bytes of reply read: past it the reply is refused unread. */
     maxBytes: number
@@ -88,13 +99,13 @@ export interface PeerReplyBound {
 export function peerReplyBound(request: RPCRequest, requested?: number): PeerReplyBound {
     const type = peerCallType(request)
     const small = SMALL_CALLS.has(type)
-    const forType = small
+    const forType = TYPE_MAX_BYTES.get(type) ?? (small
         ? PEER_REPLY_SMALL_MAX_BYTES
         : BULK_CALLS.has(type)
             ? PEER_REPLY_BULK_MAX_BYTES
-            : PEER_REPLY_DEFAULT_MAX_BYTES
+            : PEER_REPLY_DEFAULT_MAX_BYTES)
     return {
         maxBytes: Math.min(forType, requested ?? forType, peerReplyLimits().maxContentLength),
-        json: small ? { maxKeyNames: PEER_REPLY_SMALL_MAX_KEY_NAMES } : undefined,
+        json: small || NAME_CAPPED_CALLS.has(type) ? { maxKeyNames: PEER_REPLY_SMALL_MAX_KEY_NAMES } : undefined,
     }
 }

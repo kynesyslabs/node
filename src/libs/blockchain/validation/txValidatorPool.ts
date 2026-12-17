@@ -151,6 +151,11 @@ export default class TxValidatorPool {
         return this._instance
     }
 
+    /** Whether verify() has workers to run on. */
+    isRunning(): boolean {
+        return this.started && this.workers.length > 0
+    }
+
     async start(
         workerCount: number = defaultWorkerCount(),
         readyTimeoutMs: number = READY_TIMEOUT_DEFAULT_MS,

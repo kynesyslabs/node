@@ -298,6 +298,40 @@ export function nestsDeeperThan(value: unknown, max: number): boolean {
 }
 
 /**
+ * Which count of a JSON-shaped value is over its bound, or null: its object
+ * members over every nested object, or its values (every member value and
+ * array element, containers included, and the value itself). Reading a
+ * stored value back parses and serializes each of them on the main thread,
+ * and small ones cost many times their bytes (index-named members most,
+ * then empty containers), so a byte cap alone does not bound that work.
+ * Iterative: stops at the first count over its bound.
+ */
+export function jsonCountOver(
+    value: unknown,
+    maxMembers: number,
+    maxValues: number,
+): "members" | "values" | null {
+    const pending: unknown[] = [value]
+    let members = 0
+    let values = 0
+    while (pending.length > 0) {
+        const item = pending.pop()
+        if (++values > maxValues) return "values"
+        if (typeof item !== "object" || item === null || ArrayBuffer.isView(item)) continue
+        if (Array.isArray(item)) {
+            for (const element of item) pending.push(element)
+            continue
+        }
+        for (const key in item) {
+            if (!Object.hasOwn(item, key)) continue
+            if (++members > maxMembers) return "members"
+            pending.push((item as Record<string, unknown>)[key])
+        }
+    }
+    return null
+}
+
+/**
  * Whether a JSON-shaped value can be written to a `jsonb` column: no string
  * or key holds U+0000 or an unpaired surrogate. Walked without recursion: the
  * value may come from a transaction nested deeper than the call stack.

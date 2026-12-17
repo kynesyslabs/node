@@ -4,7 +4,9 @@ import { forgeToHex } from "@/libs/crypto/forgeUtils"
 import { serializeTxContent } from "@/libs/crypto/txContentSerializer"
 import {
     BLOCK_MAX_CONTENT_BYTES,
+    BLOCK_MAX_IDENTITY_CONTENT_BYTES,
     BLOCK_MAX_TXS,
+    ZK_PROOF_CHECKS_PER_BLOCK,
 } from "@/utilities/constants"
 
 export interface BlockCaps {
@@ -69,7 +71,18 @@ export function takeTurns<T extends Transaction>(
     budget: number,
     maxTaken = Number.POSITIVE_INFINITY,
     deferred?: (tx: T) => boolean,
+    quotas: readonly Quota<T>[] = [],
 ): Set<T> {
+    const quotaSpent = quotas.map(() => 0)
+    // The first tx of a kind is taken whatever its cost, so one larger than
+    // its share still fits an otherwise empty share.
+    const overQuota = (tx: T) =>
+        quotas.some((q, i) => q.counts(tx) && quotaSpent[i] > 0 && quotaSpent[i] + q.cost(tx) > q.budget)
+    const chargeQuotas = (tx: T) => {
+        quotas.forEach((q, i) => {
+            if (q.counts(tx)) quotaSpent[i] += q.cost(tx)
+        })
+    }
     const queues = new Map<string, T[]>()
     for (const tx of ordered) {
         const sender = senderOf(tx)
@@ -106,12 +119,13 @@ export function takeTurns<T extends Transaction>(
                 const tx = queues.get(sender)[at]
                 if (!tx || holdBack?.(tx)) continue
                 const cost = costOf(tx)
-                if (spent + cost > budget) {
+                if (spent + cost > budget || overQuota(tx)) {
                     stopped.add(sender)
                     continue
                 }
                 taken.add(tx)
                 spent += cost
+                chargeQuotas(tx)
                 next.set(sender, at + 1)
                 took = true
             }
@@ -126,6 +140,52 @@ export function takeTurns<T extends Transaction>(
 /** Gasless identity work: it waits behind paying txs when a block is full. */
 export function deferredWhenFull(tx: Pick<Transaction, "content">): boolean {
     return tx?.content?.type === "identity"
+}
+
+/** A ZK attestation: apply checks at most ZK_PROOF_CHECKS_PER_BLOCK of these per block. */
+export function isZkAttestationTx(tx: Pick<Transaction, "content">): boolean {
+    if (tx?.content?.type !== "identity") return false
+    return (tx.content.data?.[1] as { method?: unknown } | undefined)?.method === "zk_attestationadd"
+}
+
+/**
+ * The share of a block one kind of tx may take beside the block caps: the
+ * txs `counts` picks add up their `cost` to at most `budget`.
+ */
+export interface Quota<T> {
+    counts: (tx: T) => boolean
+    cost: (tx: T) => number
+    budget: number
+}
+
+/**
+ * Gasless identity txs take at most BLOCK_MAX_IDENTITY_CONTENT_BYTES of a
+ * block, and ZK attestations at most the proof checks apply runs per block,
+ * so one past either waits in the pool instead of failing at apply.
+ */
+function blockQuotas<T extends Transaction>(bytesOf: (tx: T) => number): Quota<T>[] {
+    return [
+        { counts: deferredWhenFull, cost: bytesOf, budget: BLOCK_MAX_IDENTITY_CONTENT_BYTES },
+        { counts: isZkAttestationTx, cost: () => 1, budget: ZK_PROOF_CHECKS_PER_BLOCK },
+    ]
+}
+
+function quotaRefusal<T extends Transaction>(txs: readonly T[], quotas: readonly Quota<T>[]): string | null {
+    for (const q of quotas) {
+        let spent = 0
+        let count = 0
+        for (const tx of txs) {
+            if (!q.counts(tx)) continue
+            spent += q.cost(tx)
+            count++
+        }
+        if (count > 1 && spent > q.budget) {
+            return q.counts === deferredWhenFull
+                ? `${spent} bytes of identity tx content, over the block share of ${q.budget}`
+                : `${spent} ZK attestations, over the ${q.budget} proof checks of a block`
+        }
+    }
+    return null
 }
 
 /**
@@ -154,7 +214,8 @@ export function selectBlockTransactions<T extends Transaction>(
         bytesOf.set(tx, bytes)
         total += bytes
     }
-    if (ordered.length <= caps.maxTxs && total <= caps.maxContentBytes) {
+    const quotas = blockQuotas<T>(tx => bytesOf.get(tx) ?? txContentBytes(tx, osDenominationActive))
+    if (ordered.length <= caps.maxTxs && total <= caps.maxContentBytes && !quotaRefusal(ordered, quotas)) {
         return [...ordered]
     }
 
@@ -167,6 +228,7 @@ export function selectBlockTransactions<T extends Transaction>(
         caps.maxContentBytes,
         caps.maxTxs,
         deferredWhenFull,
+        quotas,
     )
     return ordered.filter(tx => selected.has(tx))
 }
@@ -204,5 +266,5 @@ export function blockCapsRefusal(
     if (bytes > caps.maxContentBytes) {
         return `${bytes} bytes of tx content, over the block cap of ${caps.maxContentBytes}`
     }
-    return null
+    return quotaRefusal(txs, blockQuotas<Transaction>(tx => txContentBytes(tx, osDenominationActive)))
 }

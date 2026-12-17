@@ -161,6 +161,9 @@ export async function fetchBlockAt(
     height: number,
     timeoutMs = COMMIT_POLL_TIMEOUT_MS,
 ): Promise<Block | null> {
+    // Every node builds genesis from its own genesis file; a peer's block 0
+    // is never needed.
+    if (!Number.isInteger(height) || height < 1) return null
     const request: RPCRequest = {
         method: "nodeCall",
         params: [
@@ -173,12 +176,7 @@ export async function fetchBlockAt(
     }
     try {
         const res = await Promise.race([
-            peer.call(
-                request,
-                false,
-                // Genesis carries the chain's initial state and has no such bound
-                height > 0 ? { maxResponseBytes: BLOCK_REPLY_MAX_BYTES } : undefined,
-            ),
+            peer.call(request, false, { maxResponseBytes: BLOCK_REPLY_MAX_BYTES }),
             sleepReject(timeoutMs, `getBlocks(${height}) from ${peer.identity}`),
         ])
         if (res?.result !== 200 || !Array.isArray(res.response)) return null
@@ -585,6 +583,8 @@ export async function probePeerHeight(
     claimedHash?: string,
 ): Promise<"credited" | "catching-up" | "conflict" | "none"> {
     const head = getSharedState.lastBlockNumber
+    // Genesis is local, so a claim about it has nothing to fetch
+    if (claimedHeight < 1) return "none"
 
     if (claimedHeight <= head) {
         if (!claimedHash) return "none"

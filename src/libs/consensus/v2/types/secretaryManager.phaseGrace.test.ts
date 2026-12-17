@@ -136,12 +136,12 @@ describe("SecretaryManager phase grace", () => {
 
         const late = await manager.receiveValidatorPhase(SILENT, 3)
         expect(late.greenlight).toBe(true)
-        // A member slowed by another one is back once it reports: later
-        // phases wait for it again, each still bounded by the grace.
-        expect(manager.missedPhaseMembers.has(SILENT)).toBe(false)
+        // A late report does not bring it back: otherwise it could cost the
+        // grace again at every later phase.
+        expect(manager.missedPhaseMembers.has(SILENT)).toBe(true)
     })
 
-    test("a member that reported late is waited for at the next phase, up to the grace", async () => {
+    test("a member that reported late is not waited for at the next phase", async () => {
         const { manager, members } = secretaryAt(3, [OUR_KEY, B, C, SILENT])
         for (const id of [OUR_KEY, B, C]) {
             await manager.receiveValidatorPhase(id, 3)
@@ -150,16 +150,54 @@ describe("SecretaryManager phase grace", () => {
         await manager.receiveValidatorPhase(SILENT, 3)
 
         manager.ourValidatorPhase = phase(5, true)
+        for (const id of [OUR_KEY, B]) {
+            await manager.receiveValidatorPhase(id, 5)
+        }
+        const last = await manager.receiveValidatorPhase(C, 5)
+        expect(last.greenlight).toBe(true)
+        expect(manager.releasedPhase).toBe(5)
+        for (const id of [B, C]) expect(members[id].longCall).toHaveBeenCalled()
+    })
+
+    test("a missed member that reports the open phase in time is waited for again", async () => {
+        const { manager } = secretaryAt(3, [OUR_KEY, B, C, SILENT])
+        for (const id of [OUR_KEY, B, C]) {
+            await manager.receiveValidatorPhase(id, 3)
+        }
+        await sleep(GRACE_MS * 3)
+
+        manager.ourValidatorPhase = phase(5, true)
+        await manager.receiveValidatorPhase(SILENT, 5)
+        expect(manager.missedPhaseMembers.has(SILENT)).toBe(false)
         for (const id of [OUR_KEY, B, C]) {
             await manager.receiveValidatorPhase(id, 5)
         }
-        // Not released on the quorum alone: the late reporter is waited for
-        expect(manager.releasedPhase).toBe(3)
-
-        const back = await manager.receiveValidatorPhase(SILENT, 5)
-        expect(back.greenlight).toBe(true)
         expect(manager.releasedPhase).toBe(5)
-        for (const id of [B, C]) expect(members[id].longCall).toHaveBeenCalled()
+    })
+
+    test("a member that reports a phase ahead of ours costs one grace, not the phase timeout", async () => {
+        const { manager, members } = secretaryAt(3, [OUR_KEY, B, C, SILENT])
+        await manager.receiveValidatorPhase(SILENT, 6)
+        for (const id of [OUR_KEY, B, C]) {
+            await manager.receiveValidatorPhase(id, 3)
+        }
+        expect(manager.releasedPhase).toBe(0)
+
+        await sleep(GRACE_MS * 3)
+        expect(manager.releasedPhase).toBe(3)
+        expect(manager.missedPhaseMembers.has(SILENT)).toBe(true)
+        for (const id of [B, C]) expect(members[id].longCall).toHaveBeenCalledTimes(1)
+
+        // Reporting the far phase again does not bring it back, so the next
+        // phase is released on the others' reports with no grace.
+        manager.ourValidatorPhase = phase(5, true)
+        await manager.receiveValidatorPhase(SILENT, 6)
+        for (const id of [OUR_KEY, B]) {
+            await manager.receiveValidatorPhase(id, 5)
+        }
+        const last = await manager.receiveValidatorPhase(C, 5)
+        expect(last.greenlight).toBe(true)
+        expect(manager.releasedPhase).toBe(5)
     })
 
     test("a late reporter that goes silent again costs at most the grace", async () => {

@@ -7,8 +7,15 @@ import dns from "node:dns/promises"
 import { Config } from "src/config"
 import {
     isPublicAddress,
-    publicOnlyLookup,
+    makePublicOnlyLookup,
+    systemLookupAll,
 } from "src/utilities/outboundAddress"
+import {
+    isNetworkNodeAddress,
+    refreshNetworkNodeAddresses,
+} from "src/libs/network/nodeAddresses"
+import { PEER_AUTH_HEADERS } from "src/libs/network/peerHttpAuth"
+import { DAHR_RELAY_HEADER, HOP_BY_HOP_HEADERS } from "src/libs/network/relayMarker"
 import {
     IWeb2Request,
     IWeb2Result,
@@ -39,6 +46,25 @@ export interface Web2FetchMeter {
  * and handling various protocols and authentication.
  */
 /** A status Node's writeHead accepts: an integer from 100 to 999. */
+// Public, and not one of this network's nodes: a request the relay sends to
+// a node arrives from this node's address.
+const relayLookup = makePublicOnlyLookup(systemLookupAll, isNetworkNodeAddress)
+
+/**
+ * Whether the relay drops a caller header (`name` in lower case): the relay
+ * marker and hop-by-hop headers always, and a node's signed-request headers
+ * when the caller sent a signed peer request.
+ */
+function isDroppedHeader(name: string, signedPeerRequest: boolean): boolean {
+    if (name === DAHR_RELAY_HEADER || HOP_BY_HOP_HEADERS.has(name)) return true
+    return signedPeerRequest && PEER_AUTH_HEADERS.has(name)
+}
+
+/** Whether `headers` holds `name` (lower case) in any letter case. */
+function hasHeader(headers: Record<string, unknown>, name: string): boolean {
+    return Object.keys(headers).some(k => k.toLowerCase() === name)
+}
+
 function isRelayableStatus(status: number | undefined): status is number {
     return Number.isInteger(status) && (status as number) >= 100 && (status as number) <= 999
 }
@@ -364,21 +390,17 @@ export class Proxy {
                 try {
                     // If hostname is already an IP, just check it; otherwise resolve all
                     const ipVersion = net.isIP(targetHostname)
-                    if (ipVersion) {
-                        if (isDisallowedAddress(targetHostname)) {
-                            throw new Error(
-                                "Target resolves to a private/link-local/loopback address",
-                            )
-                        }
-                    } else {
-                        const answers = await dns.lookup(targetHostname, {
-                            all: true,
-                        })
-                        if (answers.some(a => isDisallowedAddress(a.address))) {
-                            throw new Error(
-                                "Target resolves to a private/link-local/loopback address",
-                            )
-                        }
+                    const addresses = ipVersion
+                        ? [targetHostname]
+                        : (await dns.lookup(targetHostname, { all: true })).map(a => a.address)
+                    if (addresses.some(isDisallowedAddress)) {
+                        throw new Error(
+                            "Target resolves to a private/link-local/loopback address",
+                        )
+                    }
+                    await refreshNetworkNodeAddresses()
+                    if (addresses.some(isNetworkNodeAddress)) {
+                        throw new Error("Target is a node of this network")
                     }
                 } catch (e) {
                     reject(e)
@@ -390,10 +412,10 @@ export class Proxy {
             const agent =
                 targetProtocol === "https:"
                     ? new https.Agent({
-                          lookup: publicOnlyLookup,
+                          lookup: relayLookup,
                           rejectUnauthorized: this._sslConfig.verifyCertificates,
                       })
-                    : new http.Agent({ lookup: publicOnlyLookup })
+                    : new http.Agent({ lookup: relayLookup })
             // One relay per session, whatever order the calls come in
             this._agent?.destroy()
             this._agent = agent
@@ -630,34 +652,33 @@ export class Proxy {
         targetHeaders: IWeb2Request["raw"]["headers"],
         targetAuthorization: string,
     ): IWeb2Request["raw"]["headers"] {
-        // Base headers - only essential ones
+        // Base headers - only essential ones. The relay marker tells a node of
+        // this network reached on any address to refuse the request.
         const headers: IWeb2Request["raw"]["headers"] = {
             "x-dahr-session-id": this._dahrSessionId,
+            [DAHR_RELAY_HEADER]: "1",
         }
 
-        // Convert all targetHeaders values to strings
+        // Convert all targetHeaders values to strings. A request carrying a
+        // node's signed-request headers (an `identity` with a `signature`)
+        // loses all of them: relayed, they would carry the caller's signed
+        // peer request on from this node. Another API's lone `Signature`
+        // or `Timestamp` is left alone.
+        const names = new Set(Object.keys(targetHeaders).map(k => k.toLowerCase()))
+        const signedPeerRequest = names.has("identity") && names.has("signature")
         for (const [key, value] of Object.entries(targetHeaders)) {
-            if (Array.isArray(value)) {
-                headers[key] = value.join(", ")
-            } else if (value !== undefined) {
-                headers[key] = value.toString()
-            }
+            if (value === undefined || isDroppedHeader(key.toLowerCase(), signedPeerRequest)) continue
+            headers[key] = Array.isArray(value) ? value.join(", ") : value.toString()
         }
 
         // Only set Content-Type if not provided by user, in any letter case:
         // a second key would replace the caller's value on the wire
-        const hasContentType = Object.keys(headers).some(
-            k => k.toLowerCase() === "content-type",
-        )
-        if (["POST", "PUT", "PATCH"].includes(targetMethod) && !hasContentType) {
+        if (["POST", "PUT", "PATCH"].includes(targetMethod) && !hasHeader(headers, "content-type")) {
             headers["Content-Type"] = "application/json"
         }
 
         // Default to identity encoding for deterministic response bytes if not set by caller
-        const hasAcceptEncoding = Object.keys(headers).some(
-            k => k.toLowerCase() === "accept-encoding",
-        )
-        if (!hasAcceptEncoding) {
+        if (!hasHeader(headers, "accept-encoding")) {
             headers["Accept-Encoding"] = "identity"
         }
 

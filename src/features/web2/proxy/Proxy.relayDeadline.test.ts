@@ -28,9 +28,15 @@ const allowLoopback = () => ({
     __esModule: true,
     isPublicAddress: () => true,
     publicOnlyLookup: undefined,
+    makePublicOnlyLookup: () => undefined,
+    systemLookupAll: undefined,
 })
 mock.module("src/utilities/outboundAddress", allowLoopback)
 mock.module("@/utilities/outboundAddress", allowLoopback)
+mock.module("src/libs/network/nodeAddresses", () => ({
+    refreshNetworkNodeAddresses: async () => {},
+    isNetworkNodeAddress: () => false,
+}))
 
 const { Proxy } = await import("./Proxy")
 

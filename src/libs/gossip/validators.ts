@@ -35,8 +35,10 @@ import {
     TXS_ACCEPTED_ENVELOPES_MAX,
     TXS_GLOBAL_BURST,
     TXS_GLOBAL_RATE_PER_SEC,
-    TX_ENVELOPE_DEPTH,
     TXS_MAX_BYTES,
+    TXS_JSON_LIMITS,
+    TXS_UNKNOWN_ORIGIN_BYTES_BURST,
+    TXS_UNKNOWN_ORIGIN_BYTES_PER_SEC,
     TXS_ORIGIN_BURST,
     TXS_ORIGIN_BYTES_BURST,
     TXS_ORIGIN_BYTES_PER_SEC,
@@ -502,7 +504,7 @@ const txRateLimiter = new TxRateLimiter({
     },
 })
 
-// Charged to the transport origin before the signature check, so a peer
+// Charged to the relaying peer before the signature check, so a peer
 // cannot force unbounded verification work with forged envelopes.
 const originRateLimiter = new TxRateLimiter({
     publisherMessages: {
@@ -518,6 +520,20 @@ const originRateLimiter = new TxRateLimiter({
         burst: TXS_UNVERIFIED_BURST,
     },
 })
+
+// One byte budget all messages authored by unknown peers share.
+let unknownOriginLane = newUnknownOriginLane()
+
+function newUnknownOriginLane(): TxRateLimiter {
+    return new TxRateLimiter({
+        publisherMessages: { ratePerSec: TXS_UNVERIFIED_RATE_PER_SEC, burst: TXS_UNVERIFIED_BURST },
+        publisherBytes: {
+            ratePerSec: TXS_UNKNOWN_ORIGIN_BYTES_PER_SEC,
+            burst: TXS_UNKNOWN_ORIGIN_BYTES_BURST,
+        },
+        globalMessages: { ratePerSec: TXS_UNVERIFIED_RATE_PER_SEC, burst: TXS_UNVERIFIED_BURST },
+    })
+}
 
 export function isValidityDataShape(x: unknown): x is ValidityData {
     if (x === null || typeof x !== "object") return false
@@ -611,11 +627,14 @@ export function __resetTxEnvelopes(): void {
     envelopesByReference.clear()
     forgottenReferenceFloor = Number.NEGATIVE_INFINITY
     pendingTxEnvelopes.clear()
+    unknownOriginLane = newUnknownOriginLane()
 }
 
 export interface TxValidation {
     result: GossipVerdict
     validityData?: ValidityData
+    /** Ignored for a reference block outside the window: the relaying peer pays extra for it. */
+    stale?: true
 }
 
 /**
@@ -626,9 +645,12 @@ export interface TxValidation {
  * the publisher's rate budget. Everything else about the transaction is
  * checked by the mempool ingest step that follows an accept.
  *
- * `origin` is the libp2p peer that signed the gossipsub message, which
- * libp2p has already authenticated; it pays for the signature check so a
- * forged envelope costs the claimed publisher nothing.
+ * `origin` is the libp2p peer that signed the gossipsub message, and
+ * `source` the connected peer that relayed it, both authenticated by libp2p.
+ * The source pays for the parse and the signature check, so a forged
+ * envelope costs the claimed publisher nothing; an origin anyone could make
+ * up, one no staked key's heights record named, also draws on one byte
+ * budget all such origins share.
  *
  * Over-budget messages are `ignore`, not `reject`, so gossipsub does not
  * penalise an honest but busy publisher.
@@ -636,19 +658,28 @@ export interface TxValidation {
 export async function validateTxMessage(
     data: Uint8Array,
     origin = "",
+    source = "",
 ): Promise<TxValidation> {
     if (data.length > TXS_MAX_BYTES) {
         log.debug(`[GOSSIP] tx reject: oversized (${data.length} bytes)`)
         recordVerdict("txs", "reject")
         return { result: "reject" }
     }
-    // IPC supplies the transport origin. The staked key is inside the envelope.
+    // IPC supplies the transport peers. The staked key is inside the envelope.
     // Charged before the parse, which is the cost a sender imposes here.
-    const originBudget = originRateLimiter.admit(origin || "unknown", data.length)
-    if (originBudget !== "ok") {
-        countTxRateLimited(`origin_${originBudget}`)
+    const sourceBudget = originRateLimiter.admit(source || origin || "unknown", data.length)
+    if (sourceBudget !== "ok") {
+        countTxRateLimited(`origin_${sourceBudget}`)
         recordVerdict("txs", "ignore")
         return { result: "ignore" }
+    }
+    if (!hasKnownOrigin(origin)) {
+        const lane = unknownOriginLane.admit("unknown", data.length)
+        if (lane !== "ok") {
+            countTxRateLimited(`unknown_origin_${lane}`)
+            recordVerdict("txs", "ignore")
+            return { result: "ignore" }
+        }
     }
     if (txRateLimiter.preflight() !== "ok") {
         countTxRateLimited("global_rate")
@@ -657,11 +688,7 @@ export async function validateTxMessage(
     }
     let parsed: unknown
     try {
-        parsed = parseBoundedJson<unknown>(new TextDecoder().decode(data), {
-            maxDepth: TX_ENVELOPE_DEPTH,
-            // Each container needs at least two bytes on the wire.
-            maxContainers: TXS_MAX_BYTES / 2,
-        })
+        parsed = parseBoundedJson<unknown>(new TextDecoder().decode(data), TXS_JSON_LIMITS)
     } catch (e) {
         log.debug(`[GOSSIP] tx reject: ${e instanceof Error ? e.message : String(e)}`)
         recordVerdict("txs", "reject")
@@ -704,7 +731,7 @@ export async function validateTxMessage(
             `[GOSSIP] tx ignore: reference block ${String(referenceBlock)} outside the window at ${head}`,
         )
         recordVerdict("txs", "ignore")
-        return { result: "ignore" }
+        return { result: "ignore", stale: true }
     }
 
     // Ignore, not reject: an honest relay forwards whichever copy reached it

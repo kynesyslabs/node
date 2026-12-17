@@ -38,12 +38,13 @@ export const JSON_BYTES_PER_CONTAINER = 6
 export const CLIENT_JSON_BYTES_PER_CONTAINER = 16
 
 /**
- * Methods whose body combines many requests (a pool merge, consensus
- * messages carrying blocks): only a proven validator's call on one of these
- * is parsed without the client bounds. Its other calls, a ping, a peer list,
- * a node call, are one request each.
+ * Methods whose body combines many requests (a pool merge): only a proven
+ * validator's call on one of these is parsed without the client bounds, and
+ * only once its bytes are charged to that validator's merge budget. Its other
+ * calls, consensus messages included (a hash, signatures, a lap of passes),
+ * are one request each.
  */
-export const BULK_PEER_METHODS: ReadonlySet<string> = new Set(["mempool", "consensus_routine"])
+export const BULK_PEER_METHODS: ReadonlySet<string> = new Set(["mempool"])
 
 /** Containers any document may open, however short. */
 export const MIN_JSON_CONTAINERS = 4096
@@ -134,6 +135,14 @@ export interface JsonLimits {
 }
 
 const INDEX_NAME = /^(?:0|[1-9][0-9]{0,9})$/
+// Array indices stop at 2^32 - 2; a larger ten-digit name is a new string
+// property like any other name.
+const MAX_ARRAY_INDEX = 4_294_967_294
+
+/** Whether `name` is an array index, which the engine keeps out of shapes. */
+function isIndexName(name: string): boolean {
+    return INDEX_NAME.test(name) && (name.length < 10 || Number(name) <= MAX_ARRAY_INDEX)
+}
 const COLON = 58
 
 const QUOTE = 34
@@ -187,7 +196,7 @@ export function jsonShapeProblem(text: string, limits?: JsonLimits): string | nu
                     // Raw spelling: two escapes of one name count twice,
                     // which only refuses sooner.
                     const name = text.slice(i + 1, end)
-                    if (!INDEX_NAME.test(name) && names.add(name).size > maxKeyNames!) {
+                    if (!isIndexName(name) && names.add(name).size > maxKeyNames!) {
                         return `more than ${maxKeyNames} distinct member names`
                     }
                 }

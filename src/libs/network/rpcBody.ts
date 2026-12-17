@@ -54,6 +54,12 @@ function startsWith(raw: Uint8Array, prefix: string): boolean {
  * its method member sits; anything else must be a JSON object within the
  * bounded parser's shape.
  */
+/** The verified signer of a request, as the merge budget keys it. */
+function signerKey(auth: Pick<AuthContext, "verified"> & Partial<Pick<AuthContext, "publicKey">>): string | null {
+    if (!auth.verified || !auth.publicKey) return null
+    return audienceKey(auth.publicKey.includes(":") ? auth.publicKey.split(":")[1] : auth.publicKey)
+}
+
 export async function readRpcBody(
     req: Request,
     auth: Pick<AuthContext, "verified" | "bodyHash"> &
@@ -69,14 +75,7 @@ export async function readRpcBody(
 
     // Charge a large body's bytes against the merge budget before hashing it.
     if (large) {
-        const signer =
-            auth.verified && auth.publicKey
-                ? audienceKey(
-                      auth.publicKey.includes(":")
-                          ? auth.publicKey.split(":")[1]
-                          : auth.publicKey,
-                  )
-                : null
+        const signer = signerKey(auth)
         if (!signer) {
             return { ok: false, status: 413, error: "Request body too large" }
         }
@@ -139,8 +138,20 @@ export async function readRpcBody(
     // A validator's pool merge or consensus message combines many
     // transactions, each held to the client bound when it entered a pool.
     // Its other calls are one request each, held like a client's.
-    const bulk =
+    let bulk =
         trustedSender && [...BULK_PEER_METHODS].some(method => topLevelMemberIs(text, "method", method))
+    // Its unbounded parse is paid for from the sender's merge budget first,
+    // malformed or not.
+    if (bulk && reservedBytes === undefined) {
+        const signer = signerKey(auth)
+        if (!signer) {
+            bulk = false
+        } else if (reserveMergeBytes(signer, raw.length)) {
+            return { ok: false, status: 429, error: "Mempool exchange over budget" }
+        } else {
+            reservedBytes = raw.length
+        }
+    }
     const limits = bulk ? undefined : CLIENT_JSON_LIMITS
     let payload: unknown
     try {
