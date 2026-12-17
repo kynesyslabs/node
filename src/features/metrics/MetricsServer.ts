@@ -17,6 +17,7 @@ import {
     METRICS_SERVER_NAME,
     METRICS_SERVER_VERSION,
 } from "./constants"
+import { isDahrRelayed, RELAYED_REQUEST_REFUSED } from "src/libs/network/relayMarker"
 
 // Re-export for backward compatibility
 export type { MetricsServerConfig } from "./types"
@@ -74,6 +75,9 @@ export class MetricsServer {
      * Handle incoming HTTP requests
      */
     private async handleRequest(req: Request): Promise<Response> {
+        // The DAHR relay may reach this port on an address the node does not
+        // advertise; what it sends is never served.
+        if (isDahrRelayed(req.headers)) return new Response(RELAYED_REQUEST_REFUSED, { status: 403 })
         const url = new URL(req.url)
         const path = url.pathname
 
