@@ -160,7 +160,10 @@ async function openInnerTx(
     // The node opens a sealed envelope and checks the inner signature itself:
     // the SDK's decryptTx verifies with the pure-JS library on the main
     // thread, and one DemosWork script may open dozens of envelopes.
-    const opened = await openSealed(l2ps, encryptedTx)
+    // Only an envelope of the outer shape the SDK checks is opened here:
+    // anything else goes to the SDK, which refuses it before decrypting, and
+    // never reaches the size bound and refusal memory above.
+    const opened = isEnvelope(encryptedTx) ? await openSealed(l2ps, encryptedTx) : null
     if (opened && "refused" in opened) throw new Error(`Decryption failed: ${opened.refused}`)
     let inner: Transaction
     if (opened && "tx" in opened) {
@@ -259,7 +262,8 @@ async function openSealed(
 /**
  * Whether `tx.content.from` signed `message` with `tx.signature`: ed25519
  * through node:crypto, any other algorithm in a verify worker when the pool
- * runs (PoolBusyError when it is full, which is not a verdict).
+ * runs (PoolBusyError when the pool is full or does not answer, which is not
+ * a verdict).
  */
 async function signedOver(tx: Transaction, message: Uint8Array): Promise<boolean> {
     let publicKey: Uint8Array
@@ -274,10 +278,20 @@ async function signedOver(tx: Transaction, message: Uint8Array): Promise<boolean
     const signed = { algorithm: tx.signature.type, message, publicKey, signature }
     const { default: TxValidatorPool } = await import("@/libs/blockchain/validation/txValidatorPool")
     const pool = TxValidatorPool.getInstance()
+    if (pool.isRunning()) {
+        try {
+            return await pool.verifyUnlessBusy(signed)
+        } catch (error) {
+            // The worker answers false for a key or signature it cannot
+            // read; a rejection (full lane, timeout, crash) is no verdict,
+            // and every caller retries a PoolBusyError without caching it.
+            if (error instanceof PoolBusyError) throw error
+            throw Object.assign(new PoolBusyError(), { cause: error })
+        }
+    }
     try {
-        return pool.isRunning() ? await pool.verifyUnlessBusy(signed) : await ucrypto.verify(signed)
-    } catch (error) {
-        if (error instanceof PoolBusyError) throw error
+        return await ucrypto.verify(signed)
+    } catch {
         // A malformed key or signature, or an unknown algorithm, is a
         // signature that does not verify.
         return false

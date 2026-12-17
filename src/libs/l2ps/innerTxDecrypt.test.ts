@@ -350,6 +350,41 @@ describe("the inner signature check of an opened envelope", () => {
         }
     })
 
+    it("throws a verify worker that does not answer as busy, never as a refusal", async () => {
+        const { default: TxValidatorPool } = await import("@/libs/blockchain/validation/txValidatorPool")
+        const { PoolBusyError } = await import("@/libs/blockchain/validation/txValidatorPool.errors")
+        const pool = TxValidatorPool.getInstance() as any
+        const running = jest.spyOn(pool, "isRunning").mockReturnValue(true)
+        const timedOut = jest
+            .spyOn(pool, "verifyUnlessBusy")
+            .mockRejectedValue(new Error("validator request x timed out after 30000ms"))
+        try {
+            const inner = await settledTransfer(await domainSigner(), UID)
+            const envelope = await sealed(l2ps, { ...inner, signature: { ...inner.signature, type: "falcon" } } as Transaction)
+            for (let i = 0; i < 2; i++) {
+                await expect(decryptInnerTx(l2ps, envelope, "admit")).rejects.toBeInstanceOf(PoolBusyError)
+            }
+            expect(timedOut).toHaveBeenCalledTimes(2)
+        } finally {
+            running.mockRestore()
+            timedOut.mockRestore()
+        }
+    })
+
+    it("opens nothing whose outer shape is not an envelope", async () => {
+        const envelope = structuredClone(await sealed(l2ps, await settledTransfer(await domainSigner(), UID)))
+        ;(envelope.content.data as any)[0] = "somethingElse"
+        const opening = jest.spyOn(l2ps, "decryptBytes")
+        try {
+            for (const use of ["admit", "stored"] as const) {
+                await expect(decryptInnerTx(l2ps, envelope, use)).rejects.toThrow()
+            }
+            expect(opening).not.toHaveBeenCalled()
+        } finally {
+            opening.mockRestore()
+        }
+    })
+
     it("admit refuses an envelope sealed without a per-call nonce before any decryption", async () => {
         const wallet = await domainSigner()
         const envelope = structuredClone(await sealed(l2ps, await settledTransfer(wallet, UID)))
