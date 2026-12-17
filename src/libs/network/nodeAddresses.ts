@@ -79,7 +79,7 @@ async function ownUrl(): Promise<unknown[]> {
 function ownInterfaceAddresses(): string[] {
     return Object.values(os.networkInterfaces())
         .flatMap(entries => entries ?? [])
-        .map(entry => entry.address.replace(/%.*$/, ""))
+        .map(entry => entry.address.split("%", 1)[0])
 }
 
 async function validatorUrls(): Promise<unknown[]> {

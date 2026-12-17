@@ -37,7 +37,12 @@ SUITE_FILES=(
     src/features/tlsnotary/relayTarget.test.ts
     src/features/tlsnotary/notaryUnreachable.test.ts
     src/features/tlsnotary/tokenCreate.test.ts
-    src/features/web2/proxy/Proxy.contentType.test.ts
+    src/features/web2/proxy/Proxy.relayedHeaders.test.ts
+    src/features/web2/proxy/Proxy.nodeTarget.test.ts
+    src/features/metrics/MetricsServer.auth.test.ts
+    src/libs/network/nodeAddresses.test.ts
+    src/libs/l2ps/l2psAggregatorChainId.test.ts
+    src/libs/tlsnotary/identityPolicy.test.ts
     src/features/web2/proxy/Proxy.concurrency.test.ts
     src/features/metrics/dbProbe.test.ts
     src/features/metrics/MetricsCollector.dbProbe.test.ts

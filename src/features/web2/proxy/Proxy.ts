@@ -50,6 +50,21 @@ export interface Web2FetchMeter {
 // a node arrives from this node's address.
 const relayLookup = makePublicOnlyLookup(systemLookupAll, isNetworkNodeAddress)
 
+/**
+ * Whether the relay drops a caller header (`name` in lower case): the relay
+ * marker and hop-by-hop headers always, and a node's signed-request headers
+ * when the caller sent a signed peer request.
+ */
+function isDroppedHeader(name: string, signedPeerRequest: boolean): boolean {
+    if (name === DAHR_RELAY_HEADER || HOP_BY_HOP_HEADERS.has(name)) return true
+    return signedPeerRequest && PEER_AUTH_HEADERS.has(name)
+}
+
+/** Whether `headers` holds `name` (lower case) in any letter case. */
+function hasHeader(headers: Record<string, unknown>, name: string): boolean {
+    return Object.keys(headers).some(k => k.toLowerCase() === name)
+}
+
 function isRelayableStatus(status: number | undefined): status is number {
     return Number.isInteger(status) && (status as number) >= 100 && (status as number) <= 999
 }
@@ -652,29 +667,18 @@ export class Proxy {
         const names = new Set(Object.keys(targetHeaders).map(k => k.toLowerCase()))
         const signedPeerRequest = names.has("identity") && names.has("signature")
         for (const [key, value] of Object.entries(targetHeaders)) {
-            if (signedPeerRequest && PEER_AUTH_HEADERS.has(key.toLowerCase())) continue
-            if (key.toLowerCase() === DAHR_RELAY_HEADER || HOP_BY_HOP_HEADERS.has(key.toLowerCase())) continue
-            if (Array.isArray(value)) {
-                headers[key] = value.join(", ")
-            } else if (value !== undefined) {
-                headers[key] = value.toString()
-            }
+            if (value === undefined || isDroppedHeader(key.toLowerCase(), signedPeerRequest)) continue
+            headers[key] = Array.isArray(value) ? value.join(", ") : value.toString()
         }
 
         // Only set Content-Type if not provided by user, in any letter case:
         // a second key would replace the caller's value on the wire
-        const hasContentType = Object.keys(headers).some(
-            k => k.toLowerCase() === "content-type",
-        )
-        if (["POST", "PUT", "PATCH"].includes(targetMethod) && !hasContentType) {
+        if (["POST", "PUT", "PATCH"].includes(targetMethod) && !hasHeader(headers, "content-type")) {
             headers["Content-Type"] = "application/json"
         }
 
         // Default to identity encoding for deterministic response bytes if not set by caller
-        const hasAcceptEncoding = Object.keys(headers).some(
-            k => k.toLowerCase() === "accept-encoding",
-        )
-        if (!hasAcceptEncoding) {
+        if (!hasHeader(headers, "accept-encoding")) {
             headers["Accept-Encoding"] = "identity"
         }
 
