@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Changed
+- `node-doctor --production` checks seat-proof history on distinct Solana RPC hosts using the earliest transaction of the first seat NFT (October 2025) when the genesis schedules `nftValidatorGating`.
 - New fork `storageAclCap` (dormant by default; height `0` in the mainnet genesis template): a Storage Program ACL, which the fee does not price and every read matches against, keeps its shape (mode, address lists, groups of distinct read/write/delete permissions), fits 8 KiB and 128 entries, and lists addresses in lowercase hex, on create and on `updateAcl`.
 - Storage Program reads run at most a few at a time across all callers; past a short queue the caller is told the node is busy.
 - `SIGNALING_REGISTER_MODE` selects `transitional` (default) or `strict`.
