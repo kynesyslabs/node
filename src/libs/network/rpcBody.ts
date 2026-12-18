@@ -3,6 +3,7 @@ import Hashing from "src/libs/crypto/hashing"
 import type { AuthContext } from "./authContext"
 import { BULK_PEER_METHODS, CLIENT_JSON_LIMITS, parseBoundedJson, topLevelMemberIs } from "./boundedJson"
 import { reserveMergeBytes } from "./mergeBudget"
+import { malformedEnrollmentCall } from "./routines/nodecalls/enrollmentJson"
 import { audienceKey, LARGE_BODY_METHOD } from "./peerHttpAuth"
 import { broadcastSizeRefusal } from "./rpcRateLimit"
 import { TXS_MAX_BYTES } from "src/libs/gossip/topics"
@@ -156,6 +157,9 @@ export async function readRpcBody(
     let payload: unknown
     try {
         payload = parseBoundedJson(text, limits)
+        if (malformedEnrollmentCall(payload, text, raw)) {
+            return { ok: false, status: 400, error: "Invalid request format" }
+        }
     } catch {
         return { ok: false, status: 400, error: "Invalid request format" }
     }

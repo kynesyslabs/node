@@ -1,0 +1,58 @@
+[
+    {
+        "sellerClaim": "did:demos:agent:test-seller",
+        "listingPin": {
+            "listingId": "Café / 🍵",
+            "version": 2,
+            "contentHash": "abababababababababababababababababababababababababababababababab"
+        },
+        "entry": {
+            "claim": "did:demos:agent:current",
+            "profile": {
+                "id": "dacs-testnet-tp1",
+                "revision": "TP-1",
+                "base": "d45c0a292006b2fd2e40d2dbe0cd7ed518ad0f20",
+                "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                "pinVersion": "dacs-demos-testnet-identity/2026-10-21"
+            },
+            "modules": {
+                "CORE": "0.3",
+                "DACS-1": "0.7",
+                "DACS-2": "0.6",
+                "DACS-3": "0.5",
+                "DACS-4": "0.8",
+                "DACS-5": "0.5"
+            },
+            "evidence": "test:\n\"café\"\\\u0007",
+            "revoked": false
+        }
+    },
+    {
+        "sellerClaim": "did:demos:agent:test-seller",
+        "listingPin": {
+            "listingId": "Café / 🍵",
+            "version": 2,
+            "contentHash": "abababababababababababababababababababababababababababababababab"
+        },
+        "entry": {
+            "claim": "did:demos:agent:revoked",
+            "profile": {
+                "id": "dacs-testnet-tp1",
+                "revision": "TP-1",
+                "base": "d45c0a292006b2fd2e40d2dbe0cd7ed518ad0f20",
+                "chainIdentity": "d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc",
+                "pinVersion": "dacs-demos-testnet-identity/2026-10-21"
+            },
+            "modules": {
+                "CORE": "0.3",
+                "DACS-1": "0.7",
+                "DACS-2": "0.6",
+                "DACS-3": "0.5",
+                "DACS-4": "0.8",
+                "DACS-5": "0.5"
+            },
+            "evidence": "withdrawn",
+            "revoked": true
+        }
+    }
+]
