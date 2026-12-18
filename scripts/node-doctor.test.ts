@@ -34,11 +34,20 @@ function readSheet(file: string): Record<string, string> {
     return values
 }
 
-// With a GITHUB_TOKEN set the doctor asks GitHub about it. A curl that
-// answers 200 first on PATH keeps these runs off the network.
+const seatSignature = "2HFGoJJs2CEH4HxrKomiLoiDU6fRgBaJUawsyWPV3dLRuyrKBu9M8527fF9JhmeiMDg2Q2eeavAnUCJtTbXsF5Ni"
+const seatResult = { slot: 370502222, transaction: { signatures: [seatSignature] }, meta: {} }
+const reply = (result: unknown, id: unknown = 1) => JSON.stringify({ jsonrpc: "2.0", id, result })
+
+// Keep the GitHub and Solana checks off the network.
 const offline = path.join(tmp, "offline")
 fs.mkdirSync(offline)
-fs.writeFileSync(path.join(offline, "curl"), "#!/bin/sh\ncat >/dev/null\nprintf '\\n200'\n")
+fs.writeFileSync(path.join(offline, "curl"), `#!/bin/sh
+cat >/dev/null
+case "$*" in
+    *getTransaction*) printf '%s200' '${reply(seatResult)}' ;;
+    *) printf '\\n200' ;;
+esac
+`)
 fs.chmodSync(path.join(offline, "curl"), 0o755)
 
 function run(env: Record<string, string>, ...args: string[]) {
@@ -94,6 +103,7 @@ describe("node-doctor --production against the parameter sheet", () => {
         const sheet = readSheet(path.join(repo, "docs/mainnet/parameters.env"))
         expect(Object.keys(sheet).length).toBeGreaterThan(0)
         const { lines } = run(sheet)
+        expect(lines.some(l => l.startsWith("PASS Solana seat-proof history:"))).toBe(true)
         for (const key of Object.keys(sheet)) {
             expect([key, line(lines, key)?.slice(0, 4)]).toEqual([key, "PASS"])
         }
@@ -363,6 +373,360 @@ describe("node-doctor checks against fake commands", () => {
         })
     })
 
+    describe("node-doctor --production Solana seat-proof history", () => {
+        beforeEach(() => fs.symlinkSync(PYTHON3, path.join(bin, "python3")))
+
+        function history(rpcs: string, rpc = "", key = "", compose = false) {
+            fs.writeFileSync(path.join(bin, "curl"), `#!${BASH}
+echo "$*" >> "${bin}/args"
+IFS= read -r config
+echo "$config" >&2
+echo "$config" >> "${bin}/urls"
+case "$*" in
+    *getFirstAvailableBlock*) echo '{"result":0}'; exit ;;
+    *getTransaction*) ;;
+    *) exit 1 ;;
+esac
+case "$config" in
+    *pruned*) echo '${reply(null)}' ;;
+    *disabled*) echo '{"id":1,"error":{"code":-32011}}' ;;
+    *wrongerror*) echo '{"id":2,"error":{"code":-32011}}' ;;
+    *empty*) echo '${reply({})}' ;;
+    *boolean*) echo '${reply(true)}' ;;
+    *wrongid*) echo '${reply(seatResult, 2)}' ;;
+    *boolid*) echo '${reply(seatResult, true)}' ;;
+    *wrongnull*) echo '${reply(null, 2)}' ;;
+    *wrongslot*) echo '${reply({ ...seatResult, slot: 370502223 })}' ;;
+    *wrongsig*) echo '${reply({ ...seatResult, transaction: { signatures: ["wrong", seatSignature] } })}' ;;
+    *nosig*) echo '${reply({ ...seatResult, transaction: { signatures: [] } })}' ;;
+    *badmeta*) echo '${reply({ ...seatResult, meta: [] })}' ;;
+    *proxy*) exit 5 ;;
+    *connect*) exit 7 ;;
+    *error*) echo '{"error":{"code":-1}}' ;;
+    *timeout*) exit 28 ;;
+    *offline*) exit 6 ;;
+    *429*|*503*) exit 22 ;;
+    *tls*) exit 60 ;;
+    *oversize*) printf '%1048576s{"result":{}}' '' ;;
+    *limit*) exit 63 ;;
+    *broken*) echo 'not json' ;;
+    *missing*) echo '{}' ;;
+    *) echo '${reply(seatResult)}' ;;
+esac
+printf 200
+`, { mode: 0o755 })
+            for (const log of ["args", "urls"]) fs.writeFileSync(path.join(bin, log), "")
+            const run = Bun.spawnSync([BASH, "-c",
+                `source "${doctor}"; load_node_env; COMPOSE_CONFIG_JSON="${compose ? "{}" : ""}"; check_solana_history; echo "$PROD_FAILS $PROD_WARNS"`],
+                { cwd: bin, env: { PATH: bin, PYTHONPATH: bin, VALIDATOR_SOLANA_RPCS: rpcs, SOLANA_RPC: rpc, HELIUS_API_KEY: key } })
+            const read = (name: string) => fs.readFileSync(path.join(bin, name), "utf8")
+            const urls = read("urls").trim().split("\n").filter(Boolean).map(line => JSON.parse(line.slice(6)))
+            expect(run.stderr.toString()).toBe("")
+            const args = read("args")
+            expect(args).not.toContain("secret")
+            expect(run.stdout.toString()).not.toContain("secret")
+            return { output: run.stdout.toString().trim(), urls, args }
+        }
+
+        it("uses the node defaults in order for an empty list", () => {
+            const source = fs.readFileSync(path.join(repo, "src/features/staking/solanaRpc.ts"), "utf8")
+            const main = /const PUBLIC_SOLANA_RPC = ("[^"]+")/.exec(source)![1]
+            const defaults = /const DEFAULT_PUBLIC_SOLANA_RPCS[^=]*= \[([^\]]+)\]/.exec(source)![1]
+                .replace("PUBLIC_SOLANA_RPC", main).split(",").map(s => s.trim()).filter(Boolean)
+                .map(s => JSON.parse(s))
+            const { output, urls } = history(" , , ")
+            expect(urls.sort()).toEqual([...defaults].sort())
+            expect(output).toStartWith("PASS Solana seat-proof history: 3 hosts with seat-proof history")
+            expect(output).toContain(defaults.map(url => new URL(url).hostname + " (available)").join(", "))
+            expect(output).toEndWith("0 0")
+        })
+
+        it("pins the allowlist used to find the oldest transaction", () => {
+            // Changing the allowlist requires re-deriving the oldest transaction across all mints.
+            const dir = path.join(repo, "src/features/staking")
+            const mint = "HXm39YweyGmtz2QXihupNqkZWZihF7pYuH5qwk34Th8B"
+            expect(JSON.parse(fs.readFileSync(path.join(dir, "nft-allowlist.json"), "utf8")).mints).toContain(mint)
+            const source = fs.readFileSync(path.join(dir, "nftAllowlist.ts"), "utf8")
+            expect(/NFT_ALLOWLIST_SHA256\s*=\s*"([^"]+)"/.exec(source)?.[1]).toBe(
+                "f9a9c1cd829269f92fb1d23800dd53b1d348e808b56a8793e4e75bbda44a1f53",
+            )
+            expect(fs.readFileSync(doctor, "utf8")).toContain(mint)
+        })
+
+        it("reads exactly the endpoint sources used by resolveSolanaEndpoints", () => {
+            const source = fs.readFileSync(path.join(repo, "src/features/staking/solanaRpc.ts"), "utf8")
+            const body = source.split("function resolveSolanaEndpoints()")[1].split("\n}")[0]
+            const fields = [...new Set([...body.matchAll(/identity\.(\w+)/g)].map(m => m[1]))]
+            const check = fs.readFileSync(doctor, "utf8").split("check_solana_history() {")[1].split("\n}")[0]
+            const keys = [...check.matchAll(/node_env (\w+)/g)].map(m => m[1])
+            expect(fields.sort()).toEqual(["heliusApiKey", "solanaRpc", "validatorSolanaRpcs"])
+            expect(keys.sort()).toEqual(["HELIUS_API_KEY", "SOLANA_RPC", "VALIDATOR_SOLANA_RPCS"])
+        })
+
+        it.each([
+            ["disabled", "FAIL", "pruned"],
+            ["429", "WARN", "unknown"],
+            ["429body", "WARN", "unknown"],
+            ["503", "WARN", "unknown"],
+            ["503body", "WARN", "unknown"],
+            ["redirect", "WARN", "available"],
+            ["loop", "WARN", "unknown"],
+        ])("probes /%s with real curl", async (route, verdict, status) => {
+            fs.symlinkSync(Bun.which("curl")!, path.join(bin, "curl"))
+            let loopRequests = 0
+            const server = Bun.serve({
+                hostname: "127.0.0.1",
+                port: 0,
+                fetch(req) {
+                    const route = new URL(req.url).pathname
+                    if (route === "/loop") {
+                        loopRequests++
+                        return Response.redirect(req.url, 307)
+                    }
+                    if (route === "/redirect") {
+                        return Response.redirect(new URL("/ok", req.url).href, 307)
+                    }
+                    if (route === "/ok" && req.method === "POST") return new Response(reply(seatResult))
+                    if (route === "/disabled") {
+                        return Response.json({ id: 1, error: { code: -32011 } }, { status: 400 })
+                    }
+                    const status = Number(route.slice(1, 4))
+                    return new Response(route.endsWith("body") ? reply(seatResult) : null, { status })
+                },
+            })
+            try {
+                const proc = Bun.spawn([BASH, "-c", `source "${doctor}"; load_node_env; check_solana_history`], {
+                    cwd: bin,
+                    env: {
+                        PATH: bin,
+                        NO_PROXY: "*",
+                        VALIDATOR_SOLANA_RPCS: `http://localhost:${server.port}/ok,http://127.0.0.1:${server.port}/${route}`,
+                    },
+                })
+                const output = await new Response(proc.stdout).text()
+                expect(output).toStartWith(verdict + " ")
+                expect(output).toContain(`127.0.0.1 (${status})`)
+                if (route === "loop") expect(loopRequests).toBe(4)
+            } finally {
+                server.stop(true)
+            }
+        })
+
+        it("uses hexadecimal mapped IPv6 keys even with Python 3.13 dotted output", () => {
+            fs.writeFileSync(path.join(bin, "sitecustomize.py"), `
+import ipaddress
+original = ipaddress.IPv6Address.__str__
+def mapped(address):
+    return "::ffff:" + str(address.ipv4_mapped) if address.ipv4_mapped else original(address)
+ipaddress.IPv6Address.__str__ = mapped
+`)
+            const { output, urls } = history("http://[::ffff:127.0.0.1],http://[::ffff:7f00:1]")
+            expect(output).toContain("[::ffff:7f00:1] (available)")
+            expect(urls).toEqual(["http://[::ffff:127.0.0.1]"])
+        })
+
+        it("trims JS whitespace including BOM on both RPC lists", () => {
+            const { urls } = history("\uFEFFhttps://b\uFEFF, \uFEFF ", "\uFEFFhttps://a\uFEFF")
+            expect(urls.sort()).toEqual(["https://a", "https://b"])
+        })
+
+        it("skips host loopback only for compose", () => {
+            const list = "http://localhost.,http://127.2.3.4,http://[::1],https://a,https://b"
+            expect(history(list).output).toStartWith("PASS ")
+            const { output, urls } = history(list, "", "", true)
+            expect(output).toStartWith("WARN ")
+            expect(output).toContain("localhost (unknown), 127.2.3.4 (unknown), [::1] (unknown)")
+            expect(output).toContain("the node container cannot reach the host's loopback")
+            expect(urls.sort()).toEqual(["https://a", "https://b"])
+        })
+
+        it("requests the first seat NFT transaction with time and size limits", () => {
+            const { args } = history("https://a")
+            for (const call of args.trim().split("\n")) {
+                expect(call).toContain("--max-time 5")
+                expect(call).toContain("--max-filesize 1048576")
+                expect(call).toContain("--proto =http,https")
+                expect(call).toContain("--proto-redir =http,https")
+                const request = JSON.parse(call.split("--data ")[1].split(" --config")[0])
+                expect(request.id).toBe(1)
+                expect(request.method).toBe("getTransaction")
+                expect(request.params).toEqual([
+                    seatSignature,
+                    { maxSupportedTransactionVersion: 0 },
+                ])
+            }
+        })
+
+        it("documents where the Docker probe runs", () => {
+            const install = fs.readFileSync(path.join(repo, "INSTALL.md"), "utf8")
+            expect(install).toContain("The Solana seat-proof history check runs from the host, even with Docker")
+            expect(install).toContain("first available block and can disagree")
+            expect(install).toContain("first seat NFT (October 2025)")
+        })
+
+        it("keeps the first URL per host, adds Helius and hides all query strings", () => {
+            const { output, urls } = history("https://a:9000, https://mainnet.helius-rpc.com/other",
+                " https://A.:8080/?secret=1, https://a/pruned, ", " secret-key ")
+            expect(urls.sort()).toEqual(["https://A.:8080/?secret=1", "https://mainnet.helius-rpc.com/?api-key=secret-key"])
+            expect(output).toStartWith("WARN Solana seat-proof history: 2 hosts with seat-proof history: a (available), mainnet.helius-rpc.com (available)")
+            expect(output).toEndWith("0 1")
+        })
+
+        it("fails when definite answers rule out two hosts with seat-proof history", () => {
+            const { output } = history("https://ok,https://older/pruned,https://pruned")
+            expect(output).toStartWith("FAIL Solana seat-proof history: 1 host with seat-proof history:")
+            expect(output).toContain("older (pruned), pruned (pruned)")
+            expect(output).toContain("three or more hosts with seat-proof history")
+            expect(output).toContain("VALIDATOR_SOLANA_RPCS")
+            expect(output).toContain("docs/mainnet/parameters.env")
+            expect(output).toEndWith("1 0")
+        })
+
+        for (const [hosts, verdict, counts] of [
+            ["a,b,empty,boolean,wrongslot,wrongsig,nosig,badmeta,wrongid,boolid,wrongnull,wrongerror", "WARN", "0 1"],
+            ["timeout", "FAIL", "1 0"],
+            ["ok,timeout1,timeout2", "WARN", "0 1"],
+            ["ok,http429,http503", "WARN", "0 1"],
+            ["a,b,c,timeout", "PASS", "0 0"],
+            ["pruned1,pruned2,timeout", "FAIL", "1 0"],
+            ["ok,oversize,limit,error,broken,missing,tls", "WARN", "0 1"],
+        ]) {
+            it(hosts + " gives " + verdict + " and names unknown hosts", () => {
+                const names = hosts.split(",")
+                const { output } = history(names.map(h => "https://" + h).join(","))
+                expect(output).toStartWith(verdict + " Solana seat-proof history:")
+                for (const name of names.filter(h => !/^(a|b|c|ok|pruned\d)$/.test(h))) {
+                    expect(output).toContain(name + " (unknown)")
+                }
+                expect(output).toContain("re-run")
+                expect(output).toEndWith(counts)
+            })
+        }
+
+        it.each(["https://ok,https://disabled", "https://disabled,https://disabled2"])("fails on disabled history for %s", rpcs => {
+            const { output } = history(rpcs)
+            expect(output).toStartWith("FAIL ")
+            expect(output).toContain("disabled (pruned)")
+            expect(output).not.toContain("outbound network")
+        })
+
+        it.each(["wss://x", "htps://x", "HTTPS://x", "https:/x", "https:x", "https:\\\\x", "https://"])(
+            "fails when the client refuses %s alongside three working hosts", url => {
+                const { output, urls } = history("https://a,https://b,https://c," + url)
+                expect(urls).toHaveLength(3)
+                expect(output).toStartWith("FAIL ")
+                const host = url === "https://" ? "invalid-url" : "x"
+                expect(output).toContain(`the node's Solana client refuses ${host} URL; every Solana check that needs agreement will fail`)
+            }
+        )
+
+        it.each([
+            ["https://my host.example", "invalid-url"],
+            ["https://a%00b.example", "invalid-url"],
+            ["https://a%7Fb.example", "invalid-url"],
+            ["https://a%25b.example", "invalid-url"],
+            ["https://bad:0", "bad"],
+            ["https://bad:65536", "bad"],
+            ["https://256.0.0.1", "invalid-url"],
+        ])("reports only the unreachable endpoint for %s", (url, host) => {
+            const { output, urls } = history("https://a,https://b,https://c," + url)
+            expect(urls).toHaveLength(3)
+            expect(output).toStartWith("FAIL ")
+            expect(output).toContain(`the node cannot reach ${host} at this URL`)
+            expect(output).not.toContain("agreement will fail")
+        })
+
+        it("keeps the host checks compatible with Python 3.6", () => {
+            const script = fs.readFileSync(doctor, "utf8")
+            const check = script.slice(script.indexOf("check_solana_history()"), script.indexOf("check_genesis_pin()"))
+            expect(check).toContain("def domain_key")
+            expect(check).not.toContain(".isascii(")
+        })
+
+        it.each(["https://a,https://b", "https://a,https://b,https://timeout"])(
+            "explains the warning with two confirmed hosts in %s", rpcs => {
+                const { output } = history(rpcs)
+                expect(output).toStartWith("WARN ")
+                expect(output).toContain("fewer than three confirmed hosts; set VALIDATOR_SOLANA_RPCS to three or more hosts with seat-proof history (see docs/mainnet/parameters.env)")
+            }
+        )
+
+        it("leaves uncertain Unicode host mappings inconclusive", () => {
+            const { output, urls } = history("https://a,https://b,https://ａ.example")
+            expect(output).toStartWith("WARN ")
+            expect(output).toContain("unknown-host (unknown)")
+            expect(urls.sort()).toEqual(["https://a", "https://b"])
+        })
+
+        it("counts IPv4 aliases as one answer", () => {
+            expect(history("http://127.0.0.1,http://0x7f000001,http://0177.0.0.1").output).toStartWith("FAIL ")
+        })
+
+        for (const [rpc, key, rpcs] of [
+            ["", "", ""],
+            [" https://A.:8080/x,https://a/y ", " secret ", "https://mainnet.helius-rpc.com,https://b"],
+            ["http://127.0.0.1:0/", "", "http://127.0.0.1:18899/available,http://127.0.0.2:18899/available,http://127.0.0.3:18899/available"],
+            ["wss://A.,https:\\\\B/path,https://c/path\tbad", "", "https://a,https://b,https://c,https://d"],
+            ["HTTPS://x,https:/y,https:z", "", "https://x,https://y,https://z,https://d"],
+            ["http://0x7f000001", "", "http://0177.0.0.1,http://127.1,http://127.0.0.1.,http://2130706433"],
+            ["https://BÜCHER.example.", "", "https://xn--bcher-kva.example,https://EXAMPLE.,https://example"],
+            ["https://[2001:0DB8:0:0::1]", "", "https://[2001:db8::1],https://[::ffff:127.0.0.1]"],
+            ["https://[::1]:8000,https://%61.", "", "https://[::1],https://a,https://b"],
+        ]) {
+            it("matches the node endpoint order and first URLs for " + rpc, () => {
+                const node = Bun.spawnSync([process.execPath, "-e", `
+                    import { mock } from "bun:test"
+                    const identity = {
+                        solanaRpc: process.env.SOLANA_RPC,
+                        heliusApiKey: process.env.HELIUS_API_KEY,
+                        validatorSolanaRpcs: process.env.VALIDATOR_SOLANA_RPCS,
+                    }
+                    mock.module("src/config", () => ({ Config: { getInstance: () => ({ identity }) } }))
+                    mock.module("src/utilities/logger", () => ({ default: {} }))
+                    const { resolveSolanaEndpoints, endpointHostKey } = await import("./src/features/staking/solanaRpc")
+                    const { Connection } = await import("@solana/web3.js")
+                    console.log(JSON.stringify(resolveSolanaEndpoints().map(url => {
+                        let refused = false
+                        try {
+                            new Connection(url)
+                        } catch {
+                            refused = true
+                        }
+                        return [endpointHostKey(url), url, refused]
+                    })))
+                `], { cwd: repo, env: { ...process.env, SOLANA_RPC: rpc, HELIUS_API_KEY: key, VALIDATOR_SOLANA_RPCS: rpcs } })
+                expect(node.exitCode).toBe(0)
+                const expected: [string, string, boolean][] = JSON.parse(node.stdout.toString())
+                const { output, urls } = history(rpcs, rpc, key)
+                const names = [...output.matchAll(/([^ ,]+) \((?:available|unknown|invalid)\)/g)].map(m => m[1])
+                expect(names).toEqual(expected.map(([host]) => host))
+                const refused = [...output.matchAll(/Solana client refuses (\S+) URL/g)].map(m => m[1])
+                expect(refused).toEqual(expected.filter(([, , rejected]) => rejected).map(([host]) => host))
+                const usable = expected.filter(([, url, rejected]) => !rejected && !/:0\/|[\\\t]/.test(url))
+                    .map(([, url]) => url)
+                expect(urls.sort()).toEqual(usable.sort())
+            })
+        }
+
+        it("keeps the first response even if a later URL on that host would pass", () => {
+            const { output, urls } = history("https://a/available, https://b", "https://A./pruned, https://c")
+            expect(urls.sort()).toEqual(["https://A./pruned", "https://b", "https://c"])
+            expect(output).toStartWith("WARN Solana seat-proof history: 2 hosts with seat-proof history: a (pruned), c (available), b (available)")
+        })
+
+        it.each(["https://offline,https://timeout,https://proxy,https://connect", "https://offline,https://tls", "https://http429,https://http503", "https://broken,https://error"])("warns without configuration advice for %s", rpcs => {
+            const { output } = history(rpcs)
+            expect(output).not.toContain("VALIDATOR_SOLANA_RPCS")
+            expect(output).toStartWith("WARN Solana seat-proof history:")
+            expect(output.includes("no Solana RPC reachable")).toBe(rpcs.includes("proxy"))
+            expect(output).toEndWith("0 1")
+        })
+
+        it("warns without curl", () => {
+            expect(runCheck("check_solana_history").line).toStartWith("WARN Solana seat-proof history: skipped: curl")
+        })
+    })
+
     describe("node-doctor --production GitHub token", () => {
         const TOKEN_REJECTED =
             "this node's GitHub token was rejected by GitHub (expired or revoked); the node operator must renew GITHUB_TOKEN"
@@ -450,6 +814,7 @@ describe("node-doctor checks against fake commands", () => {
 
         it("says in --help that --production sends the token to api.github.com", () => {
             const help = Bun.spawnSync([BASH, doctor, "--help"], { env: { PATH: process.env.PATH ?? "" } })
+            expect(help.stdout.toString()).toContain("one POST per Solana RPC host")
             expect(help.exitCode).toBe(0)
             expect(help.stdout.toString()).toContain("the GitHub token (one request to api.github.com)")
         })
@@ -935,6 +1300,15 @@ describe("node-doctor --production web2 identity credentials under keylessWeb2Id
         const forks = keyless === undefined ? {} : { keylessWeb2Identity: keyless }
         fs.writeFileSync(file, raw ?? JSON.stringify({ properties: { id: 4242, shardSize: 3 }, forks }))
         return file
+    }
+
+    for (const height of [undefined, null, 0, 100]) {
+        it("checks Solana only for scheduled NFT gating at " + height, () => {
+            const forks = height === undefined ? {} : { nftValidatorGating: { activationHeight: height } }
+            const file = genesisWith(undefined, JSON.stringify({ properties: { shardSize: 3 }, forks }))
+            const { lines } = run({ DEMOS_GENESIS_FILE: file, DEMOS_SNAPSHOT_DIR: dir })
+            expect(line(lines, "Solana seat-proof history")).toContain(height == null ? "not needed" : "3 hosts with seat-proof history")
+        })
     }
 
     /** The credential lines after check_genesis_file read `file`, every credential empty. */
