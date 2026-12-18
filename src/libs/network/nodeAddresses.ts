@@ -1,5 +1,6 @@
 import dns from "node:dns/promises"
 import net from "node:net"
+import os from "node:os"
 
 /**
  * The addresses of this network's nodes: every known peer (online and
@@ -74,6 +75,13 @@ async function ownUrl(): Promise<unknown[]> {
     return [getSharedState.exposedUrl]
 }
 
+/** Every address bound to this host's interfaces, advertised or not. */
+function ownInterfaceAddresses(): string[] {
+    return Object.values(os.networkInterfaces())
+        .flatMap(entries => entries ?? [])
+        .map(entry => entry.address.split("%", 1)[0])
+}
+
 async function validatorUrls(): Promise<unknown[]> {
     const { getSharedState } = await import("src/utilities/sharedState")
     const { default: GCR } = await import("src/libs/blockchain/gcr/gcr")
@@ -102,6 +110,7 @@ async function rebuild(now: number): Promise<void> {
     // known before stay, and the next relay tries again.
     const complete = !sources.includes(null) && !resolved.includes(null)
     const addresses = new Set<string>(complete ? [] : knownAddresses)
+    for (const address of ownInterfaceAddresses()) addresses.add(address)
     for (const address of resolved.flat()) {
         const parsed = address === null ? null : ipOf(address)
         if (parsed) addresses.add(parsed.ip)

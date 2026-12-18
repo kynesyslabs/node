@@ -214,7 +214,10 @@ export function judgeIdentityTranscript(
         return refuse("X-Demos-Bind names another account than the transaction sender")
     }
 
-    const response = parseAuthedResponse({ bytes: p.recv, authed: p.recvAuthed }, rules)
+    const response = parseAuthedResponse(
+        { bytes: p.recv, authed: p.recvAuthed },
+        { ...rules, requestAnsweredAlone: req.answeredAlone, requestMethod: req.method },
+    )
     if (response.ok === false) return refuse(`response: ${response.reason}`)
     for (const block of [...response.value.interim, response.value.headers]) {
         const cookie = revealedSecret(block, SECRET_RESPONSE_HEADERS)
@@ -269,7 +272,10 @@ export function judgeStoreTranscript(
     const leak = revealedSecret(request.value.headers, SECRET_REQUEST_HEADERS)
     if (leak) return { ok: false, reason: `presentation reveals the ${leak} header value` }
 
-    const response = parseAuthedResponseHead({ bytes: p.recv, authed: p.recvAuthed }, request.value.method, rules)
+    const response = parseAuthedResponseHead({ bytes: p.recv, authed: p.recvAuthed }, request.value.method, {
+        ...rules,
+        requestAnsweredAlone: request.value.answeredAlone,
+    })
     if (response.ok === false) return { ok: false, reason: `response: ${response.reason}` }
     for (const block of [...response.value.interim, response.value.headers]) {
         const cookie = revealedSecret(block, SECRET_RESPONSE_HEADERS)
