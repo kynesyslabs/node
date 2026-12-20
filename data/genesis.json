@@ -29,7 +29,7 @@
             "activationHeight": 0
         },
         "committeeBinding": {
-            "activationHeight": 0
+            "activationHeight": null
         },
         "commitLock": {
             "activationHeight": null
@@ -65,7 +65,7 @@
             "activationHeight": 0
         },
         "committeeEvidence": {
-            "activationHeight": 0
+            "activationHeight": null
         },
         "storageMetadataCap": {
             "activationHeight": 0
@@ -77,19 +77,19 @@
             "activationHeight": 0
         },
         "mempoolBalanceCheck": {
-            "activationHeight": 0
+            "activationHeight": null
         },
         "blockCaps": {
             "activationHeight": 0
         },
         "releasedTxSet": {
-            "activationHeight": 0
+            "activationHeight": null
         },
         "ed25519SmallOrderRefusal": {
             "activationHeight": 0
         },
         "secretaryPassOver": {
-            "activationHeight": 0
+            "activationHeight": null
         },
         "unpinnedCommittee": {
             "activationHeight": 0
@@ -116,13 +116,13 @@
             "activationHeight": 0
         },
         "phaseReplySigning": {
-            "activationHeight": 0
+            "activationHeight": null
         },
         "l2psBatchSeats": {
             "activationHeight": 0
         },
         "l2psSettlement": {
-            "activationHeight": 0
+            "activationHeight": null
         },
         "l2psSettlementBinding": {
             "activationHeight": 0
@@ -178,7 +178,7 @@
             "activationHeight": 0
         },
         "peerlistFloor": {
-            "activationHeight": 0
+            "activationHeight": null
         },
         "zkProofBudget": {
             "activationHeight": 0
