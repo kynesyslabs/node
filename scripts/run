@@ -736,6 +736,8 @@ if [ -n "${EXPOSED_URL:-}" ]; then
 fi
 export PEER_LIST_FILE=$PEER_LIST_FILE
 export RESTORE=${RESTORE}
+# Turns off Bun's 16 ms garbage collection timer unless an interval is set.
+[[ -n "${BUN_GC_TIMER_INTERVAL:-}" ]] || export BUN_GC_TIMER_DISABLE=1
 if [[ ! -z "${GOSSIP_PORT}" ]]; then
 	export GOSSIP_PORT=$GOSSIP_PORT
 fi
