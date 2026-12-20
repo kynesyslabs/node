@@ -799,6 +799,10 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 			exit 1
 		fi
 		echo "✅ Database cleaned"
+		# Signing state and locks describe the wiped chain.
+		ID_FILE="${IDENTITY_FILE:-.demos_identity}"
+		(cd .. && rm -f "${ID_FILE}".{lock,signed.json,signed.json.lock,signed.json.halted,commitlock.json,prevote.json,sudo-floor.json})
+		echo "✅ Signing state and lock files removed for ${ID_FILE}"
 	fi
 
 	# Finally starting the database

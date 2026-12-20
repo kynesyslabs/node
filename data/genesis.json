@@ -32,7 +32,7 @@
             "activationHeight": 0
         },
         "commitLock": {
-            "activationHeight": 0
+            "activationHeight": null
         },
         "finalityProofs": {
             "activationHeight": 0
