@@ -76,7 +76,7 @@ export const DEFAULT_CONFIG: AppConfig = {
         consensusTime: 0,
         blockTimestampMinDelta: 1,
         blockTimestampTolerance: 60,
-        logLevel: "info",
+        logLevel: "debug",
         logsDir: "",
         whitelistedIPs: [],
         whitelistedKeys: [],
