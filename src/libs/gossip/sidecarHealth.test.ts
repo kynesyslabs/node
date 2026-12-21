@@ -9,6 +9,7 @@ import {
     STATS_STALE_HARD_CAP_MS,
     STATS_STALE_MS,
     TICK_LATE_TOLERANCE_MS,
+    shouldRedial,
 } from "./sidecarHealth"
 
 const base = {
@@ -144,5 +145,14 @@ describe("relaunchDelayMs", () => {
         expect(relaunchDelayMs(1, max, 40, 160)).toBe(40)
         expect(relaunchDelayMs(3, max, 40, 160)).toBe(160)
         expect(relaunchDelayMs(9, max, 40, 160)).toBe(160)
+    })
+})
+
+describe("shouldRedial", () => {
+    it("redials only with no connections and once per silence window", () => {
+        expect(shouldRedial({ now: 20_000, connections: 0, lastRedialAt: 0 })).toBe(true)
+        expect(shouldRedial({ now: 20_000, connections: 0, lastRedialAt: 15_000 })).toBe(false)
+        expect(shouldRedial({ now: 20_000, connections: 1, lastRedialAt: 0 })).toBe(false)
+        expect(shouldRedial({ now: 20_000, connections: undefined, lastRedialAt: 0 })).toBe(false)
     })
 })
