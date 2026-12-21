@@ -1,3 +1,4 @@
+import { holdHeight } from "src/libs/blockchain/routines/blockInHand"
 import fs from "node:fs"
 import { gossipTxCaller, withAdmissionCaller } from "src/libs/network/admissionCaller"
 import { mayDialGossipOf } from "./gossipDialGate"
@@ -1375,6 +1376,7 @@ export class GossipManager {
             if (result !== "accept" || !block) return
             if (applyingBlocks.has(block.hash)) return
             applyingBlocks.add(block.hash)
+            const releaseHeight = holdHeight(block.number)
             let applied = false
             try {
                 log.info(
@@ -1383,6 +1385,7 @@ export class GossipManager {
                 applied = await this.applyBlock(block)
             } finally {
                 applyingBlocks.delete(block.hash)
+                releaseHeight()
                 if (applied) {
                     confirmBlock(block.hash)
                     this.send({ type: "remember_block", hash: block.hash })

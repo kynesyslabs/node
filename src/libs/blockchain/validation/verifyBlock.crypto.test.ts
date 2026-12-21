@@ -52,7 +52,7 @@ mock.module("src/libs/gossip/metrics", () => ({
     countTxRateLimited: () => undefined,
 }))
 
-const { verifyBlock } = await import("./verifyBlock")
+const { verifyBlock, __resetVerifiedCopies: resetVerifiedCopies } = await import("./verifyBlock")
 // The gossip block validator, on this real verifyBlock and verifier pool
 const { validateBlockMessage } = await import("src/libs/gossip/validators")
 const storedChain = (await import("src/libs/blockchain/chain")).default as any
@@ -98,6 +98,7 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
+    resetVerifiedCopies()
     resetPoolCache()
     sharedState.forkConfig.blockCaps = { activationHeight: null }
     sharedState.shardSize = 4
@@ -117,6 +118,24 @@ describe("verifyBlock with real ed25519 signatures", () => {
     it("accepts a quorum of committee signatures", async () => {
         const block = await signedBy(makeBlock("a"), committeeSigners.slice(0, 3))
         expect(await verifyBlock(block)).toEqual({ valid: true })
+    })
+
+    it("verifies the same copy once, and a copy with another certificate again", async () => {
+        const block = await signedBy(makeBlock("a"), committeeSigners.slice(0, 3))
+        const verify = jest.spyOn(validatorPool, "verify")
+        try {
+            expect(await verifyBlock(block)).toEqual({ valid: true })
+            const first = verify.mock.calls.length
+            expect(first).toBeGreaterThan(0)
+            expect(await verifyBlock(block)).toEqual({ valid: true })
+            expect(verify.mock.calls.length).toBe(first)
+
+            const other = await signedBy(makeBlock("a"), committeeSigners.slice(0, 4))
+            expect(await verifyBlock(other)).toEqual({ valid: true })
+            expect(verify.mock.calls.length).toBeGreaterThan(first)
+        } finally {
+            verify.mockRestore()
+        }
     })
 
     it("accepts nine genuine pool signatures with blockCaps active before committee binding", async () => {
