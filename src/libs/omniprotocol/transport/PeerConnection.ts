@@ -3,7 +3,7 @@ import log from "src/utilities/logger"
 import { handleError } from "src/errors"
 import { Socket } from "net"
 import { EventEmitter } from "events"
-import forge from "node-forge"
+import { signEd25519Native } from "src/libs/crypto/ed25519Native"
 import { keccak_256 } from "@noble/hashes/sha3.js"
 import { FrameTooLargeError, MessageFramer } from "./MessageFramer"
 import type { OmniMessageHeader, ParsedOmniMessage } from "../types/message"
@@ -664,14 +664,9 @@ export class PeerConnection extends EventEmitter {
             payload,
         )
 
-        // Sign with Ed25519 using node-forge
         let signature: Uint8Array
         try {
-            const signatureBuffer = forge.pki.ed25519.sign({
-                message: dataToSign,
-                privateKey: privateKey as forge.pki.ed25519.NativeBuffer,
-            })
-            signature = new Uint8Array(signatureBuffer)
+            signature = signEd25519Native(dataToSign, privateKey)
         } catch (e) {
             // No cause: handleError prints the cause chain's messages
             throw new SigningError(

@@ -1,7 +1,7 @@
 import { parentPort, workerData } from "worker_threads"
 import { validateTx } from "./txValidator"
 import { verifySystemRelayTx } from "./systemRelayTx"
-import { verifyEd25519Native } from "../../crypto/ed25519Native"
+import { signEd25519AsSdk, verifyEd25519Native } from "../../crypto/ed25519Native"
 import { verifyXmSignature, type XmSignatureVerdict } from "../../identity/xmSignature"
 import type {
     TxValidationResult,
@@ -60,7 +60,19 @@ port.on("message", async (msg: WorkerRequest) => {
         }
 
         if (msg.type === "sign") {
-            const signedObject = await ucrypto.sign(msg.algorithm, msg.data)
+            let signedObject: Awaited<ReturnType<typeof ucrypto.sign>>
+            if (msg.algorithm === "ed25519") {
+                // Signed natively; the bytes match the library's signature.
+                const identity = await ucrypto.getIdentity("ed25519")
+                signedObject = {
+                    algorithm: "ed25519",
+                    signature: signEd25519AsSdk(msg.data, identity.privateKey as Uint8Array),
+                    message: msg.data,
+                    publicKey: identity.publicKey,
+                } as typeof signedObject
+            } else {
+                signedObject = await ucrypto.sign(msg.algorithm, msg.data)
+            }
             port.postMessage({
                 type: "signResult",
                 requestId: msg.requestId,
