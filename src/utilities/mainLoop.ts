@@ -67,7 +67,7 @@ export default async function mainLoop() {
         startLoopTask({
             name: "consensus_trigger",
             fn: consensusTriggerTask,
-            intervalMs: interval,
+            intervalMs: () => consensusTime.msUntilConsensusTime(interval()),
             budgetMs: 30_000,
         }),
     ])
