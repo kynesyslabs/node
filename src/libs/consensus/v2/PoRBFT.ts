@@ -459,9 +459,10 @@ export async function consensusRoutine(): Promise<void> {
                 (m.connection.string !== "" || m.isLocalNode),
         )
         markStep("consensus", "voteOnBlock")
-        const [pro, con, committed] = await voteOnBlock(
+        const [pro, con, committed, lastGate] = await voteOnBlock(
             block,
             responsiveMembers,
+            lockOn,
         )
 
         // Checked before our own tally: even with a quorum for our block, a
@@ -486,6 +487,8 @@ export async function consensusRoutine(): Promise<void> {
         if (lockOn) {
             certified = await precommitPhase(block, round, committee)
             block = certified
+            // The last gate ran beside the precommits; its outcome still decides the round.
+            await lastGate
         }
 
         // Check if the block is valid
@@ -1628,7 +1631,8 @@ async function precommitPhase(
 async function voteOnBlock(
     block: Block,
     shard: Peer[],
-): Promise<[number, number, CommittedReport[]]> {
+    deferLastGate = false,
+): Promise<[number, number, CommittedReport[], Promise<unknown>]> {
     const now = Date.now()
     log.only(
         `[consensusRoutine] Broadcasting block hash to the shard: ${block.hash}`,
@@ -1636,14 +1640,17 @@ async function voteOnBlock(
     const [pro, con, committed] = await broadcastBlockHash(block, shard)
     // await updateValidatorStatus("votedForBlock", true, false, true)
     // Using the secretary to update the local statuses
-    await updateValidatorPhase(6, block.number)
+    const lastGate = updateValidatorPhase(6, block.number)
+    // Awaited by the caller after the precommits when deferred.
+    lastGate.catch(() => undefined)
+    if (!deferLastGate) await lastGate
     log.only(`[consensusRoutine] Votes:\nPro: ${pro}\nCon: ${con}`)
     const end = Date.now()
     log.only(
         `[consensusRoutine] Time taken: ${(end - now) / 1000}s for voting on the block`,
     )
 
-    return [pro, con, committed]
+    return [pro, con, committed, lastGate]
 }
 
 /**
