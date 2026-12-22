@@ -111,6 +111,19 @@ describe("mergeMempools batching", () => {
         expect((received[0] as Array<{ hash: string }>).map(t => t.hash)).toEqual(["theirs"])
     })
 
+    it("keeps the hashes of a pool at the cap within the cap when the peer's reply adds to them", async () => {
+        __setMempoolLimits({ maxTxs: 2 })
+        const peer = fakePeer("0xp1", sent =>
+            sent.txs.length === 0
+                ? { ...ok([tx("c")]), response: { txs: [tx("c")], peerlist: [], want: ["a"] } }
+                : ok(),
+        )
+        await mergeMempools([tx("a"), tx("b")], [peer], 7)
+        expect(peer.requests).toHaveLength(2)
+        expect(peer.requests[1].txs.map((t: any) => t.hash)).toEqual(["a"])
+        expect(peer.requests[1].have).toEqual(["a", "b"])
+    })
+
     it("always sends in full, and once, the identity txs its request vouches for", async () => {
         const identity = { hash: "id", content: { from: "0xa", type: "identity", data: ["web2", {}] }, signature: {} } as never
         const peer = fakePeer("0xp1", (sent: any) =>

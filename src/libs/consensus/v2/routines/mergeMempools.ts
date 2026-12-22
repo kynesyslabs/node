@@ -10,6 +10,7 @@ import {
 import { getSharedState } from "@/utilities/sharedState"
 import {
     capMergeReply,
+    getMempoolLimits,
     splitMergeBatches,
 } from "@/libs/blockchain/mempoolLimits"
 import {
@@ -155,7 +156,8 @@ export async function mergeMempools(
                     const got = (Array.isArray(reply.txs) ? reply.txs : [])
                         .map(tx => (tx as { hash?: unknown })?.hash)
                         .filter((hash): hash is string => typeof hash === "string")
-                    held = [...have, ...got]
+                    // The peer refuses a hash list longer than its pool cap
+                    held = [...have, ...got].slice(0, getMempoolLimits().maxTxs)
                     last = await call(buildRequest(wanted, undefined, held))
                     if (!last) return outcomes
                 }

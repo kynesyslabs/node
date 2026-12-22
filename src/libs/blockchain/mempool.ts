@@ -1345,7 +1345,8 @@ export default class Mempool {
             pending,
             balances: new Map(),
             committed: new Map(),
-            hashes: new Set(hashes),
+            // A tx the pool already holds keeps its debit in the payer's pooled total
+            hashes: new Set(hashes.filter(hash => !pooled.has(hash))),
             rows: [],
             stored: [],
             flush: async () => {
