@@ -224,6 +224,11 @@ function installPool() {
         exists: async ({ where }: { where: { hash: string } }) =>
             pool.some(h => h.hash === where.hash),
         findOne: async () => ({ nonce: nonceOfAccount }),
+        // The batch's reads: pooled hashes, and the confirmed nonce of each account.
+        find: async ({ where }: { where: { hash?: { value: string[] }; pubkey?: { value: string[] } } }) =>
+            where.pubkey
+                ? where.pubkey.value.map(pubkey => ({ pubkey, nonce: nonceOfAccount }))
+                : pool.filter(h => where.hash?.value.includes(h.hash)).map(h => ({ hash: h.hash })),
     }
     const em = {
         query: async () => undefined,
@@ -234,6 +239,7 @@ function installPool() {
         delete: async () => ({ affected: 0 }),
         createQueryBuilder: queryBuilder,
         manager: {
+            getRepository: () => store,
             transaction: async (a: unknown, b?: unknown) => {
                 const fn = (typeof a === "function" ? a : b) as (e: unknown) => Promise<unknown>
                 calls.push("tx:begin")
@@ -1076,5 +1082,33 @@ describe("free transaction eviction ranking", () => {
         }
         expect(getAccountBalance).not.toHaveBeenCalled()
         expect(pool.map(h => h.hash).sort()).toEqual(["0xpaid1", "0xpaid2"])
+    })
+})
+
+describe("gossiped txs that wait for the pool lock together", () => {
+    const together = async (txs: any[]) => {
+        const release = await Mempool.lock.acquire()
+        const waiting = txs.map(gossip)
+        release()
+        return (await Promise.all(waiting)).map(out => out.error)
+    }
+
+    it("are admitted on one set of reads and one insert", async () => {
+        nonceEnforced = true
+        const usage = jest.spyOn(Mempool as any, "getUsage")
+        const errors = await together([1, 2, 3].map(nonce => makeTx({ from: "0xalice", nonce })))
+        expect(errors).toEqual(["", "", ""])
+        expect(usage).toHaveBeenCalledTimes(1)
+        expect(insertedRows.map(row => row.nonce)).toEqual([1, 2, 3])
+        expect(calls).toEqual([])
+    })
+
+    it("count each other against the sender cap, and a refused one is not stored", async () => {
+        nonceEnforced = true
+        __setMempoolLimits({ maxPerSender: 2 })
+        const errors = await together([1, 2, 3].map(nonce => makeTx({ from: "0xalice", nonce })))
+        expect(errors.slice(0, 2)).toEqual(["", ""])
+        expect(errors[2]).toMatch(/Too many pending transactions from this sender \(limit 2\)/)
+        expect(insertedRows.map(row => row.nonce)).toEqual([1, 2])
     })
 })
