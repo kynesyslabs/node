@@ -2673,10 +2673,44 @@ export default class Mempool {
         return kept
     }
 
+    /** Hashes a member's merge request is checking and storing right now. */
+    private static merging = new Set<string>()
+
     public static async receive(
         incoming: Transaction[],
         returnDiff = true,
         options: ReceiveOptions = {},
+    ) {
+        if (options.mergePeer === undefined || options.rebuild === true || options.lockedCandidate === true) {
+            return this.receiveNow(incoming, returnDiff, options)
+        }
+        // Members send the same txs within the same second: the first
+        // request to carry a hash checks and stores it, the others skip it.
+        const mine = new Set<string>()
+        const busy = new Set<string>()
+        for (const tx of incoming) {
+            const hash = tx?.hash
+            if (typeof hash !== "string" || hash.length === 0) continue
+            if (mine.has(hash)) continue
+            if (this.merging.has(hash)) {
+                busy.add(hash)
+            } else {
+                this.merging.add(hash)
+                mine.add(hash)
+            }
+        }
+        try {
+            return await this.receiveNow(incoming, returnDiff, options, busy)
+        } finally {
+            for (const hash of mine) this.merging.delete(hash)
+        }
+    }
+
+    private static async receiveNow(
+        incoming: Transaction[],
+        returnDiff: boolean,
+        options: ReceiveOptions,
+        busy?: Set<string>,
     ) {
         const capped = blockCapsActiveForPendingBlock()
         if (incoming.length === 0) {
@@ -2759,7 +2793,7 @@ export default class Mempool {
         // in the json body, still reaches the rows the edits write. Checked
         // first, since the chain lookup below queries by the hash.
         const unseenCandidates = incoming.filter(tx => {
-            if (existingHashes[tx.hash]) return false
+            if (existingHashes[tx.hash] || busy?.has(tx.hash)) return false
             // One peer's tx that a check throws on is refused alone; it must
             // not end the merge of every other tx with it.
             let unstorable: string | null

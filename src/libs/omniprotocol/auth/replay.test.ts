@@ -128,6 +128,15 @@ function signedFrame(
 const verify = (m: any) => SignatureVerifier.verify(m.auth, m.header, m.payload, true)
 
 describe("Omni auth replay", () => {
+    it("hashes a payload to the same Keccak-256 as before", async () => {
+        const { payloadHash } = await import("./signedData")
+        const { keccak_256 } = await import("@noble/hashes/sha3.js")
+        for (const size of [0, 1, 135, 136, 137, 200_000]) {
+            const payload = Buffer.alloc(size, 7)
+            expect(payloadHash(payload).equals(Buffer.from(keccak_256(payload)))).toBe(true)
+        }
+    })
+
     it("accepts a frame from the real sender once", async () => {
         const m = await sentFrame()
         expect((await verify(m)).valid).toBe(true)

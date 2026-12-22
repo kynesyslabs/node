@@ -575,6 +575,22 @@ describe("Mempool.receive admission", () => {
         }
     })
 
+    it("checks a tx two members send at once only for the first request", async () => {
+        balanceCheckFork = false
+        poolValidate.mockClear()
+        await Promise.all([
+            Mempool.receive(["0xa", "0xb", "0xb"].map(h => tx(h, 100)), false, { mergePeer: "0xp1" }),
+            Mempool.receive(["0xb", "0xc"].map(h => tx(h, 100)), false, { mergePeer: "0xp2" }),
+        ])
+        const verified = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+        expect(verified.sort()).toEqual(["0xa", "0xb", "0xc"])
+        expect(insertedRows.map((row: { hash: string }) => row.hash).sort()).toEqual(["0xa", "0xb", "0xc"])
+        // Nothing stays marked once both requests are done
+        poolValidate.mockClear()
+        await Mempool.receive([tx("0xd", 100)], false, { mergePeer: "0xp2" })
+        expect(poolValidate.mock.calls).toHaveLength(1)
+    })
+
     it("answers an empty request with nothing when no diff is wanted", async () => {
         mempoolRows = [tx("0xa", 100)]
         expect((await Mempool.receive([], false)).mempool).toEqual([])
