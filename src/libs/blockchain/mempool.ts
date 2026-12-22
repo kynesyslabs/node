@@ -533,12 +533,6 @@ export default class Mempool {
         }, {})
     }
 
-    /** Of `hashes`, the ones a merge in this round would not find pooled. */
-    public static async unpooledAtRound(hashes: string[]): Promise<string[]> {
-        const pooled = await this.getMempoolHashMap(SecretaryManager.lastBlockRef)
-        return hashes.filter(hash => !pooled[hash])
-    }
-
     public static async getTransactionsByHashes(hashes: string[]) {
         return await this.repo.find({ where: { hash: In(hashes) } })
     }

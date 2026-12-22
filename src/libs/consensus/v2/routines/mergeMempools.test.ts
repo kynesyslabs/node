@@ -75,7 +75,7 @@ function fakePeer(identity: string, reply: (sent: any) => any) {
 
 const ok = (txs: unknown[] = []) => ({
     result: 200,
-    response: { txs, peerlist: [], want: [] as string[] },
+    response: { txs, peerlist: [] },
     require_reply: false,
     extra: "",
 })
@@ -88,47 +88,12 @@ beforeEach(() => {
 })
 
 describe("mergeMempools batching", () => {
-    it("sends a pool within the caps as its hashes, and nothing more to a peer that holds it all", async () => {
+    it("sends a pool within the caps as one request", async () => {
         const peer = fakePeer("0xp1", () => ok())
         await mergeMempools([tx("a"), tx("b")], [peer], 7)
         expect(peer.requests).toHaveLength(1)
-        expect(peer.requests[0].txs).toHaveLength(0)
-        expect(peer.requests[0].have).toEqual(["a", "b"])
+        expect(peer.requests[0].txs).toHaveLength(2)
         expect(peer.requests[0].blockRef).toBe(7)
-    })
-
-    it("sends in full only the txs the peer says it lacks, and names what the peer already sent", async () => {
-        const peer = fakePeer("0xp1", (sent: any) =>
-            sent.txs.length === 0
-                ? { ...ok(), response: { txs: [tx("theirs")], peerlist: [], want: ["b", "unknown"] } }
-                : ok(),
-        )
-        await mergeMempools([tx("a"), tx("b")], [peer], 7)
-        expect(peer.requests.map((r: any) => [r.txs.map((t: any) => t.hash), r.have])).toEqual([
-            [[], ["a", "b"]],
-            [["b"], ["a", "b", "theirs"]],
-        ])
-        expect((received[0] as Array<{ hash: string }>).map(t => t.hash)).toEqual(["theirs"])
-    })
-
-    it("always sends in full, and once, the identity txs its request vouches for", async () => {
-        const identity = { hash: "id", content: { from: "0xa", type: "identity", data: ["web2", {}] }, signature: {} } as never
-        const peer = fakePeer("0xp1", (sent: any) =>
-            sent.txs.length === 1 && sent.txs[0].hash === "id"
-                ? { ...ok(), response: { txs: [], peerlist: [], want: ["id", "a"] } }
-                : ok(),
-        )
-        await mergeMempools([tx("a"), identity], [peer], 7)
-        expect(peer.requests.map((r: any) => r.txs.map((t: any) => t.hash))).toEqual([["id"], ["a"]])
-    })
-
-    it("sends the pool in full to a peer that does not say which hashes it wants", async () => {
-        const peer = fakePeer("0xp1", () => ({ ...ok(), response: { txs: [], peerlist: [] } }))
-        await mergeMempools([tx("a"), tx("b")], [peer], 7)
-        expect(peer.requests.map((r: any) => [r.txs.length, r.have])).toEqual([
-            [0, ["a", "b"]],
-            [2, undefined],
-        ])
     })
 
     it("names the member each reply tx came from, skips empty hashes, and does not ask for an unused diff", async () => {
@@ -189,15 +154,15 @@ describe("mergeMempools batching", () => {
     it("asks for the rest of a peer's pool when its reply says there is more", async () => {
         const peer = fakePeer("0xp1", (sent: any) =>
             sent.after === undefined
-                ? { ...ok([tx("a"), tx("b")]), response: { txs: [tx("a"), tx("b")], peerlist: [], more: true, want: [] } }
+                ? { ...ok([tx("a"), tx("b")]), response: { txs: [tx("a"), tx("b")], peerlist: [], more: true } }
                 : sent.after === "b"
                   ? ok([tx("c")])
                   : ok(),
         )
         await mergeMempools([tx("own")], [peer], 7)
-        // The follow-up carries no txs: the peer already holds ours.
+        // The follow-up carries no txs: ours already went in the first request.
         expect(peer.requests.map((r: any) => [r.txs.length, r.after])).toEqual([
-            [0, undefined],
+            [1, undefined],
             [0, "b"],
         ])
         expect((received[0] as Array<{ hash: string }>).map(t => t.hash).sort()).toEqual([
