@@ -17,6 +17,13 @@ import { isMergePeerEligible } from "../consensus/mergePeerEligibility"
 import { Config } from "src/config"
 import { getAuthContext } from "./authContext"
 import {
+    gateEnabled,
+    getGatewayContext,
+    isDirectLoopback,
+    verifyGatewayRequest,
+} from "./gateway/gatewayAuth"
+import { GATEWAY_REQUIRED, isUngatedGet, isUngatedRpc } from "./gateway/gatewayPolicy"
+import {
     audienceKey,
     BODY_BOUND_GCR_ROUTINES,
     BODY_BOUND_METHODS,
@@ -123,6 +130,25 @@ export async function serverRpcBun() {
         return await next()
     })
     server.use(cors())
+    // A gateway's signature is checked before the rate limiter, which then
+    // counts the request against the client the gateway signed for.
+    server.use(async (req, next) => {
+        const url = new URL(req.url)
+        const verdict = verifyGatewayRequest(req, url)
+        if (verdict && "error" in verdict) {
+            return jsonResponse({ result: 401, response: verdict.error }, 401)
+        }
+        if (
+            req.method !== "POST" &&
+            !verdict &&
+            gateEnabled() &&
+            !isUngatedGet(url.pathname) &&
+            !isDirectLoopback(req, server.server?.requestIP(req)?.address)
+        ) {
+            return jsonResponse({ result: 403, response: GATEWAY_REQUIRED }, 403)
+        }
+        return await next()
+    })
     server.use(rateLimiter.createMiddleware())
     server.use(
         bodyLimit({
@@ -575,6 +601,7 @@ export async function serverRpcBun() {
                 rpcMaxBodyBytes,
                 reservedMergeBytes.get(req),
                 rateLimiter.isTrustedInternalRequest(req, clientIP),
+                getGatewayContext(req)?.bodyHash,
             )
             if ("error" in body) {
                 return jsonResponse({ error: body.error }, body.status)
@@ -597,6 +624,18 @@ export async function serverRpcBun() {
                 return jsonResponse(
                     { error: "Invalid request format. Not an RPCRequest" },
                     400,
+                )
+            }
+
+            if (
+                gateEnabled() &&
+                !getGatewayContext(req) &&
+                !isUngatedRpc(payload) &&
+                !isDirectLoopback(req, server.server?.requestIP(req)?.address)
+            ) {
+                return jsonResponse(
+                    { result: 403, response: GATEWAY_REQUIRED, require_reply: false, extra: null },
+                    403,
                 )
             }
 

@@ -69,6 +69,8 @@ export async function readRpcBody(
     preReservedBytes?: number,
     /** The request is signed by a validator or this node (verified before the body is read). */
     trustedSender = false,
+    /** The body hash a gateway signed for this request, when one forwarded it. */
+    gatewayBodyHash?: string,
 ): Promise<RpcBody> {
     const raw = new Uint8Array(await req.arrayBuffer())
     const large = raw.length > maxBytes
@@ -109,6 +111,14 @@ export async function readRpcBody(
                 status: 401,
                 error: "Request body does not match the signed body hash",
             }
+        }
+    }
+
+    if (gatewayBodyHash !== undefined && Hashing.sha256Bytes(raw) !== gatewayBodyHash) {
+        return {
+            ok: false,
+            status: 401,
+            error: "Request body does not match the gateway's signed body hash",
         }
     }
 
