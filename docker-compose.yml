@@ -284,7 +284,7 @@ services:
       # Consensus: sit out rounds while a peer's fork schedule differs
       FORK_SCHEDULE_MISMATCH_POLICY: ${FORK_SCHEDULE_MISMATCH_POLICY:-abstain}
       # Logging & misc
-      LOG_LEVEL: ${LOG_LEVEL:-debug}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       PROD: ${PROD:-false}
       L2PS_ZK_ENABLED: ${L2PS_ZK_ENABLED:-false}
       L2PS_SETTLEMENT_PROVERS: ${L2PS_SETTLEMENT_PROVERS:-1}
