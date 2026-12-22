@@ -178,6 +178,39 @@ export type AdmissionOrigin = "rpc" | "gossip" | "internal"
 
 export interface AddTransactionOptions {
     origin?: AdmissionOrigin
+    /** The reads and pending rows shared by the gossiped txs admitted in one hold of the pool lock. */
+    batch?: AdmissionBatch
+}
+
+/**
+ * What one hold of the pool lock read once for the gossiped txs it admits,
+ * kept current as each is accepted, and the rows waiting for one insert.
+ */
+export interface AdmissionBatch {
+    /** Set once the pool changed in a way the reads below do not follow. */
+    stale: boolean
+    tip: number
+    onChain: Set<string>
+    pooled: Set<string>
+    senderCounts: Map<string, number>
+    usage: PoolUsage
+    nonces: Map<string, number>
+    pending: Map<string, number[]>
+    balances: Map<string, bigint>
+    committed: Map<string, bigint>
+    hashes: Set<string>
+    rows: Array<{ hash: string }>
+    /** Called with whether the insert went through, once `rows` are written. */
+    stored: Array<(ok: boolean) => void>
+    /** Writes `rows`, so a read of the pool sees them. */
+    flush: () => Promise<void>
+}
+
+interface GossipAdmission {
+    tx: Transaction & { reference_block: number }
+    options: AddTransactionOptions
+    refusal?: (batch?: AdmissionBatch) => Promise<string | null>
+    done: (result: { confirmationBlock: number | null; error: string }) => void
 }
 
 export interface ReceiveOptions {
@@ -234,6 +267,14 @@ export interface ReceiveOptions {
 }
 
 const AGE_SWEEP_MIN_INTERVAL_MS = 2_000
+
+// The merge's insert takes the pool lock ahead of queued single admissions.
+const MERGE_LOCK_PRIORITY = 1
+
+// Gossiped txs admitted in one hold of the pool lock.
+const GOSSIP_BATCH_MAX = 64
+
+const ADMISSION_FAILED = { confirmationBlock: null, error: "Error: Failed to add transaction to mempool" }
 
 // At a full pool, a gossiped tx may try to evict at most once per interval.
 // A try reads every held tx under the mempool lock, and gossip brings every
@@ -490,6 +531,12 @@ export default class Mempool {
             acc[tx.hash] = true
             return acc
         }, {})
+    }
+
+    /** Of `hashes`, the ones a merge in this round would not find pooled. */
+    public static async unpooledAtRound(hashes: string[]): Promise<string[]> {
+        const pooled = await this.getMempoolHashMap(SecretaryManager.lastBlockRef)
+        return hashes.filter(hash => !pooled[hash])
     }
 
     public static async getTransactionsByHashes(hashes: string[]) {
@@ -838,6 +885,7 @@ export default class Mempool {
         tx: PoolTx,
         origin: AdmissionOrigin,
         exempt: "sender" | "all" | false = false,
+        batch?: AdmissionBatch,
     ): Promise<{ reason: MempoolRejectReason } | { evict: string[] }> {
         const refuse = (reason: MempoolRejectReason) => {
             countMempoolRejection(reason)
@@ -853,7 +901,7 @@ export default class Mempool {
         if (stale) return refuse(stale)
 
         // The sweep deletes rows, and the merge round must see a stable pool.
-        if (!getSharedState.inConsensusLoop) {
+        if (!batch && !getSharedState.inConsensusLoop) {
             await this.pruneExpiredByAge(now)
         }
 
@@ -862,19 +910,21 @@ export default class Mempool {
                 ? tx.content.from.toLowerCase()
                 : null
         if (sender !== null && !exempt) {
-            const counts = await this.countPendingBySenders([sender])
+            const counts = batch ? batch.senderCounts : await this.countPendingBySenders([sender])
             if ((counts.get(sender) ?? 0) >= limits.maxPerSender) {
                 return refuse("sender_limit")
             }
         }
 
-        const usage = await this.getUsage()
+        const usage = batch ? batch.usage : await this.getUsage()
         const bytes = txStoredBytes(tx)
         const countFull = usage.count + 1 > limits.maxTxs
         const bytesFull = usage.bytes + bytes > limits.maxBytes
         if (!countFull && !bytesFull) {
             return { evict: [] }
         }
+        // The reads below go to the pool.
+        await batch?.flush()
 
         const full: MempoolRejectReason = countFull ? "pool_full" : "bytes_full"
         // Deleting a held tx while a round runs would change the pool the
@@ -1117,8 +1167,15 @@ export default class Mempool {
         transaction: Transaction & { reference_block: number },
         blockRef?: number,
         options?: AddTransactionOptions,
-        refusal?: () => Promise<string | null>,
+        refusal?: (batch?: AdmissionBatch) => Promise<string | null>,
     ) {
+        // Gossiped txs wait for the lock together and share its reads.
+        if (options?.origin === "gossip" && blockRef === undefined) {
+            return await new Promise<Parameters<GossipAdmission["done"]>[0]>(done => {
+                this.gossipQueue.push({ tx: transaction, options, refusal, done })
+                void this.drainGossip()
+            })
+        }
         return await this.lock.runExclusive(async () => {
             const reason = refusal ? await refusal() : null
             if (reason !== null) return { confirmationBlock: null, error: reason }
@@ -1202,9 +1259,9 @@ export default class Mempool {
             tx,
             undefined,
             { origin: "gossip" },
-            async () => {
+            async batch => {
                 try {
-                    return await this.feePayerBalanceRefusal(tx, head)
+                    return await this.feePayerBalanceRefusal(tx, batch?.tip ?? head, batch?.balances, batch?.committed, batch?.hashes)
                 } catch (e) {
                     // The database error stays in the log; the reason goes back to the publisher.
                     log.error(`[Mempool.ingestGossiped] fee payer balance read failed for ${tx.hash}: ${e instanceof Error ? e.message : String(e)}`)
@@ -1216,6 +1273,145 @@ export default class Mempool {
             return { accepted: false, reason: error }
         }
         return { accepted: true, confirmationBlock }
+    }
+
+    private static gossipQueue: GossipAdmission[] = []
+    private static gossipDraining = false
+
+    /** Admits the queued gossiped txs, up to GOSSIP_BATCH_MAX in each hold of the pool lock. */
+    private static async drainGossip(): Promise<void> {
+        if (this.gossipDraining) return
+        this.gossipDraining = true
+        try {
+            while (this.gossipQueue.length > 0) {
+                await this.lock.runExclusive(() => this.admitBatch(this.gossipQueue.splice(0, GOSSIP_BATCH_MAX)))
+            }
+        } finally {
+            this.gossipDraining = false
+        }
+    }
+
+    private static async admitBatch(items: GossipAdmission[]): Promise<void> {
+        let next = 0
+        while (next < items.length) {
+            let batch: AdmissionBatch | null = null
+            try {
+                batch = await this.seedBatch(items.slice(next).map(item => item.tx))
+            } catch (error) {
+                log.warning(`[Mempool.ingestGossiped] shared reads failed, admitting one by one: ${error instanceof Error ? error.message : String(error)}`)
+            }
+            if (batch === null) {
+                while (next < items.length) await this.admitOne(items[next++], null)
+                return
+            }
+            while (next < items.length && !batch.stale && batch.tip === (getSharedState.lastBlockNumber ?? 0)) {
+                await this.admitOne(items[next++], batch)
+            }
+            await batch.flush()
+        }
+    }
+
+    /** One read of what admitting each of `txs` reads: see AdmissionBatch. */
+    private static async seedBatch(txs: Transaction[]): Promise<AdmissionBatch> {
+        const tip = getSharedState.lastBlockNumber ?? 0
+        if (!getSharedState.inConsensusLoop) await this.pruneExpiredByAge()
+        const hashes = txs.map(tx => tx.hash)
+        const senders = new Set<string>()
+        const accounts = new Set<string>()
+        const ruled = new Set<string>()
+        for (const tx of txs) {
+            const { senderFrom, nonceAccount, nonceRule } = this.nonceTarget(tx, tip)
+            if (senderFrom) senders.add(senderFrom)
+            if (nonceAccount) accounts.add(nonceAccount)
+            if (nonceAccount && nonceRule) ruled.add(nonceAccount)
+        }
+        const onChain = await Chain.getExistingTransactionHashes(hashes)
+        const pooled = await this.pooledHashes(this.repo, hashes)
+        const senderCounts = await this.countPendingBySenders([...senders])
+        const usage = await this.getUsage()
+        const nonceRows = accounts.size === 0 ? [] : await this.repo.manager.getRepository(GCRMain).find({
+            where: { pubkey: In([...accounts]) },
+            select: ["pubkey", "nonce"],
+        })
+        const pending = await this.pendingByAccount(this.repo, [...ruled], tip)
+        const batch: AdmissionBatch = {
+            stale: false,
+            tip,
+            onChain,
+            pooled,
+            senderCounts,
+            usage,
+            nonces: new Map(nonceRows.map(row => [row.pubkey, row.nonce])),
+            pending,
+            balances: new Map(),
+            committed: new Map(),
+            // A tx the pool already holds keeps its debit in the payer's pooled total
+            hashes: new Set(hashes.filter(hash => !pooled.has(hash))),
+            rows: [],
+            stored: [],
+            flush: async () => {
+                if (batch.rows.length === 0) return
+                const rows = batch.rows.splice(0)
+                const stored = batch.stored.splice(0)
+                let ok = true
+                try {
+                    await chunkedInsert(this.repo, MempoolTx, rows)
+                } catch (error) {
+                    ok = false
+                    batch.stale = true
+                    log.error(`[Mempool.ingestGossiped] Error saving ${rows.length} txs: ${error instanceof Error ? error.message : String(error)}`)
+                }
+                for (const settle of stored) settle(ok)
+            },
+        }
+        if (isForkActive("mempoolBalanceCheck", tip)) {
+            const judgeable = txs.filter(tx => {
+                try {
+                    this.feePayerDebit(tx, tip)
+                    return true
+                } catch {
+                    return false
+                }
+            })
+            await this.seedPooledDebits(judgeable, tip, batch.committed, batch.hashes)
+            await this.seedPayerBalances(judgeable, tip, batch.balances)
+        }
+        return batch
+    }
+
+    /**
+     * Judges one gossiped tx against `batch` and queues its row, or stores it
+     * on its own where the batch's reads do not cover it (or there are none).
+     */
+    private static async admitOne(item: GossipAdmission, batch: AdmissionBatch | null): Promise<void> {
+        const { tx, options, refusal } = item
+        const type = tx.content?.type as string | undefined
+        // Seat and L2PS batch txs read the pool their own way.
+        if (batch && (type === "l2psBatch" || (type !== undefined && SEAT_TX_TYPES.has(type)))) {
+            await batch.flush()
+            batch.stale = true
+        }
+        const shared = batch && !batch.stale ? batch : undefined
+        const committed = new Map(shared?.committed)
+        let result: Parameters<GossipAdmission["done"]>[0]
+        try {
+            const reason = refusal ? await refusal(shared) : null
+            result = reason !== null
+                ? { confirmationBlock: null, error: reason }
+                : await this.storeTransaction(tx, undefined, { ...options, batch: shared })
+        } catch {
+            result = ADMISSION_FAILED
+        }
+        if (shared && !result.error && shared.rows.at(-1)?.hash === tx.hash) {
+            shared.stored.push(ok => item.done(ok ? result : ADMISSION_FAILED))
+            return
+        }
+        if (shared && result.error) {
+            // A refused tx debits its payer nothing.
+            shared.committed.clear()
+            for (const [key, total] of committed) shared.committed.set(key, total)
+        }
+        item.done(result)
     }
 
     /**
@@ -1287,7 +1483,7 @@ export default class Mempool {
         )
         let feeRemoves: GCREditBalance[]
         try {
-            feeRemoves = deriveFeeEditsForApply(tx).filter(
+            feeRemoves = deriveFeeEditsForApply(tx, true).filter(
                 edit => edit.type === "balance" && edit.operation === "remove",
             )
         } catch {
@@ -1604,7 +1800,8 @@ export default class Mempool {
             }
         }
 
-        const txExists = await Chain.checkTxExists(transaction.hash)
+        let batch = options.batch && !options.batch.stale ? options.batch : undefined
+        const txExists = batch ? batch.onChain.has(transaction.hash) : await Chain.checkTxExists(transaction.hash)
         if (txExists) {
             return {
                 confirmationBlock: null,
@@ -1612,7 +1809,7 @@ export default class Mempool {
             }
         }
 
-        const mempoolTx = await this.checkTransactionByHash(transaction.hash)
+        const mempoolTx = batch ? batch.pooled.has(transaction.hash) : await this.checkTransactionByHash(transaction.hash)
         if (mempoolTx) {
             return {
                 confirmationBlock: null,
@@ -1690,6 +1887,7 @@ export default class Mempool {
                 : senderFrom !== null && senderFrom === ownIdentityHex
                   ? "sender"
                   : false,
+            batch,
         )
         if ("reason" in verdict) {
             const refusal = rejectMessage(verdict.reason)
@@ -1708,16 +1906,28 @@ export default class Mempool {
             recordDropped(stranded, "nonce_stranded")
         }
 
-        if (
+        const onNoncePath =
             senderFrom &&
             typeof txNonce === "number" &&
             !isOwnSystemRelayTx &&
             (nonceRule || isForkActive("nonceEnforcement", blockHeight))
-        ) {
+        // Stored on its own: the batch's rows go in first, and its reads do
+        // not follow what this store does to the pool.
+        if (batch && (evict.length > 0 || !onNoncePath)) {
+            await batch.flush()
+            batch.stale = true
+            batch = undefined
+        }
+        const shared = batch
+
+        if (onNoncePath) {
             try {
-                const result = await this.repo.manager.transaction(
-                    "READ COMMITTED",
-                    async em => {
+                // `em` is null in a batch: the pool lock is held, both hashes
+                // were looked up above, and the row waits for the batch's insert.
+                const admit = async (em: EntityManager | null) => {
+                    const mempoolRepo = em ? em.getRepository(MempoolTx) : this.repo
+                    let accountNonce = shared?.nonces.get(nonceAccount) ?? 0
+                    if (em) {
                         // Postgres advisory locks operate on signed
                         // bigint keys. `hashtext()` returns a 32-bit
                         // signed int — ample collision space for
@@ -1742,7 +1952,6 @@ export default class Mempool {
                             }
                         }
 
-                        const mempoolRepo = em.getRepository(MempoolTx)
                         const hashExists = await mempoolRepo.exists({
                             where: { hash: transaction.hash },
                         })
@@ -1757,61 +1966,82 @@ export default class Mempool {
                         const account = await gcrRepo.findOne({
                             where: { pubkey: nonceAccount },
                         })
+                        accountNonce = account?.nonce ?? 0
+                    }
 
-                        const accountNonce = account?.nonce ?? 0
-                        if (txNonce <= accountNonce) {
-                            log.error(
-                                `[Mempool.addTransaction] Invalid nonce for ${nonceAccount}: ` +
-                                    `tx.content.nonce=${txNonce}, expected >=${accountNonce + 1} `,
-                            )
-
-                            return {
-                                confirmationBlock: null,
-                                error:
-                                    "Invalid nonce for transaction: " +
-                                    transaction.hash +
-                                    " (expected >= " +
-                                    (accountNonce + 1) +
-                                    ")",
-                            }
-                        }
-
-                        if (nonceRule) {
-                            const pending = await this.pendingByAccount(
-                                mempoolRepo, [nonceAccount], blockHeight, new Set(evict),
-                            )
-                            const decision = await this.checkNonce(
-                                transaction, accountNonce, pending.get(nonceAccount) ?? [], blockHeight, mempoolRepo,
-                            )
-                            if (decision.error) return { confirmationBlock: null, error: decision.error }
-                            waitingBytes = decision.bytes
-                        }
-
-                        if (evict.length > 0) {
-                            // A round can start between the admission check
-                            // and this delete.
-                            if (getSharedState.inConsensusLoop) {
-                                countMempoolRejection("pool_full")
-                                return {
-                                    confirmationBlock: null,
-                                    error: rejectMessage("pool_full"),
-                                }
-                            }
-                            evicted = await this.removeTransactionsByHashes(evict, em, stranded)
-                        }
-                        const saved = await mempoolRepo.save({
-                            ...transaction,
-                            timestamp: BigInt(transaction.content.timestamp),
-                            nonce: transaction.content.nonce,
-                            blockNumber: blockRef,
-                        })
+                    if (txNonce <= accountNonce) {
+                        log.error(
+                            `[Mempool.addTransaction] Invalid nonce for ${nonceAccount}: ` +
+                                `tx.content.nonce=${txNonce}, expected >=${accountNonce + 1} `,
+                        )
 
                         return {
-                            confirmationBlock: saved.blockNumber,
-                            error: "",
+                            confirmationBlock: null,
+                            error:
+                                "Invalid nonce for transaction: " +
+                                transaction.hash +
+                                " (expected >= " +
+                                (accountNonce + 1) +
+                                ")",
                         }
-                    },
-                )
+                    }
+
+                    if (nonceRule) {
+                        const pending = shared ? shared.pending : await this.pendingByAccount(
+                            mempoolRepo, [nonceAccount], blockHeight, new Set(evict),
+                        )
+                        const decision = await this.checkNonce(
+                            transaction, accountNonce, pending.get(nonceAccount) ?? [], blockHeight, mempoolRepo, undefined, shared?.flush,
+                        )
+                        if (decision.error) return { confirmationBlock: null, error: decision.error }
+                        waitingBytes = decision.bytes
+                    }
+
+                    if (em && evict.length > 0) {
+                        // A round can start between the admission check
+                        // and this delete.
+                        if (getSharedState.inConsensusLoop) {
+                            countMempoolRejection("pool_full")
+                            return {
+                                confirmationBlock: null,
+                                error: rejectMessage("pool_full"),
+                            }
+                        }
+                        evicted = await this.removeTransactionsByHashes(evict, em, stranded)
+                    }
+                    const row = {
+                        ...transaction,
+                        timestamp: BigInt(transaction.content.timestamp),
+                        nonce: transaction.content.nonce,
+                        blockNumber: blockRef as number,
+                    }
+                    if (shared) {
+                        shared.rows.push(row)
+                        return { confirmationBlock: row.blockNumber, error: "" }
+                    }
+                    const saved = await mempoolRepo.save(row)
+
+                    return {
+                        confirmationBlock: saved.blockNumber,
+                        error: "",
+                    }
+                }
+                const result = shared
+                    ? await admit(null)
+                    : await this.repo.manager.transaction("READ COMMITTED", admit)
+                if (result.error === "" && shared) {
+                    // What the batch read, as the pool will stand with this row in.
+                    shared.pooled.add(transaction.hash)
+                    shared.senderCounts.set(senderFrom, (shared.senderCounts.get(senderFrom) ?? 0) + 1)
+                    shared.usage = { count: shared.usage.count + 1, bytes: shared.usage.bytes + txStoredBytes(transaction) }
+                    if (expectsNonceEdit(transaction) && this.currentReference(transaction, blockHeight) && Number.isSafeInteger(txNonce)) {
+                        const key = hexAccountKey(transaction.content.from_ed25519_address || transaction.content.from)
+                        shared.pending.set(key, [...(shared.pending.get(key) ?? []), txNonce])
+                    }
+                    const bytes = waitingBytes
+                    if (bytes > 0) shared.stored.push(ok => { if (ok) this.gapped.note(transaction.hash, bytes) })
+                    return result
+                }
                 // Only once the commit has removed the victims; a refusal
                 // returned from inside the callback evicts nothing.
                 if (result.error === "") {
@@ -2362,7 +2592,7 @@ export default class Mempool {
 
     private static async checkNonce(
         tx: Transaction, confirmed: number, pending: number[], head: number,
-        repo: Repository<MempoolTx>, batchBytes?: number,
+        repo: Repository<MempoolTx>, batchBytes?: number, beforePoolRead?: () => Promise<void>,
     ) {
         const nonce = tx.content.nonce
         const error = this.nonceAdmissionRefusal(nonce, confirmed, pending)
@@ -2376,6 +2606,7 @@ export default class Mempool {
                 : "Challenge reference is outside the current window" }
         }
         const bytes = txStoredBytes(batchBytes === undefined ? tx : mergeRowValues(tx) as Transaction)
+        await beforePoolRead?.()
         const refusal = gappedSenderRefusal(nonce, confirmed, pending) ??
             await this.gapped.refusal((batchBytes ?? 0) + bytes, hashes => this.pooledHashes(repo, hashes))
         return { error: refusal, bytes }
@@ -2449,10 +2680,44 @@ export default class Mempool {
         return kept
     }
 
+    /** Hashes a member's merge request is checking and storing right now. */
+    private static merging = new Set<string>()
+
     public static async receive(
         incoming: Transaction[],
         returnDiff = true,
         options: ReceiveOptions = {},
+    ) {
+        if (options.mergePeer === undefined || options.rebuild === true || options.lockedCandidate === true) {
+            return this.receiveNow(incoming, returnDiff, options)
+        }
+        // Members send the same txs within the same second: the first
+        // request to carry a hash checks and stores it, the others skip it.
+        const mine = new Set<string>()
+        const busy = new Set<string>()
+        for (const tx of incoming) {
+            const hash = tx?.hash
+            if (typeof hash !== "string" || hash.length === 0) continue
+            if (mine.has(hash)) continue
+            if (this.merging.has(hash)) {
+                busy.add(hash)
+            } else {
+                this.merging.add(hash)
+                mine.add(hash)
+            }
+        }
+        try {
+            return await this.receiveNow(incoming, returnDiff, options, busy)
+        } finally {
+            for (const hash of mine) this.merging.delete(hash)
+        }
+    }
+
+    private static async receiveNow(
+        incoming: Transaction[],
+        returnDiff: boolean,
+        options: ReceiveOptions,
+        busy?: Set<string>,
     ) {
         const capped = blockCapsActiveForPendingBlock()
         if (incoming.length === 0) {
@@ -2535,7 +2800,7 @@ export default class Mempool {
         // in the json body, still reaches the rows the edits write. Checked
         // first, since the chain lookup below queries by the hash.
         const unseenCandidates = incoming.filter(tx => {
-            if (existingHashes[tx.hash]) return false
+            if (existingHashes[tx.hash] || busy?.has(tx.hash)) return false
             // One peer's tx that a check throws on is refused alone; it must
             // not end the merge of every other tx with it.
             let unstorable: string | null
@@ -3071,7 +3336,7 @@ export default class Mempool {
             for (const tx of validTransactions) if (options.lockedCandidate && (tx.content?.type as string) === "l2psBatch") this.unprovenLocked.add(tx.hash)
             if (validTransactions.some(tx => (tx.content?.type as string) === "l2psBatch") && !(await reads.state()).settling) this.pooledBatchesChecked = null
         }
-        if (capped || judgeBalances || heldToCeiling) await this.lock.runExclusive(store)
+        if (capped || judgeBalances || heldToCeiling) await this.lock.runExclusive(store, MERGE_LOCK_PRIORITY)
         else await store()
 
         if (!returnDiff) {

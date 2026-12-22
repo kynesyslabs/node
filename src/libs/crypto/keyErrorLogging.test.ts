@@ -1,5 +1,6 @@
 import { expect, it, spyOn } from "bun:test"
 import forge from "node-forge"
+import nodeCrypto from "node:crypto"
 import Cryptography from "./cryptography"
 import { getNodePrivateKey } from "../omniprotocol/integration/keys"
 import { PeerConnection } from "../omniprotocol/transport/PeerConnection"
@@ -78,7 +79,7 @@ it("keeps the signer's error text out of the Ed25519 signing error and its log",
     try {
         getSharedState.genesisBlockHash = "d5".repeat(32)
         for (const [thrown, tag] of thrownValues) {
-            const sign = spyOn(forge.pki.ed25519, "sign").mockImplementation(() => {
+            const sign = spyOn(nodeCrypto, "sign").mockImplementation(() => {
                 throw thrown
             })
             let err: any

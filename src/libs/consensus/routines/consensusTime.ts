@@ -8,6 +8,23 @@ const term = terminalkit.terminal
 
 export const SECRETARY_ROTATION_GRACE_SECONDS = 90
 
+let lastSeenBlockTimestamp: number | null = null
+
+/**
+ * Milliseconds the round trigger sleeps: up to the next round's start when it
+ * falls within `pollMs`, else `pollMs`.
+ */
+export function msUntilConsensusTime(
+    pollMs: number,
+    now = Date.now(),
+    lastTimestamp = lastSeenBlockTimestamp,
+    intervalSeconds = getSharedState.getConsensusTime(),
+): number {
+    if (lastTimestamp === null) return pollMs
+    const wait = (lastTimestamp + intervalSeconds) * 1000 - now
+    return wait > 0 ? Math.min(pollMs, wait + 1) : pollMs
+}
+
 export async function checkConsensusTime(
     flexible = false,
     flextime = 2,
@@ -26,6 +43,7 @@ export async function checkConsensusTime(
     log.debug(`LAST BLOCK: ${lastBlock.hash}`)
     log.debug("--------------------------------")
     const lastTimestamp = lastBlock.content.timestamp
+    lastSeenBlockTimestamp = lastTimestamp
     // REVIEW Using the UTC timestamp as per mainLoop.ts settings
     const currentTimestamp = getNetworkTimestamp() // Date.now()
     const delta = currentTimestamp - lastTimestamp

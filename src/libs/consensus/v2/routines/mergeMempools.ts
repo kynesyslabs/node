@@ -10,6 +10,7 @@ import {
 import { getSharedState } from "@/utilities/sharedState"
 import {
     capMergeReply,
+    getMempoolLimits,
     splitMergeBatches,
 } from "@/libs/blockchain/mempoolLimits"
 import {
@@ -17,6 +18,7 @@ import {
     MERGE_REPLY_MAX_PAGES,
 } from "@/utilities/constants"
 import { contributePeerlist, localPeerlistContribution } from "./peerlistMerge"
+import { proofJudgedAtAdmissionOnly } from "@/libs/blockchain/validation/identityProofKind"
 
 const PEER_CALL_TIMEOUT_MS = 10_000
 
@@ -75,7 +77,7 @@ export async function mergeMempools(
     // before merging anything, so the pool goes out in bounded requests.
     const batches = splitMergeBatches(mempool)
     const peerlist = await localPeerlistContribution(blockRef)
-    const buildRequest = (txs: Transaction[], after?: string): RPCRequest => ({
+    const buildRequest = (txs: Transaction[], after?: string, have?: string[]): RPCRequest => ({
         method: "mempool",
         params: [
             {
@@ -83,9 +85,19 @@ export async function mergeMempools(
                 peerlist,
                 blockRef,
                 ...(after === undefined ? {} : { after }),
+                ...(have === undefined ? {} : { have }),
             },
         ],
     })
+    // A pool that fits one request goes out as its hashes: the peer answers
+    // with the txs we lack and the hashes it wants, and only those are sent
+    // in full. The identity txs this member vouches for always go in full
+    // and in pool order (see noteOffers).
+    const have =
+        batches.length === 1 && mempool.length > 0
+            ? mempool.map(tx => tx.hash)
+            : undefined
+    const vouched = have ? mempool.filter(proofJudgedAtAdmissionOnly) : []
 
     // One peer's requests go out in order and stop at the first failure or
     // at the exchange deadline; the peers are reached in parallel.
@@ -105,6 +117,7 @@ export async function mergeMempools(
                 )
                 return null
             }
+            const sentAt = Date.now()
             const [outcome] = await Promise.allSettled([
                 withTimeout(
                     // One attempt with the whole budget: a receiver still
@@ -120,15 +133,45 @@ export async function mergeMempools(
                 ),
             ])
             outcomes.push(outcome)
+            const sent = (request.params[0] as { txs: unknown[] }).txs.length
+            log.info(
+                `[mergeMempools] ${peer.connection.string} answered request ${outcomes.length} in ${Date.now() - sentAt}ms (${sent} txs sent, ${outcome.status === "fulfilled" ? outcome.value.result : "rejected"})`,
+            )
             return outcome.status === "fulfilled" &&
                 outcome.value.result === 200
                 ? outcome.value
                 : null
         }
         let last: RPCResponse | null = null
-        for (const batch of batches) {
-            last = await call(buildRequest(batch))
+        let held = have
+        if (have) {
+            last = await call(buildRequest(vouched, undefined, have))
             if (!last) return outcomes
+            const reply = last.response as { txs?: unknown; want?: unknown }
+            if (Array.isArray(reply?.want)) {
+                const want = new Set(reply.want)
+                const wanted = mempool.filter(tx => want.has(tx.hash) && !vouched.includes(tx))
+                if (wanted.length > 0) {
+                    // What the first reply carried is not sent back again
+                    const got = (Array.isArray(reply.txs) ? reply.txs : [])
+                        .map(tx => (tx as { hash?: unknown })?.hash)
+                        .filter((hash): hash is string => typeof hash === "string")
+                    // The peer refuses a hash list longer than its pool cap
+                    held = [...have, ...got].slice(0, getMempoolLimits().maxTxs)
+                    last = await call(buildRequest(wanted, undefined, held))
+                    if (!last) return outcomes
+                }
+            } else {
+                // A peer that does not answer with the hashes it wants gets the pool in full
+                held = undefined
+                last = await call(buildRequest(batches[0]))
+                if (!last) return outcomes
+            }
+        } else {
+            for (const batch of batches) {
+                last = await call(buildRequest(batch))
+                if (!last) return outcomes
+            }
         }
         // A pool larger than one reply holds txs other members merged into
         // it after its own requests went out; ask for the rest.
@@ -142,7 +185,7 @@ export async function mergeMempools(
             if (reply?.more !== true || typeof after !== "string") break
             if (previous !== null && after <= previous) break
             previous = after
-            last = await call(buildRequest([], after))
+            last = await call(buildRequest([], after, held))
         }
         return outcomes
     }

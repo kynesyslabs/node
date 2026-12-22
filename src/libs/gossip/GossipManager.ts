@@ -1,3 +1,4 @@
+import { holdHeight } from "src/libs/blockchain/routines/blockInHand"
 import fs from "node:fs"
 import { gossipTxCaller, withAdmissionCaller } from "src/libs/network/admissionCaller"
 import { mayDialGossipOf } from "./gossipDialGate"
@@ -58,6 +59,7 @@ import {
 } from "./metrics"
 import {
     INBOUND_SILENCE_MS,
+    shouldRedial,
     judgeSidecarHealth,
     relaunchDelayMs,
     RestartBudget,
@@ -189,6 +191,7 @@ export class GossipManager {
     private lingering: ChildProcess | null = null
     private lastSilenceProbeAt = 0
     private aloneLogged = false
+    private lastRedialAt = 0
     private sidecarTail: string[] = []
     /** Budget refusals in a row; grows the backoff for a sidecar that keeps dying after a good launch. */
     private flapStreak = 0
@@ -289,6 +292,7 @@ export class GossipManager {
         this.lastTickAt = Date.now()
         this.heightsTimer = setInterval(() => {
             this.checkSidecarHealth(cfg.heightsIntervalMs)
+            this.redialWhenDisconnected()
             this.publishOwnHeights().catch(e =>
                 log.warning(
                     `[GOSSIP] heights publish failed: ${
@@ -407,16 +411,7 @@ export class GossipManager {
         this.txSubscribed = false
         const staked = await isSelfStaked().catch(() => false)
         if (this.started && staked) this.setTxSubscription(true)
-        const addrs = new Set<string>()
-        for (const peer of PeerManager.getInstance().getAll()) {
-            if (!peer.gossip?.addrs?.length) continue
-            if (!(await mayDialGossipOf(peer.identity).catch(() => false))) continue
-            for (const a of peer.gossip.addrs) addrs.add(a)
-        }
-        if (addrs.size > 0) {
-            this.send({ type: "dial", addrs: [...addrs] })
-            log.info(`[GOSSIP] re-dialing ${addrs.size} known multiaddr(s)`)
-        }
+        await this.dialKnownPeers()
         // Its exit during the awaits above was ignored as part of the
         // launch, so it must fail the launch here or nothing relaunches it.
         if (
@@ -1120,6 +1115,31 @@ export class GossipManager {
         this.send({ type: "dial", addrs })
     }
 
+    /** Dials every gossip address held for a known peer. */
+    private async dialKnownPeers(): Promise<void> {
+        const addrs = new Set<string>()
+        for (const peer of PeerManager.getInstance().getAll()) {
+            if (!peer.gossip?.addrs?.length) continue
+            if (!(await mayDialGossipOf(peer.identity).catch(() => false))) continue
+            for (const a of peer.gossip.addrs) addrs.add(a)
+        }
+        if (addrs.size > 0) {
+            this.send({ type: "dial", addrs: [...addrs] })
+            log.info(`[GOSSIP] re-dialing ${addrs.size} known multiaddr(s)`)
+        }
+    }
+
+    /** Dials known peers again while the sidecar reports no connections. */
+    private redialWhenDisconnected(): void {
+        if (this.restarting || this.stopping || !this.readyInfo) return
+        const now = Date.now()
+        if (!shouldRedial({ now, connections: this.lastStats?.connections, lastRedialAt: this.lastRedialAt })) return
+        this.lastRedialAt = now
+        void this.dialKnownPeers().catch(e =>
+            log.warning(`[GOSSIP] re-dial failed: ${e instanceof Error ? e.message : String(e)}`),
+        )
+    }
+
     private setTxSubscription(on: boolean): void {
         if (!this.started || this.txSubscribed === on) return
         this.txSubscribed = on
@@ -1356,6 +1376,7 @@ export class GossipManager {
             if (result !== "accept" || !block) return
             if (applyingBlocks.has(block.hash)) return
             applyingBlocks.add(block.hash)
+            const releaseHeight = holdHeight(block.number)
             let applied = false
             try {
                 log.info(
@@ -1364,6 +1385,7 @@ export class GossipManager {
                 applied = await this.applyBlock(block)
             } finally {
                 applyingBlocks.delete(block.hash)
+                releaseHeight()
                 if (applied) {
                     confirmBlock(block.hash)
                     this.send({ type: "remember_block", hash: block.hash })

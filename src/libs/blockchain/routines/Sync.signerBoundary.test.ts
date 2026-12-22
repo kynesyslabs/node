@@ -140,6 +140,7 @@ afterAll(async () => {
 const forkConfigAtStart = structuredClone(getSharedState.forkConfig)
 
 beforeEach(() => {
+    verification.__resetVerifiedCopies()
     resetPoolCache()
     getSharedState.forkConfig = structuredClone(forkConfigAtStart)
     getSharedState.signingAlgorithm = "ed25519" as any

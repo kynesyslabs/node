@@ -554,6 +554,38 @@ export async function withCountedSignatures<T extends SignedBlock>(
  * transactions should pass them: the block header alone commits to hashes,
  * so without them no transaction signature is checked here.
  */
+const VERIFIED_COPY_TTL_MS = 30_000
+const VERIFIED_COPIES_MAX = 256
+const verifiedCopies = new Map<string, number>()
+
+/**
+ * Names one copy of a block under the signer rule of its height: the stored
+ * parent it was checked against, its hash, the exact certificate it carries,
+ * and who may sign with what bar. Null when the rule cannot be read.
+ */
+async function copyKey(block: Block, parentHash: string): Promise<string | null> {
+    try {
+        const rule = await signerRuleOf(block.number)
+        const certificate = Hashing.sha256(JSON.stringify(block.validation_data ?? null))
+        return `${parentHash}:${block.hash}:${certificate}:${rule.bound}:${rule.threshold}:${rule.members.join(",")}`
+    } catch {
+        return null
+    }
+}
+
+function rememberVerifiedCopy(key: string): void {
+    verifiedCopies.delete(key)
+    verifiedCopies.set(key, Date.now() + VERIFIED_COPY_TTL_MS)
+    if (verifiedCopies.size > VERIFIED_COPIES_MAX) {
+        verifiedCopies.delete(verifiedCopies.keys().next().value as string)
+    }
+}
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export function __resetVerifiedCopies(): void {
+    verifiedCopies.clear()
+}
+
 export async function verifyBlock(
     block: Block,
     txs?: Transaction[],
@@ -623,6 +655,16 @@ export async function verifyBlock(
         return aheadVerdict
     }
 
+    // The same copy verified a moment ago on the same parent is not verified
+    // again; the parent link and timestamps above are cheap and always run.
+    const memo =
+        txs === undefined && Object.keys(options).length === 0 && !exceedsSignatureLimit(block)
+            ? await copyKey(block, lastBlockHash)
+            : null
+    if (memo !== null && (verifiedCopies.get(memo) ?? 0) > Date.now()) {
+        return { valid: true }
+    }
+
     const tally = await tallySigners(block)
     const quorum = tallyQuorum(tally)
     if (quorum.valid === false || tally.valid === false) {
@@ -644,5 +686,6 @@ export async function verifyBlock(
         return await verifyBlockTxSignatures(block, txs)
     }
 
+    if (memo !== null) rememberVerifiedCopy(memo)
     return { valid: true }
 }

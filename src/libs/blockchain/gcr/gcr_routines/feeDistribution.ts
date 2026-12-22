@@ -65,6 +65,8 @@ export interface FeeDistributionInput {
     additionalFee: number
     txHash: string
     isRollback: boolean
+    /** A check that derives the edits without applying them: nothing is logged. */
+    quiet?: boolean
 }
 
 type FeeDistribution = NonNullable<typeof getSharedState.feeDistribution>
@@ -146,6 +148,7 @@ function twoRecipientCredits(
     total: number,
     txHash: string,
     isRollback: boolean,
+    quiet = false,
 ): GCREditBalance[] {
     if (total <= 0) return []
     const { burnPct, treasuryPct } =
@@ -176,7 +179,7 @@ function twoRecipientCredits(
             ),
         )
     }
-    log.debug(
+    if (!quiet) log.debug(
         `[FeeDistribution] ${componentName} split total=${total} burn=${burnAmount}(${burnPct}%) treasury=${treasuryAmount}(remainder of ${treasuryPct}%)`,
     )
     return edits
@@ -198,11 +201,12 @@ function emitTwoRecipientSplit(
     senderAddress: string,
     txHash: string,
     isRollback: boolean,
+    quiet = false,
 ): GCREditBalance[] {
     if (total <= 0) return []
     return [
         makeBalanceEdit("remove", senderAddress, total, txHash, isRollback),
-        ...twoRecipientCredits(fd, componentName, total, txHash, isRollback),
+        ...twoRecipientCredits(fd, componentName, total, txHash, isRollback, quiet),
     ]
 }
 
@@ -257,6 +261,7 @@ export function generateFeeDistributionEdits(
         additionalFee,
         txHash,
         isRollback,
+        quiet,
     } = input
 
     const edits: GCREditBalance[] = []
@@ -270,6 +275,7 @@ export function generateFeeDistributionEdits(
             senderAddress,
             txHash,
             isRollback,
+            quiet,
         ),
     )
 
@@ -293,7 +299,7 @@ export function generateFeeDistributionEdits(
             ),
         )
         if (!rpcAddress) {
-            log.warning(
+            if (!quiet) log.warning(
                 `[FeeDistribution] tx ${txHash} has rpcFee=${rpcFee} but no rpcAddress — folding rpc_fee into treasury.`,
             )
             edits.push(
@@ -327,10 +333,11 @@ export function generateFeeDistributionEdits(
             senderAddress,
             txHash,
             isRollback,
+            quiet,
         ),
     )
 
-    log.debug(
+    if (!quiet) log.debug(
         `[FeeDistribution] tx ${txHash} → ${edits.length} edits ` +
             `(network=${networkFee}, rpc=${rpcFee}, additional=${additionalFee})`,
     )

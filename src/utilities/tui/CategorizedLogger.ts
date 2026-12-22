@@ -114,6 +114,12 @@ const DEFAULT_MAX_TOTAL_SIZE = 128 * 1024 * 1024
  */
 export const LOG_PENDING_MAX_BYTES = 8 * 1024 * 1024
 
+/** Milliseconds queued lines wait before they are written as one batch. */
+export const LOG_FLUSH_MS = 50
+
+/** Terminal bytes buffered before a batch is written without waiting for the timer. */
+const TERMINAL_BATCH_MAX_BYTES = 64 * 1024
+
 /** How much to keep when truncating a file (keep newest 50%) */
 const TRUNCATE_KEEP_RATIO = 0.5
 
@@ -265,6 +271,7 @@ export class CategorizedLogger extends EventEmitter {
 
     // Async terminal output buffer (performance optimization)
     private terminalBuffer: string[] = []
+    private terminalBufferBytes = 0
     private droppedTerminalLines = 0
     /**
      * Terminal bytes written but not yet flushed. Counted through write
@@ -274,7 +281,11 @@ export class CategorizedLogger extends EventEmitter {
     private terminalUnflushedBytes = 0
     /** Lines dropped per log file while its write stream was behind. */
     private droppedLines: Map<string, number> = new Map()
-    private terminalFlushScheduled = false
+    /** Lines queued per log file until the next flush. */
+    private pendingFileLines: Map<string, string[]> = new Map()
+    private pendingFileBytes = 0
+    private flushTimer: ReturnType<typeof setTimeout> | null = null
+    private static exitHookInstalled = false
 
     // PERF: Cache for getAllEntries to avoid sorting on every call
     private allEntriesCache: LogEntry[] | null = null
@@ -309,6 +320,10 @@ export class CategorizedLogger extends EventEmitter {
     static getInstance(config?: LoggerConfig): CategorizedLogger {
         if (!CategorizedLogger.instance) {
             CategorizedLogger.instance = new CategorizedLogger(config)
+            if (!CategorizedLogger.exitHookInstalled) {
+                CategorizedLogger.exitHookInstalled = true
+                process.on("exit", () => CategorizedLogger.instance?.flushOnExit())
+            }
         }
         return CategorizedLogger.instance
     }
@@ -422,10 +437,14 @@ export class CategorizedLogger extends EventEmitter {
         // Write to file
         this.writeToFile(entry)
 
-        // Terminal output (if enabled and not in TUI mode)
-        if (this.config.terminalOutput && !this.tuiMode) {
+        // Terminal output (if enabled and not in TUI mode); debug lines go to the files only
+        if (this.config.terminalOutput && !this.tuiMode && level !== "debug") {
             this.writeToTerminal(entry)
         }
+
+        // Errors are written at once; everything else waits for the next flush.
+        if (level === "error" || level === "critical") this.flushQueued()
+        else this.scheduleFlush()
 
         return entry
     }
@@ -500,17 +519,54 @@ export class CategorizedLogger extends EventEmitter {
 
         const logLine = this.formatLogLine(entry)
 
-        // Write to main log file
-        this.appendToFile("all.log", logLine)
+        this.queueForFile("all.log", logLine)
+        this.queueForFile(`${entry.level}.log`, logLine)
+        this.queueForFile(`category_${entry.category.toLowerCase()}.log`, logLine)
+        // A burst within one tick is written early so the queue stays bounded.
+        if (this.pendingFileBytes > LOG_PENDING_MAX_BYTES) this.flushQueued()
+    }
 
-        // Write to level-specific file
-        this.appendToFile(`${entry.level}.log`, logLine)
+    private queueForFile(filename: string, line: string): void {
+        const lines = this.pendingFileLines.get(filename)
+        if (lines) lines.push(line)
+        else this.pendingFileLines.set(filename, [line])
+        this.pendingFileBytes += line.length
+    }
 
-        // Write to category-specific file
-        this.appendToFile(
-            `category_${entry.category.toLowerCase()}.log`,
-            logLine,
-        )
+    private scheduleFlush(): void {
+        if (this.flushTimer) return
+        this.flushTimer = setTimeout(() => this.flushQueued(), LOG_FLUSH_MS)
+        this.flushTimer.unref?.()
+    }
+
+    /** Writes every queued file and terminal line, one write per output. */
+    private flushQueued(): void {
+        if (this.flushTimer) clearTimeout(this.flushTimer)
+        this.flushTimer = null
+        const pending = this.pendingFileLines
+        this.pendingFileLines = new Map()
+        this.pendingFileBytes = 0
+        for (const [filename, lines] of pending) {
+            this.appendToFile(filename, lines.join(""), lines.length)
+        }
+        this.flushTerminalBuffer()
+    }
+
+    /** Writes what is still queued synchronously; the process is exiting. */
+    private flushOnExit(): void {
+        if (this.flushTimer) clearTimeout(this.flushTimer)
+        this.flushTimer = null
+        for (const [filename, lines] of this.pendingFileLines) {
+            try {
+                fs.appendFileSync(path.join(this.config.logsDir, filename), lines.join(""), { mode: 0o600 })
+            } catch {
+                // Nothing left to report to
+            }
+        }
+        this.pendingFileLines = new Map()
+        this.pendingFileBytes = 0
+        // Not written synchronously: a stalled terminal would hang the exit.
+        this.flushTerminalBuffer()
     }
 
     /**
@@ -540,13 +596,13 @@ export class CategorizedLogger extends EventEmitter {
         return stream
     }
 
-    private appendToFile(filename: string, content: string): void {
+    private appendToFile(filename: string, content: string, lineCount = 1): void {
         const stream = this.getOrCreateStream(filename)
 
         // Past LOG_PENDING_MAX_BYTES unwritten, lines are dropped and counted
         // instead of queued in memory; a note says how many once it drains.
         if (stream.writableLength > LOG_PENDING_MAX_BYTES) {
-            this.droppedLines.set(filename, (this.droppedLines.get(filename) ?? 0) + 1)
+            this.droppedLines.set(filename, (this.droppedLines.get(filename) ?? 0) + lineCount)
             return
         }
         const dropped = this.droppedLines.get(filename)
@@ -832,6 +888,7 @@ export class CategorizedLogger extends EventEmitter {
      * Close all file handles
      */
     private closeFileHandles(): void {
+        this.flushQueued()
         for (const [filename, stream] of this.fileHandles.entries()) {
             try {
                 stream.end()
@@ -860,21 +917,9 @@ export class CategorizedLogger extends EventEmitter {
 
         // Buffer the line instead of blocking with console.log
         this.terminalBuffer.push(line)
-        // this.scheduleTerminalFlush()
-        this.flushTerminalBuffer()
-    }
-
-    /**
-     * Schedule async terminal buffer flush
-     * Uses setImmediate to yield to event loop between log batches
-     */
-    private scheduleTerminalFlush(): void {
-        if (this.terminalFlushScheduled) return
-        this.terminalFlushScheduled = true
-
-        setImmediate(() => {
-            this.flushTerminalBuffer()
-        })
+        this.terminalBufferBytes += line.length
+        // A burst within one tick is written early so the buffer stays bounded.
+        if (this.terminalBufferBytes > TERMINAL_BATCH_MAX_BYTES) this.flushTerminalBuffer()
     }
 
     /**
@@ -882,13 +927,12 @@ export class CategorizedLogger extends EventEmitter {
      * More efficient than individual console.log calls
      */
     private flushTerminalBuffer(): void {
-        this.terminalFlushScheduled = false
-
         if (this.terminalBuffer.length === 0) return
 
         // Capture and clear buffer atomically
         const lines = this.terminalBuffer
         this.terminalBuffer = []
+        this.terminalBufferBytes = 0
 
         // Same bound as the files: a stdout nobody drains does not grow
         // without limit.

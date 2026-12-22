@@ -249,6 +249,23 @@ export default class ServerHandlers {
             }
         }
 
+        // The hashes of the sender's pool: what it holds is not sent back,
+        // and it is told which of them this node lacks.
+        const have: string[] | null =
+            envelope && Array.isArray(envelope.have) ? envelope.have : null
+        if (
+            have &&
+            (have.length > getMempoolLimits().maxTxs ||
+                have.some(hash => typeof hash !== "string" || hash.length > 128))
+        ) {
+            return {
+                result: 400,
+                response: "Invalid mempool payload",
+                extra: "Mempool not merged",
+                requireReply: false,
+            }
+        }
+
         const overBudget = chargeMerge(sender, txs, reservedBytes)
         if (overBudget) {
             log.debug(
@@ -304,14 +321,16 @@ export default class ServerHandlers {
         if (envelope) {
             const after =
                 typeof envelope.after === "string" ? envelope.after : null
+            const held = have ? new Set(have) : null
             const pending = (response.mempool as Array<{ hash: string }>)
-                .filter(tx => after === null || tx.hash > after)
+                .filter(tx => (after === null || tx.hash > after) && !held?.has(tx.hash))
                 .sort((a, b) => (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0))
             const replyTxs = capMergeReply(pending)
             responsePayload = {
                 txs: replyTxs,
                 peerlist: await localPeerlistContribution(envelope.blockRef),
                 ...(replyTxs.length < pending.length ? { more: true } : {}),
+                ...(have && response.success ? { want: await Mempool.unpooledAtRound(have) } : {}),
             }
         } else {
             responsePayload = capMergeReply(response.mempool)

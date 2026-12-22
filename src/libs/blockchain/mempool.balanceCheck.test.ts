@@ -211,6 +211,8 @@ function retireLegacyGas(): void {
     demos._getNetworkParametersCached = async () => ({ networkFee: 0, rpcFee: 0, additionalFee: 0 })
 }
 
+const pick = (from: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.map(key => [key, from[key]]))
+
 /** Rows the pool already holds, as the payer-debit query returns them. */
 const pooled: Array<Transaction & { reference_block?: number }> = []
 /** The parameters of each payer-debit query. */
@@ -408,6 +410,39 @@ describe("a fee payer with several pending transactions", () => {
             Mempool.ingestGossiped(gossipValidity(b)),
         ])
         expect(outcomes.filter(o => o.accepted)).toHaveLength(1)
+    })
+
+    it("counts a transaction pooled while it waited in gossip beside another of its payer", async () => {
+        const [a, b] = [await buildStorageTx(8, "k8"), await buildStorageTx(9, "k9")]
+        // The batch's shared reads: only the pooled-hash lookup finds rows
+        const repo = (Mempool as any).repo
+        repo.find = async (query: { where?: { hash?: unknown } }) =>
+            query?.where?.hash ? pooled.map(tx => ({ hash: tx.hash })) : []
+        repo.manager = { getRepository: () => ({ find: async () => [] }) }
+        const real = { ...pick(Mempool as any, ["countPendingBySenders", "pendingByAccount", "pruneExpiredByAge"]) }
+        Object.assign(Mempool, {
+            countPendingBySenders: async () => new Map(),
+            pendingByAccount: async () => new Map(),
+            pruneExpiredByAge: async () => {},
+        })
+        ;(Mempool as any).storeTransaction = async (tx: Transaction) =>
+            pooled.some(p => p.hash === tx.hash)
+                ? { confirmationBlock: null, error: "Transaction already in mempool" }
+                : { confirmationBlock: 101, error: null }
+        balances.set(SENDER.toLowerCase(), OS)
+        // Both queue behind the pool lock, and another request stores the first meanwhile
+        let together: Promise<Array<{ accepted: boolean }>> = Promise.resolve([])
+        await (Mempool as any).lock.runExclusive(async () => {
+            together = Promise.all([
+                Mempool.ingestGossiped(gossipValidity(a)),
+                Mempool.ingestGossiped(gossipValidity(b)),
+            ])
+            while ((Mempool as any).gossipQueue.length < 2) await new Promise(resolve => setTimeout(resolve, 5))
+            pooled.push(a)
+        })
+        const outcomes = await together
+        Object.assign(Mempool, real)
+        expect(outcomes.filter(o => o.accepted)).toHaveLength(0)
     })
 
     it("admits only one of two merges arriving together when the payer funds one", async () => {

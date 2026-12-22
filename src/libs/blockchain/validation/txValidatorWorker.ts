@@ -1,6 +1,7 @@
 import { parentPort, workerData } from "worker_threads"
 import { validateTx } from "./txValidator"
 import { verifySystemRelayTx } from "./systemRelayTx"
+import { signEd25519AsSdk, verifyEd25519Native } from "../../crypto/ed25519Native"
 import { verifyXmSignature, type XmSignatureVerdict } from "../../identity/xmSignature"
 import type {
     TxValidationResult,
@@ -59,7 +60,19 @@ port.on("message", async (msg: WorkerRequest) => {
         }
 
         if (msg.type === "sign") {
-            const signedObject = await ucrypto.sign(msg.algorithm, msg.data)
+            let signedObject: Awaited<ReturnType<typeof ucrypto.sign>>
+            if (msg.algorithm === "ed25519") {
+                // Signed natively; the bytes match the library's signature.
+                const identity = await ucrypto.getIdentity("ed25519")
+                signedObject = {
+                    algorithm: "ed25519",
+                    signature: signEd25519AsSdk(msg.data, identity.privateKey as Uint8Array),
+                    message: msg.data,
+                    publicKey: identity.publicKey,
+                } as typeof signedObject
+            } else {
+                signedObject = await ucrypto.sign(msg.algorithm, msg.data)
+            }
             port.postMessage({
                 type: "signResult",
                 requestId: msg.requestId,
@@ -73,7 +86,15 @@ port.on("message", async (msg: WorkerRequest) => {
             // it is the sender's input, never a reason to fail the request.
             let result = false
             try {
-                result = await ucrypto.verify(msg.signedObject)
+                const { algorithm, message, signature, publicKey } = msg.signedObject
+                // Raw ed25519 bytes are checked natively; other shapes go to the library.
+                result =
+                    algorithm === "ed25519" &&
+                    message instanceof Uint8Array &&
+                    signature instanceof Uint8Array &&
+                    publicKey instanceof Uint8Array
+                        ? verifyEd25519Native(message, signature, publicKey)
+                        : await ucrypto.verify(msg.signedObject)
             } catch {
                 result = false
             }

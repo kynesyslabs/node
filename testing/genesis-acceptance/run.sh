@@ -195,7 +195,7 @@ genesis_hash() { # $1 genesis file -> JSON from scripts/genesis-hash.ts (log lin
     local out
     out=$(cd "${REPO_ROOT}" && bun scripts/genesis-hash.ts --genesis "$1" --snapshot "${FIX}/snapshot" --json --allow-unforgeable 2>>"${RUNLOG}")
     local rc=$?
-    echo "${out}" | sed -n '/^{/,$p'
+    echo "${out}" | sed -n '/^{/,/^}/p'
     return ${rc}
 }
 LAUNCH_JSON=$(genesis_hash "${FIX}/launch.json") || { echo "${LAUNCH_JSON}" >> "${RUNLOG}"; die2 "genesis-hash reports problems with the launch genesis"; }

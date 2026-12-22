@@ -1,3 +1,4 @@
+import { holdHeight } from "src/libs/blockchain/routines/blockInHand"
 import type { Block } from "@kynesyslabs/demosdk/types"
 
 import {
@@ -406,6 +407,7 @@ export async function validateBlockMessage(
 
     // Coalesce only identical payloads; a different certificate can still verify.
     checkingBlocks.add(payloadHash)
+    const releaseHeight = block.number === head + 1 ? holdHeight(block.number) : null
     try {
         let expectedHash: string
         try {
@@ -478,6 +480,7 @@ export async function validateBlockMessage(
         return { result: "ignore" }
     } finally {
         checkingBlocks.delete(payloadHash)
+        releaseHeight?.()
     }
 
     log.debug(

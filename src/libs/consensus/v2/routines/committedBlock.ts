@@ -1,3 +1,4 @@
+import { heightInHand, holdHeight } from "src/libs/blockchain/routines/blockInHand"
 import type { RPCRequest, RPCResponse } from "@kynesyslabs/demosdk/types"
 import type Block from "src/libs/blockchain/block"
 import Chain from "src/libs/blockchain/chain"
@@ -603,10 +604,23 @@ export async function probePeerHeight(
     let goesOn = false
     // The fetch got nothing while a sync runs
     let fetchedNothingInSync = false
+    let releaseHeight: (() => void) | null = null
     try {
         for (; adopted < PROBE_CATCHUP_MAX_BLOCKS; adopted++) {
+            releaseHeight?.()
+            releaseHeight = null
             const tip = getSharedState.lastBlockNumber
             if (tip >= claimedHeight) break
+            // Another path already holds the next block: its outcome is
+            // waited for, and the block is fetched only if it did not land.
+            const inHand = heightInHand(tip + 1)
+            if (inHand !== null) {
+                await Promise.race([
+                    inHand,
+                    new Promise(resolve => setTimeout(resolve, ADOPT_LOCK_BUDGET_MS)),
+                ])
+                if (getSharedState.lastBlockNumber > tip) continue
+            }
             const tipHash = getSharedState.lastBlockHash
             const next = await fetchBlockAt(peer, tip + 1)
             if (!next) {
@@ -664,6 +678,8 @@ export async function probePeerHeight(
             // The transactions come from a signer of the block, picked before
             // the lock and fetched within the lock budget: the claimer may be
             // any known peer. With no signer online the block is left to sync
+            // Held from here: this probe has the verified block in hand.
+            releaseHeight = holdHeight(tip + 1)
             const source = await blockTxSource(next, peer)
             if (!source && (next.content?.ordered_transactions?.length ?? 0) > 0) {
                 log.info(
@@ -710,6 +726,7 @@ export async function probePeerHeight(
         }
         return verifiedUpTo > head ? "credited" : "none"
     } finally {
+        releaseHeight?.()
         if (!goesOn && !fetchedNothingInSync) endCatchUp(peer)
     }
 }

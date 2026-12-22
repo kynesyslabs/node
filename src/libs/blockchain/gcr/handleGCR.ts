@@ -589,7 +589,7 @@ type IndexedDeferredWrite = {
 
 /** How many of `tx`'s edits, from the first, are the fee edits apply derives for it. */
 function carriedFeeEditCount(tx: Transaction): number {
-    const derived = deriveFeeEditsForApply(tx)
+    const derived = deriveFeeEditsForApply(tx, true)
     const edits = tx.content.gcr_edits ?? []
     const carried =
         derived.length > 0 &&

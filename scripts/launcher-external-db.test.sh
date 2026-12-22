@@ -37,12 +37,12 @@ make_stubs() {
     local bin="$1"
     mkdir -p "$bin"
 
-    # `bun start:bun`: report the PG_PORT the node would use
+    # `bun -r … src/index.ts`: report the PG_PORT the node would use
     cat >"$bin/bun" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
 --version) echo 1.0.0 ;;
-start:bun | run)
+-r)
     port="${PG_PORT-}"
     if [[ -z "${PG_PORT+x}" && -f .env ]]; then
         port="$(sed -n 's/^PG_PORT=//p' .env | tail -1)"

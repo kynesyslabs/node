@@ -1,4 +1,5 @@
 import {
+    __resetVerifiedCopies,
     checkKnownBlockOwnSignature,
     checkTimestampAgainstParent,
     checkTimestampNotAhead,
@@ -7,6 +8,7 @@ import {
     withCountedSignatures,
 } from "./verifyBlock"
 import { getSharedState } from "src/utilities/sharedState"
+import Chain from "../chain"
 
 const A = "aa".repeat(32)
 const B = "bb".repeat(32)
@@ -84,7 +86,12 @@ jest.mock("@/forks", () => ({
 
 jest.mock("src/libs/crypto/hashing", () => ({
     __esModule: true,
-    default: { sha256: () => "valid-hash" },
+    // Block content hashes to the fixtures' fixed hash; a certificate keeps
+    // its own digest, so the verified-copy cache sees real certificate edits.
+    default: {
+        sha256: (input: string) =>
+            input.startsWith('{"signatures"') || input === "null" ? `cert:${input}` : "valid-hash",
+    },
 }))
 
 jest.mock("../chain", () => ({
@@ -183,6 +190,7 @@ function makeBlock(overrides: Record<string, any> = {}) {
 }
 
 beforeEach(() => {
+    __resetVerifiedCopies()
     checkOwnSignature.mockClear()
     verifyBlockTxSignatures.mockClear()
     verifyBlockTxSignatures.mockImplementation(async () => ({ valid: true }))
@@ -195,6 +203,48 @@ beforeEach(() => {
     getSharedState.forkConfig.committeeBinding.activationHeight = null
     getSharedState.forkConfig.canonicalSigners.activationHeight = null
     committee = [A, B, C, D]
+})
+
+describe("verifyBlock verified-copy cache", () => {
+    it("does not verify the same copy's signatures twice", async () => {
+        expect((await verifyBlock(makeBlock())).valid).toBe(true)
+        const first = verifiedKeys.length
+        expect(first).toBeGreaterThan(0)
+        expect((await verifyBlock(makeBlock())).valid).toBe(true)
+        expect(verifiedKeys.length).toBe(first)
+    })
+
+    it("verifies again when the certificate changed", async () => {
+        expect((await verifyBlock(makeBlock())).valid).toBe(true)
+        const first = verifiedKeys.length
+        const block = makeBlock()
+        delete block.validation_data.signatures[C]
+        delete block.validation_data.signatures[D]
+        expect((await verifyBlock(block)).valid).toBe(false)
+        expect(verifiedKeys.length).toBeGreaterThan(first)
+    })
+
+    it("still checks the stored parent after a cached verdict", async () => {
+        expect((await verifyBlock(makeBlock())).valid).toBe(true)
+        const getBlockByNumber = (Chain as any).getBlockByNumber as jest.Mock
+        getBlockByNumber.mockImplementationOnce(async (n: number) => ({
+            number: n,
+            hash: "another-parent",
+            content: { timestamp: 1000 },
+        }))
+        const result = await verifyBlock(makeBlock())
+        expect(result.valid).toBe(false)
+        expect(result.reason).toContain("last block hash mismatch")
+    })
+
+    it("refuses a cached copy whose parent is gone", async () => {
+        expect((await verifyBlock(makeBlock())).valid).toBe(true)
+        const getBlockByNumber = (Chain as any).getBlockByNumber as jest.Mock
+        getBlockByNumber.mockImplementationOnce(async () => null)
+        const result = await verifyBlock(makeBlock())
+        expect(result.valid).toBe(false)
+        expect(result.reason).toContain("previous block 9 not found")
+    })
 })
 
 describe("verifyBlock", () => {

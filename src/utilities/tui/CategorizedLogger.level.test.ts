@@ -111,3 +111,51 @@ describe("a terminal that falls behind", () => {
         expect(dropped).toBeGreaterThan(0)
     }, 60_000)
 })
+
+describe("batched log output", () => {
+    const setup = () => {
+        CategorizedLogger.resetInstance()
+        const logger = CategorizedLogger.getInstance({ minLevel: "debug", terminalOutput: true }) as any
+        const files: Array<[string, string]> = []
+        logger.logsInitialized = true
+        logger.appendToFile = (name: string, text: string) => files.push([name, text])
+        const terminal: string[] = []
+        const realWrite = process.stdout.write
+        ;(process.stdout as any).write = (text: string) => terminal.push(text)
+        return { logger, files, terminal, restore: () => ((process.stdout as any).write = realWrite) }
+    }
+
+    it("writes queued lines as one batch per file, in order, after the flush delay", async () => {
+        const { logger, files, terminal, restore } = setup()
+        try {
+            logger.info("CORE", "one")
+            logger.debug("CORE", "two")
+            logger.info("CORE", "three")
+            expect(files).toEqual([])
+            await new Promise(r => setTimeout(r, 120))
+            const all = files.filter(([name]) => name === "all.log")
+            expect(all).toHaveLength(1)
+            expect(all[0][1].split("\n").filter(Boolean).map(l => l.split("] ").at(-1))).toEqual(["one", "two", "three"])
+            // Debug lines reach the files, not the terminal
+            expect(terminal.join("")).toContain("one")
+            expect(terminal.join("")).toContain("three")
+            expect(terminal.join("")).not.toContain("two")
+        } finally {
+            restore()
+        }
+    })
+
+    it("writes an error at once, with the lines queued before it", () => {
+        const { logger, files, restore } = setup()
+        try {
+            logger.info("CORE", "before")
+            logger.error("CORE", "boom")
+            const all = files.filter(([name]) => name === "all.log")
+            expect(all).toHaveLength(1)
+            expect(all[0][1]).toContain("before")
+            expect(all[0][1]).toContain("boom")
+        } finally {
+            restore()
+        }
+    })
+})

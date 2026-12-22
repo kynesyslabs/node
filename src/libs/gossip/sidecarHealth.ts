@@ -51,6 +51,15 @@ export function judgeSidecarHealth(
     return { kind: "ok" }
 }
 
+/** Whether to dial known peers again: the sidecar holds no connection and the last attempt is old enough. */
+export function shouldRedial(input: {
+    now: number
+    connections: number | undefined
+    lastRedialAt: number
+}): boolean {
+    return input.connections === 0 && input.now - input.lastRedialAt >= INBOUND_SILENCE_MS
+}
+
 /** Sliding-window restart budget: the restart that exceeds it is refused. */
 export class RestartBudget {
     private readonly stamps: number[] = []
