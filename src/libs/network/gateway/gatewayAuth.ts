@@ -7,9 +7,10 @@ import { SeenAuthMessages } from "../authReplayCache"
 import { audienceKey, httpAuthMessage } from "../peerHttpAuth"
 import { AUTH_TIMESTAMP_MAX_AGE_MS, checkAuthTimestamp } from "../verifySignature"
 import { GatewayContext, setGatewayContext } from "./gatewayContext"
-import { GATEWAY_KEYS } from "./gatewayKeys"
+import { gatewayKeys, isLoopbackAddress } from "./gatewayNetwork"
 
 export { getGatewayContext } from "./gatewayContext"
+export { gateEnabled } from "./gatewayNetwork"
 
 /** Headers an OmniPoint gateway adds; the client's own auth headers pass through unchanged. */
 export const GATE_HEADERS = {
@@ -25,16 +26,6 @@ export type GatewayVerdict = { ok: true; context: GatewayContext } | { ok: false
 const PROXY_HEADERS = ["x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip"]
 
 const seenGatewayMessages = new SeenAuthMessages(200_000)
-
-/** The gateway keys of the network this node runs, lowercase. */
-export function gatewayKeys(chainId = getSharedState.chainId): readonly string[] {
-    return chainId === null ? [] : (GATEWAY_KEYS[chainId] ?? []).map(key => key.toLowerCase())
-}
-
-/** Whether user calls on this node need a gateway signature. */
-export function gateEnabled(): boolean {
-    return gatewayKeys().length > 0
-}
 
 /** What a gateway signs in place of a body hash for a request without a body. */
 export function targetHash(method: string, url: URL): string {
@@ -52,12 +43,7 @@ export function gatewayIdentity(gateway: string, clientIP: string): string {
  * the traffic it passes on is not taken for local.
  */
 export function isDirectLoopback(req: Request, socketAddress: string | undefined): boolean {
-    if (!socketAddress || PROXY_HEADERS.some(name => req.headers.has(name))) return false
-    try {
-        return ipaddr.process(socketAddress.replace(/^\[|\]$/g, "")).range() === "loopback"
-    } catch {
-        return false
-    }
+    return !PROXY_HEADERS.some(name => req.headers.has(name)) && isLoopbackAddress(socketAddress)
 }
 
 /**

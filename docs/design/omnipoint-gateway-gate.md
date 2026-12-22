@@ -84,8 +84,23 @@ Every other method, including `execute`, `nativeBridge`, `bridge`,
 messages and GET routes such as `/info`, `/genesis` and `/storage-program/*`,
 needs a gateway.
 
+## OmniProtocol port
+
+OmniPoint speaks HTTP only, so the Omni port has no gateway signature. On a
+gated network (`gateway/omniGate.ts`):
+
+- Open opcodes: handshake and `PROTO_*` frames, `PING`, `HELLO_PEER`,
+  `GET_PEERLIST`, `GET_PEER_INFO`, mempool, peerlist and block sync,
+  `GET_BLOCKS`, `GET_BLOCK_BY_NUMBER`, the consensus opcodes (0x30-0x3a), the
+  sudo opcodes (0x60-0x62), `L2PS_SYNC_MEMPOOL`, `L2PS_GET_PARTICIPATION`.
+- `NODE_CALL` is open as an opcode; the RPC request it carries goes through
+  the same method list as HTTP. Nodes send all their peer calls this way.
+- Every other opcode, and a `NODE_CALL` carrying a user method, is served
+  only to a sender whose signature on that message verified and whose key is
+  a validator, or to a loopback socket. Others get `ERROR_CODE_UNAUTHORIZED`
+  (opcodes) or status 403 (`NODE_CALL`).
+
 ## Not covered here
 
-The OmniProtocol port gets the same split in a follow-up change. The gateway
-side (signing, forwarding whitelist, GET forwarding) lives in the OmniPoint
-repository.
+The gateway side (signing, forwarding whitelist, GET forwarding) lives in the
+OmniPoint repository.

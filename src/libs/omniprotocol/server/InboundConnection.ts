@@ -232,6 +232,7 @@ export class InboundConnection extends EventEmitter {
                     connectionId: this.connectionId,
                     remoteAddress: this.socket.remoteAddress || "unknown",
                     isAuthenticated: this.state === "AUTHENTICATED",
+                    isProvenValidator: async () => this.provenValidator,
                 },
                 fallbackToHttp: async () => {
                     throw new Error(
