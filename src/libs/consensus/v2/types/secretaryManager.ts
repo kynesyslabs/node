@@ -492,7 +492,7 @@ export default class SecretaryManager {
         }
     }
 
-    /** Throws when the network clock is still inside the parent block's interval. */
+    /** Waits out the last second of the parent block's interval, and throws when more of it is left. */
     private async assertParentIntervalElapsed(
         lastBlockNumber: number,
     ): Promise<void> {
@@ -503,10 +503,15 @@ export default class SecretaryManager {
         const interval = getSharedState.getConsensusTime()
         const floor = parentTimestamp + interval
         const now = getNetworkTimestamp()
-        if (now < floor) {
+        if (now < floor - 1) {
             throw new AbortConsensusError(
                 `Too early to forge block ${this.shard.blockRef}: now ${now} is below the floor of ${floor} (parent ${parentTimestamp} + ${interval}s)`,
             )
+        }
+        if (now < floor) {
+            const wait = Math.max(0, floor * 1000 - Date.now())
+            log.info(`[SECRETARY] Block ${this.shard.blockRef} started ${wait}ms early, waiting for the floor of ${floor}`)
+            await new Promise(resolve => setTimeout(resolve, wait))
         }
     }
 
