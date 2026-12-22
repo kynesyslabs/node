@@ -559,15 +559,15 @@ const VERIFIED_COPIES_MAX = 256
 const verifiedCopies = new Map<string, number>()
 
 /**
- * Names one copy of a block under the signer rule of its height: its hash,
- * the exact certificate it carries, and who may sign with what bar. Null
- * when the rule cannot be read.
+ * Names one copy of a block under the signer rule of its height: the stored
+ * parent it was checked against, its hash, the exact certificate it carries,
+ * and who may sign with what bar. Null when the rule cannot be read.
  */
-async function copyKey(block: Block): Promise<string | null> {
+async function copyKey(block: Block, parentHash: string): Promise<string | null> {
     try {
         const rule = await signerRuleOf(block.number)
         const certificate = Hashing.sha256(JSON.stringify(block.validation_data ?? null))
-        return `${block.hash}:${certificate}:${rule.bound}:${rule.threshold}:${rule.members.join(",")}`
+        return `${parentHash}:${block.hash}:${certificate}:${rule.bound}:${rule.threshold}:${rule.members.join(",")}`
     } catch {
         return null
     }
@@ -615,15 +615,6 @@ export async function verifyBlock(
     const mismatch = hashMismatch(block)
     if (mismatch !== null) return { valid: false, reason: mismatch }
 
-    // The same copy verified a moment ago is not verified again.
-    const memo =
-        txs === undefined && Object.keys(options).length === 0 && !exceedsSignatureLimit(block)
-            ? await copyKey(block)
-            : null
-    if (memo !== null && (verifiedCopies.get(memo) ?? 0) > Date.now()) {
-        return { valid: true }
-    }
-
     const prevBlock = await Chain.getBlockByNumber(block.number - 1)
     if (!prevBlock) {
         return {
@@ -662,6 +653,16 @@ export async function verifyBlock(
     const aheadVerdict = checkTimestampNotAhead(blockTimestamp)
     if (!aheadVerdict.valid) {
         return aheadVerdict
+    }
+
+    // The same copy verified a moment ago on the same parent is not verified
+    // again; the parent link and timestamps above are cheap and always run.
+    const memo =
+        txs === undefined && Object.keys(options).length === 0 && !exceedsSignatureLimit(block)
+            ? await copyKey(block, lastBlockHash)
+            : null
+    if (memo !== null && (verifiedCopies.get(memo) ?? 0) > Date.now()) {
+        return { valid: true }
     }
 
     const tally = await tallySigners(block)
