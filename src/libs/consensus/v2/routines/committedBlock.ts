@@ -614,7 +614,7 @@ export async function probePeerHeight(
             // Another path already holds the next block: its outcome is
             // waited for, and the block is fetched only if it did not land.
             const inHand = heightInHand(tip + 1)
-            if (inHand) {
+            if (inHand !== null) {
                 await Promise.race([
                     inHand,
                     new Promise(resolve => setTimeout(resolve, ADOPT_LOCK_BUDGET_MS)),
