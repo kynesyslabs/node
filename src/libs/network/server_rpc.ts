@@ -1,6 +1,7 @@
 /*  NOTE Importing this file automatically spawns a new server that listens for RPC requests */
 
 import log from "src/utilities/logger"
+import Hashing from "src/libs/crypto/hashing"
 import { withAdmissionCaller } from "./admissionCaller"
 import sharedState, { getSharedState } from "src/utilities/sharedState"
 import { PeerManager } from "../peer"
@@ -138,8 +139,11 @@ export async function serverRpcBun() {
         if (verdict && "error" in verdict) {
             return jsonResponse({ result: 401, response: verdict.error }, 401)
         }
+        // The main RPC route is gated per method once its body is parsed;
+        // every other route is gated here.
+        const rpcRoute = req.method === "POST" && url.pathname === "/"
         if (
-            req.method !== "POST" &&
+            !rpcRoute &&
             !verdict &&
             gateEnabled() &&
             !isUngatedGet(url.pathname) &&
@@ -199,6 +203,21 @@ export async function serverRpcBun() {
             },
         }),
     )
+    // The main route holds the body to the gateway's hash in readRpcBody;
+    // other POST routes are held to it here, after the size limit.
+    server.use(async (req, next) => {
+        const gateway = getGatewayContext(req)
+        if (gateway && req.method === "POST" && new URL(req.url).pathname !== "/") {
+            const raw = new Uint8Array(await req.clone().arrayBuffer())
+            if (Hashing.sha256Bytes(raw) !== gateway.bodyHash) {
+                return jsonResponse(
+                    { result: 401, response: "Request body does not match the gateway's signed body hash" },
+                    401,
+                )
+            }
+        }
+        return await next()
+    })
     server.use(json())
 
     // ── GET endpoints ─────────────────────────────────────────

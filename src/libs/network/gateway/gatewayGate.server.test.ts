@@ -187,6 +187,28 @@ describe("gateway gate on the HTTP server", () => {
         expect((await get("/peerlist", "192.0.2.9", moved)).status).toBe(401)
     })
 
+    it("gates POST routes other than the main RPC route, and holds them to the signed body", async () => {
+        const proof = JSON.stringify({ attestation: "x" })
+        const postTo = (headers: Record<string, string>, from = "198.51.100.20") =>
+            send(
+                new Request("http://node/tlsnotary/verify", {
+                    method: "POST",
+                    body: proof,
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Content-Length": String(Buffer.byteLength(proof)),
+                        ...headers,
+                    },
+                }),
+                from,
+            )
+        expect((await postTo({})).status).toBe(403)
+        const wrong = gatewayHeaders(hashing.sha256(JSON.stringify({ attestation: "y" })))
+        expect((await postTo(wrong, "192.0.2.9")).status).toBe(401)
+        const signed = gatewayHeaders(hashing.sha256(proof))
+        expect([401, 403]).not.toContain((await postTo(signed, "192.0.2.9")).status)
+    })
+
     it("serves direct user calls on a network without gateway keys", async () => {
         sharedState.chainId = OPEN_CHAIN
         expect((await post(EXECUTE)).status).toBe(200)

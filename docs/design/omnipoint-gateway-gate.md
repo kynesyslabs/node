@@ -48,8 +48,10 @@ A signed request is accepted once (replay cache keyed on the message).
 1. Gateway headers present: verify them before the rate limiter; any failure
    is 401. On success the rate limiter counts the request against `gatefor`,
    and the POST body must hash to `gatebody`.
-2. No gateway headers, gate on, and not from this host: GET routes other than
-   the open ones and RPC calls other than the open ones get 403.
+2. No gateway headers, gate on, and not from this host: routes other than the
+   open ones (any method, `POST /tlsnotary/verify` included) and RPC calls on
+   `POST /` other than the open ones get 403. A gateway-signed POST to any
+   route must match `gatebody`.
 3. "From this host" means a loopback socket with no proxy header
    (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `CF-Connecting-IP`), so a
    reverse proxy on the same host does not open the gate.
