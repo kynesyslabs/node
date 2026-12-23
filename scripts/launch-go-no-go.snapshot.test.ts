@@ -142,7 +142,11 @@ describe("block 0 validator set", () => {
     })
 
     it("uses genesis.validators when the snapshot has no validators.jsonl", async () => {
-        const legacy = { ...genesis, forks: { ...genesis.forks, identityCarryover: { activationHeight: null } } }
+        // Seats before NFT gating: rows without NFT fields seed as staked rows
+        const legacy = {
+            ...genesis,
+            forks: { ...genesis.forks, identityCarryover: { activationHeight: null }, nftValidatorGating: { activationHeight: null } },
+        }
         const set = await readBlockZeroValidators(legacy, snapshotDir(null))
         expect(set.source).toBe("genesis")
         expect(set.rows).toBe(genesisRows)
@@ -272,6 +276,14 @@ describe("block 0 under identityCarryover", () => {
 
         const dem = await readBlockZeroValidators(genesis, snapshotDir(genesisRows, { balances: ["0"], osApplied: false }))
         expect(dem.reasons.join("\n")).toContain("does not record osDenomination as applied")
+    })
+
+    it("reads the snapshot under this genesis's forks, so an NFT-backed seat may have stake 0", async () => {
+        const seats = genesisRows.map(r => ({ ...r, staked_amount: "0" }))
+        const nftGenesis = { ...genesis, validators: seats }
+        expect(nftGenesis.forks.nftValidatorGating).toEqual({ activationHeight: 0 })
+        const set = await readBlockZeroValidators(nftGenesis, snapshotDir(seats, { balances: ["0"] }))
+        expect(set.reasons.join("\n")).not.toContain("staked_amount")
     })
 
     it("does not check balances when the genesis does not schedule the fork at 0", async () => {
