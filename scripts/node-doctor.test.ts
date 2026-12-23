@@ -34,8 +34,8 @@ function readSheet(file: string): Record<string, string> {
     return values
 }
 
-const seatSignature = "2HFGoJJs2CEH4HxrKomiLoiDU6fRgBaJUawsyWPV3dLRuyrKBu9M8527fF9JhmeiMDg2Q2eeavAnUCJtTbXsF5Ni"
-const seatResult = { slot: 370502222, transaction: { signatures: [seatSignature] }, meta: {} }
+const seatSignature = "2iZWLe41z2pdLeRrx3rCnW5d9aTW9TQwRNxzA1RvnyomCALAujfLCFp7KL2rYhLT8TfThwGWJ3pWxUJmA3MS4LSm"
+const seatResult = { slot: 370485348, transaction: { signatures: [seatSignature] }, meta: {} }
 const reply = (result: unknown, id: unknown = 1) => JSON.stringify({ jsonrpc: "2.0", id, result })
 
 // Keep the GitHub and Solana checks off the network.
@@ -444,11 +444,11 @@ printf 200
         it("pins the allowlist used to find the oldest transaction", () => {
             // Changing the allowlist requires re-deriving the oldest transaction across all mints.
             const dir = path.join(repo, "src/features/staking")
-            const mint = "HXm39YweyGmtz2QXihupNqkZWZihF7pYuH5qwk34Th8B"
+            const mint = "4jCLdgAGA5ra1wGcrNrqqCby5fVEpW8PvvdXCNJWErjP"
             expect(JSON.parse(fs.readFileSync(path.join(dir, "nft-allowlist.json"), "utf8")).mints).toContain(mint)
             const source = fs.readFileSync(path.join(dir, "nftAllowlist.ts"), "utf8")
             expect(/NFT_ALLOWLIST_SHA256\s*=\s*"([^"]+)"/.exec(source)?.[1]).toBe(
-                "f9a9c1cd829269f92fb1d23800dd53b1d348e808b56a8793e4e75bbda44a1f53",
+                "acab79f01552cec235c9532ef64de1d9da65cce7a4274c3a4f3474dc6119ef9f",
             )
             expect(fs.readFileSync(doctor, "utf8")).toContain(mint)
         })

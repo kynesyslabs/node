@@ -721,10 +721,10 @@ def endpoints():
             else:
                 yield host, url, None
 
-# Oldest transaction of any mint in nft-allowlist.json, slot 370502222 (October 2025).
-# Scanned all 450 mints with getSignaturesForAddress on 2026-12-18.
-# Mint: HXm39YweyGmtz2QXihupNqkZWZihF7pYuH5qwk34Th8B
-signature = "2HFGoJJs2CEH4HxrKomiLoiDU6fRgBaJUawsyWPV3dLRuyrKBu9M8527fF9JhmeiMDg2Q2eeavAnUCJtTbXsF5Ni"
+# Oldest transaction of any mint in nft-allowlist.json, slot 370485348 (October 2025).
+# Scanned all 500 mints with getSignaturesForAddress (2026-12-18; the 123 added on 2026-12-23).
+# Mint: 4jCLdgAGA5ra1wGcrNrqqCby5fVEpW8PvvdXCNJWErjP
+signature = "2iZWLe41z2pdLeRrx3rCnW5d9aTW9TQwRNxzA1RvnyomCALAujfLCFp7KL2rYhLT8TfThwGWJ3pWxUJmA3MS4LSm"
 request = json.dumps(dict(jsonrpc="2.0", id=1, method="getTransaction", params=[
     signature, {"maxSupportedTransactionVersion": 0}]))
 
@@ -741,7 +741,7 @@ def classify(reply, http_status):
         return "pruned"
     if not 200 <= http_status < 300:
         return "unknown"
-    if isinstance(result, dict) and result.get("slot") == 370502222 and isinstance(result.get("meta"), dict):
+    if isinstance(result, dict) and result.get("slot") == 370485348 and isinstance(result.get("meta"), dict):
         tx = result.get("transaction")
         signatures = tx.get("signatures") if isinstance(tx, dict) else None
         if isinstance(signatures, list) and signatures[:1] == [signature]:

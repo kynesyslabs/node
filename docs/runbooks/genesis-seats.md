@@ -11,7 +11,7 @@ exist: if one leaves the wallet, any node can challenge that seat.
 ## You need
 
 - The Solana wallet holding the Node NFTs. They must be on the current allowlist
-  of 450 mints (`src/features/staking/nft-allowlist.json`; test mints are not
+  of 500 licences (`src/features/staking/nft-allowlist.json`; voided duplicates are not
   on it). Keep about 0.05 SOL in it for fees; each seat costs one ordinary
   transaction fee.
 - `git` and Bun 1.4.4 (`curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.4"`).

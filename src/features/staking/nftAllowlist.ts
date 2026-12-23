@@ -67,7 +67,7 @@ export function parseAllowlist(
  */
 export const NFT_ALLOWLIST_PATH = path.join(import.meta.dir, "nft-allowlist.json")
 export const NFT_ALLOWLIST_SHA256 =
-    "f9a9c1cd829269f92fb1d23800dd53b1d348e808b56a8793e4e75bbda44a1f53"
+    "acab79f01552cec235c9532ef64de1d9da65cce7a4274c3a4f3474dc6119ef9f"
 
 /**
  * Read the allowlist from disk. Throws when gating is on and the file is
