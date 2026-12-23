@@ -20,7 +20,7 @@ import { getSharedState } from "src/utilities/sharedState"
  * Max age of a timestamp-bound auth header (audit C3b). A captured header is
  * only replayable within this window, not forever.
  */
-const AUTH_TIMESTAMP_MAX_AGE_MS = 5 * 60 * 1000
+export const AUTH_TIMESTAMP_MAX_AGE_MS = 5 * 60 * 1000
 
 /**
  * Body-bound requests accepted within the timestamp window; a repeat is a
@@ -392,7 +392,7 @@ function isSudoIdentity(identity: string): boolean {
 }
 
 /** Why a timestamp-bound auth header's timestamp is refused, or null if fresh. */
-function checkAuthTimestamp(timestamp?: string | null): string | null {
+export function checkAuthTimestamp(timestamp?: string | null): string | null {
     if (!timestamp) {
         return "Missing timestamp header — update your SDK (auth now requires a timestamp-bound signature)"
     }

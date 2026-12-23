@@ -1,6 +1,7 @@
 /*  NOTE Importing this file automatically spawns a new server that listens for RPC requests */
 
 import log from "src/utilities/logger"
+import Hashing from "src/libs/crypto/hashing"
 import { withAdmissionCaller } from "./admissionCaller"
 import sharedState, { getSharedState } from "src/utilities/sharedState"
 import { PeerManager } from "../peer"
@@ -16,6 +17,13 @@ import { isOperatorRequest } from "./operatorAuth"
 import { isMergePeerEligible } from "../consensus/mergePeerEligibility"
 import { Config } from "src/config"
 import { getAuthContext } from "./authContext"
+import {
+    gateEnabled,
+    getGatewayContext,
+    isDirectLoopback,
+    verifyGatewayRequest,
+} from "./gateway/gatewayAuth"
+import { GATEWAY_REQUIRED, isUngatedGet, isUngatedRpc } from "./gateway/gatewayPolicy"
 import {
     audienceKey,
     BODY_BOUND_GCR_ROUTINES,
@@ -123,6 +131,28 @@ export async function serverRpcBun() {
         return await next()
     })
     server.use(cors())
+    // A gateway's signature is checked before the rate limiter, which then
+    // counts the request against the client the gateway signed for.
+    server.use(async (req, next) => {
+        const url = new URL(req.url)
+        const verdict = verifyGatewayRequest(req, url)
+        if (verdict && "error" in verdict) {
+            return jsonResponse({ result: 401, response: verdict.error }, 401)
+        }
+        // The main RPC route is gated per method once its body is parsed;
+        // every other route is gated here.
+        const rpcRoute = req.method === "POST" && url.pathname === "/"
+        if (
+            !rpcRoute &&
+            !verdict &&
+            gateEnabled() &&
+            !isUngatedGet(url.pathname) &&
+            !isDirectLoopback(req, server.server?.requestIP(req)?.address)
+        ) {
+            return jsonResponse({ result: 403, response: GATEWAY_REQUIRED }, 403)
+        }
+        return await next()
+    })
     server.use(rateLimiter.createMiddleware())
     server.use(
         bodyLimit({
@@ -173,6 +203,21 @@ export async function serverRpcBun() {
             },
         }),
     )
+    // The main route holds the body to the gateway's hash in readRpcBody;
+    // other POST routes are held to it here, after the size limit.
+    server.use(async (req, next) => {
+        const gateway = getGatewayContext(req)
+        if (gateway && req.method === "POST" && new URL(req.url).pathname !== "/") {
+            const raw = new Uint8Array(await req.clone().arrayBuffer())
+            if (Hashing.sha256Bytes(raw) !== gateway.bodyHash) {
+                return jsonResponse(
+                    { result: 401, response: "Request body does not match the gateway's signed body hash" },
+                    401,
+                )
+            }
+        }
+        return await next()
+    })
     server.use(json())
 
     // ── GET endpoints ─────────────────────────────────────────
@@ -575,6 +620,7 @@ export async function serverRpcBun() {
                 rpcMaxBodyBytes,
                 reservedMergeBytes.get(req),
                 rateLimiter.isTrustedInternalRequest(req, clientIP),
+                getGatewayContext(req)?.bodyHash,
             )
             if ("error" in body) {
                 return jsonResponse({ error: body.error }, body.status)
@@ -597,6 +643,18 @@ export async function serverRpcBun() {
                 return jsonResponse(
                     { error: "Invalid request format. Not an RPCRequest" },
                     400,
+                )
+            }
+
+            if (
+                gateEnabled() &&
+                !getGatewayContext(req) &&
+                !isUngatedRpc(payload) &&
+                !isDirectLoopback(req, server.server?.requestIP(req)?.address)
+            ) {
+                return jsonResponse(
+                    { result: 403, response: GATEWAY_REQUIRED, require_reply: false, extra: null },
+                    403,
                 )
             }
 

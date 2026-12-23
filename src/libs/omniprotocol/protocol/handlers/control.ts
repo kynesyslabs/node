@@ -144,6 +144,17 @@ export const handleNodeCall: OmniHandler<Buffer> = async ({
     }
     const request = decodeNodeCallRequest(message.payload as Buffer, trustedSender)
 
+    const { omniNodeCallGated } = await import("src/libs/network/gateway/omniGate")
+    if (await omniNodeCallGated(request, context)) {
+        const { GATEWAY_REQUIRED } = await import("src/libs/network/gateway/gatewayPolicy")
+        return encodeNodeCallResponse({
+            status: 403,
+            value: GATEWAY_REQUIRED,
+            requireReply: false,
+            extra: null,
+        })
+    }
+
     if (requiresVerifiedSender(request) && !context.isAuthenticated) {
         return encodeNodeCallResponse({
             status: 401,

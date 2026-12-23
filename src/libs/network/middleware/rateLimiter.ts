@@ -8,6 +8,7 @@ import { getSharedState } from "@/utilities/sharedState"
 import { isForkActive } from "@/forks"
 import { getAuthContext, setAuthContext } from "../authContext"
 import { AUDIENCE_HEADER, BODY_HASH_HEADER } from "../peerHttpAuth"
+import { getGatewayContext } from "../gateway/gatewayContext"
 import {
     verifySignature,
     identityKey,
@@ -681,6 +682,10 @@ export class RateLimiter {
      * single bucket key.
      */
     public getClientIP(req: Request, server: Server): string {
+        // A whitelisted gateway signed the client address it forwards for.
+        const gateway = getGatewayContext(req)
+        if (gateway) return normalizeIP(gateway.clientIP)
+
         const socketAddr = server.requestIP(req)?.address ?? ""
         const socketIp = socketAddr ? normalizeIP(socketAddr) : "unknown"
 
