@@ -191,9 +191,9 @@ RUN if [ "$PRUNE_MODULES" = "true" ]; then \
         echo "node_modules size after prune:  $(du -sh node_modules | cut -f1)"; \
     fi
 
-# Makes everything under /app readable by the node's non-root user, whatever
-# file modes the build host's checkout has.
-RUN chmod -R a+rX /app
+# Makes the files copied from the checkout readable by the node's non-root
+# user, whatever file modes the build host has. node_modules is skipped.
+RUN find /app -path /app/node_modules -prune -o -exec chmod a+rX {} +
 
 # =============================================================================
 # Stage 2: runtime
