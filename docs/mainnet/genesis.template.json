@@ -152,15 +152,15 @@
         {
           "id": "demos-notary-1",
           "alg": "k256",
-          "hex": "FILL: primary notary public key from the notary key ceremony, 33-byte compressed secp256k1, lowercase 02 or 03 + 64 hex"
+          "hex": "020000000000000000000000000000000000000000000000000000000000000001"
         },
         {
           "id": "demos-notary-standby",
           "alg": "k256",
-          "hex": "FILL: cold standby notary public key from the notary key ceremony, 33-byte compressed secp256k1, lowercase 02 or 03 + 64 hex"
+          "hex": "020000000000000000000000000000000000000000000000000000000000000002"
         }
       ],
-      "verifierWasmSha256": "FILL: sha256 of native/tlsn-verify/dist/demos_tlsn_verify.wasm in the launch release, 64 lowercase hex",
+      "verifierWasmSha256": "5ed9774dd485266227b633504beba4cb3bed47c26af01b817ed128ce8517e455",
       "maxPresentationBytes": 65536,
       "freshnessWindowSec": 3600,
       "futureSkewSec": 60
@@ -210,7 +210,10 @@
     "telegramBotKeys": {
       "activationHeight": 0,
       "bots": [
-        "FILL: ed25519 public key of the Telegram identity bot, 32 bytes as 64 hex"
+        "0x84c1260444ec40bb6b9644380e621f91b13bc937257806389ca1b13f13d970ad",
+        "0x06e1c786fc5f6182c6828dd1adbf24ac26320cfb721ed33d1b63f3afd215c697",
+        "0xc7f0af3241f2939f9c22dd528458ed923ea8fafdc47b47e5a2b7423c7c135f33",
+        "0xa733dff4a7b24af1146d59134fcf7658d20af424a8d7a03734bb72a03c7d6404"
       ]
     },
     "tlsnRefusalAccounting": {
@@ -254,7 +257,7 @@
       "0"
     ]
   ],
-  "timestamp": "FILL: launch time in seconds, a positive integer string (testnet: \"1692734616\")",
+  "timestamp": "1798120128",
   "status": "confirmed",
   "validators": [
     {
