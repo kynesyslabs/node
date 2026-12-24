@@ -436,7 +436,7 @@ printf 200
                 .map(s => JSON.parse(s))
             const { output, urls } = history(" , , ")
             expect(urls.sort()).toEqual([...defaults].sort())
-            expect(output).toStartWith("PASS Solana seat-proof history: 3 hosts with seat-proof history")
+            expect(output).toStartWith("PASS Solana seat-proof history: 4 hosts with seat-proof history")
             expect(output).toContain(defaults.map(url => new URL(url).hostname + " (available)").join(", "))
             expect(output).toEndWith("0 0")
         })
@@ -1307,7 +1307,7 @@ describe("node-doctor --production web2 identity credentials under keylessWeb2Id
             const forks = height === undefined ? {} : { nftValidatorGating: { activationHeight: height } }
             const file = genesisWith(undefined, JSON.stringify({ properties: { shardSize: 3 }, forks }))
             const { lines } = run({ DEMOS_GENESIS_FILE: file, DEMOS_SNAPSHOT_DIR: dir })
-            expect(line(lines, "Solana seat-proof history")).toContain(height == null ? "not needed" : "3 hosts with seat-proof history")
+            expect(line(lines, "Solana seat-proof history")).toContain(height == null ? "not needed" : "4 hosts with seat-proof history")
         })
     }
 
