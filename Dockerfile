@@ -191,6 +191,10 @@ RUN if [ "$PRUNE_MODULES" = "true" ]; then \
         echo "node_modules size after prune:  $(du -sh node_modules | cut -f1)"; \
     fi
 
+# Makes everything under /app readable by the node's non-root user, whatever
+# file modes the build host's checkout has.
+RUN chmod -R a+rX /app
+
 # =============================================================================
 # Stage 2: runtime
 # Minimal image with only what the node needs at run time. Runs as non-root.
