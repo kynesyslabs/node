@@ -1307,7 +1307,7 @@ describe("node-doctor --production web2 identity credentials under keylessWeb2Id
             const forks = height === undefined ? {} : { nftValidatorGating: { activationHeight: height } }
             const file = genesisWith(undefined, JSON.stringify({ properties: { shardSize: 3 }, forks }))
             const { lines } = run({ DEMOS_GENESIS_FILE: file, DEMOS_SNAPSHOT_DIR: dir })
-            expect(line(lines, "Solana seat-proof history")).toContain(height == null ? "not needed" : "3 hosts with seat-proof history")
+            expect(line(lines, "Solana seat-proof history")).toContain(height == null ? "not needed" : "4 hosts with seat-proof history")
         })
     }
 

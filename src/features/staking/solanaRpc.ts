@@ -14,8 +14,11 @@ export const PUBLIC_SOLANA_RPC = "https://api.mainnet-beta.solana.com"
 
 /**
  * Free endpoints that need no key, used when VALIDATOR_SOLANA_RPCS is empty:
- * four hosts, so the owner check (which goes by the majority of hosts)
- * outvotes one that answers wrongly.
+ * four hosts of three providers, so the owner check (which goes by the
+ * majority of hosts) outvotes one that answers wrongly. A seat proof needs
+ * two hosts that keep full transaction history: the two Solana Foundation
+ * hosts do, and Tatum does within its keyless rate limit. publicnode (and
+ * Pocket, which this list used to name) answer null for a day-old proof.
  */
 export const DEFAULT_PUBLIC_SOLANA_RPCS: readonly string[] = [
     PUBLIC_SOLANA_RPC,
