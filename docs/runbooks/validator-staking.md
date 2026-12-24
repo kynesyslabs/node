@@ -30,7 +30,8 @@ the node's identity file (`.demos_identity`, or `--identity <file>`).
 - The node can reach Solana mainnet. It reads, in order, `SOLANA_RPC`, then
 `https://mainnet.helius-rpc.com` when `HELIUS_API_KEY` is set, then the
 comma-separated `VALIDATOR_SOLANA_RPCS`, or by default the free public
-endpoints `api.mainnet-beta.solana.com` and `solana-rpc.publicnode.com`. No
+endpoints `api.mainnet-beta.solana.com`, `api.mainnet.solana.com`,
+`solana-mainnet.gateway.tatum.io` and `solana-rpc.publicnode.com`. No
 key is required; the node starts without one and only warns at boot when no
 endpoint answers. Every validator reads Solana when it admits a stake or a
 challenge, so a node that cannot reach any endpoint leaves those transactions

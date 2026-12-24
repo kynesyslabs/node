@@ -616,8 +616,9 @@ from urllib.parse import unquote, urlsplit
 
 defaults = [
     "https://api.mainnet-beta.solana.com",
+    "https://api.mainnet.solana.com",
+    "https://solana-mainnet.gateway.tatum.io",
     "https://solana-rpc.publicnode.com",
-    "https://solana.api.pocket.network",
 ]
 
 # ECMAScript WhiteSpace and LineTerminator, including the byte order mark.

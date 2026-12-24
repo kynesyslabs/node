@@ -589,20 +589,19 @@ describe("solanaFullHistoryWarning", () => {
         expect(warning).not.toContain("a.example")
     })
 
-    it("ships three public defaults on three host names", () => {
-        expect(new Set(DEFAULT_PUBLIC_SOLANA_RPCS.map(endpointHostKey)).size).toBe(3)
+    it("ships four public defaults on four host names", () => {
+        expect(new Set(DEFAULT_PUBLIC_SOLANA_RPCS.map(endpointHostKey)).size).toBe(4)
     })
 
     it("warns when SOLANA_RPC keeps full history but no public default it is added to does", async () => {
         identity.solanaRpc = "https://full.example"
         identity.validatorSolanaRpcs = ""
-        const [mainnetBeta, publicNode, pocket] = DEFAULT_PUBLIC_SOLANA_RPCS
-        firstBlock = { "https://full.example": at(0), [mainnetBeta]: at(RECENT), [publicNode]: at(RECENT), [pocket]: at(RECENT) }
-        expect(resolveSolanaEndpoints()).toEqual(["https://full.example", mainnetBeta, publicNode, pocket])
+        const defaults = [...DEFAULT_PUBLIC_SOLANA_RPCS]
+        const publicNode = defaults[3]
+        firstBlock = { "https://full.example": at(0), ...Object.fromEntries(defaults.map(url => [url, at(RECENT)])) }
+        expect(resolveSolanaEndpoints()).toEqual(["https://full.example", ...defaults])
         const warning = await solanaFullHistoryWarning()
-        expect(warning).toContain(
-            NAMED + [mainnetBeta, publicNode, pocket].map(url => new URL(url).host).join(", "),
-        )
+        expect(warning).toContain(NAMED + defaults.map(url => new URL(url).host).join(", "))
         expect(warning).not.toContain("full.example")
 
         // One default that keeps full history makes the second host.
