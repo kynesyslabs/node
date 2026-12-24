@@ -3,9 +3,14 @@
  * signed into the tx only the allow-listed ones are forwarded on it. Runs the
  * real execute path and web2 handler; only the DAHR session (the outbound
  * fetch) is replaced.
+ *
+ * Broadcasting an identity tx that is already confirmed, pending, or holding a
+ * taken nonce is refused before its identity proofs are verified: a free
+ * replay must not buy that work. The identity handler is replaced.
  */
 
 import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
+import { createHash } from "node:crypto"
 
 const OUR_KEY = "aa".repeat(32)
 const HASH = "0x" + "11".repeat(32)
@@ -24,7 +29,21 @@ mock.module("src/utilities/sharedState", () => ({
     default: { getInstance: () => sharedState },
     getSharedState: sharedState,
 }))
-mock.module("src/libs/blockchain/chain", () => ({ __esModule: true, default: { getLastBlockNumber: async () => 100 } }))
+let onChain = false
+let inPool = false
+let nonceTaken: string | null = null
+mock.module("src/libs/blockchain/chain", () => ({
+    __esModule: true,
+    default: { getLastBlockNumber: async () => 100, checkTxExists: async () => onChain },
+}))
+mock.module("src/libs/blockchain/mempool", () => ({
+    __esModule: true,
+    default: {
+        checkTransactionByHash: async () => inPool,
+        pendingNonceRefusal: async () => nonceTaken,
+        nextBlockRef: () => 101,
+    },
+}))
 const encryption = await import("@kynesyslabs/demosdk/encryption")
 mock.module("@kynesyslabs/demosdk/encryption", () => ({
     ...encryption,
@@ -60,7 +79,8 @@ mock.module("src/libs/consensus/stakedSet", () => ({
     invalidateStakedSet: () => undefined,
 }))
 mock.module("src/features/multichain/XMDispatcher", () => ({ __esModule: true, default: { digest: jest.fn() } }))
-mock.module("./routines/transactions/handleIdentityRequest", () => ({ __esModule: true, default: jest.fn() }))
+const handleIdentityRequest = jest.fn(async () => ({ success: true, message: "verified" }))
+mock.module("./routines/transactions/handleIdentityRequest", () => ({ __esModule: true, default: handleIdentityRequest }))
 mock.module("./routines/transactions/handleNativeBridgeTx", () => ({ __esModule: true, default: jest.fn() }))
 mock.module("./routines/transactions/handleL2PS", () => ({ __esModule: true, default: jest.fn() }))
 
@@ -72,9 +92,10 @@ const FETCHED = {
     statusText: "OK",
     headers: {},
     data: "ok",
-    responseHash: "aa".repeat(32),
-    responseHeadersHash: "bb".repeat(32),
+    responseHash: createHash("sha256").update("ok").digest("hex"),
+    responseHeadersHash: createHash("sha256").update("").digest("hex"),
 }
+const SIGNED = { ...FETCHED, targetUrl: "https://example.com/" }
 let fetched: Record<string, unknown> = { ...FETCHED }
 let createdSessions = 0
 function fakeDahr(sessionId: string) {
@@ -131,7 +152,18 @@ function web2Tx(
     }
 }
 
+function identityTx(): any {
+    const assign = { method: "pqc_identity_assign", payload: [{ algorithm: "falcon", address: "ab", signature: "cd" }] }
+    const tx = web2Tx("cc".repeat(32), {})
+    tx.data.transaction.content = { type: "identity", from: "cc".repeat(32), reference_block: 100, data: ["identity", assign] }
+    return tx
+}
+
 beforeEach(() => {
+    onChain = false
+    inPool = false
+    nonceTaken = null
+    handleIdentityRequest.mockClear()
     originRequests.length = 0
     fetched = { ...FETCHED }
     createdSessions = 0
@@ -217,14 +249,57 @@ describe("a web2Request broadcast with no attested response behind it", () => {
     })
 
     it("is admitted when the result it carries is the response fetched now", async () => {
-        const { data: _data, headers: _headers, ...claimed } = FETCHED
+        const { data: _data, ...claimed } = SIGNED
         const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result: claimed }), "rpc")
         expect(reply.success).toBe(true)
+        expect(originRequests).toHaveLength(1)
+    })
+
+    it("admits a re-fetch when only the origin's Date header changes", async () => {
+        const signed = { ...SIGNED, headers: { date: "Thu, 01 Jan 2026 00:00:00 GMT" } }
+        fetched = { ...FETCHED, headers: { date: "Thu, 01 Jan 2026 00:00:09 GMT" } }
+        const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result: signed }), "rpc")
+        expect(reply.success).toBe(true)
+        expect(originRequests).toHaveLength(1)
+    })
+
+    it("requires any claimed body and the status text to match the fetched response", async () => {
+        for (const result of [
+            { ...SIGNED, data: "different" },
+            { ...SIGNED, data: { forged: true } },
+            { ...SIGNED, statusText: "Different" },
+        ]) {
+            const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result }), "rpc")
+            expect(reply.success).toBe(false)
+            expect(reply.response?.result).toBe(409)
+        }
     })
 
     it("is refused when the origin's answer cannot be attested", async () => {
         fetched = { status: 200, statusText: "OK", headers: {}, data: "ok" }
         const reply = await handleExecuteTransaction(web2Tx(sender, {}, { result: invented }), "rpc")
         expect(reply.success).toBe(false)
+    })
+})
+
+describe("identity broadcast replay", () => {
+    const cases: [string, () => void, string][] = [
+        ["on chain", () => { onChain = true }, "Transaction already executed"],
+        ["in the pool", () => { inPool = true }, "Transaction already in mempool"],
+        ["holding a taken nonce", () => { nonceTaken = "Invalid nonce for transaction" }, "Invalid nonce for transaction"],
+    ]
+    for (const [name, set, error] of cases) {
+        it(`refuses a tx ${name} without verifying its identity proofs`, async () => {
+            set()
+            const result = await handleExecuteTransaction(identityTx(), "cc".repeat(32))
+            expect(result.success).toBe(false)
+            expect(result.extra).toMatchObject({ error })
+            expect(handleIdentityRequest).not.toHaveBeenCalled()
+        })
+    }
+
+    it("verifies the proofs of a tx not yet admitted", async () => {
+        await handleExecuteTransaction(identityTx(), "cc".repeat(32))
+        expect(handleIdentityRequest).toHaveBeenCalledTimes(1)
     })
 })

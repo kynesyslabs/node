@@ -137,6 +137,7 @@ beforeEach(() => {
     for (const identity of Object.keys(manager.getOfflinePeers())) {
         manager.removeOfflinePeer(identity)
     }
+    manager.resetAddressChanges()
     hellos.length = 0
     ;(PeerManager as any).sayHelloToPeer = async (peer: InstanceType<typeof Peer>) => {
         hellos.push({ identity: peer.identity, url: peer.connection.string })

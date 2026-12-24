@@ -71,6 +71,7 @@ mock.module("@/utilities/logger", () => ({
 }))
 
 const { default: handleL2PS } = await import("./handleL2PS")
+const { resetRefusedEnvelopes } = await import("@/libs/l2ps/innerTxDecrypt")
 
 const tx = {
     hash: "a".repeat(64),
@@ -78,6 +79,7 @@ const tx = {
 } as any
 
 beforeEach(() => {
+    resetRefusedEnvelopes()
     check.mockReset()
     claim.mockReset()
     release.mockReset()
@@ -180,6 +182,9 @@ describe("handleL2PS with a full subnet queue", () => {
         decryptTx.mockRejectedValue(new Error("bad ciphertext"))
         for (let i = 0; i < 20; i++) expect((await handleL2PS(tx)).result).toBe(400)
 
+        // The same envelope now opens: a real one would not, so the node
+        // forgets that it failed
+        resetRefusedEnvelopes()
         decryptTx.mockResolvedValue({ hash: "orig", content: { from: "alice" } })
         confirmTx.mockResolvedValue({ success: false })
         for (let i = 0; i < 20; i++) expect((await handleL2PS(tx)).result).toBe(400)

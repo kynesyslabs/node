@@ -1,22 +1,30 @@
-import {
-    type RelaySignatureVerifier,
-    verifyRelaySignatureHere,
-} from "./systemRelayTx"
-import TxValidatorPool from "./txValidatorPool"
+import type { Transaction } from "@kynesyslabs/demosdk/types"
+import type { TxValidationResult } from "./types"
+import { transactionRowRefusal } from "./postgresStorable"
+import TxValidatorPool, { type PoolLane } from "./txValidatorPool"
 
-/**
- * A relay signature check in a pool worker, by the same unified verify; on
- * this thread when no worker can run it, so a local fault never refuses a
- * batch other members pool.
- */
-export const verifyRelayInPool: RelaySignatureVerifier = async signed => {
+/** Check the original row before JSON serialization can turn non-finite numbers into null. */
+export async function verifyRelayTxInPool(
+    tx: Transaction,
+    refuseSmallOrderEd25519: boolean,
+    lane: PoolLane = "consensus",
+): Promise<TxValidationResult> {
+    const unstorable = transactionRowRefusal(tx)
+    if (unstorable !== null) return { hash: tx.hash, valid: false, reason: unstorable }
+
     try {
-        // Merge and sync verification: off the lane outside requests fill.
-        return await TxValidatorPool.getInstance().verify(
-            signed as Parameters<TxValidatorPool["verify"]>[0],
-            "consensus",
+        return await TxValidatorPool.getInstance().verifyRelayTx(
+            tx,
+            refuseSmallOrderEd25519,
+            lane,
         )
-    } catch {
-        return await verifyRelaySignatureHere(signed)
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        return {
+            hash: tx.hash,
+            valid: false,
+            undecided: true,
+            reason: `relay verification unavailable: ${message}`,
+        }
     }
 }

@@ -36,7 +36,7 @@ const slots = await import("./helloBackSlots")
 const { countedLookupAll, pendingPeerLookups } = await import("./peerLookup")
 const { ONLINE_UNKNOWN_SET_MAX, PEER_TABLE_FULL } = await import("./peerTableLimits")
 
-let started: { identity: string; url: string; answer: () => void }[] = []
+let started: { identity: string; url: string; waitForDiscovery?: boolean; answer: () => void }[] = []
 let keys = 0
 const freshKey = () => "0x" + (++keys).toString(16).padStart(64, "0")
 
@@ -59,14 +59,15 @@ beforeEach(() => {
     started = []
     const manager = PeerManager.getInstance() as any
     for (const peer of manager.getPeers()) manager.removeOnlinePeer(peer.identity)
+    manager.resetAddressChanges()
     manager.validatorKeys = null
     const us = new Peer(sharedState.exposedUrl as string, OUR_KEY)
     us.sync = { status: true, block: 100, block_hash: "h100" }
     manager.addPeer(us)
     // A hello-back stays in flight until the test answers it
-    ;(PeerManager as any).sayHelloToPeer = (peer: InstanceType<typeof Peer>) =>
+    ;(PeerManager as any).sayHelloToPeer = (peer: InstanceType<typeof Peer>, waitForDiscovery?: boolean) =>
         new Promise(resolve => {
-            started.push({ identity: peer.identity, url: peer.connection.string, answer: () => resolve("unreachable") })
+            started.push({ identity: peer.identity, url: peer.connection.string, waitForDiscovery, answer: () => resolve("unreachable") })
         })
 })
 
@@ -97,6 +98,14 @@ describe("hello-backs to strangers", () => {
         expect(started).toHaveLength(slots.MAX_PENDING_STRANGER_HELLOS + 1)
     })
 
+    it("hold their slot until the peers the reply names have been greeted", async () => {
+        await settle()
+        expect((await hello("http://203.0.113.200:53550")).result).toBe(200)
+
+        expect(started).toHaveLength(1)
+        expect(started[0].waitForDiscovery).toBe(true)
+    })
+
     it("still reach a staked validator when every slot is taken", async () => {
         await settle()
         const validator = freshKey()
@@ -113,7 +122,7 @@ describe("hello-backs to strangers", () => {
         await settle()
         const manager = PeerManager.getInstance()
         for (let i = 0; i < ONLINE_UNKNOWN_SET_MAX; i++) {
-            manager.addPeer(new Peer(`http://192.0.2.1:${10_000 + i}`, freshKey()))
+            manager.addPeer(new Peer(`http://10.${(i >> 8) & 255}.${i & 255}.1:53550`, freshKey()))
         }
 
         const reply = await hello("http://198.51.100.7:53550")

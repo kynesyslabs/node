@@ -1,5 +1,25 @@
 import { keccak_256 } from "@noble/hashes/sha3.js"
 
+type KeccakFactory = (algorithm: "keccak256") => {
+    update(data: Buffer): { digest(): Buffer }
+}
+
+// shortcut: keccak is installed only as a dependency of other packages, declare it in package.json if they drop it
+let nativeKeccak: KeccakFactory | null = null
+try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    nativeKeccak = require("keccak") as KeccakFactory
+} catch {
+    nativeKeccak = null
+}
+
+/** Keccak-256 of a frame payload, by the native binding where it loads. */
+export function payloadHash(payload: Buffer): Buffer {
+    return nativeKeccak
+        ? nativeKeccak("keccak256").update(payload).digest()
+        : Buffer.from(keccak_256(payload))
+}
+
 /** Separates these signatures from anything else the node key signs. */
 const OMNI_AUTH_DOMAIN = Buffer.from("DEMOS_OMNI_AUTH_V3", "utf8")
 
@@ -40,6 +60,6 @@ export function timestampedSignedData(
         lengthPrefixed(genesisHash),
         lengthPrefixed(recipientField(recipient)),
         fixed,
-        Buffer.from(keccak_256(payload)),
+        payloadHash(payload),
     ])
 }

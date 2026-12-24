@@ -589,6 +589,233 @@ PY
 	fi
 }
 
+# Mirror resolveSolanaEndpoints in staking/solanaRpc.ts to check seat-proof history.
+# Keep credentials off argv for both the helper and curl.
+check_solana_history() {
+	if [[ ${GENESIS_NFT_GATING} == off ]]; then
+		prod_line PASS "Solana seat-proof history" "not needed: the genesis does not schedule nftValidatorGating"
+		return
+	fi
+	local tool out
+	for tool in curl python3; do
+		if ! command -v "${tool}" &>/dev/null; then
+			prod_line WARN "Solana seat-proof history" "skipped: ${tool} is needed to check Solana RPCs"
+			return
+		fi
+	done
+	if ! out=$(printf '%s\0' "$(node_env SOLANA_RPC)" "$(node_env HELIUS_API_KEY)" "$(node_env VALIDATOR_SOLANA_RPCS)" |
+		python3 -c '
+import concurrent.futures
+import ipaddress
+import re
+import unicodedata
+import json
+import subprocess
+import sys
+from urllib.parse import unquote, urlsplit
+
+defaults = [
+    "https://api.mainnet-beta.solana.com",
+    "https://solana-rpc.publicnode.com",
+    "https://solana.api.pocket.network",
+]
+
+# ECMAScript WhiteSpace and LineTerminator, including the byte order mark.
+trim_chars = "\t\n\v\f\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" + "".join(map(chr, range(0x2000, 0x200b)))
+
+def split_list(value):
+    return [url.strip(trim_chars) for url in value.split(",") if url.strip(trim_chars)]
+
+rpc, key, configured, _ = sys.stdin.read().split("\0")
+urls = split_list(rpc)
+if key.strip(trim_chars):
+    urls.append("https://mainnet.helius-rpc.com/?api-key=" + key.strip(trim_chars))
+urls.extend(split_list(configured) or defaults)
+
+def ipv4_number(part):
+    if re.fullmatch("0x[0-9a-f]*", part):
+        return int(part[2:] or "0", 16)
+    if not re.fullmatch("[0-9]+", part):
+        raise ValueError()
+    return int(part, 8 if part.startswith("0") else 10)
+
+def domain_key(host):
+    if re.search(r"[\x00-\x20\x7f#%/:<>?@\[\\\]\^|]", host):
+        raise ValueError()
+    host = unicodedata.normalize("NFC", host.lower().translate(str.maketrans("。．｡", "...")))
+    if host.endswith("."):
+        host = host[:-1]
+    # Avoid IDNA 2003 mappings (e.g. sharp s to ss). Only accept simple
+    # Latin labels here; leave other Unicode mappings inconclusive.
+    if not host:
+        return None
+    labels = host.split(".")
+    for i, label in enumerate(labels):
+        if label.startswith("xn--"):
+            try:
+                decoded = label[4:].encode("ascii").decode("punycode")
+            except UnicodeError:
+                return None
+            if all(ord(c) < 128 for c in decoded) or decoded != decoded.lower():
+                return None
+            label = decoded
+        if not re.fullmatch("[a-z0-9_à-öø-ÿß-]*", label):
+            return None
+        if not all(ord(c) < 128 for c in label):
+            labels[i] = "xn--" + label.encode("punycode").decode()
+    if not re.fullmatch("([0-9]+|0x[0-9a-f]*)", labels[-1]):
+        return ".".join(labels)
+    # WHATWG IPv4: each leading part occupies one byte, the last takes
+    # all remaining bytes (e.g. 127.1 and 0x7f000001 both mean 127.0.0.1).
+    if len(labels) > 4:
+        raise ValueError()
+    parts = [ipv4_number(label) for label in labels]
+    address = parts.pop()
+    if address >= 256 ** (4 - len(parts)) or any(n > 255 for n in parts):
+        raise ValueError()
+    return str(ipaddress.IPv4Address(address + sum(n << (24 - 8*i) for i, n in enumerate(parts))))
+
+def endpoints():
+    seen = set()
+    for url in dict.fromkeys(urls):
+        # web3.js checks the raw scheme and websocket authority before any read.
+        refused = not re.match(r"https?://(?:[^:\[]+|\[[^\]]+\])", url)
+        host = None
+        try:
+            # Reserve the first host even if the original URL is unsafe for curl.
+            normalized = re.sub(r"[\t\n\r]", "", url).replace("\\", "/")
+            scheme, _, rest = normalized.partition(":")
+            if scheme.lower() in ("http", "https", "ws", "wss", "ftp"):
+                normalized = scheme + "://" + rest.lstrip("/")
+            parsed = urlsplit(normalized)
+            if not parsed.hostname:
+                raise ValueError()
+            if ":" in parsed.hostname:
+                if "%" in parsed.hostname:
+                    raise ValueError()
+                address = ipaddress.IPv6Address(parsed.hostname)
+                if address.ipv4_mapped is not None:
+                    # Python 3.13 prints the final 32 bits in dotted decimal.
+                    host = "[::ffff:%x:%x]" % ((int(address) >> 16) & 0xffff, int(address) & 0xffff)
+                else:
+                    host = "[" + str(address) + "]"
+            else:
+                host = domain_key(unquote(parsed.hostname, errors="strict"))
+            port = parsed.port
+        except ValueError:
+            yield host or "invalid-url", None, "refused" if refused else "invalid"
+            continue
+        if host is not None:
+            if host in seen:
+                continue
+            seen.add(host)
+        if refused:
+            yield host or "invalid-url", None, "refused"
+        elif port == 0:
+            yield host or "invalid-url", None, "invalid"
+        elif host is None or "\\" in url or any(ord(c) < 32 for c in url):
+            yield host or "unknown-host", None, "unknown"
+        else:
+            if sys.argv[1] == "compose" and (host in ("localhost", "[::1]") or re.fullmatch(r"127(?:\.[0-9]+){3}", host)):
+                yield host, None, "loopback"
+            else:
+                yield host, url, None
+
+# Oldest transaction of any mint in nft-allowlist.json, slot 370485348 (October 2025).
+# Scanned all 500 mints with getSignaturesForAddress (2026-12-18; the 123 added on 2026-12-23).
+# Mint: 4jCLdgAGA5ra1wGcrNrqqCby5fVEpW8PvvdXCNJWErjP
+signature = "2iZWLe41z2pdLeRrx3rCnW5d9aTW9TQwRNxzA1RvnyomCALAujfLCFp7KL2rYhLT8TfThwGWJ3pWxUJmA3MS4LSm"
+request = json.dumps(dict(jsonrpc="2.0", id=1, method="getTransaction", params=[
+    signature, {"maxSupportedTransactionVersion": 0}]))
+
+def classify(reply, http_status):
+    if not isinstance(reply, dict) or type(reply.get("id")) is not int or reply["id"] != 1:
+        return "unknown"
+    if "error" in reply:
+        error = reply["error"]
+        if "result" not in reply and isinstance(error, dict) and error.get("code") == -32011:
+            return "pruned"
+        return "unknown"
+    result = reply.get("result", False)
+    if result is None:
+        return "pruned"
+    if not 200 <= http_status < 300:
+        return "unknown"
+    if isinstance(result, dict) and result.get("slot") == 370485348 and isinstance(result.get("meta"), dict):
+        tx = result.get("transaction")
+        signatures = tx.get("signatures") if isinstance(tx, dict) else None
+        if isinstance(signatures, list) and signatures[:1] == [signature]:
+            return "available"
+    return "unknown"
+
+def probe(endpoint):
+    host, url, status = endpoint
+    if status:
+        return host, status
+    limit = 1048576
+    with subprocess.Popen(
+        ["curl", "-q", "--silent", "--globoff", "--max-time", "5",
+         "--location", "--max-redirs", "3", "--proto", "=http,https", "--proto-redir", "=http,https",
+         "--write-out", "%{http_code}",
+         "--max-filesize", str(limit), "--header", "Content-Type: application/json",
+         "--data", request, "--config", "-"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        try:
+            proc.stdin.write(("url = " + json.dumps(url, ensure_ascii=False) + "\n").encode())
+            proc.stdin.close()
+            # Older curl versions may not enforce the limit for chunked replies.
+            # Allow three extra bytes for the curl HTTP status suffix.
+            body = proc.stdout.read(limit + 3)
+            if proc.stdout.peek(1):
+                proc.kill()
+                return host, "unknown"
+            code = proc.wait()
+            if code in (5, 6, 7, 28):
+                return host, "transport"
+            if code == 0 and body[-3:].isdigit():
+                return host, classify(json.loads(body[:-3]), int(body[-3:]))
+        except (OSError, ValueError, RecursionError):
+            pass
+    return host, "unknown"
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    results = list(pool.map(probe, endpoints()))
+statuses = [status for _, status in results]
+available = statuses.count("available")
+unknown = [host for host, status in results if status in ("unknown", "transport", "loopback")]
+labels = {"transport": "unknown", "loopback": "unknown", "refused": "invalid"}
+detail = ", ".join(host + " (" + labels.get(status, status) + ")" for host, status in results)
+if "refused" in statuses or "invalid" in statuses:
+    verdict = "FAIL"
+    for host, status in results:
+        if status == "refused":
+            detail += "; the node\x27s Solana client refuses " + host + " URL; every Solana check that needs agreement will fail"
+        elif status == "invalid":
+            detail += "; the node cannot reach " + host + " at this URL"
+elif available + len(unknown) < 2:
+    verdict = "FAIL"
+else:
+    verdict = "PASS" if available >= 3 else "WARN"
+if "loopback" in statuses:
+    detail += "; the node container cannot reach the host\x27s loopback"
+if all(status == "transport" for status in statuses):
+    detail += "; no Solana RPC reachable; check outbound network access and re-run the check"
+elif unknown:
+    detail += "; no usable answer from " + ", ".join(unknown) + "; re-run the check"
+if verdict == "WARN" and available == 2:
+    detail += "; fewer than three confirmed hosts"
+print(verdict, available, "host" if available == 1 else "hosts", "with seat-proof history:", detail)
+' "${COMPOSE_CONFIG_JSON:+compose}" 2>/dev/null); then
+		prod_line WARN "Solana seat-proof history" "could not run the Solana RPC check"
+		return
+	fi
+	local detail="${out#* }"
+	if [[ "${out}" == FAIL* || "${out}" == "WARN 2 "* ]]; then
+		detail+="; set VALIDATOR_SOLANA_RPCS to three or more hosts with seat-proof history (see docs/mainnet/parameters.env)"
+	fi
+	prod_line "${out%% *}" "Solana seat-proof history" "${detail}"
+}
+
 check_genesis_pin() { # $1 key
 	local v want
 	v=$(node_env "$1")
@@ -640,6 +867,7 @@ check_extra_env_files() {
 # Set by check_genesis_file when the genesis schedules keylessWeb2Identity
 # at 0: no web2 link on that chain needs a validator's provider credentials.
 GENESIS_KEYLESS_WEB2_IDENTITY=0
+GENESIS_NFT_GATING=unknown
 
 # The range the node accepts for properties.shardSize, mirrored from
 # src/libs/consensus/genesisShardSize.ts (no Bun on a Docker host); a test
@@ -746,6 +974,9 @@ def main():
     # Not a check of its own: tells check_web2_identity_credentials whether
     # this chain links GitHub, Discord and Twitter accounts without them.
     forks = genesis.get("forks")
+    nft = forks.get("nftValidatorGating") if isinstance(forks, dict) else None
+    if not isinstance(nft, dict) or nft.get("activationHeight") is None:
+        out("FACT", "nftValidatorGating", "off")
     keyless = forks.get("keylessWeb2Identity") if isinstance(forks, dict) else None
     height = keyless.get("activationHeight") if isinstance(keyless, dict) else None
     # JSON 0.0 is 0 to the node; bool is excluded because True == 1 is not a height.
@@ -844,6 +1075,7 @@ check_genesis_file() {
 	[[ -n "${COMPOSE_CONFIG_JSON}" ]] && mode=compose
 	while IFS=$'\t' read -r level item detail; do
 		if [[ "${level}" == FACT ]]; then
+			[[ "${item}" == nftValidatorGating ]] && GENESIS_NFT_GATING=off
 			[[ "${item}" == keylessWeb2Identity ]] && GENESIS_KEYLESS_WEB2_IDENTITY=1
 			continue
 		fi
@@ -1101,6 +1333,7 @@ run_production_checks() {
 	check_genesis_pin EXPECTED_GENESIS_BLOCK_HASH
 	check_unset DEBUG_ASSERTIONS_ENABLED "debug assertions can exit during consensus"
 	check_genesis_file
+	check_solana_history
 	check_genesis_schedule
 	check_web2_identity_credentials
 	check_github_token
@@ -1145,6 +1378,7 @@ OPTIONS:
                     schedule), the identity file mode (600 or stricter),
                     who the node counts as the client behind a proxy
                     (TRUSTED_PROXIES, XFF_MODE, published RPC port),
+                    Solana seat-proof history (one POST per Solana RPC host),
                     the GitHub token (one request to api.github.com),
                     debug assertions and one-start switches left set; one
                     PASS/WARN/FAIL line each, exit 1 on any FAIL

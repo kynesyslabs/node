@@ -13,6 +13,7 @@ import {
 } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto.js"
 import Hashing from "../../crypto/hashing"
 import { isRefusedEd25519 } from "../../crypto/ed25519Refusal"
+import { verifyEd25519Native } from "../../crypto/ed25519Native"
 import { l2psTxSignaturePreimage, txSignaturePreimage } from "../../crypto/txSignaturePreimage"
 import { nonCanonicalAmountRefusal, serializeTxContent } from "../../crypto/txContentSerializer"
 import type { PqcIdentityHint, TxValidationResult } from "./types"
@@ -47,9 +48,61 @@ export interface TxSignatureDomain {
      * where `ed25519SmallOrderRefusal` is active. Absent, the library decides.
      */
     ed25519SmallOrderRefusal?: boolean
+    /**
+     * Verify ed25519 signatures through node:crypto instead of the library's
+     * pure-JS verify, which holds the thread for milliseconds. The two accept
+     * the same signatures once isRefusedEd25519 has run (both check
+     * [S]B = R + [k]A on the same bytes, the preimage being UTF-8 text the
+     * library round-trips unchanged). Set on the main-thread admission paths.
+     */
+    ed25519Native?: boolean
 }
 
+/** Verifies a non-ed25519 signature somewhere other than the calling thread. */
+export type OtherSignatureVerifier = (signed: Parameters<typeof ucrypto.verify>[0]) => Promise<boolean>
+
 const LEGACY_DOMAIN: TxSignatureDomain = { active: false, chainId: 0 }
+
+/**
+ * Whether the native verify already refuses a transaction's ed25519
+ * signature, so admission can turn it away without the library's pure-JS
+ * verify, which holds the main thread for milliseconds and is reached by any
+ * caller. Judged: a plain ed25519 transaction signed by its own `from`, and
+ * the ed25519 co-signature of a post-quantum transaction, which the full
+ * check verifies against `from_ed25519_address` before anything else.
+ * Anything else is left to validateTxSignature, as is a signature the native
+ * verify accepts.
+ */
+export function ed25519RefusedNatively(tx: Transaction, domain: TxSignatureDomain): boolean {
+    if (domain.l2psUid !== undefined || typeof tx?.signature?.type !== "string") return false
+    if (tx.signature.type !== "ed25519") {
+        return coSignatureRefusedNatively(tx, domain)
+    }
+    const from = tx.content?.from
+    const fromEd = tx.content?.from_ed25519_address
+    if (typeof from !== "string" || typeof fromEd !== "string" || from.toLowerCase() !== fromEd.toLowerCase()) {
+        return false
+    }
+    return refusedNatively(tx, domain, from, tx.signature.data)
+}
+
+function coSignatureRefusedNatively(tx: Transaction, domain: TxSignatureDomain): boolean {
+    const coSignature = tx.ed25519_signature
+    if (coSignature === undefined || coSignature === null || coSignature === "") return false
+    const key = tx.content?.from_ed25519_address
+    if (typeof key !== "string") return false
+    return refusedNatively(tx, domain, key, coSignature)
+}
+
+function refusedNatively(tx: Transaction, domain: TxSignatureDomain, key: string, signature: unknown): boolean {
+    const hex = /^(?:0x)?[0-9a-fA-F]+$/
+    if (typeof signature !== "string" || !hex.test(key) || !hex.test(signature)) return false
+    return !verifyEd25519Native(
+        txSignaturePreimage(tx.hash, domain.chainId, domain.active),
+        hexToUint8Array(signature),
+        hexToUint8Array(key),
+    )
+}
 
 /**
  * Coherence: SHA-256 of the CANONICAL serialization of tx.content === tx.hash.
@@ -105,18 +158,23 @@ export async function validateTxSignature(
     tx: Transaction,
     hint: PqcIdentityHint,
     domain: TxSignatureDomain = LEGACY_DOMAIN,
+    verifyOther?: OtherSignatureVerifier,
 ): Promise<TxValidationResult> {
     let ed25519SignatureVerified = false
     const signedBytes =
         domain.l2psUid === undefined
             ? txSignaturePreimage(tx.hash, domain.chainId, domain.active)
             : l2psTxSignaturePreimage(tx.hash, domain.chainId, domain.l2psUid)
-    const verify = async (signed: Parameters<typeof ucrypto.verify>[0]) =>
-        !(
-            domain.ed25519SmallOrderRefusal &&
-            signed.algorithm === "ed25519" &&
-            isRefusedEd25519(signed.publicKey, signed.signature)
-        ) && (await ucrypto.verify(signed))
+    const verify = async (signed: Parameters<typeof ucrypto.verify>[0]): Promise<boolean> => {
+        if (signed.algorithm !== "ed25519") {
+            return verifyOther ? verifyOther(signed) : ucrypto.verify(signed)
+        }
+        const publicKey = signed.publicKey as Uint8Array
+        const signature = signed.signature as Uint8Array
+        if (domain.ed25519SmallOrderRefusal && isRefusedEd25519(publicKey, signature)) return false
+        if (domain.ed25519Native) return verifyEd25519Native(signed.message, signature, publicKey)
+        return ucrypto.verify(signed)
+    }
 
     if (tx.signature.type !== "ed25519") {
         if (!tx.ed25519_signature) {

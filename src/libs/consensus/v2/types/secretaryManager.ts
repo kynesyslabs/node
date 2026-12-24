@@ -3,6 +3,7 @@ import {
     TX_SET_PHASE,
     ValidationPhase,
     emptyValidationPhase,
+    hasReportedPhase,
     isKnownPhase,
 } from "./validationStatusTypes"
 import { Shard } from "./shardTypes"
@@ -36,6 +37,8 @@ import { TimeoutError, AbortError, NotInShardError } from "@/errors"
 import getCommonValidatorSeed from "../routines/getCommonValidatorSeed"
 import { getNetworkTimestamp } from "src/libs/utils/calibrateTime"
 import { checkCosignTimestamp } from "../routines/cosignTimestamp"
+import { releasedTxSetActive } from "@/forks/releasedTxSetGate"
+import { commitLockActive } from "../commitLock/domain"
 import { isForkActive } from "@/forks/forkGates"
 import { getErrorMessage } from "@/utilities/errorMessage"
 import { debugAssertionsEnabled } from "@/libs/debug/nonceTrace"
@@ -51,7 +54,7 @@ import {
     validateRelease,
 } from "../routines/peerlistEvidence"
 import { BLOCK_MAX_TXS } from "@/utilities/constants"
-import { noteUntakenTxs } from "../routines/roundTxs"
+import { listedTxHashes, noteUntakenReport, ownUntakenTxs } from "../routines/roundTxs"
 import { quorumThreshold } from "../quorum"
 
 /** The phase whose greenlight carries the secretary's merged peerlist. */
@@ -266,6 +269,31 @@ export default class SecretaryManager {
      * a phase later is released on its report.
      */
     private releasedPhase = 0
+    private candidateKey: string | null = null
+    private candidateJSON: string | undefined
+    private candidateConflict = false
+
+    public candidateSecretary() {
+        const key = this.drawnSecretary ?? this.candidateKey ?? this.shard.secretaryKey
+        return key && key === this.shard.secretaryKey && this.secretary?.identity === key
+            ? this.secretary : null
+    }
+
+    public keepCandidate(value: unknown): boolean {
+        const encoded = JSON.stringify(value)
+        if (this.candidateJSON !== undefined && this.candidateJSON !== encoded) {
+            this.candidateConflict = true
+            log.warning(`[commitLock] Conflicting phase 4 candidates for block ${this.shard.blockRef} in round ${this.blockTimestamp} from ${this.shard.secretaryKey}`)
+        }
+        this.candidateKey ??= this.shard.secretaryKey
+        this.candidateJSON ??= encoded
+        return !this.candidateConflict
+    }
+
+    public candidateForPhase(phase: number): unknown {
+        if (phase !== TX_SET_PHASE || this.candidateConflict || !this.candidateJSON) return undefined
+        return JSON.parse(this.candidateJSON)
+    }
     /** Member only: a newer round of the secretary for this height, once seen. */
     public supersededBy: number | null = null
     /**
@@ -404,20 +432,27 @@ export default class SecretaryManager {
 
     /**
      * Secretary only: the transactions of the list we released that
-     * `memberKey` reports it could not forge. The next list we make at this
-     * height leaves them out (see noteUntakenTxs); only hashes we listed
-     * count, so a report names nothing else.
+     * `memberKey` reports it could not forge. Counted per member: the next
+     * list we make at this height leaves out what enough members reported
+     * (see withoutUntaken), never what one member names alone. Only hashes
+     * listed at this height count, so a report names nothing else.
      */
-    public receiveUntakenTxs(memberKey: string, list: unknown): void {
+    public receiveUntakenTxs(memberKey: string, list: unknown, carried = false): void {
         const named = parseReleasedTxSet(list)
-        if (!named || !this.ownTxSet || !this.checkIfWeAreSecretary()) return
-        const listed = new Set(this.ownTxSet)
+        if (!named || !this.checkIfWeAreSecretary()) return
+        // A report carried from an earlier attempt names what a list at this
+        // height named, which this node made or took then; a last-phase
+        // report, what we listed in this attempt.
+        let listed: ReadonlySet<string>
+        if (carried) listed = listedTxHashes(this.shard.blockRef)
+        else if (this.ownTxSet) listed = new Set(this.ownTxSet)
+        else return
         const untaken = named.filter(hash => listed.has(hash))
         if (untaken.length === 0) return
         log.warning(
-            `[SECRETARY ROUTINE] ${memberKey} could not forge ${untaken.length} tx(s) of the list for block ${this.shard.blockRef}; our next list at this height leaves them out`,
+            `[SECRETARY ROUTINE] ${memberKey} could not forge ${untaken.length} tx(s) of the list for block ${this.shard.blockRef}`,
         )
-        noteUntakenTxs(this.shard.blockRef, untaken)
+        noteUntakenReport(this.shard.blockRef, memberKey, untaken)
     }
 
     /** Our view of the round, for the peer we are rejecting. */
@@ -457,7 +492,7 @@ export default class SecretaryManager {
         }
     }
 
-    /** Throws when the network clock is still inside the parent block's interval. */
+    /** Waits out the last second of the parent block's interval, and throws when more of it is left. */
     private async assertParentIntervalElapsed(
         lastBlockNumber: number,
     ): Promise<void> {
@@ -468,10 +503,15 @@ export default class SecretaryManager {
         const interval = getSharedState.getConsensusTime()
         const floor = parentTimestamp + interval
         const now = getNetworkTimestamp()
-        if (now < floor) {
+        if (now < floor - 1) {
             throw new AbortConsensusError(
                 `Too early to forge block ${this.shard.blockRef}: now ${now} is below the floor of ${floor} (parent ${parentTimestamp} + ${interval}s)`,
             )
+        }
+        if (now < floor) {
+            const wait = Math.max(0, floor * 1000 - Date.now())
+            log.info(`[SECRETARY] Block ${this.shard.blockRef} started ${wait}ms early, waiting for the floor of ${floor}`)
+            await new Promise(resolve => setTimeout(resolve, wait))
         }
     }
 
@@ -505,6 +545,9 @@ export default class SecretaryManager {
         this.clearPhaseGrace()
         this.missedPhaseMembers = new Set<string>()
         this.releasedPhase = 0
+        this.candidateKey = null
+        this.candidateJSON = undefined
+        this.candidateConflict = false
         this.supersededBy = null
         this.registerUnderShardBlockRef()
         freezeLocalSyncObservations(this.shard.blockRef)
@@ -1002,6 +1045,10 @@ export default class SecretaryManager {
             }
         }
 
+        if (this.candidateKey) {
+            throw new AbortConsensusError("Cannot replace the secretary after phase 4 candidate release")
+        }
+
         // Under committeeEvidence no member picks a replacement from its own
         // view: the attempt ends and signs the target's pass-over, and the
         // next target is drawn once a quorum signed.
@@ -1023,8 +1070,16 @@ export default class SecretaryManager {
 
         const exSecretary = this.secretary.identity
         const rest = this.shard.members.filter(m => m.identity !== exSecretary)
-        this.shard.secretaryKey = (rest.find(m => this.canLead(m)) ?? rest[0])
-            .identity
+        const replacement = (rest.find(m => this.canLead(m)) ?? rest[0]).identity
+        // Only the leader entering phase 4 prepared a candidate for release.
+        if (
+            replacement === getSharedState.publicKeyHex &&
+            this.ourValidatorPhase.currentPhase >= TX_SET_PHASE &&
+            commitLockActive(this.shard.blockRef) && releasedTxSetActive(this.shard.blockRef)
+        ) {
+            throw new AbortConsensusError("Cannot take over as secretary during or after phase 4")
+        }
+        this.shard.secretaryKey = replacement
         if (passOver) {
             this.passedOverSecretaries.add(exSecretary)
             log.warning(
@@ -1173,9 +1228,15 @@ export default class SecretaryManager {
         this.shard.validationPhases[memberKey].waitStatus = true
         this.unresponsiveMembers.delete(memberKey)
         this.behindMembers.delete(memberKey)
-        // Reporting again means it is back: later phases wait for it, each
-        // still bounded by the grace.
-        this.missedPhaseMembers.delete(memberKey)
+        // Only a report of the phase still being gathered brings a member
+        // back: a late report, or one for a phase ahead of ours, would let
+        // the member cost the grace again at every later phase.
+        if (
+            theirPhase === this.ourValidatorPhase.currentPhase &&
+            theirPhase > this.releasedPhase
+        ) {
+            this.missedPhaseMembers.delete(memberKey)
+        }
 
         if (!this.checkIfWeAreSecretary()) {
             log.debug(
@@ -1283,11 +1344,7 @@ export default class SecretaryManager {
             return
         }
         const phases = Object.values(this.shard.validationPhases)
-        const reported = phases.filter(
-            phase =>
-                phase.currentPhase > ourPhase ||
-                (phase.currentPhase === ourPhase && phase.waitStatus),
-        ).length
+        const reported = phases.filter(phase => hasReportedPhase(phase, ourPhase)).length
         if (reported < quorumThreshold(phases.length)) return
 
         this.clearPhaseGrace()
@@ -1326,10 +1383,7 @@ export default class SecretaryManager {
             this.shard.validationPhases,
         )) {
             if (pubKey === this.ourKey) continue
-            const reported =
-                state.currentPhase > phase ||
-                (state.currentPhase === phase && state.waitStatus)
-            if (reported || this.missedPhaseMembers.has(pubKey)) continue
+            if (hasReportedPhase(state, phase) || this.missedPhaseMembers.has(pubKey)) continue
             this.missedPhaseMembers.add(pubKey)
             log.warning(
                 `[SECRETARY ROUTINE] ${pubKey} did not report phase ${phase} of block ${this.shard.blockRef}: not waited for again this round`,
@@ -1403,7 +1457,8 @@ export default class SecretaryManager {
         // The transaction list travels with the phase 4 greenlight, the
         // same list to every member of the round.
         const released = this.txSetForPhase(phase)
-        const txSet = released ? [released] : []
+        const candidate = this.candidateForPhase(phase)
+        const txSet = candidate !== undefined ? [released, candidate] : released ? [released] : []
 
         // INFO: Release the waiting members
         // When members are provided, skip check
@@ -1527,6 +1582,7 @@ export default class SecretaryManager {
         validatorPhase?: number,
         peerlist?: unknown,
         txSet?: unknown,
+        candidate?: unknown,
     ) {
         if (!this.ourValidatorPhase) {
             log.debug("Our phase is undefined, doing nothing")
@@ -1567,6 +1623,12 @@ export default class SecretaryManager {
                 "Greenlight received for an older block,returning false ...",
             )
             return false
+        }
+
+        if (validatorPhase === TX_SET_PHASE && candidate !== undefined &&
+            commitLockActive(this.shard.blockRef) && releasedTxSetActive(this.shard.blockRef)) {
+            if (secretaryBlockTimestamp !== this.blockTimestamp || !this.candidateSecretary() ||
+                !this.keepCandidate(candidate)) return false
         }
 
         // A released list is the list of one round. We keep it, and let it
@@ -1780,11 +1842,16 @@ export default class SecretaryManager {
                 seed: this.shard.CVSA,
                 blockRef,
             }
-            // The last report names what we could not forge of the list.
+            // The last report names what we could not forge of the list; the
+            // first, what we could not forge of an earlier list at this
+            // height, so a new secretary counts it before it lists.
+            const carried = phase === 1 ? [...ownUntakenTxs(blockRef)] : []
             const untaken =
                 phase === LAST_PHASE && this.untakenTxs.length > 0
                     ? this.untakenTxs
-                    : null
+                    : carried.length > 0
+                      ? carried
+                      : null
             const request: RPCRequest = {
                 method: "consensus_routine",
                 params: [

@@ -91,6 +91,17 @@ export async function dispatchOmniMessage<TPayload = unknown>(
         await notePeerAlive(verificationResult.peerIdentity!)
     }
 
+    // OmniPoint gateways speak HTTP only: on a gated network the user
+    // opcodes are served to validators and this host alone.
+    const { omniOpcodeGated } = await import("src/libs/network/gateway/omniGate")
+    if (await omniOpcodeGated(opcode, options.context)) {
+        const { GATEWAY_REQUIRED } = await import("src/libs/network/gateway/gatewayPolicy")
+        throw new OmniProtocolError(
+            `${GATEWAY_REQUIRED} (opcode ${descriptor.name})`,
+            ERROR_CODE_UNAUTHORIZED,
+        )
+    }
+
     const handlerContext: HandlerContext<TPayload> = {
         message: options.message,
         context: options.context,

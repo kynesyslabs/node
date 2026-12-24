@@ -466,3 +466,47 @@ describe("undo records", () => {
         expect(acc.identities).toEqual(before)
     })
 })
+
+describe("an account at its identity bound", () => {
+    const full = () => {
+        const acc = account()
+        acc.identities.xm.evm.mainnet = Array.from({ length: 256 }, (_, i) => ({
+            address: "0x" + i.toString(16).padStart(40, "0"),
+            signature: "0xsig",
+            publicKey: "",
+            timestamp: 1,
+            signedData: "a",
+        }))
+        return acc
+    }
+
+    it("refuses a new link and leaves the account as it was", async () => {
+        const acc = full()
+        const before = structuredClone(acc.identities)
+        const result = await apply(web2Add("dave", "8"), acc)
+        expect(result.success).toBe(false)
+        expect(result.message).toContain("would exceed 256 entries")
+        expect(acc.identities).toEqual(before)
+    })
+
+    it("still refreshes a score in place", async () => {
+        const acc = full()
+        const address = "0x" + "bb".repeat(20)
+        acc.identities.nomis = { evm: { mainnet: [{ address, score: 1, scoreType: 0, lastSyncedAt: "x" }] } }
+        const refresh = edit("nomis", "add", { chain: "evm", subchain: "mainnet", address, score: 2, scoreType: 0 })
+        const result = await apply(refresh, acc)
+        expect(result.success).toBe(true)
+        expect(acc.identities.nomis.evm.mainnet).toHaveLength(1)
+        expect(acc.identities.nomis.evm.mainnet[0].score).toBe(2)
+    })
+
+    it("still applies a removal and the undo of a removal", async () => {
+        const acc = full()
+        const remove = edit("web2", "remove", { context: "github", username: "alice", userId: 99 })
+        expect((await apply(remove, acc)).success).toBe(true)
+        expect(acc.identities.web2.github).toHaveLength(0)
+        const undone = await undo(remove, acc)
+        expect(undone.success).toBe(true)
+        expect(acc.identities.web2.github).toHaveLength(1)
+    })
+})

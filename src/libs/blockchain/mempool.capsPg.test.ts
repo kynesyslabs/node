@@ -107,6 +107,23 @@ describe.skipIf(!PG_URL)("mempool admission queries on Postgres", () => {
         ;(Mempool as any).lastGossipEvictAttempt = 0
     })
 
+    it("joins and removes either signer spelling under the canonical account", async () => {
+        const bare = "ab".repeat(32)
+        const key = "0x" + bare
+        await ds.query("CREATE TABLE gcr_main (pubkey text PRIMARY KEY, nonce integer)")
+        await ds.query("INSERT INTO gcr_main VALUES ($1, $2)", [key, 7])
+        const repo = ds.getRepository(MempoolTx)
+        const pqc = row("0x2") as any
+        pqc.content.from_ed25519_address = bare.toUpperCase()
+        await repo.insert([row("0x1", { from: bare }), pqc, row("0x3", { from: key })])
+        const rows = await (Mempool as any).nonceRows(repo, [key], true)
+        expect(rows.map((r: any) => r.confirmed)).toEqual([7, 7, 7])
+        const deleted = await repo.createQueryBuilder().delete().from(MempoolTx)
+            .where("hash = :hash", { hash: pqc.hash })
+            .returning((Mempool as any).removalFields).execute()
+        expect(deleted.raw).toEqual([{ hash: pqc.hash, account: key }])
+    })
+
     it("totals count and stored bytes exactly as txStoredBytes measures one tx", async () => {
         const rows = [
             row("0x1"),

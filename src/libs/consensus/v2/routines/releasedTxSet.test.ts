@@ -82,6 +82,7 @@ mockBoth("libs/blockchain/mempool", () => ({
 }))
 
 const mempoolLimits = await import("src/libs/blockchain/mempoolLimits")
+const { TLSN_PRESENTATION_CHECKS_PER_BLOCK } = await import("src/utilities/constants")
 const releasedTxSet = await import("./releasedTxSet")
 const {
     OWN_LIST_RELEASES_PER_HEIGHT,
@@ -91,9 +92,10 @@ const {
     rebuildReleasedSet,
     sameTxSet,
     takeReleasedSet,
+    untakenReportsNeeded,
     withoutUntaken,
 } = releasedTxSet
-const { heldRoundTxs, noteUntakenTxs, resetRoundTxs, roundTxHashes } = await import("./roundTxs")
+const { heldRoundTxs, noteUntakenReport, resetRoundTxs, roundTxHashes } = await import("./roundTxs")
 
 const HEIGHT = 101
 const account = (i: number) => "0x" + i.toString(16).padStart(64, "0")
@@ -216,7 +218,7 @@ describe("the released list as a member forges it", () => {
         expect(options.timeoutMs).toBeLessThanOrEqual(2000)
         expect(received).toEqual([[b1]])
         // Judged on the list as a whole, not by the cap of the receiving pool
-        expect(receiveOptions).toEqual([{ rebuild: true, listChecks: { started: 0 } }])
+        expect(receiveOptions).toEqual([{ rebuild: true, listChecks: { started: 0 }, tlsnListChecks: { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK } }])
         expect(other.call).not.toHaveBeenCalled()
     })
 
@@ -229,6 +231,51 @@ describe("the released list as a member forges it", () => {
 
         expect(hashesOf(set)).toEqual([a1.hash, b1.hash])
         expect(other.call).toHaveBeenCalledTimes(1)
+    })
+
+    it("retries a busy member and takes its next served reply", async () => {
+        hold(a1)
+        const secretary = member("secretary", [b1])
+        secretary.call.mockResolvedValueOnce({ result: 429, extra: { code: "NODE_CALL_BUSY", retryAfterMs: 1 } })
+
+        const set = await rebuildReleasedSet(HEIGHT, [a1.hash, b1.hash], [secretary])
+
+        expect(hashesOf(set)).toEqual([a1.hash, b1.hash])
+        expect(secretary.call).toHaveBeenCalledTimes(2)
+    })
+
+    it("asks the next member before waiting on a busy first member", async () => {
+        hold(a1)
+        const secretary = member("secretary", [b1])
+        secretary.call.mockResolvedValueOnce({ result: 429, extra: { code: "NODE_CALL_BUSY", retryAfterMs: 10_000 } })
+        const other = member("other", [b1])
+
+        const set = await rebuildReleasedSet(HEIGHT, [a1.hash, b1.hash], [secretary, other])
+
+        expect(hashesOf(set)).toEqual([a1.hash, b1.hash])
+        expect(secretary.call).toHaveBeenCalledTimes(1)
+        expect(other.call).toHaveBeenCalledTimes(1)
+    })
+
+    it("stops a busy retry when the released set deadline expires", async () => {
+        hold(a1)
+        const realNow = Date.now
+        let clock = realNow()
+        Date.now = () => clock
+        try {
+            const secretary = member("secretary", [b1])
+            secretary.call.mockImplementationOnce(async () => {
+                clock += 4_000
+                return { result: 429, extra: { code: "NODE_CALL_BUSY", retryAfterMs: 1 } }
+            })
+
+            const set = await rebuildReleasedSet(HEIGHT, [a1.hash, b1.hash], [secretary])
+
+            expect(set).toEqual({ txs: null, untaken: [b1.hash] })
+            expect(secretary.call).toHaveBeenCalledTimes(1)
+        } finally {
+            Date.now = realNow
+        }
     })
 
     it("does not ask a member when too little of the fetch time is left for an answer", async () => {
@@ -281,10 +328,10 @@ describe("the released list as a member forges it", () => {
 
         // Not a locked candidate's txs: admission checks the batch's proof,
         // counted for the list.
-        expect(receiveOptions).toStrictEqual([{ rebuild: true, listChecks: { started: 0 } }])
+        expect(receiveOptions).toStrictEqual([{ rebuild: true, listChecks: { started: 0 }, tlsnListChecks: { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK } }])
         expect(set).toEqual({ txs: null, untaken: [settlement.hash] })
-        noteUntakenTxs(HEIGHT, set.untaken)
-        expect(withoutUntaken(HEIGHT, [a1, settlement]).map(t => t.hash)).toEqual([a1.hash])
+        noteUntakenReport(HEIGHT, "0xm1", set.untaken)
+        expect(withoutUntaken(HEIGHT, [a1, settlement], 1).map(t => t.hash)).toEqual([a1.hash])
     })
 
     it("counts the proof checks of one list's fetches together, and another list's apart", async () => {
@@ -303,6 +350,42 @@ describe("the released list as a member forges it", () => {
         expect(counts).toHaveLength(3)
         expect(counts[1]).toBe(counts[0])
         expect(counts[2]).not.toBe(counts[0])
+        const tlsnBudgets = receiveOptions.map(options => (options as { tlsnListChecks: { remaining: number } }).tlsnListChecks)
+        expect(tlsnBudgets[0]).toEqual({ remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK })
+        expect(tlsnBudgets[1]).toBe(tlsnBudgets[0])
+        expect(tlsnBudgets[2]).not.toBe(tlsnBudgets[0])
+    })
+
+    it("enforces one TLSN check budget across multi-batch replies and names overflow stores untaken", async () => {
+        const stores = Array.from({ length: TLSN_PRESENTATION_CHECKS_PER_BLOCK + 4 }, (_, i) =>
+            tx(account(10 + i), 1, `0xs${i.toString().padStart(2, "0")}`),
+        )
+        const secretary = member("secretary", stores)
+        const mempool = (await import("src/libs/blockchain/mempool")).default as any
+        const realReceive = mempool.receive
+        sharedState.batchSyncTxSize = 4
+        mempool.receive = async (txs: any[], _returnDiff?: boolean, options?: { tlsnListChecks?: { remaining: number } }) => {
+            received.push(txs)
+            receiveOptions.push(options)
+            const budget = options?.tlsnListChecks ?? { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK }
+            for (const item of txs) {
+                if (budget.remaining <= 0) continue
+                budget.remaining--
+                pool.set(item.hash, structuredClone(item))
+            }
+            return { success: true, mempool: [] }
+        }
+        try {
+            const set = await rebuildReleasedSet(HEIGHT, stores.map(t => t.hash), [secretary])
+            expect(received).toHaveLength(3)
+            expect(set).toEqual({
+                txs: null,
+                untaken: stores.slice(TLSN_PRESENTATION_CHECKS_PER_BLOCK).map(t => t.hash),
+            })
+        } finally {
+            mempool.receive = realReceive
+            sharedState.batchSyncTxSize = 1000
+        }
     })
 
     it("takes only what was asked for from a member's answer", async () => {
@@ -560,14 +643,26 @@ describe("the pool the secretary judges its list from", () => {
         expect(withoutUntaken(HEIGHT, merged)).toBe(merged)
     })
 
-    it("leaves out what a member could not forge of an earlier list at this height", () => {
-        noteUntakenTxs(HEIGHT, [a2.hash, "0xnotpooled"])
-        expect(withoutUntaken(HEIGHT, [a1, a2, b1]).map(t => t.hash)).toEqual([a1.hash, b1.hash])
+    it("keeps what only one member reported when two are needed", () => {
+        noteUntakenReport(HEIGHT, "0xm1", [a2.hash])
+        noteUntakenReport(HEIGHT, "0xm1", [a2.hash])
+        expect(withoutUntaken(HEIGHT, [a1, a2, b1], 2)).toHaveLength(3)
+    })
+
+    it("leaves out what enough members could not forge of an earlier list at this height", () => {
+        noteUntakenReport(HEIGHT, "0xm1", [a2.hash, "0xnotpooled"])
+        noteUntakenReport(HEIGHT, "0xm2", [a2.hash, b1.hash])
+        expect(withoutUntaken(HEIGHT, [a1, a2, b1], 2).map(t => t.hash)).toEqual([a1.hash, b1.hash])
     })
 
     it("holds everything again at the next height", () => {
-        noteUntakenTxs(HEIGHT, [a2.hash])
-        expect(withoutUntaken(HEIGHT + 1, [a1, a2, b1])).toHaveLength(3)
+        noteUntakenReport(HEIGHT, "0xm1", [a2.hash])
+        noteUntakenReport(HEIGHT, "0xm2", [a2.hash])
+        expect(withoutUntaken(HEIGHT + 1, [a1, a2, b1], 2)).toHaveLength(3)
+    })
+
+    it("needs one more report than a committee can lose and still reach quorum", () => {
+        expect([1, 3, 4, 7, 10, 16].map(untakenReportsNeeded)).toEqual([1, 1, 2, 3, 4, 6])
     })
 })
 

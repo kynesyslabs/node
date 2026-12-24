@@ -8,6 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
 import { mockLogger } from "@/libs/blockchain/testSupport/mockMempoolDeps"
+import { PoolBusyError } from "@/libs/blockchain/validation/txValidatorPool.errors"
 
 // The stores, the prover and the L1 mempool are never reached by `open`;
 // they are replaced so loading the aggregator touches no database.
@@ -24,7 +25,18 @@ mock.module("@/libs/blockchain/l2ps_mempool", () => ({
     },
 }))
 mock.module("@/libs/l2ps/zk/L2PSBatchProver", () => ({ L2PSBatchProver: class {} }))
-mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({ __esModule: true, default: {} }))
+// A pool that is full for every signature it is handed: ed25519 never reaches it.
+mock.module("@/libs/blockchain/validation/txValidatorPool", () => ({
+    __esModule: true,
+    default: {
+        getInstance: () => ({
+            isRunning: () => true,
+            verifyUnlessBusy: async () => {
+                throw new PoolBusyError()
+            },
+        }),
+    },
+}))
 mock.module("@/libs/blockchain/mempool", () => ({ __esModule: true, default: {} }))
 mock.module("@/libs/l2ps/L2PSProofManager", () => ({ __esModule: true, default: {} }))
 mock.module("@/libs/l2ps/L2PSTransactionExecutor", () => ({ __esModule: true, L2PS_TX_FEE: 1, default: {} }))
@@ -114,5 +126,15 @@ describe("settlement aggregator opening a row before signatureDomain activation"
         const opened = await open(await settledTransfer(await signer({ domain: true, chainId: CHAIN }), UID))
         expect(opened.ok).toBe(false)
         expect(opened.reason).toContain("signature does not verify")
+    })
+})
+
+describe("settlement aggregator opening a row while the verify pool is full", () => {
+    beforeEach(() => chain(0))
+
+    it("throws, so the row stays queued instead of being dropped as refused", async () => {
+        const inner = await settledTransfer(await signer({ domain: true, chainId: CHAIN }), UID)
+        const falcon = { ...inner, signature: { ...inner.signature, type: "falcon" } }
+        await expect(open(falcon)).rejects.toBeInstanceOf(PoolBusyError)
     })
 })

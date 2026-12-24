@@ -26,6 +26,14 @@ import type { NodeCallHandler } from "./types"
  * folded by `loadNetworkParameters()` at startup) and the NetworkUpgrade /
  * NetworkUpgradeVote tables (proposal lifecycle + tally).
  */
+/**
+ * Proposals one list call returns. Only active validators can propose, so
+ * the lists grow slowly; the bound keeps one call's read fixed regardless.
+ * Votes are not bounded here: one per validator in the proposal's snapshot,
+ * and a tally needs all of them.
+ */
+export const GOVERNANCE_LIST_MAX = 256
+
 export const governanceHandlers: Record<string, NodeCallHandler> = {
     /** Current active NetworkParameters. */
     getNetworkParameters: async (_data, response) => {
@@ -43,6 +51,7 @@ export const governanceHandlers: Record<string, NodeCallHandler> = {
             const rows = await repo.find({
                 where: { status: In(["pending", "approved", "activating"]) },
                 order: { effectiveAtBlock: "ASC", proposalId: "ASC" },
+                take: GOVERNANCE_LIST_MAX,
             })
             response.response = rows.map(serializeProposal)
         } catch (e) {
@@ -101,13 +110,16 @@ export const governanceHandlers: Record<string, NodeCallHandler> = {
     },
 
     /** Historical record — proposals that reached `active`. */
-    getUpgradeHistory: async (_data, response) => {
+    getUpgradeHistory: async (data, response) => {
         try {
             const db = await Datasource.getInstance()
             const repo = db.getDataSource().getRepository(NetworkUpgrade)
+            const offset = Number.isSafeInteger(data?.offset) && data.offset > 0 ? data.offset : 0
             const rows = await repo.find({
                 where: { status: "active" },
                 order: { effectiveAtBlock: "ASC", proposalId: "ASC" },
+                skip: offset,
+                take: GOVERNANCE_LIST_MAX,
             })
             response.response = rows.map(serializeProposal)
         } catch (e) {

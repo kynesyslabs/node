@@ -26,7 +26,7 @@ import { corroborateSyncData } from "../peer/syncClaims"
 import { signingStopState } from "../identity/signingRecord"
 import { peerIdentityKey } from "./peerHttpAuth"
 import { takeHelloBackSlot } from "../peer/helloBackSlots"
-import { PEER_TABLE_FULL } from "../peer/peerTableLimits"
+import { ADDRESS_CHANGE_RATE_LIMITED, PEER_TABLE_FULL } from "../peer/peerTableLimits"
 
 export interface HelloPeerRequest {
     url: string
@@ -120,6 +120,18 @@ function gossipAdvert() {
     return {
         gossip: { peerId: GossipManager.getInstance().getPeerId(), multiaddr },
     }
+}
+
+/** Starts a slotted verification hello for `identity` at `url`; returns false when no slot is free. */
+function startAddressVerification(peerManager: PeerManager, identity: string, url: URL): boolean {
+    if (PeerManager.verifying.has(identity)) return true
+    const release = takeHelloBackSlot(url, peerManager.isKnownValidator(identity))
+    if (!release) return false
+    peerManager.recordAddressChange?.(identity, url.origin, false)
+    void PeerManager.sayHelloToPeer(new Peer(url.origin, identity), true)
+        .catch(error => log.warning(`[Hello Peer Listener] Verifying ${identity} @ ${url.origin} failed: ${error instanceof Error ? error.message : String(error)}`))
+        .finally(release)
+    return true
 }
 
 /**
@@ -274,40 +286,32 @@ export async function manageHelloPeer(
         content.standby,
     )
 
+    const rejectPeer = (msg: string, result = 400): RPCResponse => {
+        response.result = result
+        response.response = false
+        response.extra = { msg: "Peer not added to peerlist: " + msg }
+        return response
+    }
+
     if (known) {
         if (!standbyElsewhere) {
-            // Known peer: the signed hello may update its URL and sync data
-            const [isAddedToPeerlist, message] = peerManager.addPeer(
-                peerObject,
-                true,
-            )
-            if (!isAddedToPeerlist) {
-                // The new URL is held by another identity: only dialing it
-                // can show the caller now serves it, so check before moving
-                // anything.
-                if (
-                    message.startsWith(URL_BOUND_TO_OTHER) &&
-                    !PeerManager.verifying.has(peerObject.identity)
-                ) {
-                    void PeerManager.sayHelloToPeer(
-                        new Peer(
-                            peerObject.connection.string,
-                            peerObject.identity,
-                        ),
-                    ).catch(error =>
-                        log.warning(
-                            `[Hello Peer Listener] Verifying ${peerObject.identity} @ ${peerObject.connection.string} failed: ${
-                                error instanceof Error ? error.message : String(error)
-                            }`,
-                        ),
-                    )
+            const claimedUrl = parseNodeUrl(content.url)
+            if (knownOrigin && claimedUrl && knownOrigin === claimedUrl.origin) {
+                const [isAddedToPeerlist, message] = peerManager.addPeer(peerObject, true)
+                if (!isAddedToPeerlist) return rejectPeer(message)
+            } else {
+                const [acceptable, message] = peerManager.canAddPeer(peerObject)
+                if (!acceptable) {
+                    if (claimedUrl && message.startsWith(URL_BOUND_TO_OTHER)) {
+                        startAddressVerification(peerManager, peerObject.identity, claimedUrl)
+                    }
+                    return rejectPeer(message, message === ADDRESS_CHANGE_RATE_LIMITED ? 429 : 400)
                 }
-                response.result = 400
-                response.response = false
-                response.extra = {
-                    msg: "Peer not added to peerlist: " + message,
+                if (claimedUrl && !startAddressVerification(peerManager, peerObject.identity, claimedUrl)) {
+                    return rejectPeer("Too many peers being verified; say hello again later")
                 }
-                return response
+                peerObject.connection.string = known.connection.string
+                peerManager.addPeer(peerObject, true)
             }
         }
     } else if (!standbyElsewhere) {
@@ -315,7 +319,7 @@ export async function manageHelloPeer(
         // reaches it. Hello back and let the verified reply add it.
         const [acceptable, message] = peerManager.canAddPeer(peerObject)
         if (!acceptable) {
-            response.result = 400
+            response.result = message === ADDRESS_CHANGE_RATE_LIMITED ? 429 : 400
             response.response = false
             response.extra = {
                 msg: "Peer not added to peerlist: " + message,
@@ -331,10 +335,14 @@ export async function manageHelloPeer(
                 response.extra = { msg: "Peer not added to peerlist: " + refusal }
                 return response
             }
+            const claimedOrigin = parseNodeUrl(peerObject.connection.string)?.origin
+            if (claimedOrigin) peerManager.recordAddressChange?.(peerObject.identity, claimedOrigin, false)
             log.info(
                 `[Hello Peer Listener] New peer ${peerObject.identity} @ ${peerObject.connection.string}: verifying with a hello back`,
             )
-            void PeerManager.sayHelloToPeer(peerObject)
+            // The slot is held until the peers the reply names have been
+            // greeted too.
+            void PeerManager.sayHelloToPeer(peerObject, true)
                 .catch(error =>
                     log.warning(
                         `[Hello Peer Listener] Hello back to ${peerObject.identity} failed: ${

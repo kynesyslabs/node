@@ -334,7 +334,15 @@ describe("an outbound call's result decides submission", () => {
 })
 
 describe("web2Request broadcast reuses the attested response", () => {
-    const recorded = { raw: { action: "startProxy", url: "https://example.com/a", method: "GET" }, result: { status: 200, responseHash: "aa" } }
+    const response = {
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        data: "ok",
+        responseHash: "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df",
+        responseHeadersHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    }
+    const recorded = { raw: { action: "startProxy", url: "https://example.com/a", method: "GET" }, result: { ...response, targetUrl: "https://example.com/a" } }
 
     it("does not fetch again when the session attested the recorded response", async () => {
         attestedReply = { result: 200, response: { responseHash: "aa" }, require_reply: false, extra: null }
@@ -352,7 +360,7 @@ describe("web2Request broadcast reuses the attested response", () => {
         // The fetch returns the response the tx records
         handleWeb2ProxyRequest.mockImplementationOnce(async () => ({
             result: 200,
-            response: { status: 200, responseHash: "aa" },
+            response,
         }))
         const reply = await handleExecuteTransaction(
             tx("web2Request", { message: { sessionId: "s1", web2Request: recorded } }),

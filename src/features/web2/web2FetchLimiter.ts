@@ -111,6 +111,7 @@ export class Web2FetchLimiter {
     // Insertion order doubles as recency: a caller is re-inserted on each use.
     private readonly callers = new Map<string, CallerState>()
     private inflightTotal = 0
+    private readonly sourceInflight = new Map<string, number>()
     private lastSweepAt: number
     private lastRefusalLogAt = Number.NEGATIVE_INFINITY
     private refusalsSinceLog = new Map<Web2FetchRefusalReason, number>()
@@ -196,6 +197,28 @@ export class Web2FetchLimiter {
         }
         this.inflightTotal += 1
         return { lease: this.makeLease(state), refusal: null }
+    }
+
+    /**
+     * Holds one of the in-flight fetches the admission source `key` (a gossip
+     * peer or RPC client) may run, at most a quarter of the node's total, or
+     * returns null when it holds them all. Taken beside the signer's lease, so
+     * one source relaying many signers' transactions cannot fill every slot.
+     * The release is idempotent.
+     */
+    acquireSourceShare(key: string): (() => void) | null {
+        const share = Math.max(1, Math.floor(this.limits.maxInflightTotal / 4))
+        const held = this.sourceInflight.get(key) ?? 0
+        if (held >= share) return null
+        this.sourceInflight.set(key, held + 1)
+        let released = false
+        return () => {
+            if (released) return
+            released = true
+            const left = (this.sourceInflight.get(key) ?? 1) - 1
+            if (left <= 0) this.sourceInflight.delete(key)
+            else this.sourceInflight.set(key, left)
+        }
     }
 
     stats(): { trackedCallers: number; inflightTotal: number; evictions: number } {

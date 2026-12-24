@@ -55,6 +55,14 @@ function launchGenesis(): Record<string, any> {
     return JSON.parse(readFileSync("testing/genesis/fixtures/block0-genesis.json", "utf8"))
 }
 
+
+/** The tool's JSON report: log lines may come before or after it. */
+function jsonBlock(stdout: string): string {
+    const match = stdout.match(/^\{[\s\S]*?^\}/m)
+    if (!match) throw new Error(`no JSON report in: ${stdout.slice(0, 500)}`)
+    return match[0]
+}
+
 describe("genesis-hash tool", () => {
     it("prints the block 0 hash a node builds from the same file", async () => {
         const file = writeGenesis(launchGenesis())
@@ -95,7 +103,7 @@ describe("genesis-hash tool", () => {
             stderr: "pipe",
         })
         const out = run.stdout.toString()
-        const json = JSON.parse(out.slice(out.indexOf("{")))
+        const json = JSON.parse(jsonBlock(out))
         expect(json.genesisBlockHash).toBe(genesisValues(readGenesisFile(file)).genesisBlockHash)
 
         const text = Bun.spawnSync(["bun", "scripts/genesis-hash.ts", "--genesis", file], { stdout: "pipe" })
@@ -388,7 +396,7 @@ describe("genesis-hash tool", () => {
                 { stdout: "pipe", stderr: "pipe", env },
             )
             expect(allowed.exitCode).toBe(0)
-            const out = JSON.parse(allowed.stdout.toString().slice(allowed.stdout.toString().indexOf("{")))
+            const out = JSON.parse(jsonBlock(allowed.stdout.toString()))
             expect(out.problems).toEqual([])
             expect(out.warnings).toHaveLength(1)
             expect(out.warnings[0]).toStartWith("4 validators in genesis validators, below the quorum of 7")

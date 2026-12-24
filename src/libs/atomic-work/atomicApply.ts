@@ -80,6 +80,9 @@ export function requiresAtomicApplication(
     )
 }
 
+/** Why a Work is refused, at apply and at admission, while `atomicWork` is dormant. */
+export const WORK_DORMANT_REFUSAL = "Work edits are not active at this height"
+
 /**
  * Whether a transaction is a Work or carries Work edits under another type.
  * Either way its edits must be regenerated from the signed body and matched

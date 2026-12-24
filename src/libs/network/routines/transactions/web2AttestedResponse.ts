@@ -1,6 +1,12 @@
 import type { IWeb2Result, RPCResponse } from "@kynesyslabs/demosdk/types"
 import { DAHRFactory } from "src/features/web2/dahr/DAHRFactory"
 import { validateAndNormalizeHttpUrl } from "src/features/web2/validator"
+import {
+    bodyMatchesResponseHash,
+    headersMatchResponseHash,
+    responseMetadataHash,
+    type SignedWeb2Result,
+} from "src/features/web2/dahr/responseMatch"
 
 /**
  * The reply for a web2Request broadcast whose response this node already
@@ -32,19 +38,28 @@ export function attestedWeb2Response(
 
 /**
  * Whether the result a web2Request tx carries is the response `fetched`:
- * none carried, or the same status and hashes. A tx's result is what the
- * chain records as attested, so one this node did not fetch never stands.
+ * none carried, or the same status, hashes and signed response. A tx's result
+ * is what the chain records as attested.
  */
-export function claimedResultMatches(claimed: unknown, fetched: unknown): boolean {
+export function claimedResultMatches(claimed: unknown, fetched: unknown, targetUrl: unknown): boolean {
     if (claimed === undefined || claimed === null) return true
     if (typeof claimed !== "object" || !fetched || typeof fetched !== "object") return false
-    const c = claimed as Partial<IWeb2Result>
+    if (typeof targetUrl !== "string") return false
+    const validation = validateAndNormalizeHttpUrl(targetUrl)
+    if (!validation.ok) return false
+    const c = claimed as SignedWeb2Result
     const f = fetched as Partial<IWeb2Result>
+    const claimedMetadata = responseMetadataHash(c)
     return (
         typeof f.responseHash === "string" &&
         c.status === f.status &&
         c.responseHash === f.responseHash &&
         c.responseHeadersHash === f.responseHeadersHash &&
-        (f.requestHash === undefined || c.requestHash === f.requestHash)
+        headersMatchResponseHash(c.headers, f.responseHeadersHash) &&
+        c.targetUrl === validation.normalizedUrl &&
+        (f.requestHash === undefined || c.requestHash === f.requestHash) &&
+        bodyMatchesResponseHash(c) &&
+        claimedMetadata !== null &&
+        claimedMetadata === responseMetadataHash(f)
     )
 }

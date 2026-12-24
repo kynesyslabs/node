@@ -46,12 +46,12 @@ make_stubs() {
     local bin="$1"
     mkdir -p "$bin"
 
-    # `bun run start:bun` is the node; every other bun call succeeds. The
+    # `bun -r … src/index.ts` is the node; every other bun call succeeds. The
     # launcher is this process's parent (it forks the node and waits for it).
     cat >"$bin/bun" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
-*" start:bun "*) ;;
+*" src/index.ts "*) ;;
 *) [[ "${1:-}" == --version ]] && echo 1.0.0; exit 0 ;;
 esac
 echo "NODE started" >>"$STUB_ST/node.log"

@@ -14,6 +14,7 @@ stays at its default:
 |---|---|---|
 | Transactions per block | 1,000 | `BLOCK_MAX_TXS`, `blockCaps` fork at height 0 |
 | Transaction content per block | 4 MiB | `BLOCK_MAX_CONTENT_BYTES`, `blockCaps` |
+| Signature keys per non-genesis block | 2 × genesis `shardSize` | When both `blockCaps` and `committeeBinding` are active |
 | Pending transactions per sender | 64 | `MEMPOOL_MAX_PENDING_PER_SENDER`, held in the consensus mempool merge under `blockCaps` |
 | Pool per node | 10,000 transactions or 8 MiB | `MEMPOOL_MAX_TXS`, `MEMPOOL_MAX_BYTES` (code constants) |
 | RPC request body | 4 MiB | `rpcMaxBodyBytes` (node setting, left at the default) |

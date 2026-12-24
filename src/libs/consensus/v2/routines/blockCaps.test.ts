@@ -12,7 +12,12 @@ import {
     txContentBytes,
 } from "./blockCaps"
 import { orderDeterministically } from "./deterministicOrder"
-import { BLOCK_MAX_CONTENT_BYTES, BLOCK_MAX_TXS } from "@/utilities/constants"
+import {
+    BLOCK_MAX_CONTENT_BYTES,
+    BLOCK_MAX_IDENTITY_CONTENT_BYTES,
+    BLOCK_MAX_TXS,
+    ZK_PROOF_CHECKS_PER_BLOCK,
+} from "@/utilities/constants"
 
 const sender = (i: number) => "0x" + i.toString(16).padStart(64, "0")
 
@@ -133,4 +138,88 @@ describe("content no serializer can write", () => {
         // Each serializer runs into the stack limit (about 1 s each here),
         // four times in all: slower than the default 5 s on CI runners.
     }, 30_000)
+})
+
+describe("gasless identity txs in a full block", () => {
+    const identity = (from: number, nonce: number) => {
+        const t = tx(from, nonce)
+        t.content.type = "identity"
+        return t
+    }
+
+    it("leave the room to paying txs first and take only what is left", () => {
+        const caps = { maxTxs: 10, maxContentBytes: Number.MAX_SAFE_INTEGER }
+        const free = Array.from({ length: 40 }, (_, i) => identity(1000 + i, 1))
+        const paying = Array.from({ length: 8 }, (_, i) => tx(i, 1))
+        const picked = selectBlockTransactions(orderDeterministically([...free, ...paying]), 7, false, caps)
+        expect(picked).toHaveLength(10)
+        expect(picked.filter((t: any) => t.content.type === "native")).toHaveLength(8)
+    })
+
+    it("keep a sender's nonces contiguous: a paying tx behind its own identity tx waits with it", () => {
+        const caps = { maxTxs: 2, maxContentBytes: Number.MAX_SAFE_INTEGER }
+        const mixed = [identity(1, 1), tx(1, 2)]
+        const picked = selectBlockTransactions(orderDeterministically([...mixed, tx(2, 1), tx(3, 1)]), 7, false, caps)
+        expect(picked.map((t: any) => t.content.from)).not.toContain(sender(1))
+    })
+
+    it("are taken as before when the block has room for everything", () => {
+        const all = orderDeterministically([identity(1, 1), tx(2, 1)])
+        expect(selectBlockTransactions(all, 7, false)).toEqual(all)
+    })
+
+    it("take no more than their share of a block that has room for them", () => {
+        // 25 identity txs of 60 KB each: 1.5 MB, within the block cap but past the identity share
+        const big = (from: number) => {
+            const t = identity(from, 1)
+            t.content.pad = "x".repeat(60_000)
+            return t
+        }
+        const all = orderDeterministically([...Array.from({ length: 25 }, (_, i) => big(2000 + i)), tx(1, 1), tx(2, 1)])
+        const picked = selectBlockTransactions(all, 7, false)
+        const identityBytes = picked
+            .filter((t: any) => t.content.type === "identity")
+            .reduce((sum: number, t: any) => sum + txContentBytes(t, false), 0)
+        expect(identityBytes).toBeLessThanOrEqual(BLOCK_MAX_IDENTITY_CONTENT_BYTES)
+        expect(picked.filter((t: any) => t.content.type === "identity").length).toBeGreaterThan(10)
+        expect(picked.filter((t: any) => t.content.type === "native")).toHaveLength(2)
+        expect(blockCapsRefusal(picked, false)).toBeNull()
+        expect(blockCapsRefusal(all, false)).toContain("identity")
+    })
+})
+
+describe("an identity tx larger than the identity share", () => {
+    it("is taken alone, so it does not wait in the pool for good", () => {
+        const big = (from: number) => {
+            const t = tx(from, 1)
+            t.content.type = "identity"
+            t.content.pad = "x".repeat(BLOCK_MAX_IDENTITY_CONTENT_BYTES + 1000)
+            return t
+        }
+        const all = orderDeterministically([big(1), big(2), tx(3, 1)])
+        const picked = selectBlockTransactions(all, 5, false)
+        expect(picked.filter((t: any) => t.content.type === "identity")).toHaveLength(1)
+        expect(blockCapsRefusal(picked, false)).toBeNull()
+        expect(blockCapsRefusal(all, false)).toContain("identity")
+    })
+})
+
+describe("ZK attestations in a block", () => {
+    const attestation = (from: number) => {
+        const t = tx(from, 1)
+        t.content.type = "identity"
+        t.content.data = ["identity", { method: "zk_attestationadd", payload: [] }]
+        return t
+    }
+
+    it("are taken up to the proof checks apply runs, the rest left pooled", () => {
+        const all = orderDeterministically([...Array.from({ length: 11 }, (_, i) => attestation(3000 + i)), tx(1, 1)])
+        const picked = selectBlockTransactions(all, 9, false)
+        expect(picked.filter((t: any) => t.content.data?.[1]?.method === "zk_attestationadd")).toHaveLength(
+            ZK_PROOF_CHECKS_PER_BLOCK,
+        )
+        expect(picked.filter((t: any) => t.content.type === "native")).toHaveLength(1)
+        expect(blockCapsRefusal(picked, false)).toBeNull()
+        expect(blockCapsRefusal(all, false)).toContain("ZK attestations")
+    })
 })

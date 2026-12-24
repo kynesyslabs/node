@@ -1,7 +1,10 @@
 // REVIEW: Transaction handlers for OmniProtocol binary communication
 import log from "src/utilities/logger"
+import { withAdmissionCaller } from "src/libs/network/admissionCaller"
 import { OmniHandler, type ReceiveContext } from "../../types/message"
 import {
+    broadcastSizeRefusal,
+    isBroadcast,
     isConfirm,
     isIdentityConfirm,
     normaliseClientIP,
@@ -67,6 +70,28 @@ async function refuseConfirm(
 }
 
 /**
+ * The answer for a broadcastTx over this port refused before any work: a
+ * payload over the tx topic's limit (413), or once the client's address used
+ * up its per-block broadcasts, which HTTP shares (429); null to go on. The
+ * same addresses and keys are exempt as for confirms.
+ */
+async function refuseBroadcast(context: ReceiveContext, bytes: number): Promise<Buffer | null> {
+    const oversize = broadcastSizeRefusal(bytes)
+    if (oversize) return encodeResponse(errorResponse(413, oversize))
+    const { RateLimiter } = await import("../../../network/middleware/rateLimiter")
+    const limiter = RateLimiter.getInstance()
+    const ip = context.remoteAddress ?? "unknown"
+    if (limiter.isWhitelistedIP(normaliseClientIP(ip))) return null
+    if (context.isAuthenticated && context.peerIdentity) {
+        await limiter.refreshValidatorKeys()
+        if (limiter.isTrustedPeerKey(context.peerIdentity)) return null
+        if (limiter.isWhitelistedKey(context.peerIdentity)) return null
+    }
+    if (limiter.admitBroadcast(ip)) return null
+    return encodeResponse(errorResponse(429, "Rate limit exceeded"))
+}
+
+/**
  * Handler for 0x10 EXECUTE opcode
  *
  * Handles transaction execution (both confirmTx and broadcastTx flows).
@@ -83,6 +108,9 @@ export const handleExecute: OmniHandler<Buffer> = async ({
     ) {
         return encodeResponse(errorResponse(400, "Missing payload for execute"))
     }
+    // A confirmTx or broadcastTx over the tx limit is refused before decoding.
+    const oversize = broadcastSizeRefusal(message.payload.length)
+    if (oversize) return encodeResponse(errorResponse(413, oversize))
 
     try {
         const request = decodeJsonRequest<ExecuteRequest>(message.payload)
@@ -98,15 +126,20 @@ export const handleExecute: OmniHandler<Buffer> = async ({
             )
             if (refused) return refused
         }
+        if (isBroadcast(request.content)) {
+            const refused = await refuseBroadcast(context, message.payload.length)
+            if (refused) return refused
+        }
 
         const { manageExecution } =
             await import("../../../network/manageExecution")
 
         // Call existing HTTP handler
-        const httpResponse = await manageExecution(
-            request.content,
-            context.peerIdentity,
-            { local: request.content.extra === "confirmTx" && (await isLocalOmniRequest(context)) },
+        const local = request.content.extra === "confirmTx" && (await isLocalOmniRequest(context))
+        // Budgets per source take the socket's address, as the HTTP path takes the client's
+        const httpResponse = await withAdmissionCaller(
+            { kind: "client", id: context.remoteAddress ?? "unknown" },
+            () => manageExecution(request.content, context.peerIdentity, { local }),
         )
 
         if (httpResponse.result === 200) {
@@ -277,6 +310,9 @@ export const handleBroadcast: OmniHandler<Buffer> = async ({
             errorResponse(400, "Missing payload for broadcast"),
         )
     }
+    // Before the payload is decoded
+    const refused = await refuseBroadcast(context, message.payload.length)
+    if (refused) return refused
 
     try {
         const request = decodeJsonRequest<BroadcastRequest>(message.payload)
@@ -295,9 +331,9 @@ export const handleBroadcast: OmniHandler<Buffer> = async ({
             await import("../../../network/manageExecution")
 
         // Call existing HTTP handler with broadcastTx mode
-        const httpResponse = await manageExecution(
-            broadcastContent,
-            context.peerIdentity,
+        const httpResponse = await withAdmissionCaller(
+            { kind: "client", id: context.remoteAddress ?? "unknown" },
+            () => manageExecution(broadcastContent, context.peerIdentity),
         )
 
         if (httpResponse.result === 200) {
@@ -341,6 +377,9 @@ export const handleConfirm: OmniHandler<Buffer> = async ({
     ) {
         return encodeResponse(errorResponse(400, "Missing payload for confirm"))
     }
+    // A confirmTx or broadcastTx over the tx limit is refused before decoding.
+    const oversize = broadcastSizeRefusal(message.payload.length)
+    if (oversize) return encodeResponse(errorResponse(413, oversize))
 
     try {
         const request = decodeJsonRequest<ConfirmRequest>(message.payload)
@@ -359,10 +398,10 @@ export const handleConfirm: OmniHandler<Buffer> = async ({
             await import("../../../network/endpointHandlers")
 
         // Call validation handler directly (confirmTx flow)
-        const validityData = await serverHandlers.handleValidateTransaction(
-            request.transaction,
-            context.peerIdentity,
-            { local: await isLocalOmniRequest(context) },
+        const local = await isLocalOmniRequest(context)
+        const validityData = await withAdmissionCaller(
+            { kind: "client", id: context.remoteAddress ?? "unknown" },
+            () => serverHandlers.handleValidateTransaction(request.transaction, context.peerIdentity, { local }),
         )
 
         // ValidityData is always returned (with valid=false if validation fails)

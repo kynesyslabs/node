@@ -68,6 +68,11 @@ jest.mock("@/features/metrics/consensusMetrics", () => ({
     },
 }))
 
+let ourPrecommits: Record<string, string> = {}
+jest.mock("../commitLock/votes", () => ({
+    precommitBook: { precommitsFor: () => ourPrecommits },
+}))
+
 const { recordSyncedBlock } = await import("./stallDetection")
 
 const syncedBlock = (peerlist: string[]) =>
@@ -79,6 +84,7 @@ const syncedBlock = (peerlist: string[]) =>
 
 beforeEach(() => {
     missedCount = 0
+    ourPrecommits = {}
     sharedState.consecutiveMissedShardBlocks = 0
     sharedState.forkConfig.committeeBinding.activationHeight = 0
 })
@@ -89,6 +95,23 @@ describe("stall detection under committeeBinding", () => {
         await recordSyncedBlock(syncedBlock([OTHER]))
         expect(missedCount).toBe(1)
         expect(sharedState.consecutiveMissedShardBlocks).toBe(1)
+    })
+
+    it("counts no miss when we precommitted the block and the stored copy lacks our signature", async () => {
+        committee = [OUR_KEY, OTHER]
+        ourPrecommits = { [OUR_KEY]: "signature" }
+        const block = {
+            number: 10,
+            hash: "hash-10",
+            validation_data: { signatures: {}, round: 1000 },
+            content: { timestamp: 1000, peerlist: [OTHER] },
+        } as never
+        await recordSyncedBlock(block)
+        expect(missedCount).toBe(0)
+
+        ourPrecommits = {}
+        await recordSyncedBlock(block)
+        expect(missedCount).toBe(1)
     })
 
     it("counts no miss when we were not on the bound committee", async () => {

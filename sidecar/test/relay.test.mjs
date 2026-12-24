@@ -20,7 +20,7 @@ const VERSION = Number(
 )
 const BLOCKS = "demos/blocks/1"
 // The bounds GossipManager hands over (src/libs/gossip/topics.ts)
-const LIMITS = { "demos/heights/1": 1024, [BLOCKS]: 1024 * 1024 + 4096, "demos/txs/1": 256 * 1024 }
+const LIMITS = { "demos/heights/1": 1024, [BLOCKS]: 1024 * 1024 + 4096, "demos/txs/1": 256 * 1024, "demos/precommits/1": 16 * 1024 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -62,6 +62,7 @@ class Sidecar {
     received = []
     held = []
     stats = null
+    depthRefusals = 0
 
     constructor(name) {
         this.name = name
@@ -90,6 +91,7 @@ class Sidecar {
                 GOSSIP_PORT: "0",
                 GOSSIP_KEY_FILE: path.join(this.dir, "key"),
                 GOSSIP_IPC_PATH: ipcPath,
+                GOSSIP_TX_ENVELOPE_DEPTH: "3",
                 GOSSIP_TOPIC_MAX_BYTES: JSON.stringify(LIMITS),
                 GOSSIP_SOURCE_BLOCK_BURST: "1000",
             },
@@ -139,7 +141,10 @@ class Sidecar {
 
     onLine(msg) {
         if (msg.type === "ready") this.ready = msg
-        if (msg.type === "stats") this.stats = msg
+        if (msg.type === "stats") {
+            this.stats = msg
+            this.depthRefusals += msg.txDepthRefusals ?? 0
+        }
         if (msg.type !== "message") return
         const body = JSON.parse(Buffer.from(msg.data, "base64").toString())
         this.received.push({ ...body, id: msg.id, topic: msg.topic })
@@ -193,6 +198,19 @@ describe(`blocks relay through a sidecar (IPC on ${IPC})`, { timeout: 180_000 },
 
     after(async () => {
         await Promise.all([b, c, h, x].map(s => s.stop()))
+    })
+
+    it("logs and reports tx depth drops using the supplied limit", async () => {
+        const topic = "demos/txs/1"
+        for (const peer of [b, h]) peer.send({ type: "subscribe", topic })
+        await until(() => h.stats?.perTopic[topic]?.mesh === 1, "the tx mesh")
+        for (const data of ["[[1]]", "[[[2]]]", "[[[3]]]"]) {
+            const body = Buffer.from(`{"data":${data}}`).toString("base64")
+            h.send({ type: "publish", topic, data: body })
+        }
+        await until(() => b.depthRefusals === 2, "two tx depth refusals")
+        assert.match(b.stderr, /over the depth limit on demos\/txs\/1/)
+        assert.deepEqual(b.received.filter(m => m.topic === topic).map(m => m.data), [[[1]]])
     })
 
     it("forwards a message once B's node accepts it", async () => {

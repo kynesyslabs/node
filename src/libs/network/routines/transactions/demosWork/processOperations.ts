@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "src/features/multichain/routines/readAbiBudget"
 import { DemoScript, DemosWorkOperationScripts } from "@kynesyslabs/demosdk/types"
 import log from "src/utilities/logger"
 import { OperationResult } from "./handleDemosWorkRequest"
@@ -11,6 +12,7 @@ export async function processOperations(
     script: DemoScript,
     web2Caller?: Web2FetchCaller,
 ): Promise<[DemoScript, OperationResult[]]> {
+    const readBudget = new ReadAbiBudget()
     const operationsResults: OperationResult[] = []
     for (const operationName of script.operationOrder) {
         const operation: DemosWorkOperationScripts = script.operations[operationName]
@@ -29,7 +31,7 @@ export async function processOperations(
 
             for (const workId of operation.id) {
                 const currentStep = script.steps[workId]
-                const stepResult = await handleStep(currentStep, web2Caller)
+                const stepResult = await handleStep(currentStep, web2Caller, readBudget)
                 /* NOTE If a step fails, the operation is not successful and
                 the error is appended to the operation error */
                 if (!stepResult.success) {

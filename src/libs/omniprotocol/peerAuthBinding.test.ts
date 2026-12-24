@@ -4,7 +4,7 @@
  * must not leave an identity behind for later auth-less messages to inherit.
  */
 
-import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { beforeEach, describe, expect, it, jest, spyOn } from "bun:test"
 import { EventEmitter } from "events"
 import forge from "node-forge"
 
@@ -23,6 +23,18 @@ jest.mock("src/utilities/logger", () => ({
 const SELF = "0x" + "5e".repeat(32)
 jest.mock("src/utilities/sharedState", () => ({
     getSharedState: {
+        omniConfig: {
+            rateLimit: {
+                enabled: true,
+                maxRequestsPerDayPerIP: 1,
+                maxRequestsPerSecondPerIP: 100,
+                maxRequestsPerSecondPerIdentity: 100,
+                maxConnectionsPerIP: 100,
+                windowMs: 1_000,
+                entryTTL: 60_000,
+                cleanupInterval: 60_000,
+            },
+        },
         genesisBlockHash: "d5".repeat(32),
         publicKeyHex: SELF,
         getConnectionString: async () => "",
@@ -69,7 +81,13 @@ jest.mock("src/libs/network/manageNodeCall", () => ({
         return { result: 200, response: 1, require_reply: false, extra: null }
     },
 }))
+const validators = new Set<string>()
+jest.mock("src/libs/consensus/mergePeerEligibility", () => ({
+    isMergePeerEligible: async (identity: string) => validators.has(identity),
+}))
 
+const { RateLimiter } = await import("./ratelimit/RateLimiter")
+const { omniAuthFailures } = await import("./transport/authFailures")
 const { PeerConnection } = await import("./transport/PeerConnection")
 const { InboundConnection } = await import("./server/InboundConnection")
 const { MessageFramer } = await import("./transport/MessageFramer")
@@ -80,8 +98,12 @@ const { encodeProposeBlockHashRequest } = await import(
     "./serialization/consensus"
 )
 const { SignatureAlgorithm, SignatureMode } = await import("./auth/types")
+const { SignatureVerifier } = await import("./auth/verifier")
 const { timestampedSignedData } = await import("./auth/signedData")
 const { OmniOpcode } = await import("./protocol/opcodes")
+const { PREAUTH_MAX_PAYLOAD_SIZE, UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE } = await import("./constants")
+const { nodeCallBudget } = await import("./transport/nodeCallBudget")
+PeerConnection.validatorLookup = async identity => validators.has(identity)
 
 type Keys = { publicKey: Buffer; privateKey: Buffer }
 
@@ -170,6 +192,8 @@ beforeEach(() => {
     consensusCalls.length = 0
     senderCalls.length = 0
     nodeCalls.length = 0
+    validators.clear()
+    nodeCallBudget.reset()
 })
 
 const connections: { name: string; make: (s: FakeSocket) => any; identity: (c: any) => string | null; pending: (c: any) => boolean; readsAfterClose: boolean }[] = [
@@ -196,8 +220,149 @@ const connections: { name: string; make: (s: FakeSocket) => any; identity: (c: a
     },
 ]
 
+it("answers the first signed request when a rerouted reply follows in the same read", async () => {
+    const peer = newKeys()
+    const socket = new FakeSocket()
+    const limiter = new RateLimiter()
+    limiter.checkIPRequest(socket.remoteAddress)
+    const checkIP = spyOn(limiter, "checkIPRequest")
+    const conn = new PeerConnection("pending:test", "", socket as any, limiter)
+    const request = frame(OmniOpcode.NODE_CALL, greenlight(), { claims: peer, signer: peer })
+    const reply = frame(0xff, Buffer.from("late"))
+    let release!: (eligible: boolean) => void
+    const eligibility = new Promise<boolean>(resolve => { release = resolve })
+    const lookup = spyOn(PeerConnection, "validatorLookup").mockReturnValue(eligibility)
+    const failure = spyOn(omniAuthFailures, "note")
+    const parse = spyOn(JSON, "parse")
+    try {
+        const response = exchange(socket, Buffer.concat([request, reply]))
+        expect(lookup).toHaveBeenCalledWith(idOf(peer))
+        expect(conn.hasPendingWork()).toBe(true)
+        expect(parse).not.toHaveBeenCalledWith("late")
+        expect(checkIP).toHaveBeenCalledTimes(1)
+        expect(failure).not.toHaveBeenCalled()
+        expect(socket.ended).toBe(false)
+        expect(socket.written).toHaveLength(0)
+
+        release(true)
+        expect(await response).toBe(200)
+        expect(conn.hasPendingWork()).toBe(false)
+        expect(socket.ended).toBe(false)
+        expect(conn.isReady()).toBe(true)
+        expect(conn["failedAuth"]).toBe(0)
+        expect(consensusCalls).toEqual([{ sender: idOf(peer), payload: expect.anything() }])
+    } finally {
+        release(false)
+        parse.mockRestore()
+        failure.mockRestore()
+        lookup.mockRestore()
+        checkIP.mockRestore()
+        limiter.stop()
+        await conn.close()
+    }
+})
+
 for (const kind of connections) {
     describe(`${kind.name} identity binding`, () => {
+        it("closes on an unsigned NODE_CALL frame above its cap", () => {
+            const socket = new FakeSocket()
+            kind.make(socket)
+            socket.emit("data", frame(OmniOpcode.NODE_CALL, Buffer.alloc(UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE + 1)))
+            expect(socket.ended).toBe(true)
+        })
+
+        for (const eligible of [true, false]) it(`accepts a base-style 1 MiB signed mempool merge with local eligibility ${eligible}`, async () => {
+            const keys = newKeys()
+            if (eligible) validators.add(idOf(keys))
+            const socket = new FakeSocket()
+            const conn = kind.make(socket)
+            const payload = encodeNodeCallRequest({
+                method: "mempool",
+                params: [{ data: { blob: "x".repeat(1024 * 1024) } }],
+            })
+            const status = await exchange(socket, frame(OmniOpcode.NODE_CALL, payload, { claims: keys, signer: keys }))
+            expect(status).toBe(200)
+            expect(kind.identity(conn)).toBe(idOf(keys))
+            expect(senderCalls).toEqual([{ kind: "mempool", sender: idOf(keys), arg: expect.anything() }])
+            expect(socket.ended).toBe(false)
+        })
+
+        it("budgets 4 MiB auth-flagged frames at the header and replies busy without verifying a later frame", async () => {
+            const keys = newKeys()
+            const payload = Buffer.alloc(PREAUTH_MAX_PAYLOAD_SIZE)
+            const bytes = MessageFramer.encodeMessage(
+                { version: 1, opcode: OmniOpcode.NODE_CALL, sequence: sequence++, payloadLength: payload.length },
+                payload,
+                {
+                    algorithm: SignatureAlgorithm.ED25519,
+                    signatureMode: SignatureMode.SIGN_TIMESTAMPED_PAYLOAD_HASH,
+                    timestamp: Date.now(),
+                    identity: keys.publicKey,
+                    signature: Buffer.alloc(64),
+                },
+            )
+            const admission = jest.spyOn(nodeCallBudget, "accept")
+            const verify = jest.spyOn(SignatureVerifier, "verify")
+            try {
+                const first = new FakeSocket()
+                kind.make(first)
+                first.emit("data", bytes.subarray(0, 16))
+                expect(admission).toHaveBeenCalledWith(first.remoteAddress, expect.anything(), PREAUTH_MAX_PAYLOAD_SIZE)
+                expect(verify).not.toHaveBeenCalled()
+                expect(await exchange(first, bytes.subarray(16))).not.toBe(200)
+
+                const second = new FakeSocket()
+                kind.make(second)
+                expect(await exchange(second, bytes)).not.toBe(200)
+                expect(verify).toHaveBeenCalledTimes(2)
+
+                const rejected = new FakeSocket()
+                kind.make(rejected)
+                await exchange(rejected, bytes)
+                const reply = new MessageFramer()
+                reply.addData(rejected.written.at(-1)!)
+                const refusal = JSON.parse(reply.extractMessage()!.payload.toString())
+                expect(refusal.code).toBe(0xf429)
+                expect(refusal.retryAfterMs).toBeGreaterThan(4_000)
+                expect(refusal.retryAfterMs).toBeLessThan(6_000)
+                expect(verify).toHaveBeenCalledTimes(2)
+                expect(admission).toHaveBeenCalledTimes(3)
+            } finally {
+                admission.mockRestore()
+                verify.mockRestore()
+            }
+        })
+
+        for (const signature of ["garbage", "throwaway"] as const) {
+            it(`handles a large auth-flagged NODE_CALL with a ${signature} signature`, async () => {
+                const keys = newKeys()
+                const other = newKeys()
+                const socket = new FakeSocket()
+                const conn = kind.make(socket)
+                const authenticated = jest.fn()
+                const admission = jest.spyOn(nodeCallBudget, "accept")
+                conn.on("authenticated", authenticated)
+                const payload = encodeNodeCallRequest({
+                    method: "mempool",
+                    params: [{ data: { blob: "x".repeat(1024 * 1024) } }],
+                })
+                const bytes = frame(OmniOpcode.NODE_CALL, payload, {
+                    claims: keys,
+                    signer: signature === "garbage" ? other : keys,
+                })
+                socket.emit("data", bytes.subarray(0, 16))
+                expect(socket.ended).toBe(false)
+                socket.emit("data", bytes.subarray(16))
+                for (let i = 0; i < 100 && socket.written.length === 0; i++) await new Promise(r => setTimeout(r, 5))
+                expect(socket.written).toHaveLength(1)
+                expect(nodeCalls).toHaveLength(0)
+                expect(senderCalls).toHaveLength(signature === "garbage" ? 0 : 1)
+                if (signature === "garbage") expect(authenticated).not.toHaveBeenCalled()
+                expect(admission).toHaveBeenCalledWith(socket.remoteAddress, expect.anything(), payload.length)
+                admission.mockRestore()
+            })
+        }
+
         it("keeps a forged auth block from naming X, and X is not adopted", async () => {
             const victim = newKeys()
             const attacker = newKeys()

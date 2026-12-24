@@ -62,7 +62,7 @@ export default async function handleIdentityRequest(
             referralCode?: string
         }
     }
-    const referralCode = payload.payload.referralCode
+    const referralCode = (payload.payload as { referralCode?: string } | null | undefined)?.referralCode
 
     if (referralCode) {
         const referrerAccount =
@@ -117,6 +117,7 @@ export default async function handleIdentityRequest(
             return await IdentityManager.verifyPqcPayload(
                 payload.payload as PqcIdentityAssignPayload["payload"],
                 sender,
+                options.deadlineAt,
             )
         case "web2_identity_assign": {
             const web2Payload = payload.payload as Web2CoreTargetIdentityPayload

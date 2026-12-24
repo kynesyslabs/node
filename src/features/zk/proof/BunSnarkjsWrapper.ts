@@ -64,6 +64,22 @@ export async function groth16VerifyBun(
     publicSignals: any[],
     proof: ZKProof,
 ): Promise<boolean> {
+    return (await groth16VerifyOutcome(vk_verifier, publicSignals, proof)) === "valid"
+}
+
+/**
+ * What a verification found: "invalid" when the check ran and the proof (or
+ * its inputs) failed it, "error" when the verifier itself failed (a curve
+ * that would not build, an unexpected throw), which says nothing about the
+ * proof.
+ */
+export type Groth16Outcome = "valid" | "invalid" | "error"
+
+export async function groth16VerifyOutcome(
+    vk_verifier: any,
+    publicSignals: any[],
+    proof: ZKProof,
+): Promise<Groth16Outcome> {
     const run = verifying.then(() => verifyOnCachedCurve(vk_verifier, publicSignals, proof))
     verifying = run.catch(() => undefined)
     return run
@@ -73,7 +89,7 @@ async function verifyOnCachedCurve(
     _vk_verifier: any,
     _publicSignals: any[],
     _proof: ZKProof,
-): Promise<boolean> {
+): Promise<Groth16Outcome> {
     let curve: any = null
     try {
         const vk_verifier = unstringifyBigInts(_vk_verifier)
@@ -84,30 +100,36 @@ async function verifyOnCachedCurve(
         if (!vk_verifier.curve || !Array.isArray(vk_verifier.IC) || vk_verifier.IC.length === 0 ||
             !vk_verifier.vk_alpha_1 || !vk_verifier.vk_beta_2 || !vk_verifier.vk_gamma_2 || !vk_verifier.vk_delta_2) {
             log.info("[CORE] ZK Verify: Invalid verification key structure - missing or invalid IC (must be non-empty array) or other required fields")
-            return false
+            return "invalid"
         }
 
         // REVIEW: Validate curve is supported
         const SUPPORTED_CURVES = ["bn128", "bls12381"]
         if (!SUPPORTED_CURVES.includes(vk_verifier.curve)) {
             log.info(`[CORE] ZK Verify: Unsupported curve ${vk_verifier.curve}`)
-            return false
+            return "invalid"
         }
 
         // REVIEW: Validate proof protocol is groth16
         if (proof.protocol && proof.protocol !== "groth16") {
             log.info(`[CORE] ZK Verify: Unsupported protocol ${proof.protocol} (expected groth16)`)
-            return false
+            return "invalid"
         }
 
         // REVIEW: HIGH FIX - Use public API (getCurveFromName from ffjavascript)
         // CRITICAL: Pass singleThread: true to avoid worker threads
-        curve = await cachedCurve(vk_verifier.curve)
+        try {
+            curve = await cachedCurve(vk_verifier.curve)
+        } catch (error) {
+            // The verifier's own failure: a later call builds the curve again
+            handleError(error, "CORE", { source: "groth16VerifyBun" })
+            return "error"
+        }
 
         // REVIEW: Validate curve initialization succeeded
         if (!curve || !curve.G1 || !curve.G2) {
             log.info(`[CORE] ZK Verify: Failed to initialize curve ${vk_verifier.curve}`)
-            return false
+            return "error"
         }
 
         const IC0 = curve.G1.fromObject(vk_verifier.IC[0])
@@ -115,7 +137,7 @@ async function verifyOnCachedCurve(
         // Validate IC length matches public signals
         if (vk_verifier.IC.length !== publicSignals.length + 1) {
             log.info("[CORE] ZK Verify: IC length mismatch with public signals")
-            return false
+            return "invalid"
         }
 
         // REVIEW: Validate reasonable bounds on public signals to prevent DoS
@@ -123,7 +145,7 @@ async function verifyOnCachedCurve(
         const MAX_PUBLIC_SIGNALS = 1024
         if (!Array.isArray(publicSignals) || publicSignals.length > MAX_PUBLIC_SIGNALS) {
             log.info(`[CORE] ZK Verify: Public signals length ${publicSignals.length} exceeds maximum ${MAX_PUBLIC_SIGNALS}`)
-            return false
+            return "invalid"
         }
 
         const IC = new Uint8Array(curve.G1.F.n8 * 2 * publicSignals.length)
@@ -132,7 +154,7 @@ async function verifyOnCachedCurve(
         // Validate public inputs
         if (!publicInputsAreValid(curve, publicSignals)) {
             log.info("[CORE] ZK Verify: Public inputs are not valid")
-            return false
+            return "invalid"
         }
 
         // Build the public input linear combination
@@ -151,7 +173,7 @@ async function verifyOnCachedCurve(
 
         if (!isWellConstructed(curve, { pi_a, pi_b, pi_c })) {
             log.info("[CORE] ZK Verify: Proof commitments are not valid")
-            return false
+            return "invalid"
         }
 
         const vk_gamma_2 = curve.G2.fromObject(vk_verifier.vk_gamma_2)
@@ -173,13 +195,14 @@ async function verifyOnCachedCurve(
 
         if (!res) {
             log.info("[CORE] ZK Verify: Invalid proof (pairing check failed)")
-            return false
+            return "invalid"
         }
 
-        return true
+        return "valid"
     } catch (error) {
+        // Points or signals the curve cannot read: the proof is invalid
         handleError(error, "CORE", { source: "groth16VerifyBun" })
-        return false
+        return "invalid"
     }
 }
 

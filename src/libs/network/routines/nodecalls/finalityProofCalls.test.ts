@@ -30,6 +30,7 @@ interface TxRow {
     ed25519_signature: string | null
 }
 let txRows = new Map<string, TxRow>()
+let resultRowReads = 0
 const getTxByHash = jest.fn(async (hash: string) => txRows.get(hash) ?? null)
 const lastNumber = () => Math.max(-1, ...blocks.keys())
 
@@ -43,8 +44,10 @@ mock.module("src/libs/blockchain/chain", () => ({
         getLastBlockNumber: async () => lastNumber(),
         getBlockRange: async (from: number, to: number) =>
             [...blocks.values()].filter(b => b.number >= from && b.number <= to).sort((a, b) => a.number - b.number).map(b => structuredClone(b)),
-        getTransactionsFromHashes: async (hashes: string[]) =>
-            hashes.filter(h => txRows.has(h)).map(h => ({ ...txRows.get(h) })),
+        getTransactionsFromHashes: async (hashes: string[]) => {
+            resultRowReads += hashes.length
+            return hashes.filter(h => txRows.has(h)).map(h => ({ ...txRows.get(h) }))
+        },
     },
 }))
 
@@ -316,6 +319,25 @@ describe("getTransactionProof", () => {
         expect(reply.response).toEqual({ error: "content_unrecoverable", blockNumber: 2, txHash: TX.ok })
     })
 
+    it("reads a block's result rows once, then serves its proofs from the held leaves", async () => {
+        const first = await getTransactionProof({ hash: TX.ok })
+        const reads = resultRowReads
+        expect(reads).toBeGreaterThan(0)
+        for (let i = 0; i < 20; i++) {
+            expect(await getTransactionProof({ hash: TX.ok })).toEqual(first)
+            expect((await getTransactionProof({ hash: TX.failed })).result).toBe(200)
+        }
+        expect(resultRowReads).toBe(reads)
+    })
+
+    it("drops held leaves that do not rebuild the committed root, so a fixed row is read anew", async () => {
+        const good = structuredClone(txRows.get(TX.failed)!)
+        txRows.set(TX.failed, { ...good, attrs: { code: "WRONG_CODE" } } as TxRow)
+        expect((await getTransactionProof({ hash: TX.ok })).result).toBe(500)
+        txRows.set(TX.failed, good)
+        expect((await getTransactionProof({ hash: TX.ok })).result).toBe(200)
+    })
+
     it("answers 409 not_yet_committed until the next block exists", async () => {
         const reply = await getTransactionProof({ hash: TX.later })
         expect(reply.result).toBe(409)
@@ -507,13 +529,19 @@ describe("getStorageProof", () => {
             await work({
                 leaves: async () => [...table.values()].map(r => ({ storageAddress: r.storageAddress, smtLeaf: r.smtLeaf, version: "1" })),
                 rows: async addresses => addresses.flatMap(a => (table.has(a) ? [structuredClone(table.get(a)!)] : [])),
+                // The row's content stands in for its Postgres row version.
+                versions: async (addresses: string[]) =>
+                    addresses.flatMap(a => {
+                        const row = table.get(a)
+                        return row ? [{ storageAddress: a, version: JSON.stringify(row), sizeBytes: row.sizeBytes, aclBytes: 0, metadataBytes: null }] : []
+                    }),
                 history: async (from, to) =>
                     structuredClone(history.filter(h => h.block >= from && h.block <= to).sort((a, b) => b.block - a.block)),
             }),
         fillLeaves: async () => {},
     }
     // Uncapped here: the cap has its own tests.
-    const root = new realStorageRoot.StorageProgramsRoot(reader, () => false, { trees: 4, buildsPerWindow: 1_000, windowMs: 1 })
+    const root = new realStorageRoot.StorageProgramsRoot(reader, () => false, { trees: 4, buildsPerWindow: 1_000, windowMs: 1, recordBytesPerWindow: 1 << 30, records: 4_096 })
 
     /**
      * Stores block `number`, committing the root of the state after the
@@ -716,7 +744,7 @@ describe("getStorageProof", () => {
     it("answers 503 busy when the tree rebuild cap is spent", async () => {
         withStorage()
         storeBlock(7)
-        const capped = new realStorageRoot.StorageProgramsRoot(reader, () => false, { trees: 4, buildsPerWindow: 1, windowMs: 60_000 })
+        const capped = new realStorageRoot.StorageProgramsRoot(reader, () => false, { trees: 4, buildsPerWindow: 1, windowMs: 60_000, recordBytesPerWindow: 1 << 30, records: 4_096 })
         proveStoragePrograms.mockImplementation((addresses, undo, expectedRoot) => capped.prove(addresses, undo, expectedRoot))
         expect((await getStorageProof({ storageAddresses: ["stor-1"], blockNumber: 6 })).result).toBe(200)
         // The tree of 6..7 is kept; another range needs a rebuild.
@@ -778,6 +806,8 @@ describe("getStorageProgramLimits", () => {
             maxDataBytes: 1_048_576,
             measuredOver: expect.stringContaining("JSON.stringify(data)"),
             maxJsonDepth: 64,
+            maxObjectMembers: 8192,
+            maxJsonValues: 65536,
             appliesFromBlock: 0,
             maxProgramSizeBytes: 1_048_576,
             maxMetadataBytes: 65_536,

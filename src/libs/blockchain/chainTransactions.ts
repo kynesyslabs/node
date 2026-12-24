@@ -1,6 +1,7 @@
+import { blockReadBudget, BlockReadBudget } from "./blockReadBudget"
 import { In, EntityManager, FindManyOptions } from "typeorm"
-import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
-import { leadingWithinBytes } from "./readPage"
+import { READ_PAGE_MAX_BYTES, TX_REPLY_ROW_OVERHEAD_BYTES } from "src/utilities/constants"
+import { leadingWithinBytes, pageReplyBytes } from "./readPage"
 import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
 import log from "src/utilities/logger"
 import Transaction, { toTransactionsEntity } from "./transaction"
@@ -186,21 +187,31 @@ export async function getTransactionHistory(
         whereConditions[1].type = txtype
     }
 
-    const transaction = await getTransactionsRepo().find({
-        where: whereConditions,
-        order: {
-            timestamp: "DESC",
-        },
-        take: limit,
-        skip: start,
-    })
+    // Sizes first, so rows past the page's byte cap are never loaded; the
+    // caller asks again from start plus the rows it got.
+    const sized = await getTransactionsRepo()
+        .createQueryBuilder("tx")
+        .select("tx.id", "key")
+        .addSelect("octet_length(tx::text)", "bytes")
+        .where(whereConditions)
+        .orderBy("tx.timestamp", "DESC")
+        .addOrderBy("tx.id", "DESC")
+        .offset(start)
+        .limit(limit)
+        .getRawMany()
+    const ids = leadingWithinBytes(sized, pageReplyBytes(READ_PAGE_MAX_BYTES))
+    if (ids.length === 0) return []
+    const rows = await getTransactionsRepo().find({ where: { id: In(ids) } })
+    const order = new Map(ids.map((id, i) => [id, i]))
+    rows.sort((a, b) => (order.get(Number(a.id)) ?? 0) - (order.get(Number(b.id)) ?? 0))
 
-    return transaction.map(tx => Transaction.fromRawTransaction(tx))
+    return rows.map(tx => Transaction.fromRawTransaction(tx))
 }
 
 export async function getBlockTransactions(
     blockHash: string,
 ): Promise<Transaction[]> {
+    const budget = blockReadBudget.getStore()
     let txHashes: Set<string>
     const txs = []
 
@@ -239,6 +250,7 @@ export async function getBlockTransactions(
         }
 
         for (const tx of mempoolTxs) {
+            if (budget) budget.take(Buffer.byteLength(JSON.stringify(tx)))
             txs.push(tx)
             txHashes.delete(tx.hash)
         }
@@ -256,11 +268,42 @@ export async function getBlockTransactions(
 
     if (txHashes && txHashes.size > 0) {
         // fetch transactions from the database
-        const dbTxs = await getTransactionsFromHashes(Array.from(txHashes))
+        const hashes = Array.from(txHashes)
+        const dbTxs = budget
+            ? await readBlockRows(hashes, budget)
+            : await getTransactionsFromHashes(hashes)
         txs.push(...dbTxs)
     }
 
     return txs
+}
+
+// Measure only the columns fromRawTransaction consumes, then load the
+// complete projection from the same snapshot.
+async function readBlockRows(hashes: string[], budget: BlockReadBudget) {
+    return getTransactionsRepo().manager.transaction("REPEATABLE READ", async manager => {
+        const query = manager.getRepository(Transactions)
+            .createQueryBuilder("tx")
+            .where("tx.hash IN (:...hashes)", { hashes })
+        const size = await query.clone()
+            .select(
+                `COALESCE(SUM(
+                    octet_length(tx.content::text) + octet_length(tx.signature)
+                    + coalesce(octet_length(tx.ed25519_signature), 0)
+                    + coalesce(octet_length(tx.attrs::text), 0)
+                    + octet_length(tx.hash) + octet_length(tx.status)
+                    + ${TX_REPLY_ROW_OVERHEAD_BYTES}
+                ), 0)`,
+                "bytes",
+            )
+            .getRawOne()
+        budget.take(size?.bytes)
+        const rows = await query.select([
+            "tx.blockNumber", "tx.signature", "tx.status", "tx.hash",
+            "tx.content", "tx.ed25519_signature", "tx.attrs",
+        ]).getMany()
+        return rows.map(row => Transaction.fromRawTransaction(row))
+    })
 }
 
 export async function getTransactionFromHash(
@@ -283,6 +326,43 @@ export async function getTransactionsFromHashes(
     return rawTransactions.map(rawTransaction =>
         Transaction.fromRawTransaction(rawTransaction),
     )
+}
+
+export interface TransactionResultRow {
+    hash: string
+    status: string
+    attrs: Record<string, unknown> | null
+    blockNumber: number
+}
+
+/**
+ * Result columns of each known tx among `hashes`, read without loading
+ * `content` or signatures.
+ */
+export async function getTransactionResultsFromHashes(
+    hashes: string[],
+): Promise<TransactionResultRow[]> {
+    if (hashes.length === 0) return []
+    // Only the failure code of attrs enters a result leaf; the rest of attrs
+    // is unsigned and unbounded, so it is never loaded here.
+    const rows = await getTransactionsRepo()
+        .createQueryBuilder("tx")
+        .select("tx.hash", "hash")
+        .addSelect("tx.status", "status")
+        .addSelect(
+            `CASE WHEN jsonb_typeof(tx.attrs -> 'code') = 'string' THEN tx.attrs ->> 'code' END`,
+            "code",
+        )
+        .addSelect("tx.attrs IS NULL", "attrsNull")
+        .addSelect("tx.blockNumber", "blockNumber")
+        .where("tx.hash IN (:...hashes)", { hashes })
+        .getRawMany()
+    return rows.map(row => ({
+        hash: row.hash,
+        status: row.status,
+        attrs: row.attrsNull === true ? null : { code: typeof row.code === "string" ? row.code : null },
+        blockNumber: Number(row.blockNumber),
+    }))
 }
 
 /**
@@ -321,7 +401,7 @@ export async function getTransactions(
         .orderBy("tx.id", "DESC")
         .limit(calculatedLimit)
     if (start !== "latest") query.where("tx.id <= :start", { start })
-    const ids = leadingWithinBytes(await query.getRawMany(), READ_PAGE_MAX_BYTES)
+    const ids = leadingWithinBytes(await query.getRawMany(), pageReplyBytes(READ_PAGE_MAX_BYTES))
     if (ids.length === 0) return []
 
     const options: FindManyOptions<Transactions> = {

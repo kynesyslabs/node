@@ -1,3 +1,5 @@
+import { l2psHistoryReads } from "@/libs/network/routines/nodecalls/inFlightCap"
+import { DEFAULT_RPC_TIMEOUT_MS } from "@/libs/peer/rpcTimeout"
 import { Peer } from "@/libs/peer"
 import { getSharedState } from "@/utilities/sharedState"
 import log from "@/utilities/logger"
@@ -5,6 +7,8 @@ import log from "@/utilities/logger"
 import L2PSMempool from "@/libs/blockchain/l2ps_mempool"
 import type { L2PSTransaction } from "@kynesyslabs/demosdk/types"
 import { isValidL2PSTxHash } from "@/libs/l2ps/txHash"
+import { isStaked } from "@/libs/consensus/stakedSet"
+import { syncedL2PSRowRefusal } from "@/libs/l2ps/syncedRowRefusal"
 
 /**
  * L2PS Concurrent Sync Utilities
@@ -53,8 +57,14 @@ export async function discoverL2PSParticipants(peers: Peer[], l2psUids?: string[
                         data: { l2psUid: uid },
                         muid: `l2ps_discovery_${Date.now()}`, // Unique ID
                     }],
-                }).then(response => {
-                    if (response?.result === 200 && response?.response?.participating) {
+                }).then(async response => {
+                    // Only a staked validator is taken as a source: a free
+                    // key could claim any subnet and feed us its rows.
+                    if (
+                        response?.result === 200 &&
+                        response?.response?.participating &&
+                        (await isStaked(peer.identity))
+                    ) {
                         addL2PSParticipant(uid, peer.identity)
                         result.get(uid)!.push(peer.identity)
                         log.debug(`[L2PS-SYNC] Discovered participant for ${uid}: ${peer.identity}`)
@@ -132,9 +142,9 @@ export function clearL2PSSyncCursors(): void {
 export const MAX_SYNC_PAGES_PER_RUN = 20
 
 /**
- * Pause before the next run when a run stopped at the page cap with the peer
- * still reporting more. Nothing else would start that run: block sync does
- * not, and discovery skips peers it already knows.
+ * Pause before retrying a busy read or continuing past the page cap.
+ * A caught-up node may have no further block download to trigger another
+ * run, and discovery skips peers it already knows.
  */
 let continueDelayMs = 1_000
 export function setL2PSSyncContinueDelay(ms: number): void {
@@ -145,7 +155,7 @@ export function setL2PSSyncContinueDelay(ms: number): void {
  * Rows asked of a peer per page. Sent so the page size is this node's choice,
  * and enforced on the answer, since the peer is free to ignore it.
  */
-export const SYNC_PAGE_LIMIT = 100
+export const SYNC_PAGE_LIMIT = 32
 
 /**
  * Consecutive self-scheduled runs allowed for one peer and subnet before the
@@ -155,7 +165,8 @@ export const SYNC_PAGE_LIMIT = 100
  * regular trigger starts a fresh budget, so a long backlog still drains in one
  * trigger's chain at a time, while the peer alone can never extend it.
  */
-export const MAX_SYNC_CONTINUATIONS = 5
+// Including the initial run, 19 runs cover 12,160 small rows at 32 per page.
+export const MAX_SYNC_CONTINUATIONS = 18
 
 /** Runs in progress, by peer and subnet, so a scheduled one never overlaps another. */
 const running = new Set<string>()
@@ -174,6 +185,8 @@ async function runSync(peer: Peer, l2psUid: string, selfScheduled: boolean): Pro
     if (!selfScheduled) continuations.delete(cursorKey)
     let more = false
     try {
+        // Rows are stored as processed: only a staked validator is asked for them.
+        if (!(await isStaked(peer.identity))) return
         for (let page = 0; page < MAX_SYNC_PAGES_PER_RUN; page++) {
             more = false
             const cursor = syncCursors.get(cursorKey) ?? 0
@@ -189,8 +202,16 @@ async function runSync(peer: Peer, l2psUid: string, selfScheduled: boolean): Pro
                     },
                     muid: `l2ps_sync_${Date.now()}`,
                 }],
+            }, true, {
+                timeoutMs: l2psHistoryReads.waitMs + DEFAULT_RPC_TIMEOUT_MS,
+                offlineOnTimeout: false,
             })
 
+            if (response?.result === 503 && response.extra?.reason === "busy") {
+                // Retry from the same cursor. The local delay also caps retryAfterSeconds.
+                more = true
+                break
+            }
             if (response?.result !== 200 || !response.response?.transactions) return
 
             const body = response.response as {
@@ -221,7 +242,13 @@ async function runSync(peer: Peer, l2psUid: string, selfScheduled: boolean): Pro
 
             if (txs.length > 0) {
                 log.info(`[L2PS-SYNC] Received ${txs.length} transactions from ${peer.identity} for ${l2psUid}`)
-                await processReceivedTransactions(l2psUid, txs, peer.identity)
+                const judged = await processReceivedTransactions(l2psUid, txs, peer.identity)
+                if (!judged) {
+                    // Rows that could not be judged now are asked for again
+                    // on the next trigger, from the start of this page.
+                    syncCursors.set(cursorKey, cursor)
+                    return
+                }
             }
 
             // Keep pulling while the peer says there is more, so a backlog
@@ -243,12 +270,10 @@ async function runSync(peer: Peer, l2psUid: string, selfScheduled: boolean): Pro
         return
     }
 
-    // Stopped at the cap with more to come: carry on shortly, from the
-    // stored cursor, rather than leave the rest missing until the next
-    // trigger — but only a bounded number of times in a row.
+    // Busy reads and full runs share one continuation budget.
     const scheduled = continuations.get(cursorKey) ?? 0
     if (scheduled >= MAX_SYNC_CONTINUATIONS) {
-        log.info(`[L2PS-SYNC] ${peer.identity} still reports more for ${l2psUid} after ${scheduled} continuations; resuming on the next sync trigger`)
+        log.info(`[L2PS-SYNC] ${peer.identity} still has pending sync for ${l2psUid} after ${scheduled} continuations; resuming on the next sync trigger`)
         return
     }
     continuations.set(cursorKey, scheduled + 1)
@@ -268,10 +293,11 @@ export async function exchangeL2PSParticipation(peers: Peer[]): Promise<void> {
 /**
  * Helper to process a batch of received L2PS transactions
  */
-async function processReceivedTransactions(l2psUid: string, txs: any[], peerIdentity: string): Promise<void> {
+async function processReceivedTransactions(l2psUid: string, txs: any[], peerIdentity: string): Promise<boolean> {
     // One line per batch: a peer chooses how many bad hashes it sends, so a
     // line each would let it fill the log.
     let malformedHashes = 0
+    let refused = 0
     for (const txData of txs) {
         try {
             // Extract and validate L2PS transaction object
@@ -291,6 +317,19 @@ async function processReceivedTransactions(l2psUid: string, txs: any[], peerIden
             // Cast to typed object after structural check
             const validL2PSTx = l2psTx as L2PSTransaction
 
+            // Stored as processed, so it is checked as a submission is first
+            let refusal: string | null
+            try {
+                refusal = await syncedL2PSRowRefusal(l2psUid, validL2PSTx, originalHash)
+            } catch (err) {
+                log.warning(`[L2PS-SYNC] Could not judge synced rows from ${peerIdentity} now: ${err instanceof Error ? err.message : String(err)}`)
+                return false
+            }
+            if (refusal !== null) {
+                refused++
+                continue
+            }
+
             // Add to mempool (handles duplication checks and internal storage)
             const result = await L2PSMempool.addTransaction(l2psUid, validL2PSTx, originalHash, "processed")
 
@@ -301,7 +340,11 @@ async function processReceivedTransactions(l2psUid: string, txs: any[], peerIden
             log.warning(`[L2PS-SYNC] Exception processing synced tx: ${err instanceof Error ? err.message : String(err)}`)
         }
     }
+    if (refused > 0) {
+        log.warning(`[L2PS-SYNC] Dropped ${refused} synced transaction(s) from ${peerIdentity} that are not valid transactions of ${l2psUid}`)
+    }
     if (malformedHashes > 0) {
         log.warning(`[L2PS-SYNC] Dropped ${malformedHashes} synced transaction(s) with a malformed hash from ${peerIdentity}`)
     }
+    return true
 }

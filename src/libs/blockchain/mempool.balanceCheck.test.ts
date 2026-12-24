@@ -5,7 +5,7 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
 import { getSharedState } from "@/utilities/sharedState"
-import { installPoolStorageMocks, installPoolValidationMocks } from "./mempool.fixtures"
+import { installPoolStorageMocks, installPoolValidationMocks, validatedHashes } from "./mempool.fixtures"
 
 const inserted = installPoolStorageMocks()
 const balances = new Map<string, bigint>()
@@ -38,6 +38,11 @@ mock.module("src/libs/blockchain/gcr/gcr", () => ({
             balanceReads.push(address)
             if (balanceReadError) throw balanceReadError
             return balances.get(address.toLowerCase()) ?? 0n
+        },
+        getAccountBalancesOrThrow: async (addresses: string[]) => {
+            balanceReads.push(...addresses)
+            if (balanceReadError) throw balanceReadError
+            return new Map(addresses.map(address => [address, balances.get(address.toLowerCase()) ?? 0n]))
         },
         getAccountNonce: async () => 7,
     },
@@ -206,6 +211,8 @@ function retireLegacyGas(): void {
     demos._getNetworkParametersCached = async () => ({ networkFee: 0, rpcFee: 0, additionalFee: 0 })
 }
 
+const pick = (from: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.map(key => [key, from[key]]))
+
 /** Rows the pool already holds, as the payer-debit query returns them. */
 const pooled: Array<Transaction & { reference_block?: number }> = []
 /** The parameters of each payer-debit query. */
@@ -236,7 +243,7 @@ beforeEach(() => {
         },
     }
     // A gossiped transaction that enters the pool is one the next check reads
-    ;(Mempool as any).addTransaction = async (tx: Transaction) => {
+    ;(Mempool as any).storeTransaction = async (tx: Transaction) => {
         await Promise.resolve()
         pooled.push(tx)
         return { confirmationBlock: 101, error: null }
@@ -314,6 +321,23 @@ describe("Mempool.receive fee-payer balance check", () => {
         expect(balanceReads).toEqual([SENDER.toLowerCase()])
     })
 
+    it("refuses a peer's unfunded tx before its signature is checked, reading balances in one batch", async () => {
+        balances.set(SENDER.toLowerCase(), 3n)
+        const st = await buildStorageTx()
+        validatedHashes.length = 0
+        await Mempool.receive([mergeRow(st)], false, { mergePeer: "peer-a" })
+        expect(inserted).toHaveLength(0)
+        expect(validatedHashes).not.toContain(st.hash)
+        expect(balanceReads).toEqual([SENDER.toLowerCase()])
+    })
+
+    it("logs a few of a batch's refusals and counts the rest", () => {
+        logged.length = 0
+        ;(Mempool as any).logRefusals(Array.from({ length: 50 }, (_, i) => [`0x${i}`, "unfunded"]))
+        expect(logged).toHaveLength(4)
+        expect(logged[3]).toContain("47 more")
+    })
+
     it("fails the merge and keeps the pool unchanged on a balance read error", async () => {
         const st = await buildStorageTx()
         const id = await buildIdentityTx()
@@ -386,6 +410,39 @@ describe("a fee payer with several pending transactions", () => {
             Mempool.ingestGossiped(gossipValidity(b)),
         ])
         expect(outcomes.filter(o => o.accepted)).toHaveLength(1)
+    })
+
+    it("counts a transaction pooled while it waited in gossip beside another of its payer", async () => {
+        const [a, b] = [await buildStorageTx(8, "k8"), await buildStorageTx(9, "k9")]
+        // The batch's shared reads: only the pooled-hash lookup finds rows
+        const repo = (Mempool as any).repo
+        repo.find = async (query: { where?: { hash?: unknown } }) =>
+            query?.where?.hash ? pooled.map(tx => ({ hash: tx.hash })) : []
+        repo.manager = { getRepository: () => ({ find: async () => [] }) }
+        const real = { ...pick(Mempool as any, ["countPendingBySenders", "pendingByAccount", "pruneExpiredByAge"]) }
+        Object.assign(Mempool, {
+            countPendingBySenders: async () => new Map(),
+            pendingByAccount: async () => new Map(),
+            pruneExpiredByAge: async () => {},
+        })
+        ;(Mempool as any).storeTransaction = async (tx: Transaction) =>
+            pooled.some(p => p.hash === tx.hash)
+                ? { confirmationBlock: null, error: "Transaction already in mempool" }
+                : { confirmationBlock: 101, error: null }
+        balances.set(SENDER.toLowerCase(), OS)
+        // Both queue behind the pool lock, and another request stores the first meanwhile
+        let together: Promise<Array<{ accepted: boolean }>> = Promise.resolve([])
+        await (Mempool as any).lock.runExclusive(async () => {
+            together = Promise.all([
+                Mempool.ingestGossiped(gossipValidity(a)),
+                Mempool.ingestGossiped(gossipValidity(b)),
+            ])
+            while ((Mempool as any).gossipQueue.length < 2) await new Promise(resolve => setTimeout(resolve, 5))
+            pooled.push(a)
+        })
+        const outcomes = await together
+        Object.assign(Mempool, real)
+        expect(outcomes.filter(o => o.accepted)).toHaveLength(0)
     })
 
     it("admits only one of two merges arriving together when the payer funds one", async () => {

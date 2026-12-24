@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "../../../../../src/features/multichain/routines/readAbiBudget"
 import { getRunConfig, writeJson } from "../../framework/io"
 import XMParser from "../../../../../src/features/multichain/routines/XMParser"
 
@@ -22,7 +23,7 @@ export async function runMultichainParserExecuteSmoke() {
         beta: { behavior: "throw" },
         gamma: { behavior: "error" },
       },
-    } as any)
+    } as any, new ReadAbiBudget())
 
     const checks = {
       alphaOk: results.alpha?.result === "ok",

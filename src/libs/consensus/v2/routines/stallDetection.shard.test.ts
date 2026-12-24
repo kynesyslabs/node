@@ -42,6 +42,7 @@ mock.module("@/features/metrics/consensusMetrics", () => ({
     countMissedSignature: () => void missed++,
     setCommitteeOffline: () => undefined,
 }))
+mock.module("../commitLock/votes", () => ({ precommitBook: { precommitsFor: () => ({}) } }))
 mock.module("./getCommonValidatorSeed", () => ({ __esModule: true, default: async () => ({ commonValidatorSeed: seed }) }))
 
 class FakePeer {

@@ -7,18 +7,20 @@
  * @fileoverview StorageProgram GCR routines for storage operations
  */
 
-import { foldAddress } from "@/libs/blockchain/gcr/normalizePubkey"
+import { foldAddress, hexAccountKey } from "@/libs/blockchain/gcr/normalizePubkey"
 import type { Repository } from "typeorm"
 import { types, storage } from "@kynesyslabs/demosdk"
 
 import { GCRStorageProgram } from "@/model/entities/GCRv2/GCR_StorageProgram"
 import log from "@/utilities/logger"
 import {
+    jsonCountOver,
     isJsonbStorable,
     nestsDeeperThan,
     NOT_STORABLE,
 } from "@/libs/blockchain/validation/postgresStorable"
 import { isForkActive } from "@/forks/forkGates"
+import { storageAclRefusal } from "./storageAclRules"
 import { getSharedState } from "@/utilities/sharedState"
 import type { GCRResult } from "../handleGCR"
 
@@ -33,6 +35,17 @@ export const STORAGE_PROGRAM_PRICING_CHUNK_BYTES = 10240 // 10KB
 export const STORAGE_PROGRAM_FEE_PER_CHUNK = 1n // 1 DEM per chunk
 /** Deepest JSON data accepted; a top-level object or array is depth 1. */
 export const STORAGE_PROGRAM_MAX_JSON_DEPTH = 64
+/**
+ * Most object members, and most JSON values (member values and array
+ * elements, containers included), that a program's data, its metadata or one
+ * written value may hold, each counted over the whole value. Any reader can
+ * fetch a public program for free, and each read parses and serializes it
+ * whole: at these bounds the costliest shapes (index-named members, empty
+ * containers) take a couple of milliseconds, about what a 1 MiB program of
+ * long strings does.
+ */
+export const STORAGE_PROGRAM_MAX_OBJECT_MEMBERS = 8192
+export const STORAGE_PROGRAM_MAX_JSON_VALUES = 65536
 /**
  * Largest metadata a program holds, as JSON.stringify bytes, under
  * `storageMetadataCap`. The fee prices data only, so metadata gets a cap of
@@ -364,11 +377,64 @@ function resolveIndex(index: unknown, length: number): number | null {
     return resolved >= 0 && resolved < length ? resolved : null
 }
 
-/** Why `value` nests too deep to store, or null. Iterative: any depth is safe to judge. */
+/**
+ * Why `value` nests too deep or holds too many object members or values to
+ * store, or null. Iterative: any depth is safe to judge.
+ */
 function depthRefusal(value: unknown, what: string): string | null {
-    return nestsDeeperThan(value, STORAGE_PROGRAM_MAX_JSON_DEPTH)
-        ? `${what} nesting depth exceeds maximum ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels`
-        : null
+    if (nestsDeeperThan(value, STORAGE_PROGRAM_MAX_JSON_DEPTH)) {
+        return `${what} nesting depth exceeds maximum ${STORAGE_PROGRAM_MAX_JSON_DEPTH} levels`
+    }
+    return storageCountRefusal(value, what)
+}
+
+/** Why `value` holds too many object members or values to store, or null. */
+export function storageCountRefusal(value: unknown, what: string): string | null {
+    switch (jsonCountOver(value, STORAGE_PROGRAM_MAX_OBJECT_MEMBERS, STORAGE_PROGRAM_MAX_JSON_VALUES)) {
+        case "members":
+            return `${what} holds more than ${STORAGE_PROGRAM_MAX_OBJECT_MEMBERS} object members`
+        case "values":
+            return `${what} holds more than ${STORAGE_PROGRAM_MAX_JSON_VALUES} JSON values`
+        default:
+            return null
+    }
+}
+
+/** Hex keys share one spelling. Other identifiers compare exactly. */
+function aclKey(value: string): string {
+    return /^(0x)?[0-9a-f]+$/i.test(value) ? hexAccountKey(value) : value
+}
+
+function containsKey(entries: string[] | undefined, key: string): boolean {
+    return Array.isArray(entries) && entries.some(
+        entry => typeof entry === "string" && aclKey(entry) === key,
+    )
+}
+
+function excluded(entries: string[] | undefined, key: string): boolean {
+    return entries !== undefined && (!Array.isArray(entries) || containsKey(entries, key))
+}
+
+/** SQL equivalent of aclKey for stored text. */
+function sqlKey(value: string): string {
+    return `(CASE WHEN ${value} COLLATE "C" ~ '^(0[xX])?[0-9a-fA-F]+$'
+        THEN '0x' || regexp_replace(lower(${value}), '^0x', '')
+        ELSE ${value} END)`
+}
+
+function sqlContainsKey(list: string): string {
+    // Current validation requires lowercase hex. Older ACLs can contain
+    // mixed case or 0X, so expand only arrays that could contain either.
+    return `(CASE
+        WHEN jsonb_typeof(${list}) IS DISTINCT FROM 'array' THEN FALSE
+        WHEN ${list} @> to_jsonb(CAST(:canonicalKey AS text))
+          OR ${list} @> to_jsonb(CAST(:bareKey AS text)) THEN TRUE
+        WHEN (${list})::text COLLATE "C" ~ '[A-FX]' THEN EXISTS (
+            SELECT 1 FROM jsonb_array_elements(${list}) AS entry(value)
+            WHERE jsonb_typeof(entry.value) = 'string'
+              AND ${sqlKey("(entry.value #>> '{}')")} = :canonicalKey
+        )
+        ELSE FALSE END)`
 }
 
 /**
@@ -381,6 +447,12 @@ function storageShapeBound(): boolean {
 
 function metadataCapped(): boolean {
     return isForkActive("storageMetadataCap", getSharedState.lastBlockNumber ?? 0)
+}
+
+/** Under `storageAclCap`, why `acl` cannot be stored (storageAclRules), or null. */
+function aclCapRefusal(acl: unknown): string | null {
+    if (!isForkActive("storageAclCap", getSharedState.lastBlockNumber ?? 0)) return null
+    return storageAclRefusal(acl)
 }
 
 /** Under `storageMetadataCap`, why `metadata` is too large to store, or null. */
@@ -775,6 +847,10 @@ export class GCRStorageProgramRoutines {
         }
         const metadataRefusal = metadataSizeRefusal(metadata, "sent")
         if (metadataRefusal) return { success: false, message: metadataRefusal }
+        if (variables.acl) {
+            const aclRefusal = aclCapRefusal(variables.acl)
+            if (aclRefusal) return { success: false, message: aclRefusal }
+        }
 
         const chunks = Math.ceil(
             sizeBytes / STORAGE_PROGRAM_PRICING_CHUNK_BYTES,
@@ -998,6 +1074,8 @@ export class GCRStorageProgramRoutines {
                     "Missing acl in data.variables for updateAcl operation",
             }
         }
+        const aclRefusal = aclCapRefusal(variables.acl)
+        if (aclRefusal) return { success: false, message: aclRefusal }
 
         if (!program) {
             return {
@@ -1127,22 +1205,7 @@ export class GCRStorageProgramRoutines {
      * stay full. Without this, post-fetch JS filtering produced short pages
      * and silently hid accessible rows past the SQL window.
      *
-     * Branches (all expressed as jsonb containment so they map to the natural
-     * Postgres operators and don't require value normalisation):
-     *   - public mode and not blacklisted (anonymous always sees public —
-     *     blacklist needs an identity to test)
-     *   - owner mode and requester is the owner
-     *   - restricted mode and requester is the owner (owner overrides
-     *     blacklist; matches checkReadPermission line 1006-1009)
-     *   - restricted mode and requester is in `acl.allowed` and not in
-     *     `acl.blacklisted`
-     *   - restricted mode and requester is a member of a group whose
-     *     `permissions` array contains "read", and not blacklisted
-     *
-     * Uses jsonb `@>` containment so Postgres can short-circuit on absent
-     * keys; no GIN index is required because the query is already gated by
-     * `programName ILIKE` / `owner` / `isDeleted` predicates that prune the
-     * candidate set heavily before this predicate runs.
+     * Matches checkReadPermission, including canonical stored keys.
      */
     private static readReachablePredicate(
         requesterAddress: string | undefined,
@@ -1157,7 +1220,7 @@ export class GCRStorageProgramRoutines {
         const r =
             typeof requesterAddress === "string" &&
             requesterAddress.length > 0
-                ? foldAddress(requesterAddress)
+                ? aclKey(requesterAddress)
                 : undefined
 
         // Defense-in-depth: alias is interpolated directly into SQL, so
@@ -1179,33 +1242,37 @@ export class GCRStorageProgramRoutines {
                 params: {},
             }
         }
+        const acl = `${a}.acl`
+        const blacklist = `${acl}->'blacklisted'`
+        const groups = `${acl}->'groups'`
         return {
             sql: `(
-                -- public mode, requester not in blacklist
-                (${a}.acl->>'mode' = 'public'
-                  AND NOT COALESCE(${a}.acl->'blacklisted' @> to_jsonb(:requesterAddress::text), false))
-                -- owner mode, requester is the owner
-                OR (${a}.acl->>'mode' = 'owner' AND ${a}.owner = :requesterAddress)
-                -- restricted mode, requester is the owner (owner overrides blacklist)
-                OR (${a}.acl->>'mode' = 'restricted' AND ${a}.owner = :requesterAddress)
-                -- restricted mode, requester is in allowed list and not blacklisted
-                OR (${a}.acl->>'mode' = 'restricted'
-                    AND ${a}.acl->'allowed' @> to_jsonb(:requesterAddress::text)
-                    AND NOT COALESCE(${a}.acl->'blacklisted' @> to_jsonb(:requesterAddress::text), false))
-                -- restricted mode, requester is a member of a group with read permission
-                -- jsonb_typeof guard avoids "cannot call jsonb_each on a non-object"
-                -- when acl.groups is missing/null/non-object (allowed by the schema —
-                -- StorageProgramACL.groups is optional)
-                OR (${a}.acl->>'mode' = 'restricted'
-                    AND NOT COALESCE(${a}.acl->'blacklisted' @> to_jsonb(:requesterAddress::text), false)
-                    AND jsonb_typeof(${a}.acl->'groups') = 'object'
-                    AND EXISTS (
-                        SELECT 1 FROM jsonb_each(${a}.acl->'groups') AS grp(name, def)
-                        WHERE def->'members' @> to_jsonb(:requesterAddress::text)
-                          AND def->'permissions' @> '"read"'::jsonb
-                    ))
+                (${acl}->>'mode' IN ('owner', 'restricted')
+                    AND ${sqlKey(`${a}.owner`)} = :canonicalKey)
+                OR (
+                    (${blacklist} IS NULL OR jsonb_typeof(${blacklist}) = 'array')
+                    AND NOT ${sqlContainsKey(blacklist)}
+                    AND (
+                        ${acl}->>'mode' = 'public'
+                        OR (${acl}->>'mode' = 'restricted' AND (
+                            ${sqlContainsKey(`${acl}->'allowed'`)}
+                            OR EXISTS (
+                                SELECT 1 FROM jsonb_each(
+                                    CASE WHEN jsonb_typeof(${groups}) = 'object'
+                                        THEN ${groups} ELSE '{}'::jsonb END
+                                ) AS grp(name, def)
+                                WHERE jsonb_typeof(def->'permissions') = 'array'
+                                  AND def->'permissions' @> '"read"'::jsonb
+                                  AND ${sqlContainsKey("def->'members'")}
+                            )
+                        ))
+                    )
+                )
             )`,
-            params: { requesterAddress: r },
+            params: {
+                canonicalKey: r,
+                bareKey: /^0x[0-9a-f]+$/.test(r) ? r.slice(2) : r,
+            },
         }
     }
 
@@ -1237,7 +1304,7 @@ export class GCRStorageProgramRoutines {
         const { limit, offset } = listWindow(options, 200)
 
         // Owner fast-path: same owner index as before, no jsonb evaluation.
-        if (requesterAddress === owner) {
+        if (requesterAddress && aclKey(requesterAddress) === aclKey(owner)) {
             return repository.find({
                 select: [...LIST_COLUMNS],
                 where: { owner, isDeleted: false },
@@ -1324,7 +1391,8 @@ export class GCRStorageProgramRoutines {
         program: GCRStorageProgram,
         requesterAddress?: string,
     ): boolean {
-        requesterAddress = foldAddress(requesterAddress)
+        if (requesterAddress !== undefined && typeof requesterAddress !== "string") return false
+        if (requesterAddress) requesterAddress = aclKey(requesterAddress)
         const acl = program.acl
 
         // Public mode - everyone can read
@@ -1332,7 +1400,7 @@ export class GCRStorageProgramRoutines {
             // Still check blacklist for public mode
             if (
                 requesterAddress &&
-                acl.blacklisted?.includes(requesterAddress)
+                excluded(acl.blacklisted, requesterAddress)
             ) {
                 return false
             }
@@ -1341,7 +1409,7 @@ export class GCRStorageProgramRoutines {
 
         // Owner mode - only owner can read
         if (acl.mode === "owner") {
-            return requesterAddress === program.owner
+            return !!requesterAddress && requesterAddress === aclKey(program.owner)
         }
 
         // Restricted mode - check allowed list and groups
@@ -1352,17 +1420,17 @@ export class GCRStorageProgramRoutines {
             }
 
             // Owner always has access (check BEFORE blacklist - owner cannot be blacklisted)
-            if (requesterAddress === program.owner) {
+            if (requesterAddress === aclKey(program.owner)) {
                 return true
             }
 
             // Check blacklist
-            if (acl.blacklisted?.includes(requesterAddress)) {
+            if (excluded(acl.blacklisted, requesterAddress)) {
                 return false
             }
 
             // Check allowed list
-            if (acl.allowed?.includes(requesterAddress)) {
+            if (containsKey(acl.allowed, requesterAddress)) {
                 return true
             }
 
@@ -1372,7 +1440,7 @@ export class GCRStorageProgramRoutines {
                     if (!group || typeof group !== "object") continue
                     if (!Array.isArray(group.members) || !Array.isArray(group.permissions)) continue
                     if (
-                        group.members.includes(requesterAddress) &&
+                        containsKey(group.members, requesterAddress) &&
                         group.permissions.includes("read")
                     ) {
                         return true
@@ -1506,6 +1574,8 @@ export class GCRStorageProgramRoutines {
                 message: `Data size ${newSizeBytes} bytes exceeds maximum ${STORAGE_PROGRAM_MAX_SIZE_BYTES} bytes (1MB)`,
             }
         }
+        const members = depthRefusal(next, "JSON")
+        if (members) return { success: false, message: members }
 
         if (simulate) {
             log.debug(

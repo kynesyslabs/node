@@ -1,10 +1,61 @@
 import { IWeb2Request } from "@kynesyslabs/demosdk/types"
 import { DAHRFactory } from "src/features/web2/dahr/DAHRFactory"
-import { Web2SessionLimitError } from "src/features/web2/dahr/sessionLimit"
+import {
+    SESSION_URL_MAX_CHARS,
+    Web2SessionLimitError,
+} from "src/features/web2/dahr/sessionLimit"
 import { DAHR } from "./dahr/DAHR"
-import { sanitizeWeb2RequestForLogging } from "src/features/web2/sanitizeWeb2Request"
+import { WEB2_PROXY_MAX_HEADERS } from "./web2RequestLimits"
 import type { Web2FetchCaller } from "src/features/web2/web2FetchLimiter"
+import { sanitizeForLog } from "src/utilities/logSafe"
 import log from "src/utilities/logger"
+
+function boundedField(value: unknown, maxLength: number): string {
+    if (typeof value !== "string") return ""
+    return sanitizeForLog(value.slice(0, maxLength * 2), maxLength)
+}
+
+/**
+ * Origin and path of an http(s) URL; never its userinfo, query or fragment.
+ * Any other URL, or one past the session URL limit, is not logged.
+ */
+function summarizeUrl(rawUrl: unknown): string {
+    if (typeof rawUrl !== "string" || !rawUrl) return ""
+    if (rawUrl.length > SESSION_URL_MAX_CHARS) return "[not logged]"
+    try {
+        const parsed = new URL(rawUrl)
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            return boundedField(`${parsed.origin}${parsed.pathname}`, 128)
+        }
+    } catch {
+        // not a URL: not logged
+    }
+    return "[not logged]"
+}
+
+function boundedHeaderCount(headers: unknown): string {
+    if (!headers || typeof headers !== "object" || Array.isArray(headers)) {
+        return "0"
+    }
+    let count = 0
+    for (const key in headers) {
+        if (Object.prototype.hasOwnProperty.call(headers, key)) {
+            if (++count > WEB2_PROXY_MAX_HEADERS) {
+                return `>${WEB2_PROXY_MAX_HEADERS}`
+            }
+        }
+    }
+    return String(count)
+}
+
+function summarizeWeb2Request(web2Request: IWeb2Request): string {
+    const raw = web2Request?.raw
+    const action = boundedField(raw?.action, 32)
+    const method = boundedField(raw?.method, 16)
+    const url = summarizeUrl(raw?.url)
+    const headers = boundedHeaderCount(raw?.headers)
+    return `action=${action} method=${method} url=${url} headers=${headers}`
+}
 
 /**
  * Handles a Web2 request.
@@ -25,12 +76,8 @@ export async function handleWeb2(
 ): Promise<string | DAHR> {
     // TODO Remember that web2 could need to be signed and could need a fee
     log.debug("[PAYLOAD FOR WEB2] [*] Received a Web2 Payload.")
-    log.debug("[PAYLOAD FOR WEB2] [*] Beginning sanitization checks...")
-
-    const sanitizedForLog = sanitizeWeb2RequestForLogging(web2Request)
     log.debug(
-        "[PAYLOAD FOR WEB2] [*] Web2 Request: " +
-            JSON.stringify(sanitizedForLog),
+        `[PAYLOAD FOR WEB2] [*] Web2 Request: ${summarizeWeb2Request(web2Request)}`,
     )
 
     log.debug(

@@ -1,11 +1,13 @@
+import { BATCH_SIGNATURE_DOMAIN } from "@/libs/l2ps/constants"
 import { NONCE_TRACE_ATTR_KEY, readNonceTrace } from "src/libs/debug/nonceTrace"
 
 /**
  * A block's hash covers its content and its certificate signs that hash, so
  * `attrs` and any `validation_data` key besides the signatures and the round
  * are whatever the peer that served the block put there; the same holds for a
- * transaction's `attrs`, any key of its signature object besides type and
- * data, and, on an ed25519 transaction, `ed25519_signature`. They are stored
+ * transaction's `attrs`, any key of its signature object besides type, data
+ * and the exact batch domain on l2psBatch, and, on an ed25519 transaction,
+ * `ed25519_signature`. They are stored
  * and served again, so they are cut to what an honest node writes before a
  * block or a transaction is stored.
  */
@@ -79,11 +81,36 @@ export function boundedValidationData<S>(validationData: {
         : { signatures: validationData?.signatures }
 }
 
-/** The signature object as signed: its type and data. */
-export function boundedTxSignature(signature: unknown): unknown {
+/** Keep type, data and the exact batch signature domain. */
+export function boundedTxSignature(signature: unknown, contentType: unknown): unknown {
     if (!signature || typeof signature !== "object" || Array.isArray(signature)) return signature
-    const { type, data } = signature as { type?: unknown; data?: unknown }
-    return { type, data }
+    const { type, data, domain } = signature as {
+        type?: unknown
+        data?: unknown
+        domain?: unknown
+    }
+    return contentType === "l2psBatch" && domain === BATCH_SIGNATURE_DOMAIN
+        ? { type, data, domain }
+        : { type, data }
+}
+
+/** Older writers stripped the domain from signed batches. Preserve any explicit label. */
+export function restoreBatchDomain<T extends { data?: unknown } | null>(
+    signature: T,
+    contentType: unknown,
+): T {
+    if (
+        contentType === "l2psBatch" &&
+        signature &&
+        typeof signature === "object" &&
+        !Array.isArray(signature) &&
+        typeof signature.data === "string" &&
+        signature.data.length > 0 &&
+        !("domain" in signature)
+    ) {
+        return { ...signature, domain: BATCH_SIGNATURE_DOMAIN }
+    }
+    return signature
 }
 
 /**

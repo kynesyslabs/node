@@ -15,6 +15,10 @@ import { HelloPeerRequest, manageHelloPeer } from "./manageHelloPeer"
 import { manageNodeCall, NodeCall } from "./manageNodeCall"
 import { handleWeb2ProxyRequest } from "./routines/transactions/handleWeb2ProxyRequest"
 import { parseWeb2ProxyRequest } from "../utils/web2RequestUtils"
+import {
+    WEB2_PROXY_REQUEST_MAX_BYTES,
+    exceedsJsonBytes,
+} from "src/features/web2/web2RequestLimits"
 import manageBridges from "./manageBridge"
 import { bridge } from "@kynesyslabs/demosdk"
 import { manageNativeBridge } from "./manageNativeBridge"
@@ -32,6 +36,7 @@ import {
     nonCanonicalSignalError,
 } from "@/features/zk/proof/publicSignals"
 import { verifyProofGate } from "@/features/zk/proof/verifyProofGate"
+import { attestationKey } from "@/features/zk/proof/attestationAdmission"
 
 const PROTECTED_ENDPOINTS = SUDO_METHODS
 
@@ -69,6 +74,7 @@ export async function processPayload(
     sender: string,
     clientIP?: string,
     local = false,
+    wire?: { rawBytes?: number; reservedBytes?: number },
 ): Promise<RPCResponse> {
     const splits = sender.split(":")
     if (splits.length > 1) {
@@ -120,6 +126,7 @@ export async function processPayload(
             const res = await ServerHandlers.handleMempool(
                 payload.params,
                 sender,
+                wire,
             )
             // Hashes only: the full response carries every mempool tx, and an
             // L2PS entry node must not write tx payloads to INFO logs.
@@ -166,7 +173,26 @@ export async function processPayload(
             return await manageBridges(sender, payload.params[0])
 
         case "web2ProxyRequest": {
-            const params = parseWeb2ProxyRequest(payload.params[0])
+            const rawPayload = payload.params[0]
+            if (exceedsJsonBytes(rawPayload, WEB2_PROXY_REQUEST_MAX_BYTES)) {
+                return {
+                    result: 413,
+                    response: null,
+                    require_reply: false,
+                    extra: `Web2 proxy request exceeds ${WEB2_PROXY_REQUEST_MAX_BYTES} bytes`,
+                }
+            }
+            let params: ReturnType<typeof parseWeb2ProxyRequest>
+            try {
+                params = parseWeb2ProxyRequest(rawPayload)
+            } catch (error) {
+                return {
+                    result: 400,
+                    response: null,
+                    require_reply: false,
+                    extra: error instanceof Error ? error.message : String(error),
+                }
+            }
             return await handleWeb2ProxyRequest(
                 params,
                 web2CallerForClient(clientIP),
@@ -275,7 +301,8 @@ export async function processPayload(
 
                 const admitted = await verifyProofGate().run(
                     `ip:${rateLimitSubject(clientIP || "unknown")}`,
-                    () => ProofVerifier.verifyProofOnly(checked.proof, checked.publicSignals),
+                    () => ProofVerifier.verifyProofJudged(checked.proof, checked.publicSignals),
+                    attestationKey(checked.proof, checked.publicSignals),
                 )
                 if ("status" in admitted) {
                     return {
@@ -288,7 +315,7 @@ export async function processPayload(
                         extra: admitted.retryAfterMs ? { retryAfterMs: admitted.retryAfterMs } : null,
                     }
                 }
-                const isValid = (admitted as { value: boolean }).value
+                const isValid = admitted.value
 
                 return {
                     result: isValid ? 200 : 400,

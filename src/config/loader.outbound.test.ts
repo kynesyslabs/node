@@ -136,4 +136,13 @@ describe("outbound request settings", () => {
         process.env.EXPOSED_URL = "http://203.0.114.7:53550"
         expect(() => loadConfig()).toThrow(/WEB2_INSECURE_TLS/)
     })
+
+    it("refuse private TLSNotary relay targets on a production node", () => {
+        process.env.TLSNOTARY_ALLOW_PRIVATE_TARGETS = "true"
+        process.env.PROD = "false"
+        expect(loadConfig().outbound.tlsnotaryAllowPrivateTargets).toBe(true)
+        process.env.PROD = "true"
+        process.env.EXPOSED_URL = "http://203.0.114.7:53550"
+        expect(() => loadConfig()).toThrow(/TLSNOTARY_ALLOW_PRIVATE_TARGETS/)
+    })
 })

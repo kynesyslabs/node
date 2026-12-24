@@ -2,7 +2,7 @@ import log from "src/utilities/logger"
 import { handleError } from "src/errors"
 import { Socket } from "net"
 import { EventEmitter } from "events"
-import { MessageFramer } from "../transport/MessageFramer"
+import { FrameTooLargeError, MessageFramer } from "../transport/MessageFramer"
 import { dispatchOmniMessage } from "../protocol/dispatcher"
 import { OmniMessageHeader, ParsedOmniMessage } from "../types/message"
 import { RateLimiter } from "../ratelimit"
@@ -12,6 +12,7 @@ import {
     OmniProtocolError,
 } from "../types/errors"
 import { ERROR_CODE_UNAUTHORIZED, PREAUTH_MAX_PAYLOAD_SIZE } from "../constants"
+import { nodeCallBudget, newNodeCallConnectionBucket } from "../transport/nodeCallBudget"
 
 export type ConnectionState =
     | "PENDING_AUTH" // Waiting for hello_peer
@@ -45,6 +46,7 @@ export class InboundConnection extends EventEmitter {
     private state: ConnectionState = "PENDING_AUTH"
     private config: InboundConnectionConfig
     private rateLimiter?: RateLimiter
+    private readonly untrustedNodeCallBucket = newNodeCallConnectionBucket()
 
     private peerIdentity: string | null = null
     // Set once the chain lists the proven identity as a validator: its
@@ -70,6 +72,9 @@ export class InboundConnection extends EventEmitter {
         // the proven identity as a validator.
         this.framer.setMaxPayloadSize(PREAUTH_MAX_PAYLOAD_SIZE)
         this.framer.capSmallRequests()
+        this.framer.setNodeCallAdmission(bytes => {
+            return nodeCallBudget.accept(this.socket.remoteAddress || "unknown", this.untrustedNodeCallBucket, bytes)
+        })
     }
 
     /**
@@ -122,9 +127,15 @@ export class InboundConnection extends EventEmitter {
             let message = this.framer.extractMessage()
             while (message) {
                 await this.handleMessage(message)
+                if (this.state === "CLOSING" || this.state === "CLOSED") return
                 message = this.framer.extractMessage()
             }
         } catch (error) {
+            if (error instanceof FrameTooLargeError) {
+                this.close().catch(() => {})
+                this.socket.destroy()
+                return
+            }
             handleError(error, "NETWORK", { source: "OmniProtocol InboundConnection.handleIncomingData" })
             if (error instanceof InvalidAuthBlockFormatError) {
                 return
@@ -136,6 +147,13 @@ export class InboundConnection extends EventEmitter {
      * Handle a complete decoded message
      */
     private async handleMessage(message: ParsedOmniMessage): Promise<void> {
+        if (message.budgetRejected) {
+            await this.sendResponse(message.header.sequence, Buffer.from(JSON.stringify({
+                error: "NODE_CALL byte budget exceeded", code: 0xf429,
+                retryAfterMs: nodeCallBudget.retryAfterMs(this.socket.remoteAddress || "unknown", this.untrustedNodeCallBucket, message.header.payloadLength),
+            })))
+            return
+        }
         // REVIEW: Debug logging for peer identity tracking
         log.debug(
             `[InboundConnection] ${
@@ -214,13 +232,19 @@ export class InboundConnection extends EventEmitter {
                     connectionId: this.connectionId,
                     remoteAddress: this.socket.remoteAddress || "unknown",
                     isAuthenticated: this.state === "AUTHENTICATED",
+                    isProvenValidator: async () => this.provenValidator,
                 },
                 fallbackToHttp: async () => {
                     throw new Error(
                         "HTTP fallback not available on server side",
                     )
                 },
-                onAuthVerified: identity => this.adoptVerifiedIdentity(identity),
+                onAuthVerified: async identity => {
+                    await this.adoptVerifiedIdentity(identity)
+                    if (message.largeUntrustedNodeCall && message.header.payloadLength > PREAUTH_MAX_PAYLOAD_SIZE && !this.provenValidator) {
+                        throw new OmniProtocolError("Large NODE_CALL requires an eligible validator", ERROR_CODE_UNAUTHORIZED)
+                    }
+                },
             })
 
             // Send response back to client
@@ -315,6 +339,7 @@ export class InboundConnection extends EventEmitter {
             this.provenValidator = await isMergePeerEligible(identity)
             if (this.provenValidator) {
                 this.framer.setMaxPayloadSize(MessageFramer.MAX_PAYLOAD_SIZE)
+                this.framer.trustNodeCalls()
             }
         } catch (error) {
             log.warning(

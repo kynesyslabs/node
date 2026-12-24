@@ -28,6 +28,20 @@ describe("sidecar verdicts", () => {
         assert.equal(reports.length, 3)
     })
 
+    it("charges the relaying peer for a stale message, and only for an ignored one", () => {
+        const { verdicts, reports } = setUp({ txs: 8 })
+        const stale = []
+        verdicts.onStale = (...s) => stale.push(s)
+        verdicts.hold("txs", "old", "peer", 300)
+        verdicts.settle("old", "ignore", true)
+        verdicts.hold("txs", "bad", "peer", 200)
+        verdicts.settle("bad", "reject", true)
+        verdicts.hold("txs", "fresh", "peer", 100)
+        verdicts.settle("fresh", "ignore")
+        assert.deepEqual(stale, [["txs", "peer", 300]])
+        assert.deepEqual(reports.map((r) => r[2]), ["ignore", "reject", "ignore"])
+    })
+
     it("answers ignore for anything but accept or reject", () => {
         const { verdicts, reports } = setUp()
         verdicts.hold("blocks", "m", "peer")

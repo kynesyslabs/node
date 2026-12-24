@@ -17,7 +17,7 @@ const mempool = { checkTransactionByHash: jest.fn(async () => null) }
 jest.mock("src/libs/blockchain/mempool", () => ({ __esModule: true, default: mempool }))
 
 jest.mock("src/libs/blockchain/referenceBlockWindow", () => ({
-    isWithinDeepWindow: (ref: number, head: number) => ref >= head - 5 && ref <= head,
+    isWithinPoolWindow: (ref: number, head: number) => ref >= head - 5 && ref <= head,
     signedReferenceBlock: (tx: any) =>
         Number.isInteger(tx?.content?.reference_block) ? tx.content.reference_block : null,
 }))
@@ -104,5 +104,22 @@ describe("checkTxAdmissible", () => {
         mempool.checkTransactionByHash.mockImplementation(async () => ({ hash: "h1" }))
         expect((await checkTxAdmissible(tx(100), { head: 100 })).ok).toBe(true)
         expect((await checkTxAdmissible(tx(100), { head: 100, checkMempool: true })).code).toBe("in_mempool")
+    })
+})
+
+describe("checkTxAdmissible on a resent transaction", () => {
+    beforeEach(() => {
+        txStatics.validateSignature.mockClear()
+        chain.checkTxExists.mockImplementation(async () => false)
+        mempool.checkTransactionByHash.mockImplementation(async () => null)
+    })
+
+    it("refuses one already on chain or in the mempool before verifying its signature again", async () => {
+        chain.checkTxExists.mockImplementation(async () => true)
+        expect((await checkTxAdmissible(tx(100), { head: 100 })).code).toBe("on_chain")
+        chain.checkTxExists.mockImplementation(async () => false)
+        mempool.checkTransactionByHash.mockImplementation(async () => ({ hash: "h1" }) as never)
+        expect((await checkTxAdmissible(tx(100), { head: 100, checkMempool: true })).code).toBe("in_mempool")
+        expect(txStatics.validateSignature).not.toHaveBeenCalled()
     })
 })

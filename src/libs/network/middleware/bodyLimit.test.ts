@@ -202,4 +202,27 @@ describe("bodyLimit in-flight bounds", () => {
         const mw = bodyLimit(options)
         expect((await mw(req(500, "a"), async () => new Response("ok"))).status).toBe(413)
     })
+
+    it("refuses a large body when admitLargeBody rejects and frees its in-flight slot", async () => {
+        let calledNext = 0
+        let allow = false
+        const mw = bodyLimit({
+            ...options,
+            admitLargeBody: () => allow,
+        })
+        const rejected = await mw(req(1000, "a", { "x-signer": "v1" }), async () => {
+            calledNext++
+            return new Response("ok")
+        })
+        expect(rejected.status).toBe(429)
+        expect(calledNext).toBe(0)
+
+        allow = true
+        const accepted = await mw(req(1000, "a", { "x-signer": "v1" }), async () => {
+            calledNext++
+            return new Response("ok")
+        })
+        expect(accepted.status).toBe(200)
+        expect(calledNext).toBe(1)
+    })
 })

@@ -6,6 +6,7 @@ import { Wallet } from "ethers"
 import { cloneDefaultForkConfig } from "@/forks/forkConfig"
 import { getSharedState } from "@/utilities/sharedState"
 import { evmFixture, type ChainFixture } from "@/libs/identity/testSupport/xmProofFixtures"
+import { verifyXmSignature, type XmSignatureCheck } from "@/libs/identity/xmSignature"
 
 // Identity transactions reaching a node by gossip or by the consensus mempool
 // merge must pass the same proof checks as the RPC confirm path; block
@@ -57,17 +58,29 @@ mock.module("src/libs/blockchain/chain", () => ({
     },
 }))
 
-mock.module("src/libs/blockchain/validation/txValidatorPool", () => ({
-    __esModule: true,
-    default: {
-        getInstance: () => ({
-            validate: jest.fn(async (txs: Array<{ hash: string }>) =>
-                txs.map(t => ({ valid: true, hash: t.hash })),
-            ),
-            verify: jest.fn(async () => true),
-        }),
-    },
-}))
+mock.module("src/libs/blockchain/validation/txValidatorPool", () => {
+    const verifyXm = jest.fn(async (check: XmSignatureCheck) => {
+        try {
+            return { verified: await verifyXmSignature(check) }
+        } catch (error) {
+            return { error: String(error) }
+        }
+    })
+    return {
+        __esModule: true,
+        default: {
+            getInstance: () => ({
+                validate: jest.fn(async (txs: Array<{ hash: string }>) =>
+                    txs.map(t => ({ valid: true, hash: t.hash })),
+                ),
+                verify: jest.fn(async () => true),
+                // The worker's answer, computed here: mempool.xmSignerWorker.test.ts runs the worker.
+                verifyXmSignature: verifyXm,
+                verifyXmSignatureUnlessBusy: verifyXm,
+            }),
+        },
+    }
+})
 
 const editsMatch = { match: true }
 mock.module("src/libs/blockchain/validation/verifyGcrEdits", () => ({
@@ -129,6 +142,9 @@ const identityQuorumGate = await import("@/forks/identityQuorumGate")
 const { proofJudgedAtAdmissionOnly } = await import("./validation/identityProofKind")
 const { holdSendersToCap, txWireBytes } = await import("./mempoolLimits")
 const { storedRow } = await import("./mempoolRow")
+const { __resetIdentityProofBudget } = await import("./validation/identityProofBudget")
+const { MERGE_IDENTITY_PROOFS_BURST } = await import("src/utilities/constants")
+const admission = await import("./validation/identityAdmission")
 
 function identityTx(hash: string, method: string, payload: unknown) {
     return {
@@ -558,19 +574,34 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
             expect(insertedRows).toEqual([])
         })
 
-        it("under blockCaps, keeps every proof apply checks again, whatever its check would say in time", async () => {
-            // Whether the check finishes before the deadline differs between
-            // members; inclusion must not.
+        it("under blockCaps, keeps every proof apply checks again but a ZK attestation's, whose pairing it runs", async () => {
+            // Whether a provider check finishes before the deadline differs
+            // between members; inclusion must not. A ZK pairing is local and
+            // decides alike everywhere, and one admitted unchecked would take
+            // a block's ZK check for free.
             getSharedState.forkConfig.blockCaps.activationHeight = 0
             ;(Mempool as any).repo.query = jest.fn(async () => [])
             await Mempool.receive([
                 zkAttestationTx("0xzkunchecked"),
                 identityTx("0xzkempty", "zk_commitmentadd", []),
             ])
-            expect(insertedRows.map(r => r.hash).sort()).toEqual([
-                "0xzkempty",
-                "0xzkunchecked",
-            ])
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xzkempty"])
+            expect(
+                logError.mock.calls.some(c => String(c[0]).startsWith("[Mempool.receive] Rejecting tx 0xzkunchecked")),
+            ).toBe(true)
+        })
+
+        it("under blockCaps, a rebuild keeps every proof apply checks again, the ZK attestation's too", async () => {
+            // The committee chose the txs; a member dropping one would hold
+            // another block.
+            getSharedState.forkConfig.blockCaps.activationHeight = 0
+            ;(Mempool as any).repo.query = jest.fn(async () => [])
+            await Mempool.receive(
+                [zkAttestationTx("0xzkunchecked"), identityTx("0xzkempty", "zk_commitmentadd", [])],
+                true,
+                { rebuild: true },
+            )
+            expect(insertedRows.map(r => r.hash).sort()).toEqual(["0xzkempty", "0xzkunchecked"])
         })
 
         it("before blockCaps, refuses a proof it could not check, as entry nodes do", async () => {
@@ -581,12 +612,95 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
             expect(insertedRows).toEqual([])
         })
 
+        it("checks the proof of a tx carried many times in one merge once", async () => {
+            __resetIdentityProofBudget()
+            const copies = Array.from({ length: 50 }, () => ethosTx("0xdup", 1450))
+            await Mempool.receive(copies, false, { mergePeer: "0x" + "71".repeat(32) })
+            expect(ethosScore).toHaveBeenCalledTimes(1)
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xdup"])
+        })
+
+        it("checks a merge sender's identity proofs within its budget, leaving the rest for later", async () => {
+            __resetIdentityProofBudget()
+            const peer = "0x" + "72".repeat(32)
+            const txs = await Promise.all(
+                Array.from({ length: MERGE_IDENTITY_PROOFS_BURST + 16 }, (_, i) => xmTx(`0xbudget${i}`)),
+            )
+            await Mempool.receive(txs, false, { mergePeer: peer })
+            expect(insertedRows).toHaveLength(MERGE_IDENTITY_PROOFS_BURST)
+            // Left out, not refused
+            expect(logError.mock.calls.some(c => String(c[0]).startsWith("[Mempool.receive] Rejecting tx"))).toBe(false)
+
+            // Another sender's budget is its own
+            await Mempool.receive([await xmTx("0xother")], false, { mergePeer: "0x" + "73".repeat(32) })
+            expect(insertedRows.map(r => r.hash)).toContain("0xother")
+        })
+
+        it("checks the identity proofs of our merge's replies within the budget of the member each came from", async () => {
+            // The budget refills with time; held still so the request below
+            // finds what the replies left
+            const clock = spyOn(Date, "now").mockReturnValue(Date.now())
+            restores.push(() => {
+                clock.mockRestore()
+                __resetIdentityProofBudget()
+            })
+            __resetIdentityProofBudget()
+            const member = "0x" + "74".repeat(32)
+            const txs = await Promise.all(
+                Array.from({ length: MERGE_IDENTITY_PROOFS_BURST + 16 }, (_, i) => xmTx(`0xreply${i}`)),
+            )
+            const replySources = new Map(txs.map(tx => [tx.hash, member]))
+            await Mempool.receive(txs, true, { replySources })
+            expect(insertedRows).toHaveLength(MERGE_IDENTITY_PROOFS_BURST)
+
+            // Its requests draw on the same budget
+            await Mempool.receive([await xmTx("0xrequest")], false, { mergePeer: member })
+            expect(insertedRows.map(r => r.hash)).not.toContain("0xrequest")
+        })
+
         it("refuses identity edits that differ from the ones the payload implies", async () => {
             editsMatch.match = false
             await Mempool.receive([ethosTx("0xswapped", 1450)])
             expect(insertedRows).toEqual([])
             expect(ethosScore).not.toHaveBeenCalled()
         })
+
+        it("rejects a tx whose hash cannot be turned into a string and merges the rest", async () => {
+            const good = await xmTx("0xxmbesideodd")
+            const odd = { ...good, hash: { toString: null } }
+            const res = await Mempool.receive([odd, { ...good, hash: "" }, good] as any, false)
+            expect(res.success).toBe(true)
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xxmbesideodd"])
+            const rejections = logError.mock.calls
+                .map(c => String(c[0]))
+                .filter(m => m.startsWith("[Mempool.receive] Rejecting tx"))
+            expect(rejections).toEqual([
+                "[Mempool.receive] Rejecting tx (object hash): missing transaction hash",
+                "[Mempool.receive] Rejecting tx (empty hash): missing transaction hash",
+            ])
+        })
+
+        it("checks every identity tx of a merge at once: a check behind 64 slow ones still gets its whole timeout", async () => {
+            const WAIT_MS = admission.IDENTITY_ADMISSION_TIMEOUT_MS / 2 + 100
+            const realVerify = IdentityManager.verifyPayload.bind(IdentityManager)
+            const verifySpy = spyOn(IdentityManager, "verifyPayload").mockImplementation(
+                async (...args: Parameters<typeof realVerify>) => {
+                    await new Promise(resolve => setTimeout(resolve, WAIT_MS))
+                    return realVerify(...args)
+                },
+            )
+            restores.push(() => verifySpy.mockRestore())
+            const base = await xmTx("0xwave")
+            const txs = Array.from({ length: 65 }, (_, i) => ({ ...base, hash: `0xwave-${i}` }))
+
+            const start = performance.now()
+            await Mempool.receive(txs, false)
+            const elapsedMs = performance.now() - start
+
+            expect(verifySpy).toHaveBeenCalledTimes(65)
+            expect(insertedRows.map(r => r.hash)).toEqual(txs.map(tx => tx.hash))
+            expect(elapsedMs).toBeLessThan(2 * WAIT_MS)
+        }, 30_000)
 
         describe("under identityQuorum", () => {
             const MEMBERS = ["e1", "e2", "e3"].map(byte => "0x" + byte.repeat(32))
@@ -651,6 +765,23 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
             const MOST = IDENTITY_TX_MAX_BYTES
             const aShare = (name: string) =>
                 Array.from({ length: SPARE_BYTES_PER_SENDER / MOST }, (_, i) => sized(`${name}.${i}`, MOST))
+
+            it("keeps a tx left over its members' proof budgets aside, and adopts it once a quorum vouched", async () => {
+                __resetIdentityProofBudget()
+                for (const member of MEMBERS) {
+                    const spent = Array.from({ length: MERGE_IDENTITY_PROOFS_BURST }, (_, i) =>
+                        ethosTx(`0xspent-${member.slice(2, 4)}-${i}`, 1450),
+                    )
+                    await Mempool.receive(spent, false, { mergePeer: member })
+                }
+                const tx = ethosTx("0xq-over-budget", 1450)
+                for (const member of MEMBERS) {
+                    await Mempool.receive([tx], false, { from: member, round: 101, mergePeer: member })
+                }
+                expect(insertedRows.map(r => r.hash)).not.toContain("0xq-over-budget")
+                const { adopt } = settleIdentityQuorum(101, COMMITTEE, 3)
+                expect(adopt.map(t => t.hash)).toEqual(["0xq-over-budget"])
+            })
 
             it("pools a tx at the size limit from a voucher's copy, and counts no vouch of a member past its share", async () => {
                 // `late` is as large as a tx may be; `wide` is a byte
@@ -837,20 +968,26 @@ describe("identity proofs are checked when a transaction reaches the mempool fro
                         expect(insertedRows.map(r => r.hash)).toEqual(["0xs-edge"])
                     })
 
-                    it("still takes one over the limit that a block with a proof of lock, or a quorum's vouch, decided", async () => {
+                    it("refuses one over the limit on a rebuilt block, a released list or a quorum's vouch too", async () => {
                         await Mempool.receive([sized("0xs-locked", MOST + 1, 1450)], false, { rebuild: true })
                         await Mempool.receive([sized("0xs-vouched", MOST + 1)], false, { vouched: true })
-                        await Mempool.receive([bare("0xs-locked-row", MOST, txWireBytes)], false, { rebuild: true })
-                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-locked", "0xs-vouched", "0xs-locked-row"])
+                        await Mempool.receive([sized("0xs-both", MOST + 1)], false, { rebuild: true, vouched: true })
+                        await Mempool.receive([sized("0xs-fits", MOST, 1450)], false, { rebuild: true })
+                        expect(insertedRows.map(r => r.hash)).toEqual(["0xs-fits"])
                     })
 
                     it("does not hold other transactions to it", async () => {
                         const transfer = { ...ethosTx("0xs-native", 1450), pad: "0".repeat(MOST) }
                         transfer.content = { ...transfer.content, type: "native", data: ["native", {}] }
                         await offer(transfer, MEMBERS[0])
-                        await offer({ ...zkAttestationTx("0xs-zk"), pad: "0".repeat(MOST) }, MEMBERS[0])
                         expect(insertedRows.map(r => r.hash)).toContain("0xs-native")
                         expect(logError).not.toHaveBeenCalledWith(expect.stringContaining("over the limit"))
+                    })
+
+                    it("holds an identity tx whose proof apply checks again to it too, since a failed one is still stored", async () => {
+                        await offer({ ...zkAttestationTx("0xs-zk"), pad: "0".repeat(MOST) }, MEMBERS[0])
+                        expect(insertedRows.map(r => r.hash)).not.toContain("0xs-zk")
+                        expect(logError).toHaveBeenCalledWith(expect.stringContaining("over the limit"))
                     })
 
                     it("takes one over the limit, as before, while the fork is off", async () => {
@@ -1400,7 +1537,7 @@ describe("checkIdentityAdmission", () => {
         }
     })
 
-    it("in the merge, admits kinds apply checks again without checking them, and no other kind", async () => {
+    it("in the merge, admits kinds apply checks again without checking them but a ZK attestation, and no other kind", async () => {
         const { checkIdentityAdmission } = await import("./validation/identityAdmission")
         const ethos = spyOn(EthosApiClient.getInstance(), "getScore").mockImplementation(
             () => new Promise(() => {}),
@@ -1417,8 +1554,13 @@ describe("checkIdentityAdmission", () => {
             const { default: Datasource } = await import("@/model/datasource")
             const proofStore = Datasource.getInstance as unknown as ReturnType<typeof jest.fn>
             proofStore.mockClear()
+            // A ZK attestation's pairing is checked in a merge, not in a rebuild.
+            expect(await checkIdentityAdmission(zkAttestationTx("0xzk"), 50, "merge")).toEqual({
+                ok: false,
+                reason: "Invalid ZK attestation: proof is not a Groth16 proof",
+            })
             expect(
-                await checkIdentityAdmission(zkAttestationTx("0xzk"), 50, "merge"),
+                await checkIdentityAdmission(zkAttestationTx("0xzk"), 50, "rebuild"),
             ).toEqual({ ok: true })
             expect(proofStore).not.toHaveBeenCalled()
             // A definite bad proof is admitted too: apply refuses it everywhere.
@@ -1428,6 +1570,9 @@ describe("checkIdentityAdmission", () => {
                     50,
                     "merge",
                 ),
+            ).toEqual({ ok: true })
+            expect(
+                await checkIdentityAdmission(identityTx("0xzkempty", "zk_commitmentadd", []), 50, "rebuild"),
             ).toEqual({ ok: true })
             // Entry nodes still refuse what they could not check.
             const ingest = await checkIdentityAdmission(zkAttestationTx("0xzk"), 50)

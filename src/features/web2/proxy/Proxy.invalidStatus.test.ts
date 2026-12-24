@@ -4,43 +4,17 @@
  * outside any try/catch, as an uncaught exception.
  */
 
-import { afterEach, describe, expect, it, mock } from "bun:test"
+import { describe, expect, it } from "bun:test"
 import http from "node:http"
 import net from "node:net"
 import type { AddressInfo } from "node:net"
-import { mockLogger } from "src/utilities/testSupport/coreMocks"
+import { mockLoopbackRelay, relayCleanup } from "src/utilities/testSupport/web2RelayMocks"
 
-// The origin under test listens on loopback, which the relay refuses by design.
-const allowLoopback = () => ({
-    __esModule: true,
-    isPublicAddress: () => true,
-    publicOnlyLookup: undefined,
-})
-// The relay's modules import these by both specifiers.
-for (const root of ["@/utilities", "src/utilities"]) {
-    mockLogger(`${root}/logger`)
-    mock.module(`${root}/outboundAddress`, allowLoopback)
-}
-mock.module("@/utilities/sharedState", () => ({
-    __esModule: true,
-    default: { getInstance: () => ({ PROD: false }) },
-}))
+mockLoopbackRelay()
 
 const { Proxy } = await import("./Proxy")
 
-const servers: http.Server[] = []
-const proxies: any[] = []
-
-afterEach(async () => {
-    for (const p of proxies.splice(0)) {
-        p._server?.closeAllConnections?.()
-        await p.stopProxy()
-    }
-    for (const s of servers.splice(0)) {
-        s.closeAllConnections?.()
-        s.close()
-    }
-})
+const { servers, proxies } = relayCleanup()
 
 /** An origin that answers every request with the raw status line `status`. */
 async function rawOrigin(status: string): Promise<string> {

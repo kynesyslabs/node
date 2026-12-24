@@ -2,16 +2,18 @@ import type { Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import Chain from "src/libs/blockchain/chain"
 import Mempool from "src/libs/blockchain/mempool"
 import {
-    isWithinDeepWindow,
+    isWithinPoolWindow,
     signedReferenceBlock,
 } from "src/libs/blockchain/referenceBlockWindow"
 import GossipManager from "src/libs/gossip/GossipManager"
-import { TXS_MAX_BYTES } from "src/libs/gossip/topics"
+import { TXS_JSON_LIMITS, TXS_MAX_BYTES } from "src/libs/gossip/topics"
+import { jsonShapeProblem } from "src/libs/network/boundedJson"
 import { estimateNextConfirmationBlock } from "src/libs/consensus/confirmationEstimate"
 import { verifyRpcEdits } from "src/libs/blockchain/validation/editBinding"
 import { clientTxTypeRefusal } from "src/libs/blockchain/validation/txTypes"
 import { nftGatingAtTip } from "@/forks/nftValidatorGatingGate"
 import { getSharedState } from "src/utilities/sharedState"
+import { signTxRelay } from "src/libs/blockchain/validation/txRelay"
 import log from "src/utilities/logger"
 
 export interface TxSubmissionResult {
@@ -41,7 +43,9 @@ export function __resetUnpublished(): void {
 async function tryPublish(validityData: ValidityData): Promise<boolean> {
     if (!GossipManager.isEnabled()) return false
     try {
-        return await GossipManager.getInstance().publishTx(validityData)
+        // Peers take a tx from the topic only with our relay signature: our
+        // broadcast checks passed (see txRelay)
+        return await GossipManager.getInstance().publishTx(await signTxRelay(validityData))
     } catch (e) {
         log.warning(
             `[TX SUBMIT] gossip publish of ${validityData.data.transaction.hash} failed: ${
@@ -72,10 +76,15 @@ function holdForRetry(validityData: ValidityData): void {
  * once its reference block expired.
  */
 export function gossipSizeRefusal(validityData: ValidityData): string | null {
-    const bytes = Buffer.byteLength(JSON.stringify(validityData))
-    return bytes > TXS_MAX_BYTES
-        ? `Transaction envelope is ${bytes} bytes, over the tx gossip limit of ${TXS_MAX_BYTES}: peers would not receive it`
-        : null
+    // As published: with the relay signature, the size of the envelope's own
+    // (the same key signs both)
+    const text = JSON.stringify({ ...validityData, relay_signature: validityData.signature })
+    const bytes = Buffer.byteLength(text)
+    if (bytes > TXS_MAX_BYTES) {
+        return `Transaction envelope is ${bytes} bytes, over the tx gossip limit of ${TXS_MAX_BYTES}: peers would not receive it`
+    }
+    const shape = jsonShapeProblem(text, TXS_JSON_LIMITS)
+    return shape === null ? null : `Transaction envelope has ${shape}, over the tx gossip limits: peers would not receive it`
 }
 
 /**
@@ -107,7 +116,7 @@ async function stillPending(hash: string): Promise<boolean> {
 /**
  * Re-offers held envelopes to the mesh. Called from the gossip heights
  * tick, so a sidecar that was down at submit time gets the tx as soon as
- * it is back. Entries whose reference block left the deep window are
+ * it is back. Entries whose reference block left the pool window are
  * dropped: no committee would admit them any more. So are entries no
  * longer in our mempool: a block included them (we may be the only
  * staked node) or the pool removed them.
@@ -117,7 +126,7 @@ export async function retryUnpublishedTxs(): Promise<void> {
     const head = getSharedState.lastBlockNumber ?? 0
     for (const [hash, validityData] of [...unpublished]) {
         const reference = signedReferenceBlock(validityData.data.transaction)
-        if (reference === null || !isWithinDeepWindow(reference, head)) {
+        if (reference === null || !isWithinPoolWindow(reference, head)) {
             unpublished.delete(hash)
             log.warning(
                 `[TX SUBMIT] ${hash} expired before the mesh took it (reference block ${reference}, head ${head})`,

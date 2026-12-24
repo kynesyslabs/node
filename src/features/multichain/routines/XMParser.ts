@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "./readAbiBudget"
 // INFO In this module is offloaded the parsing of XM requests
 import * as fs from "fs"
 import * as multichain from "@kynesyslabs/demosdk/xm-localsdk"
@@ -10,7 +11,7 @@ import handleContractRead from "./executors/contract_read"
 import handleContractWrite from "./executors/contract_write"
 import handleBalanceQuery from "./executors/balance_query"
 import { xmScriptRefusal } from "../xmScriptShape"
-import errorKind, { logField } from "./errorKind"
+import errorKind, { boundErrorMessage, boundResultError, logField } from "./errorKind"
 
 // NOTE We define multichain into global so that we can use it later
 global.multichain = multichain
@@ -65,9 +66,10 @@ class XMParser {
     }
 
     // INFO This returns the results of the execution of the XMScript
-    static async execute(fullscript: XMScript): Promise<{
+    static async execute(fullscript: XMScript, readBudget: ReadAbiBudget): Promise<{
         [operationId: string]: {
             result: string
+            status?: boolean
             error?: string
         }
     }> {
@@ -86,7 +88,8 @@ class XMParser {
                         `[XMParser] Operation ${id + 1}: ${logField(operation?.task?.type)} on ${logField(operation?.chain)}.${logField(operation?.subchain)}`,
                     )
                 }
-                const result = await XMParser.executeOperation(operation)
+                const result = await XMParser.executeOperation(operation, readBudget)
+                boundResultError(result) // NOTE Every op's returned error is capped here; a thrown one below
                 results[name] = result
                 // NOTE A read's result is its data: only the outcome is logged
                 if (listed) {
@@ -98,7 +101,7 @@ class XMParser {
                 log.error(
                     `[XM EXECUTE] Operation ${id + 1} failed: ${errorKind(e)}`,
                 )
-                results[name] = { result: "error", error: e.toString() }
+                results[name] = { result: "error", error: boundErrorMessage(e) }
             }
         }
         const unlisted = Object.keys(fullscript.operations).length - 10
@@ -110,7 +113,10 @@ class XMParser {
     }
 
     // INFO Only executes one operation
-    static async executeOperation(operation: IOperation): Promise<any> {
+    static async executeOperation(
+        operation: IOperation,
+        readBudget = new ReadAbiBudget(),
+    ): Promise<any> {
         // chainID is 0 except for EVM chains
         // NOTE This snippet is what we need to support all the EVM chains
         let chainID = 0
@@ -166,12 +172,12 @@ class XMParser {
             // ANCHOR MVP
             // INFO Read contract task
             case "contract_read":
-                return await handleContractRead(operation, chainID)
+                return await handleContractRead(operation, chainID, readBudget)
             case "contract_write": {
                 return await handleContractWrite(operation, chainID)
             }
             case "balance_query":
-                return await handleBalanceQuery(operation, chainID)
+                return await handleBalanceQuery(operation, chainID, readBudget)
 
             default:
                 return {

@@ -37,6 +37,14 @@ const limiter = {
         counts.set(key, { block: sharedState.lastBlockNumber, count: 1 })
         return true
     },
+    // 3 broadcasts per address per block here
+    admitBroadcast: (ip: string) => {
+        const key = `broadcast|${ip.replace(/^::ffff:/, "")}`
+        const entry = counts.get(key)
+        if (entry && entry.block === sharedState.lastBlockNumber) return ++entry.count <= 3
+        counts.set(key, { block: sharedState.lastBlockNumber, count: 1 })
+        return true
+    },
 }
 mock.module("../../../network/middleware/rateLimiter", () => ({
     RateLimiter: { getInstance: () => limiter },
@@ -47,7 +55,7 @@ mock.module("../../../network/endpointHandlers", () => ({
     default: { handleValidateTransaction },
 }))
 
-const { handleExecute, handleConfirm } = await import("./transaction")
+const { handleBroadcast, handleExecute, handleConfirm } = await import("./transaction")
 const { encodeJsonRequest } = await import("../../serialization/jsonEnvelope")
 const { decodeRpcResponse } = await import("../../serialization/jsonEnvelope")
 
@@ -177,5 +185,65 @@ describe("identity confirmTx limit over OmniProtocol", () => {
             fallbackToHttp: async () => Buffer.alloc(0),
         })
         expect(handleValidateTransaction.mock.calls.at(-1)?.[2]).toEqual({ local: true })
+    })
+})
+
+describe("broadcastTx limit over OmniProtocol", () => {
+    const broadcastOnExecute = (ip: string) =>
+        handleExecute({
+            message: { payload: encodeJsonRequest({ content: { extra: "broadcastTx", data: {} } }) } as never,
+            context: { peerIdentity: "", remoteAddress: ip },
+            fallbackToHttp: async () => Buffer.alloc(0),
+        })
+    const broadcast = (ip: string, data: unknown = {}) =>
+        handleBroadcast({
+            message: { payload: encodeJsonRequest({ content: { data } }) } as never,
+            context: { peerIdentity: "", remoteAddress: ip },
+            fallbackToHttp: async () => Buffer.alloc(0),
+        })
+
+    it("counts EXECUTE and BROADCAST broadcasts per address per block, and leaves loopback alone", async () => {
+        expect(status(await broadcastOnExecute("198.51.100.20"))).toBe(200)
+        expect(status(await broadcast("198.51.100.20"))).toBe(200)
+        expect(status(await broadcastOnExecute("198.51.100.20"))).toBe(200)
+        expect(status(await broadcast("198.51.100.20"))).toBe(429)
+        expect(status(await broadcastOnExecute("198.51.100.20"))).toBe(429)
+        for (let i = 0; i < 5; i++) expect(status(await broadcast("127.0.0.1"))).toBe(200)
+        // Confirms keep their own count
+        expect(status(await execute(nativeTx, "198.51.100.20"))).toBe(200)
+    })
+
+    it("refuses a BROADCAST payload over the tx topic's limit while gossip is on", async () => {
+        const { Config } = await import("src/config")
+        const real = Config.getInstance()
+        const config = jest.spyOn(Config, "getInstance")
+        try {
+            config.mockReturnValue({ ...real, gossip: { ...real.gossip, enabled: true } } as never)
+            const calls = manageExecution.mock.calls.length
+            expect(status(await broadcast("198.51.100.21", "x".repeat(300 * 1024)))).toBe(413)
+            expect(manageExecution.mock.calls.length).toBe(calls)
+        } finally {
+            config.mockRestore()
+        }
+    })
+
+    it("refuses an EXECUTE or CONFIRM confirm over the tx topic's limit before decoding it, while gossip is on", async () => {
+        const { Config } = await import("src/config")
+        const real = Config.getInstance()
+        const config = jest.spyOn(Config, "getInstance")
+        try {
+            config.mockReturnValue({ ...real, gossip: { ...real.gossip, enabled: true } } as never)
+            const big = { content: { type: "native", data: ["native", { pad: "x".repeat(300 * 1024) }] } }
+            const executions = manageExecution.mock.calls.length
+            const validations = handleValidateTransaction.mock.calls.length
+            expect(status(await execute(big, "198.51.100.22"))).toBe(413)
+            expect(status(await confirm(big, "198.51.100.22"))).toBe(413)
+            expect(manageExecution.mock.calls.length).toBe(executions)
+            expect(handleValidateTransaction.mock.calls.length).toBe(validations)
+            // Nothing was counted against the address either.
+            expect(status(await execute(nativeTx, "198.51.100.22"))).toBe(200)
+        } finally {
+            config.mockRestore()
+        }
     })
 })

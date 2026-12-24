@@ -1,4 +1,5 @@
 import Mempool from "@/libs/blockchain/mempool"
+import { pageReplyBytes } from "@/libs/blockchain/readPage"
 import { getSharedState } from "@/utilities/sharedState"
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
 import { handleError } from "src/errors"
@@ -85,7 +86,7 @@ export default async function getTxsByHashes(
                     .filter((hash): hash is string => typeof hash === "string"),
             ),
         ]
-        const budget = new ReplyBudget(TX_REPLY_MAX_BYTES)
+        const budget = new ReplyBudget(pageReplyBytes(TX_REPLY_MAX_BYTES))
 
         // Sizes come from the database first, so rows past the budget are
         // never loaded into this process.

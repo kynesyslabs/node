@@ -5,7 +5,7 @@
  * one block later than ours.
  */
 
-import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { beforeEach, describe, expect, it, jest, spyOn } from "bun:test"
 
 const OUR_KEY = "aa".repeat(32)
 const HASH = "0x" + "11".repeat(32)
@@ -38,7 +38,8 @@ jest.mock("@kynesyslabs/demosdk/encryption", () => ({
     uint8ArrayToHex: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
     hexToUint8Array: (hex: string) => new Uint8Array(Buffer.from(hex.replace(/^0x/, ""), "hex")),
 }))
-jest.mock("@/libs/blockchain/validation/validityData", () => ({ verifyValidityDataSignature: async () => true }))
+const verifySignature = jest.fn(async (_vd: unknown, _onUnavailable?: () => void, _options?: unknown) => true)
+jest.mock("@/libs/blockchain/validation/validityData", () => ({ verifyValidityDataSignature: verifySignature }))
 jest.mock("../blockchain/gcr/handleGCR", () => ({
     __esModule: true,
     default: { prepareEntities: async () => ({}), applyTransaction: async () => ({ success: true }) },
@@ -69,9 +70,10 @@ jest.mock("./routines/transactions/handleIdentityRequest", () => ({ __esModule: 
 jest.mock("./routines/transactions/handleNativeBridgeTx", () => ({ __esModule: true, default: jest.fn() }))
 jest.mock("./routines/transactions/handleL2PS", () => ({ __esModule: true, default: jest.fn() }))
 
+const _ = (await import("lodash")).default
 const { handleExecuteTransaction } = await import("./endpointExecution")
 
-function validityData(referenceBlock: number): any {
+function validityData(referenceBlock: number, key = OUR_KEY): any {
     return {
         data: {
             valid: true,
@@ -80,12 +82,14 @@ function validityData(referenceBlock: number): any {
             transaction: { hash: HASH, blockNumber: HEAD + 1, content: { type: "native", data: ["native", {}], reference_block: referenceBlock } },
         },
         signature: { type: "ed25519", data: "bb".repeat(64) },
-        rpc_public_key: { type: "ed25519", data: OUR_KEY },
+        rpc_public_key: { type: "ed25519", data: key },
     }
 }
 
 beforeEach(() => {
     queued.block = HEAD + 1
+    verifySignature.mockReset()
+    verifySignature.mockImplementation(async () => true)
     submitValidatedTx.mockClear()
 })
 
@@ -137,5 +141,50 @@ describe("broadcastTx reference block window", () => {
         expect(reply.response).toBe(false)
         expect(reply.extra).toBe("Invalid block reference")
         expect(submitValidatedTx).not.toHaveBeenCalled()
+    })
+})
+
+// broadcastTx is unauthenticated: it checks who signed the envelope, and that
+// the signature holds, before it copies or otherwise works on the
+// transaction, and an outside request does not queue behind a full verifier.
+describe("broadcastTx authenticates before any work on the transaction", () => {
+    let clone: ReturnType<typeof spyOn>
+    beforeEach(() => {
+        clone?.mockRestore()
+        clone = spyOn(_, "cloneDeep")
+    })
+
+    it("refuses an envelope another key signed without verifying or copying it", async () => {
+        const reply = await handleExecuteTransaction(validityData(HEAD, "cc".repeat(32)), "sender")
+        expect(reply).toMatchObject({ success: false, extra: "Invalid signature key" })
+        expect(verifySignature).not.toHaveBeenCalled()
+        expect(clone).not.toHaveBeenCalled()
+    })
+
+    it("refuses a bad signature without copying the transaction", async () => {
+        verifySignature.mockImplementation(async () => false)
+        const reply = await handleExecuteTransaction(validityData(HEAD), "sender")
+        expect(reply).toMatchObject({ success: false, extra: "Invalid signature" })
+        expect(clone).not.toHaveBeenCalled()
+    })
+
+    it("tells the client to come back when the verifier lane is full, not that the signature is bad", async () => {
+        verifySignature.mockImplementation(async (_vd, onUnavailable) => {
+            onUnavailable?.()
+            return false
+        })
+        const reply = await handleExecuteTransaction(validityData(HEAD), "sender")
+        expect(reply.success).toBe(false)
+        expect(String(reply.extra)).toContain("busy")
+        expect(verifySignature.mock.calls[0][2]).toEqual({ unlessBusy: true })
+        expect(clone).not.toHaveBeenCalled()
+        expect(submitValidatedTx).not.toHaveBeenCalled()
+    })
+
+    it("copies and submits once the signature holds", async () => {
+        const reply = await handleExecuteTransaction(validityData(HEAD), "sender")
+        expect(reply.success).toBe(true)
+        expect(clone).toHaveBeenCalled()
+        expect(submitValidatedTx).toHaveBeenCalledTimes(1)
     })
 })

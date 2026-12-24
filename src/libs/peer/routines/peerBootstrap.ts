@@ -12,6 +12,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 import fs from "fs"
 import { peerTransport } from "src/libs/peer/peerTransport"
 import axios from "axios"
+import { parseBoundedJson } from "src/libs/network/boundedJson"
 
 import Peer from "../Peer"
 import log from "src/utilities/logger"
@@ -110,13 +111,15 @@ async function downloadPeerGenesis(
         "[BOOTSTRAP] Fetching new genesis data from peer: " +
             verifiedPeer.connection.string,
     )
-    let served: { status: number; data: unknown }
+    let served: { status: number; data: ArrayBuffer }
     try {
-        served = await axios.get(verifiedPeer.connection.string + "/genesis", {
+        served = await axios.get<ArrayBuffer>(verifiedPeer.connection.string + "/genesis", {
             timeout: GENESIS_DOWNLOAD_TIMEOUT_MS,
             maxContentLength: MAX_GENESIS_BYTES,
             maxBodyLength: MAX_GENESIS_BYTES,
             ...peerTransport(),
+            // Parsed below under the network JSON bounds, not by axios.
+            responseType: "arraybuffer",
         })
     } catch (error) {
         throw new GenesisCheckUnavailable(
@@ -131,7 +134,14 @@ async function downloadPeerGenesis(
             `Could not download genesis data from ${verifiedPeer.connection.string}: HTTP ${served.status}`,
         )
     }
-    return served.data
+    try {
+        return parseBoundedJson(new TextDecoder().decode(served.data))
+    } catch (error) {
+        throw new GenesisCheckUnavailable(
+            `Could not read genesis data from ${verifiedPeer.connection.string}: ` +
+                (error instanceof Error ? error.message : String(error)),
+        )
+    }
 }
 
 function logGenesisVerdict(

@@ -20,6 +20,12 @@ import {
 } from "src/features/web2/dahr/attestedBudget"
 import { createHash } from "node:crypto"
 import {
+    bodyMatchesResponseHash,
+    headersMatchResponseHash,
+    responseMetadataHash,
+    type SignedWeb2Result,
+} from "src/features/web2/dahr/responseMatch"
+import {
     WEB2_ATTESTED_PER_SESSION,
     WEB2_ATTESTED_RETAIN_MS,
 } from "src/utilities/constants"
@@ -163,6 +169,7 @@ export class DAHR {
             responseHash: response.responseHash,
             responseHeadersHash: response.responseHeadersHash,
             requestHash: response.requestHash,
+            metadataHash: responseMetadataHash(response),
             body: null,
         }
         const bytes = attestedSize(response, meter)
@@ -179,8 +186,8 @@ export class DAHR {
 
     /**
      * A response this session attested, when `url` and `method` name its
-     * request and `claimed` carries its status and hashes; else null. Each is
-     * handed out once, so a broadcast stands on it instead of fetching the
+     * request and `claimed` carries its status, hashes and response; else null.
+     * Each is handed out once, so a broadcast stands on it instead of fetching the
      * origin again, but only one broadcast. When its body is no longer kept,
      * the reply carries the status and hashes without the body.
      */
@@ -190,7 +197,7 @@ export class DAHR {
         claimed: unknown,
     ): IWeb2Result | null {
         if (!claimed || typeof claimed !== "object") return null
-        const c = claimed as Partial<IWeb2Result>
+        const c = claimed as SignedWeb2Result
         const request = requestKey(url, method)
         const index = this._attested.findIndex(
             e =>
@@ -198,7 +205,12 @@ export class DAHR {
                 c.status === e.status &&
                 c.responseHash === e.responseHash &&
                 c.responseHeadersHash === e.responseHeadersHash &&
-                (e.requestHash === undefined || c.requestHash === e.requestHash),
+                headersMatchResponseHash(c.headers, e.responseHeadersHash) &&
+                c.targetUrl === url &&
+                (e.requestHash === undefined || c.requestHash === e.requestHash) &&
+                bodyMatchesResponseHash(c) &&
+                e.metadataHash !== null &&
+                responseMetadataHash(c) === e.metadataHash,
         )
         if (index < 0) return null
         const [entry] = this._attested.splice(index, 1)
@@ -264,6 +276,7 @@ interface AttestedEntry {
     responseHash: string
     responseHeadersHash: string
     requestHash?: string
+    metadataHash: string | null
     body: {
         result: IWeb2Result
         bytes: number

@@ -4,13 +4,15 @@ import Mempool from "src/libs/blockchain/mempool"
 import { holdSendersToCap } from "src/libs/blockchain/mempoolLimits"
 import type Peer from "src/libs/peer/Peer"
 import { getSharedState } from "src/utilities/sharedState"
+import { TLSN_PRESENTATION_CHECKS_PER_BLOCK } from "src/utilities/constants"
 import log from "src/utilities/logger"
 import { isForkActive } from "@/forks/forkGates"
 import { isStakingTxType } from "@/features/staking/types"
 import { judgeBlockTransactions, type BlockTransactions } from "./blockTransactions"
 import { compareTxDeterministic } from "./deterministicOrder"
 import type { FailedTranscation, MempoolTransaction } from "./mempoolFilters"
-import { heldRoundTxs, holdRoundTxs, untakenTxs } from "./roundTxs"
+import { hasUntakenReports, heldRoundTxs, holdRoundTxs, untakenTxs } from "./roundTxs"
+import { peerlistFloorThreshold, quorumThreshold } from "../quorum"
 import { fetchTxsInBatches } from "@/libs/blockchain/routines/txBatchFetch"
 
 /**
@@ -62,13 +64,21 @@ async function readListed(
 
     // The proof checks the fetched settlement batches start for this list.
     const listChecks = { started: 0 }
+    const tlsnListChecks = { remaining: TLSN_PRESENTATION_CHECKS_PER_BLOCK }
     const deadline = Date.now() + RELEASED_SET_FETCH_MS
-    for (const source of sources) {
+    const remainingSources = [...sources]
+    let initialSourcesLeft = sources.length
+    while (remainingSources.length > 0) {
+        const source = remainingSources.shift()!
+        const isInitial = initialSourcesLeft > 0
+        if (isInitial) initialSourcesLeft--
+        const deferBusy = isInitial && (initialSourcesLeft > 0 || remainingSources.length > 0)
         const missing = hashes.filter(hash => !rows.has(hash))
         if (missing.length === 0) break
         // getTxsByHashes serves at most batchSyncTxLimit hashes, and a
         // byte-capped share of them, per call.
         let outOfTime = false
+        let busy = false
         await fetchTxsInBatches(
             missing,
             getSharedState.batchSyncTxSize,
@@ -105,6 +115,14 @@ async function readListed(
                     )
                     return null
                 }
+                if (response?.result === 429 &&
+                    (response.extra as any)?.code === "NODE_CALL_BUSY") {
+                    if (deferBusy) {
+                        busy = true
+                        return null
+                    }
+                    return { retryAfterMs: (response.extra as any).retryAfterMs ?? 10_000 }
+                }
                 if (
                     response?.result !== 200 ||
                     !Array.isArray(response.response)
@@ -119,11 +137,14 @@ async function readListed(
                 await Mempool.receive(served, false, {
                     rebuild: true,
                     listChecks,
+                    tlsnListChecks,
                 })
                 await readPooled(served.map(tx => tx.hash))
                 return served.map(tx => tx.hash)
             },
+            { deadline },
         )
+        if (busy) remainingSources.push(source)
         if (outOfTime) return rows
     }
     return rows
@@ -243,20 +264,33 @@ async function refuseSeats(
 }
 
 /**
+ * How many distinct members must report a listed transaction untaken at a
+ * height before the secretary leaves it out: one more than a committee of
+ * `committeeSize` can lose and still reach quorum. Fewer non-forgers cannot
+ * have failed the attempt, and at least one of that many is honest.
+ */
+export function untakenReportsNeeded(committeeSize: number): number {
+    return peerlistFloorThreshold(committeeSize, quorumThreshold(committeeSize))
+}
+
+/**
  * The pool the secretary judges its list from: its merged pool without the
- * transactions a member reported it could not forge of an earlier list at
- * this height (see noteUntakenTxs). They stay pooled for later blocks.
+ * transactions enough members reported they could not forge of an earlier
+ * list at this height (see untakenTxs). They stay pooled for later blocks.
  */
 export function withoutUntaken<T extends { hash: string }>(
     height: number,
     pool: T[],
+    needed?: number,
 ): T[] {
-    const untaken = untakenTxs(height)
+    if (!hasUntakenReports(height)) return pool
+    needed ??= untakenReportsNeeded(getSharedState.shardSize)
+    const untaken = untakenTxs(height, needed)
     if (untaken.size === 0) return pool
     const kept = pool.filter(tx => !untaken.has(tx.hash))
     if (kept.length < pool.length) {
         log.warning(
-            `[releasedTxSet] Block ${height}: our list leaves out ${pool.length - kept.length} pooled tx(s) a member could not forge in an earlier attempt at this height`,
+            `[releasedTxSet] Block ${height}: our list leaves out ${pool.length - kept.length} pooled tx(s) that ${needed} or more members could not forge in an earlier attempt at this height`,
         )
     }
     return kept

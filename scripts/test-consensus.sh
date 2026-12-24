@@ -37,10 +37,17 @@ SUITE_FILES=(
     src/features/tlsnotary/relayTarget.test.ts
     src/features/tlsnotary/notaryUnreachable.test.ts
     src/features/tlsnotary/tokenCreate.test.ts
-    src/features/web2/proxy/Proxy.contentType.test.ts
+    src/features/web2/proxy/Proxy.relayedHeaders.test.ts
+    src/features/web2/proxy/Proxy.nodeTarget.test.ts
+    src/features/metrics/MetricsServer.auth.test.ts
+    src/libs/network/nodeAddresses.test.ts
+    src/libs/l2ps/l2psAggregatorChainId.test.ts
+    src/libs/tlsnotary/identityPolicy.test.ts
     src/features/web2/proxy/Proxy.concurrency.test.ts
     src/features/metrics/dbProbe.test.ts
     src/features/metrics/MetricsCollector.dbProbe.test.ts
+    src/config/nodeUrl.test.ts
+    src/features/metrics/MetricsCollector.peerInfo.test.ts
     src/features/InstantMessagingProtocol/signalingServer/chainWriteBudget.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.test.ts
     src/features/InstantMessagingProtocol/signalingServer/signalingServer.limits.test.ts
@@ -50,6 +57,18 @@ SUITE_FILES=(
     src/libs/blockchain/blockCommitOutcome.test.ts
     src/libs/blockchain/blockRowStorable.test.ts
     src/libs/blockchain/chainBlocks.storedHead.test.ts
+    src/libs/blockchain/gappedNonces.test.ts
+    src/libs/network/endpointValidation.confirmGate.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.unsolicited.test.ts
+    src/libs/omniprotocol/transport/PeerConnection.unsolicited.test.ts
+    src/libs/omniprotocol/protocol/handlers/sync.getMempool.test.ts
+    src/libs/peer/peerReplyBound.test.ts
+    src/libs/network/boundedJson.test.ts
+    src/libs/network/clientJsonNames.test.ts
+    src/libs/network/clientJsonMembers.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.retained.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.requestCharge.test.ts
+    src/libs/omniprotocol/transport/ConnectionPool.capEviction.test.ts
     src/libs/blockchain/chainTransactions.insert.test.ts
     src/libs/blockchain/chainTransactions.status.test.ts
     src/libs/blockchain/droppedTransactions.test.ts
@@ -83,13 +102,17 @@ SUITE_FILES=(
     src/libs/blockchain/gcr/storableRows.test.ts
     src/libs/blockchain/gcr/gcr.balanceOrThrow.test.ts
     src/libs/blockchain/mempool.balanceCheck.test.ts
+    src/libs/network/mergeQueue.test.ts
     src/libs/blockchain/mempool.caps.test.ts
+    src/libs/blockchain/mempool.seatGossip.test.ts
     src/libs/blockchain/mempool.nonceIntegrity.test.ts
     src/libs/blockchain/mempool.editBinding.test.ts
     src/libs/blockchain/mempool.identityAdmission.test.ts
+    src/libs/blockchain/mempool.xmSignerWorker.test.ts
     src/libs/blockchain/mempool.nextBlockRef.test.ts
     src/libs/blockchain/mempool.receive.test.ts
     src/libs/blockchain/mempool.rowLimits.test.ts
+    src/libs/blockchain/mempool.tlsnAdmission.test.ts
     src/libs/blockchain/mempool.txTypes.test.ts
     src/libs/blockchain/nodeTxNonce.test.ts
     src/libs/blockchain/referenceBlockWindow.test.ts
@@ -125,6 +148,7 @@ SUITE_FILES=(
     sidecar/src/blockPolicy.test.js
     src/libs/gossip/inflight.test.ts
     src/libs/gossip/heightsValidator.test.ts
+    sidecar/src/sourceBudget.test.js
     sidecar/src/verdicts.test.js
     src/libs/gossip/sidecarHealth.test.ts
     src/libs/gossip/sidecarLimits.test.ts
@@ -135,11 +159,14 @@ SUITE_FILES=(
     src/libs/identity/signingRecord.test.ts
     src/libs/identity/tools/twitter.request.test.ts
     src/libs/identity/web2Unlink.test.ts
+    src/libs/identity/xmSignature.parity.test.ts
     src/libs/network/broadcastDisposition.test.ts
     src/libs/network/broadcastReferenceWindow.test.ts
     src/libs/network/consensusSenderCase.test.ts
     src/libs/network/demosWorkScript.execute.test.ts
     src/libs/network/endpointValidation.admissionReason.test.ts
+    src/libs/network/handlers/atomicWorkHandlers.test.ts
+    src/libs/network/handlers/blockHandlers.test.ts
     src/libs/network/handlers/getAddressInfo.test.ts
     src/libs/network/handlers/getMempool.test.ts
     src/libs/network/handlers/getTxByHash.test.ts
@@ -158,12 +185,14 @@ SUITE_FILES=(
     src/features/multichain/XMDispatcher.test.ts
     src/features/multichain/XMDispatcher.logs.test.ts
     src/libs/network/peerlistAnonymous.test.ts
+    src/libs/network/peerlistDialSlots.test.ts
     src/libs/network/proposeBlockHashSender.test.ts
     src/libs/network/rateLimiter.loopback.test.ts
     src/libs/network/rpcGossipSize.test.ts
     src/libs/network/serverRpcSeatIntakeLocal.test.ts
     src/libs/network/routines/nodecalls/finalityProofCalls.test.ts
     src/libs/network/routines/nodecalls/getFinalizedHead.test.ts
+    src/libs/network/routines/nodecalls/getParticipantEnrollmentProof.test.ts
     src/libs/network/routines/nodecalls/getTxsByHashes.test.ts
     src/libs/network/routines/nodecalls/pageReads.test.ts
     src/libs/network/routines/nodecalls/readApi.test.ts
@@ -187,7 +216,9 @@ SUITE_FILES=(
     src/libs/omniprotocol/transport/ConnectionPool.connectTimeout.test.ts
     src/libs/omniprotocol/transport/ConnectionPool.perPeerCap.test.ts
     src/libs/omniprotocol/transport/preauthBuffering.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.test.ts
     src/libs/peer/helloIdentityCase.test.ts
+    src/libs/peer/peerAddressVerification.test.ts
     src/libs/peer/helloReplyPeerlist.test.ts
     src/libs/peer/routines/checkOfflinePeers.test.ts
     src/libs/peer/routines/peerBootstrap.test.ts
@@ -241,6 +272,9 @@ SUITE_FILES=(
     tests/staking/stakeProofAgreement.test.ts
     tests/web2/proxy.test.ts
     tests/web2/dahrSessionCap.test.ts
+    tests/web2/web2ProxyRequestLimits.test.ts
+    src/libs/network/web2ProxyRequestRpc.test.ts
+    src/libs/abstraction/telegramAttestation.test.ts
     src/libs/abstraction/web2/domainLookup.test.ts
     src/libs/abstraction/web2/githubToken.test.ts
     scripts/test-consensus.registration.test.ts
@@ -248,6 +282,8 @@ SUITE_FILES=(
     src/features/incentive/pointsApplyPure.test.ts
     src/libs/blockchain/gcr/applyTime.test.ts
     src/libs/blockchain/gcr/gcr_routines/identityManager.xmBinding.test.ts
+    src/libs/blockchain/gcr/gcr_routines/identityManager.xmNetwork.test.ts
+    src/libs/blockchain/gcr/gcr_routines/routines/xmLinkNetworks.test.ts
     src/libs/blockchain/gcr/gcr_routines/noAccountRowsOutsideApply.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/scoreIdentityRoutines.test.ts
     src/libs/blockchain/gcr/gcr_routines/routines/zkAttestationContext.test.ts
@@ -266,8 +302,12 @@ SUITE_FILES=(
     src/features/storageprogram/readAuth.test.ts
     src/libs/network/manageGCRRoutines.humanPassportClaim.test.ts
     src/libs/network/manageGCRRoutines.readOnly.test.ts
+    src/libs/network/manageGCRRoutines.syncPush.test.ts
     src/libs/omniprotocol/protocol/noConsensusStateWrites.test.ts
     src/libs/l2ps/innerTxDecrypt.test.ts
+    src/libs/l2ps/syncedRowRefusal.test.ts
+    src/libs/l2ps/l2psSyncPaging.test.ts
+    src/libs/network/handlers/l2psSyncAdversarial.test.ts
     src/libs/network/routines/transactions/handleL2PSChainId.test.ts
     src/libs/l2ps/l2psAggregatorSettlement.test.ts
     src/libs/l2ps/l2psAggregatorTeardown.test.ts
@@ -307,6 +347,7 @@ SUITE_FILES=(
     # XM contract reads, XM results and XM/DemosWork request logs
     src/features/multichain/routines/errorKind.test.ts
     src/features/multichain/routines/executors/contract_read.test.ts
+    src/features/multichain/routines/executors/contract_read.bounds.test.ts
     src/features/multichain/routines/executors/executorLogs.test.ts
     src/libs/network/routines/transactions/demosWork/handleDemosWorkRequest.test.ts
     src/features/multichain/routines/executors/unknownOutcome.test.ts
@@ -322,6 +363,33 @@ SUITE_FILES=(
     src/libs/network/routines/transactions/demosWork/handleDemosWorkRequest.outcomes.test.ts
     src/libs/network/routines/transactions/web2AttestedResponse.test.ts
     src/utilities/checkSignedPayloads.test.ts
+    src/features/zk/proof/verifyProofGate.test.ts
+    src/libs/blockchain/gcr/gcr_routines/storageAclRules.test.ts
+    src/libs/gossip/heightsUrlAnnounce.test.ts
+    src/libs/gossip/recordsCanonicalKey.test.ts
+    src/libs/gossip/txValidator.test.ts
+    src/libs/l2ps/historyRequest.bounds.test.ts
+    src/libs/l2ps/innerTxDecrypt.admission.test.ts
+    src/libs/network/handlers/l2psAccountHistory.test.ts
+    src/libs/network/handlers/storageReadGate.test.ts
+    src/libs/network/rateLimiter.buckets.test.ts
+    src/libs/network/routines/transactions/handleL2PSBacklog.test.ts
+    src/libs/network/rpcBody.test.ts
+    src/libs/omniprotocol/protocol/handlers/metaPeerText.test.ts
+    src/libs/omniprotocol/transport/MessageFramer.smallRequests.test.ts
+    src/features/storageprogram/restReadGate.test.ts
+    src/features/zk/proof/groth16Outcome.test.ts
+    src/libs/network/publicReadCap.test.ts
+    src/libs/network/handlers/readRouteBounds.test.ts
+    src/libs/network/routines/nodecalls/inFlightCap.test.ts
+    src/libs/network/handlers/l2psHandlers.test.ts
+    src/features/l2ps-messaging/tests/verificationBudget.test.ts
+    src/features/l2ps-messaging/tests/historyVerifyLimit.test.ts
+    src/features/l2ps-messaging/tests/relayLimits.test.ts
+    src/features/l2ps-messaging/tests/forwardedClient.test.ts
+    src/libs/blockchain/gcr/gcr_routines/udProviderLoops.test.ts
+    src/libs/peer/helloBackBound.test.ts
+    src/libs/peer/helloUrlTakeover.test.ts
 )
 
 list_suite_files() {

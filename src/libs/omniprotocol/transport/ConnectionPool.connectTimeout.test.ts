@@ -80,6 +80,26 @@ describe("ConnectionPool connect timeout", () => {
         expect((connectOptions[0] as any).timeout).toBe(1234)
         await pool.shutdown?.()
     })
+    it("shares the request timeout between proof and send", async () => {
+        const pool = new ConnectionPool()
+        const conn: any = await pool.acquire("0xpeer", "tcp://10.0.0.9:53551")
+        const realNow = Date.now
+        let now = realNow()
+        Date.now = () => now
+        let sentTimeout = 0
+        conn.proveIdentity = async () => { now += 600 }
+        conn.send = async (_opcode: number, _payload: Buffer, options: any) => {
+            sentTimeout = options.timeout
+            return Buffer.alloc(0)
+        }
+        try {
+            await pool.sendWithProof("0xpeer", "tcp://10.0.0.9:53551", 3, Buffer.alloc(0), Buffer.alloc(64), Buffer.alloc(32), { timeout: 1_000 })
+            expect(sentTimeout).toBe(400)
+        } finally {
+            Date.now = realNow
+            await pool.shutdown?.()
+        }
+    })
 })
 
 describe("ConnectionPool outbound connections", () => {

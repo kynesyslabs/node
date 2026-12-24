@@ -1,6 +1,7 @@
+import { blockReadBudget, BlockReadBudget } from "./blockReadBudget"
 import { Between, In, MoreThan } from "typeorm"
 import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
-import { leadingWithinBytes } from "./readPage"
+import { leadingWithinBytes, pageReplyBytes } from "./readPage"
 import {
     boundedBlockAttrs,
     boundedValidationData,
@@ -64,9 +65,30 @@ export function isGenesis(block: Block): boolean {
     return false
 }
 
+// Size and load the same row in one snapshot, including when the tip moves.
+async function readSingleBlock(
+    budget: BlockReadBudget,
+    where?: { hash: string } | { number: number },
+): Promise<Blocks> {
+    return getBlocksRepo().manager.transaction("REPEATABLE READ", async manager => {
+        const query = manager.getRepository(Blocks).createQueryBuilder("b").limit(1)
+        if (where) query.where(where)
+        else query.orderBy("b.number", "DESC")
+        const row = await query.clone()
+            .select("b.id", "id")
+            .addSelect("octet_length(b::text)", "bytes")
+            .getRawOne()
+        if (!row) return null
+        budget.take(row.bytes)
+        return query.where("b.id = :id", { id: row.id }).getOne()
+    })
+}
+
 export async function getLastBlock(): Promise<Blocks> {
     const blocks = getBlocksRepo()
     if (!getSharedState.lastBlockNumber) {
+        const budget = blockReadBudget.getStore()
+        if (budget) return readSingleBlock(budget)
         return await blocks
             .createQueryBuilder("block")
             .orderBy("block.number", "DESC")
@@ -166,6 +188,47 @@ export async function getLastBlockSigners(): Promise<string[]> {
     return sigs ? Object.keys(sigs) : []
 }
 
+/** The hash, signatures and round of stored block `number`, or null. */
+export async function getBlockCertificate(
+    number: number,
+): Promise<Pick<Blocks, "hash" | "validation_data"> | null> {
+    return await getBlocksRepo().findOne({
+        where: { number },
+        select: ["hash", "validation_data"],
+    })
+}
+
+/**
+ * Adds `signer`'s signature to stored block `number` with hash `hash`, in
+ * one statement. False when the block is not stored or already carries it.
+ */
+export async function addBlockSignature(
+    number: number,
+    hash: string,
+    signer: string,
+    signature: string,
+): Promise<boolean> {
+    forgetRecentBlocks()
+    const result = await getBlocksRepo().query(
+        `UPDATE blocks
+            SET validation_data = jsonb_set(
+                validation_data::jsonb,
+                ARRAY['signatures', $3::text],
+                to_jsonb($4::text),
+                true
+            )::json
+          WHERE number = $1
+            AND hash = $2
+            AND NOT jsonb_exists(validation_data::jsonb -> 'signatures', $3::text)
+          RETURNING id`,
+        [number, hash, signer, signature],
+    )
+    forgetRecentBlocks()
+    // The driver answers [rows, count] for a write and rows alone for a read.
+    const rows = Array.isArray(result?.[0]) ? result[0] : result
+    return Array.isArray(rows) && rows.length > 0
+}
+
 export async function getBlocks(
     start: "latest" | number,
     limit: number,
@@ -181,7 +244,7 @@ export async function getBlocks(
         .orderBy("b.number", "DESC")
         .limit(calculatedLimit)
     if (start !== "latest") query.where("b.number <= :start", { start })
-    const numbers = leadingWithinBytes(await query.getRawMany(), READ_PAGE_MAX_BYTES)
+    const numbers = leadingWithinBytes(await query.getRawMany(), pageReplyBytes(READ_PAGE_MAX_BYTES))
     if (numbers.length === 0) return []
 
     const options: FindManyOptions<Blocks> = {
@@ -199,12 +262,63 @@ export async function getBlockRange(from: number, to: number): Promise<Blocks[]>
     })
 }
 
+/** How many blocks below the head, the head included, are kept in memory. */
+const RECENT_BLOCKS = 3
+const recentBlocks = new Map<number, Blocks>()
+let recentBlocksEpoch = 0
+
+/** Drops the in-memory blocks; called around every write to a stored block. */
+export function forgetRecentBlocks(): void {
+    recentBlocks.clear()
+    recentBlocksEpoch++
+}
+
+function copyOfBlock(block: Blocks): Blocks {
+    return Object.assign(new Blocks(), structuredClone({ ...block }))
+}
+
+/** Keeps a row just read at `epoch` when it is one of the last blocks and no write happened since. */
+function rememberRecentBlock(block: Blocks | null, epoch: number): void {
+    const head = getSharedState.lastBlockNumber
+    if (
+        !block ||
+        epoch !== recentBlocksEpoch ||
+        !Number.isInteger(head) ||
+        block.number > head ||
+        block.number <= head - RECENT_BLOCKS
+    ) {
+        return
+    }
+    for (const key of recentBlocks.keys()) {
+        if (key <= head - RECENT_BLOCKS) recentBlocks.delete(key)
+    }
+    recentBlocks.set(block.number, copyOfBlock(block))
+}
+
 export async function getBlockByNumber(number: number): Promise<Blocks> {
-    return await getBlocksRepo().findOneBy({ number })
+    const budget = blockReadBudget.getStore()
+    if (budget) return readSingleBlock(budget, { number })
+
+    const recent = recentBlocks.get(number)
+    if (recent) return copyOfBlock(recent)
+
+    const epoch = recentBlocksEpoch
+    const block = await getBlocksRepo().findOneBy({ number })
+    rememberRecentBlock(block, epoch)
+    return block
 }
 
 export async function getBlockByHash(hash: string): Promise<Blocks> {
-    return await getBlocksRepo().findOneBy({ hash: hash })
+    const budget = blockReadBudget.getStore()
+    if (budget) return readSingleBlock(budget, { hash })
+
+    for (const recent of recentBlocks.values()) {
+        if (recent.hash === hash) return copyOfBlock(recent)
+    }
+    const epoch = recentBlocksEpoch
+    const block = await getBlocksRepo().findOneBy({ hash: hash })
+    rememberRecentBlock(block, epoch)
+    return block
 }
 
 export async function getGenesisBlock(): Promise<Blocks> {
@@ -273,6 +387,20 @@ export async function getOnlinePeersForLastThreeBlocks(): Promise<any[]> {
  * commit together or not at all.
  */
 export async function insertBlock(
+    block: Block,
+    blockTxs: Transaction[],
+    position?: number,
+    pendingGCR?: PendingGCRWrite,
+): Promise<Blocks> {
+    forgetRecentBlocks()
+    try {
+        return await insertBlockRow(block, blockTxs, position, pendingGCR)
+    } finally {
+        forgetRecentBlocks()
+    }
+}
+
+async function insertBlockRow(
     block: Block,
     blockTxs: Transaction[],
     position?: number,
@@ -717,14 +845,18 @@ async function commitFailure(block: Block, error: unknown): Promise<unknown> {
 }
 
 export async function pruneBlocksToGenesisBlock(): Promise<void> {
+    forgetRecentBlocks()
     await getBlocksRepo().delete({ number: MoreThan(0) })
+    forgetRecentBlocks()
     await pruneValidatorSetSnapshots(0)
     await pruneStorageHistory(0)
     log.info("Pruned all blocks except the genesis block.")
 }
 
 export async function nukeGenesis(): Promise<void> {
+    forgetRecentBlocks()
     await getBlocksRepo().delete({ number: 0 })
+    forgetRecentBlocks()
     log.info("Deleted the genesis block.")
 }
 
@@ -737,7 +869,9 @@ export async function updateGenesisTimestamp(
             ...genesisBlock.content,
             timestamp: newTimestamp,
         }
+        forgetRecentBlocks()
         await getBlocksRepo().save(genesisBlock)
+        forgetRecentBlocks()
         log.info("Updated the timestamp of the genesis block.")
     }
 }

@@ -6,10 +6,43 @@ import { canonicalizeKey } from "@/features/l2ps-messaging/keys"
 import type { NodeCallHandler } from "./types"
 import type { L2PSTransaction } from "@/model/entities/L2PSTransactions"
 import { resolveHistoryEntry, subnetDecryptor } from "@/libs/l2ps/historyPayload"
-import { historyAuthMessageV2, readPageValue, type HistoryPageParams } from "@/libs/l2ps/historyAuth"
+import {
+    historyAuthMessageV2,
+    MAX_HISTORY_AUTH_MESSAGE_BYTES,
+    readPageValue,
+    type HistoryPageParams,
+} from "@/libs/l2ps/historyAuth"
 import { isRefusal, parseHistoryRequest } from "@/libs/l2ps/historyRequest"
 import { L2PS_GATE_REFUSAL, l2psOff } from "@/forks/l2psGate"
 import { L2PS_UID_MAX_LENGTH } from "@/libs/l2ps/settlement/encoding"
+import { READ_PAGE_MAX_BYTES, TX_REPLY_ROW_OVERHEAD_BYTES } from "src/utilities/constants"
+import { pageReplyBytes } from "src/libs/blockchain/readPage"
+import { l2psHistoryReads } from "../routines/nodecalls/inFlightCap"
+import { verifyEd25519Native } from "src/libs/crypto/ed25519Native"
+
+const HISTORY_READ_BATCH = 32
+
+/** Count the serialized rows with room for the response envelope and row separators. */
+class HistoryReplyBudget {
+    private used: number
+
+    constructor(header: unknown) {
+        this.used = Buffer.byteLength(JSON.stringify(header)) + 4096
+    }
+
+    private readonly max = pageReplyBytes(READ_PAGE_MAX_BYTES)
+
+    get fits(): boolean {
+        return this.used <= this.max
+    }
+
+    take(row: unknown): boolean {
+        const cost = Buffer.byteLength(JSON.stringify(row)) + TX_REPLY_ROW_OVERHEAD_BYTES
+        if (this.used + cost > this.max) return false
+        this.used += cost
+        return true
+    }
+}
 
 const historyAuthHint = (data: any) => ({
     messageV2:
@@ -39,6 +72,9 @@ function boundedWhole(raw: unknown, max: number): number | null {
 /**
  * What an authenticated account history read answers with on success.
  *
+ * A page may hold fewer than `limit` rows. When `hasMore` is true, clients
+ * must use `nextOffset`, which also advances past oversized rows.
+ *
  * `decryption` says whether this node holds a key for the subnet. When it is
  * "unavailable" every row's `content` and `execution_message` is null because
  * the node cannot read them, not because the rows failed to decrypt; the
@@ -65,19 +101,31 @@ export interface L2PSAccountHistoryResponse {
         encrypted_payload: Record<string, any> | null
     }>
     count: number
+    unrecoverable: number
     hasMore: boolean
+    nextOffset: number
 }
 
-/** Verifies an ed25519 signature given as hex, with or without a 0x prefix; any failure to decode is a failed check. */
-async function signatureVerifies(message: string, signature: string, address: string): Promise<boolean> {
-    const strip = (hex: string) => (hex.startsWith("0x") ? hex.slice(2) : hex)
-    const Cryptography = (await import("../../crypto/cryptography")).default
-    try {
-        return Cryptography.verify(message, strip(signature), strip(address))
-    } catch (verifyError: any) {
-        log.warning(`[L2PS] Signature verification error: ${verifyError.message}`)
+/** Verifies an ed25519 signature over a bounded history message given as hex, with or without a 0x prefix. */
+export async function verifyHistorySignature(
+    message: string,
+    signature: string,
+    address: string,
+): Promise<boolean> {
+    if (Buffer.byteLength(message, "utf8") > MAX_HISTORY_AUTH_MESSAGE_BYTES) {
         return false
     }
+    const bytes = (hex: unknown, length: number): Buffer | null => {
+        if (typeof hex !== "string") return null
+        const bare = hex.startsWith("0x") ? hex.slice(2) : hex
+        return bare.length === length * 2 && /^[0-9a-fA-F]+$/.test(bare) ? Buffer.from(bare, "hex") : null
+    }
+    const sig = bytes(signature, 64)
+    const key = bytes(address, 32)
+    if (!sig || !key) return false
+    // Native verify: any caller can send these, and the pure-JS one holds
+    // the main thread for milliseconds a request.
+    return verifyEd25519Native(Buffer.from(message, "utf8"), sig, key)
 }
 
 /**
@@ -87,10 +135,15 @@ async function signatureVerifies(message: string, signature: string, address: st
  * signature that verifies. The legacy form leaves the host and the page
  * parameters unsigned and is kept only so existing clients keep working.
  */
-function signedHistoryMessage(data: Record<string, any>, isV2: boolean, page: HistoryPageParams): string {
+function signedHistoryMessage(
+    data: Record<string, any>,
+    isV2: boolean,
+    page: HistoryPageParams,
+    timestamp: string,
+): string {
     return isV2
-        ? historyAuthMessageV2(data.l2psUid, data.address, String(data.timestamp), data.host, page)
-        : `getL2PSHistory:${data.l2psUid}:${data.address}:${data.timestamp}`
+        ? historyAuthMessageV2(data.l2psUid, data.address, timestamp, data.host, page)
+        : `getL2PSHistory:${data.l2psUid}:${data.address}:${timestamp}`
 }
 
 /**
@@ -259,41 +312,55 @@ const handlers: Record<string, NodeCallHandler> = {
             // its history — got an empty answer for transactions that had in
             // fact executed.
             const { default: L2PSTransactionExecutor } = await import("../../l2ps/L2PSTransactionExecutor")
-            const { rows, nextCursor, hasMore } = await L2PSTransactionExecutor.getSubnetTransactions(
-                data.l2psUid,
-                limit,
-                { afterId, sinceMs },
-            )
-
-            // Rows written before the ciphertext was stored carry none, so
-            // the queue still answers for them while it holds them — in any
-            // status that follows execution, since batching moves them on
-            // long before the sweep deletes them.
-            const missingPayload = rows.filter(tx => !tx.encrypted_payload)
-            const queued = await L2PSMempool.getByOriginalHashes(
-                data.l2psUid,
-                missingPayload.map(tx => tx.hash),
-                [L2PS_STATUS.EXECUTED, L2PS_STATUS.DEFERRED, L2PS_STATUS.BATCHED, L2PS_STATUS.CONFIRMED],
-            )
-            const queuedByOriginalHash = new Map(queued.map(tx => [tx.original_hash, tx]))
-
-            const transactions = rows
-                .map(tx => ({
-                    hash: tx.encrypted_hash || tx.hash,
-                    l2ps_uid: tx.l2ps_uid,
-                    original_hash: tx.hash,
-                    encrypted_tx:
-                        tx.encrypted_payload ??
-                        queuedByOriginalHash.get(tx.hash)?.encrypted_tx ??
-                        null,
-                    timestamp: Number(tx.timestamp),
-                    block_number: tx.l1_block_number,
-                }))
-                // A row from before the migration whose queue entry has been
-                // swept has no ciphertext left anywhere. Sending it with a null
-                // payload would only have the peer reject it as malformed; the
-                // cursor still advances past it, so it cannot wedge the sync.
-                .filter(tx => tx.encrypted_tx !== null)
+            const transactions: Array<Record<string, any>> = []
+            const budget = new HistoryReplyBudget({ l2psUid: data.l2psUid, nextCursor: afterId })
+            if (!budget.fits) {
+                response.result = 413
+                response.response = "History reply exceeds reply limit"
+                return response
+            }
+            // Only a peer-supplied cursor overrides the legacy time cutoff.
+            const keepSince = afterId === 0 && sinceMs > 0
+            let nextCursor = afterId
+            let hasMore = false
+            let visited = 0
+            let unrecoverable = 0
+            while (visited < limit) {
+                const batchLimit = Math.min(HISTORY_READ_BATCH, limit - visited)
+                const page = await L2PSTransactionExecutor.getSubnetTransactions(
+                    data.l2psUid, batchLimit, { afterId: nextCursor, sinceMs, keepSince },
+                )
+                // Older rows can still have ciphertext in the aggregation queue.
+                const missingPayload = page.rows.filter(tx => !tx.encrypted_payload)
+                const queued = await L2PSMempool.getByOriginalHashes(
+                    data.l2psUid,
+                    missingPayload.map(tx => tx.hash),
+                    [L2PS_STATUS.EXECUTED, L2PS_STATUS.DEFERRED, L2PS_STATUS.BATCHED, L2PS_STATUS.CONFIRMED],
+                )
+                const queuedByOriginalHash = new Map(queued.map(tx => [tx.original_hash, tx]))
+                let full = false
+                for (const tx of page.rows) {
+                    const row = {
+                        hash: tx.encrypted_hash || tx.hash,
+                        l2ps_uid: tx.l2ps_uid,
+                        original_hash: tx.hash,
+                        encrypted_tx: tx.encrypted_payload ?? queuedByOriginalHash.get(tx.hash)?.encrypted_tx ?? null,
+                        timestamp: Number(tx.timestamp),
+                        block_number: tx.l1_block_number,
+                    }
+                    if (row.encrypted_tx === null) unrecoverable++
+                    else if (budget.take(row)) transactions.push(row)
+                    else if (transactions.length) {
+                        // Retry it with an empty page before declaring it too large.
+                        full = true
+                        break
+                    } else unrecoverable++
+                    visited++
+                    nextCursor = tx.id
+                }
+                hasMore = full || page.hasMore
+                if (full || !page.hasMore || page.rows.length === 0) break
+            }
 
             response.result = 200
             response.response = {
@@ -301,8 +368,8 @@ const handlers: Record<string, NodeCallHandler> = {
                 transactions,
                 /** Echo this back as `cursor` to continue; it is a row id on this node. */
                 nextCursor,
-                /** Rows in this page with no recoverable ciphertext, skipped. */
-                unrecoverable: rows.length - transactions.length,
+                /** Rows skipped for missing ciphertext or excessive size. */
+                unrecoverable,
                 count: transactions.length,
                 hasMore,
             }
@@ -326,11 +393,16 @@ const handlers: Record<string, NodeCallHandler> = {
             if (parsed.extra !== undefined) response.extra = parsed.extra
             return response
         }
-        const { isV2, page: { limit, offset, since } } = parsed
+        const { isV2, page: { limit, offset, since }, timestamp } = parsed
 
         try {
-            const expectedMessage = signedHistoryMessage(data, isV2, { limit, offset, since })
-            const isValid = await signatureVerifies(expectedMessage, data.signature, data.address)
+            const expectedMessage = signedHistoryMessage(data, isV2, { limit, offset, since }, timestamp)
+            if (Buffer.byteLength(expectedMessage, "utf8") > MAX_HISTORY_AUTH_MESSAGE_BYTES) {
+                response.result = 400
+                response.response = "Signed history message exceeds maximum size."
+                return response
+            }
+            const isValid = await verifyHistorySignature(expectedMessage, data.signature, data.address)
 
             if (!isValid) {
                 response.result = 403
@@ -341,26 +413,38 @@ const handlers: Record<string, NodeCallHandler> = {
             log.info(`[L2PS] Authenticated request for ${sanitizeForLog(data.address, 16)}`)
 
             const { default: L2PSTransactionExecutor } = await import("../../l2ps/L2PSTransactionExecutor")
-            // One past the page, so a full last page can say there is nothing
-            // after it instead of inviting a request for an empty one.
-            const fetched = await L2PSTransactionExecutor.getAccountTransactions(
-                data.l2psUid,
-                accountKeyForms(data.address),
-                limit + 1,
-                offset,
-                since,
-            )
-            const hasMore = fetched.length > limit
-            const transactions = hasMore ? fetched.slice(0, limit) : fetched
-
-            // The payload is stored encrypted, so the message and content are
-            // decrypted here — after the signature proved the caller owns the
-            // address — rather than kept readable on disk. One decrypt per row
-            // feeds both.
             const decrypt = await subnetDecryptor(data.l2psUid)
-            const entries = await Promise.all(
-                transactions.map(tx => resolveHistoryEntry(tx, decrypt)),
-            )
+            const transactions: L2PSAccountHistoryResponse["transactions"] = []
+            const budget = new HistoryReplyBudget({ l2psUid: data.l2psUid, address: data.address })
+            if (!budget.fits) {
+                response.result = 413
+                response.response = "History reply exceeds reply limit"
+                return response
+            }
+            let hasMore = false
+            let after: Pick<L2PSTransaction, "timestamp" | "id"> | undefined
+            let visited = 0
+            let unrecoverable = 0
+            while (visited < limit) {
+                const batchLimit = Math.min(HISTORY_READ_BATCH, limit - visited)
+                const fetched = await L2PSTransactionExecutor.getAccountTransactions(
+                    data.l2psUid, accountKeyForms(data.address), batchLimit + 1,
+                    after ? 0 : offset, since, ...(after ? [after] : []),
+                )
+                let full = false
+                for (const tx of fetched.slice(0, batchLimit)) {
+                    const row = historyRow(tx, await resolveHistoryEntry(tx, decrypt))
+                    if (budget.take(row)) transactions.push(row)
+                    else if (transactions.length) {
+                        full = true
+                        break
+                    } else unrecoverable++
+                    visited++
+                    after = { timestamp: tx.timestamp, id: tx.id }
+                }
+                hasMore = full || fetched.length > batchLimit
+                if (full || fetched.length <= batchLimit) break
+            }
 
             response.result = 200
             const body: L2PSAccountHistoryResponse = {
@@ -368,9 +452,11 @@ const handlers: Record<string, NodeCallHandler> = {
                 address: data.address,
                 authenticated: true,
                 decryption: decrypt?.unavailable === true ? "unavailable" : "available",
-                transactions: transactions.map((tx, index) => historyRow(tx, entries[index])),
+                transactions,
                 count: transactions.length,
                 hasMore,
+                unrecoverable,
+                nextOffset: offset + visited,
             }
             response.response = body
         } catch (error) {
@@ -387,16 +473,28 @@ const handlers: Record<string, NodeCallHandler> = {
 
 /** Refuses before the handler reads anything while `l2psGate` is active. */
 function l2psGated(handler: NodeCallHandler): NodeCallHandler {
-    return async (data, response, sender) => {
+    return async (data, response, sender, clientIP) => {
         if (l2psOff()) {
             response.result = 403
             response.response = L2PS_GATE_REFUSAL
             return response
         }
-        return handler(data, response, sender)
+        return handler(data, response, sender, clientIP)
     }
 }
 
+async function historyCallerKey(sender: string, clientIP?: string): Promise<string> {
+    const { trustedCallerKey } = await import("../publicReadCap")
+    return await trustedCallerKey(sender, clientIP)
+}
+
 export const l2psHandlers: Record<string, NodeCallHandler> = Object.fromEntries(
-    Object.entries(handlers).map(([name, handler]) => [name, l2psGated(handler)]),
+    Object.entries(handlers).map(([name, handler]) => [name, l2psGated(
+        name === "getL2PSTransactions" || name === "getL2PSAccountTransactions"
+            ? async (data, response, sender, clientIP) =>
+                l2psHistoryReads.run(await historyCallerKey(sender, clientIP), () =>
+                    handler(data, response, sender, clientIP),
+                )
+            : handler,
+    )]),
 )

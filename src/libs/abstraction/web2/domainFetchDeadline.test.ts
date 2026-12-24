@@ -18,8 +18,16 @@ mock.module("@/utilities/logger", () => ({ __esModule: true, default: quietLog }
 mock.module("src/utilities/logger", () => ({ __esModule: true, default: quietLog }))
 
 const { fetchDomainProof, DomainProofParser } = await import("./domain")
+const { default: axios } = await import("axios")
 const { generateSelfSignedCert } = await import("@/libs/omniprotocol/tls/certificates")
 const { Web2FetchLimiter, WEB2_FETCH_LIMITED } = await import("@/features/web2/web2FetchLimiter")
+const { withAdmissionDeadline } = await import("@/libs/identity/admissionDeadline")
+const { withAdmissionCaller } = await import("@/libs/network/admissionCaller")
+const { Config } = await import("@/config")
+
+// The origin below is a self-signed localhost server: only the dev setting
+// lets a domain proof reach it.
+const insecureBefore = process.env.WEB2_INSECURE_TLS
 
 let dir: string
 let server: https.Server
@@ -29,6 +37,8 @@ let accepted = 0
 const timers = new Set<ReturnType<typeof setInterval>>()
 
 beforeAll(async () => {
+    process.env.WEB2_INSECURE_TLS = "true"
+    Config.resetInstance()
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "domain-deadline-"))
     const { certPath, keyPath } = await generateSelfSignedCert(path.join(dir, "cert.pem"), path.join(dir, "key.pem"), {
         commonName: "localhost",
@@ -53,6 +63,9 @@ beforeAll(async () => {
 })
 
 afterAll(() => {
+    if (insecureBefore === undefined) delete process.env.WEB2_INSECURE_TLS
+    else process.env.WEB2_INSECURE_TLS = insecureBefore
+    Config.resetInstance()
     for (const timer of timers) clearInterval(timer)
     server.closeAllConnections?.()
     server.close()
@@ -140,4 +153,72 @@ describe("domain identity verification", () => {
             acquire.mockRestore()
         }
     })
+
+    // The parser takes the default https port only: the slow origin is axios
+    // answering nothing until the fetch's abort signal fires.
+    const slowOrigin = () =>
+        spyOn(axios, "get").mockImplementation(((_url: string, config: { signal: AbortSignal }) =>
+            new Promise((_resolve, reject) => {
+                if (config.signal.aborted) return reject(new Error("canceled"))
+                config.signal.addEventListener("abort", () => reject(new Error("canceled")))
+            })) as never)
+    const url = "https://localhost/.well-known/demos-cci.txt"
+
+    it("ends the fetch and frees its slot at the admission deadline", async () => {
+        const get = slowOrigin()
+        try {
+            const parser = await DomainProofParser.getInstance()
+            const before = Web2FetchLimiter.instance.stats().inflightTotal
+            const started = Date.now()
+            await expect(
+                withAdmissionDeadline(performance.now() + 600, () => parser.readData(url, { sender: "0xdef" })),
+            ).rejects.toThrow("Failed to fetch domain proof")
+            const took = Date.now() - started
+            expect(took).toBeGreaterThanOrEqual(550)
+            expect(took).toBeLessThan(3_000)
+            expect(Web2FetchLimiter.instance.stats().inflightTotal).toBe(before)
+        } finally {
+            get.mockRestore()
+        }
+    }, 10_000)
+
+    it("starts no fetch once the admission deadline has passed", async () => {
+        const acquire = spyOn(Web2FetchLimiter.instance, "acquire")
+        try {
+            const parser = await DomainProofParser.getInstance()
+            await expect(
+                withAdmissionDeadline(performance.now() - 1, () => parser.readData(url, { sender: "0xdef" })),
+            ).rejects.toThrow("deadline passed")
+            expect(acquire).not.toHaveBeenCalled()
+        } finally {
+            acquire.mockRestore()
+        }
+    })
+
+    it("gives one gossip source at most a quarter of the node's fetch slots, whatever the signers", async () => {
+        const get = slowOrigin()
+        try {
+            const total = (Web2FetchLimiter.instance as any).limits.maxInflightTotal as number
+            const share = Math.max(1, Math.floor(total / 4))
+            const parser = await DomainProofParser.getInstance()
+            const fetches = Array.from({ length: share }, (_, i) =>
+                withAdmissionCaller({ kind: "peer", id: "p1" }, () =>
+                    withAdmissionDeadline(performance.now() + 800, () => parser.readData(url, { sender: `0x${i}a` })),
+                ).catch(() => "ended"),
+            )
+            await new Promise(resolve => setTimeout(resolve, 200))
+            await expect(
+                withAdmissionCaller({ kind: "peer", id: "p1" }, () => parser.readData(url, { sender: "0xfresh" })),
+            ).rejects.toThrow(WEB2_FETCH_LIMITED)
+            await expect(
+                withAdmissionCaller({ kind: "peer", id: "p2" }, () =>
+                    withAdmissionDeadline(performance.now() + 300, () => parser.readData(url, { sender: "0xother" })),
+                ),
+            ).rejects.toThrow("Failed to fetch domain proof")
+            await Promise.all(fetches)
+            expect((Web2FetchLimiter.instance as any).sourceInflight.size).toBe(0)
+        } finally {
+            get.mockRestore()
+        }
+    }, 10_000)
 })

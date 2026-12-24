@@ -3,15 +3,10 @@ import type { ParamType } from "ethers"
 /** Largest EVM read reply, in bytes, the node decodes. */
 export const MAX_READ_REPLY_BYTES = 64 * 1024
 
-/**
- * Most bytes ethers may copy while decoding one read reply. ethers 6 copies
- * the whole reply on every word it reads (its inflation check builds its
- * error details eagerly) and the rest of a reader on every offset it follows,
- * so a reply's decode cost grows with its size squared, and with offsets that
- * point many elements at the same data, far beyond that. 64 MiB is about
- * 20 ms of decode on this thread; a 1,024-word reply takes half of it.
- */
+/** Bound reader copies, per-element decoding and address checksums together. */
 export const MAX_READ_DECODE_COST = 64 * 1024 * 1024
+const ELEMENT_COST = 8 * 1024
+const ADDRESS_COST = 128 * 1024
 
 const WORD = 32
 
@@ -36,7 +31,7 @@ function isDynamic(type: ParamType, memo: Map<ParamType, boolean>): boolean {
 }
 
 /**
- * What decoding `reply` as `types` costs ethers 6.16, in bytes copied, or
+ * What decoding `reply` as `types` costs ethers 6.16, in work units, or
  * null once it passes `limit` or the reply does not decode as `types`. It
  * walks the reply the way ethers' TupleCoder, ArrayCoder and
  * DynamicBytesCoder read it, without building any value, and stops as soon
@@ -50,6 +45,8 @@ export function replyDecodeCost(
     const root = reply.length
     const memo = new Map<ParamType, boolean>()
     let cost = 0
+    let elements = 0
+    let payload = 0
 
     const charge = (bytes: number) => {
         cost += bytes
@@ -79,8 +76,8 @@ export function replyDecodeCost(
     const unpack = (cur: Cursor, count: number, typeAt: (i: number) => ParamType) => {
         const base = sub(cur, 0)
         for (let i = 0; i < count; i++) {
-            // Each element costs ethers a coder and a result slot, read or not.
-            charge(WORD)
+            // Price each result slot against the expanded list, including repeated offsets.
+            charge(ELEMENT_COST + WORD * ++elements)
             const type = typeAt(i)
             if (isDynamic(type, memo)) decode(type, sub(base, readIndex(cur)))
             else decode(type, cur)
@@ -100,8 +97,15 @@ export function replyDecodeCost(
             const child = type.arrayChildren
             unpack(cur, count, () => child)
         } else if (type.baseType === "string" || type.baseType === "bytes") {
-            read(cur, readIndex(cur))
+            const length = readIndex(cur)
+            // An honest encoding holds each value's bytes once, so its values
+            // add up to no more than the reply. Offsets aliasing one value
+            // would have ethers copy and decode it once per alias.
+            payload += length
+            if (payload > root) throw new Refused()
+            read(cur, length)
         } else {
+            if (type.baseType === "address") charge(ADDRESS_COST)
             read(cur, WORD)
         }
     }
@@ -123,6 +127,7 @@ export function replyDecodeCost(
 export function readReplyRefusal(
     types: readonly ParamType[],
     raw: unknown,
+    budget?: { decodeCost: number },
 ): string | null {
     if (typeof raw !== "string") return "The call returned a reply that is not hex data"
     if (raw.length > 2 + 2 * MAX_READ_REPLY_BYTES) {
@@ -131,7 +136,9 @@ export function readReplyRefusal(
     if (!/^0x(?:[0-9a-fA-F]{2})*$/.test(raw)) {
         return "The call returned a reply that is not hex data"
     }
-    if (replyDecodeCost(types, Buffer.from(raw.slice(2), "hex")) === null) {
+    const cost = replyDecodeCost(types, Buffer.from(raw.slice(2), "hex"), budget?.decodeCost)
+    if (budget) budget.decodeCost -= cost ?? budget.decodeCost
+    if (cost === null) {
         return "The call returned a reply too costly to decode, or one that does not match the method's outputs"
     }
     return null

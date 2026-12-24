@@ -57,4 +57,20 @@ describe("xmEd25519Refusal", () => {
         expect(xmEd25519Refusal("evm", "0x00", undefined, "0xabc")).toBeNull()
         expect(xmEd25519Refusal("solana", "%%%", undefined, "not-base58-0OIl")).toBeNull()
     })
+
+    it("ignores non-string fields and over-long base58 inputs without decoding them", () => {
+        const arrayLike = { length: 1e8 } as unknown as string
+        const start = performance.now()
+        expect(xmEd25519Refusal("solana", arrayLike, undefined, bs58.encode(honest.publicKey))).toBeNull()
+        expect(xmEd25519Refusal("ton", arrayLike, hex(honest.publicKey), "EQ...")).toBeNull()
+        expect(xmEd25519Refusal("solana", b64(honestSig), undefined, arrayLike)).toBeNull()
+        expect(xmEd25519Refusal("ton", b64(honestSig), arrayLike, "EQ...")).toBeNull()
+        expect(xmEd25519Refusal("near", "z".repeat(1024), `ed25519:${bs58.encode(honest.publicKey)}`, "x.near")).toBeNull()
+        expect(xmEd25519Refusal("solana", b64(honestSig), undefined, "z".repeat(256))).toBeNull()
+        // A small-order NEAR key is still refused even when the signature exceeds base58 length.
+        expect(
+            xmEd25519Refusal("near", "z".repeat(1024), `ed25519:${bs58.encode(IDENTITY_KEY)}`, "x.near"),
+        ).not.toBeNull()
+        expect(performance.now() - start).toBeLessThan(100)
+    })
 })

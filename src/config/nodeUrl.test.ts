@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { isLoopbackHost } from "./nodeUrl"
+import { isLoopbackHost, parseNodeUrl } from "./nodeUrl"
 
 describe("isLoopbackHost", () => {
     it.each([
@@ -25,4 +25,33 @@ describe("isLoopbackHost", () => {
             expect(isLoopbackHost(host)).toBe(false)
         },
     )
+})
+
+describe("parseNodeUrl", () => {
+    it.each([
+        "http://192.0.2.1:53550",
+        "https://[2001:db8::1]:443",
+        "https://node.example",
+        "http://node.example:53550/",
+    ])("accepts %s", value => {
+        expect(parseNodeUrl(value)?.href).toBe(new URL(value).href)
+    })
+
+    it("limits the input to 2048 UTF-8 bytes", () => {
+        const base = "https://é.example"
+        const limit = base.padEnd(2047, " ")
+        expect(parseNodeUrl(limit)).not.toBeNull()
+        expect(parseNodeUrl(limit + " ")).toBeNull()
+        expect(parseNodeUrl("http://".padEnd(3000, "a"))).toBeNull()
+    })
+
+    it("limits the parsed hostname to 253 characters", () => {
+        const host = "a".repeat(63) + "."
+        const url = "https://" + host.repeat(3) + "b".repeat(61)
+        expect(parseNodeUrl(url)).not.toBeNull()
+        expect(parseNodeUrl(url + ".")).not.toBeNull()
+        expect(parseNodeUrl(url + ".:53550")).not.toBeNull()
+        expect(parseNodeUrl(url + "..")).toBeNull()
+        expect(parseNodeUrl(url + "b")).toBeNull()
+    })
 })

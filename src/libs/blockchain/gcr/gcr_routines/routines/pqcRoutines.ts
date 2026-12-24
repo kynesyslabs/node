@@ -1,5 +1,12 @@
 import { GCRMain } from "@/model/entities/GCRv2/GCR_Main"
 import { inheritedKeyRefusal } from "@/libs/identity/bucketKeys"
+import {
+    PQC_IDENTITY_MAX_ENTRIES,
+    PQC_IDENTITY_MAX_KEYS_PER_ALGORITHM,
+    pqcAssignEntryRefusal,
+} from "@/libs/identity/pqcBounds"
+import { isForkActive } from "@/forks/forkGates"
+import { getSharedState } from "@/utilities/sharedState"
 import { GCRResult } from "../../handleGCR"
 import { Repository } from "typeorm"
 import ensureGCRForUser from "../ensureGCRForUser"
@@ -19,9 +26,32 @@ export async function applyPqcIdentityAdd(
         }
     }
 
-    accountGCR.identities.pqc = accountGCR.identities.pqc || {}
+    const shapeBound = isForkActive("txShapeBinding", getSharedState.lastBlockNumber ?? 0)
+    if (shapeBound) {
+        if (identities.length === 0) {
+            return {
+                success: false,
+                message: "pqc identity payload must not be empty",
+            }
+        }
+        if (identities.length > PQC_IDENTITY_MAX_ENTRIES) {
+            return {
+                success: false,
+                message: `pqc identity payload has ${identities.length} entries, more than ${PQC_IDENTITY_MAX_ENTRIES}`,
+            }
+        }
+    }
+
+    const existingPqc = accountGCR.identities.pqc || {}
+    const addedByAlgorithm = new Map<string, Set<string>>()
 
     for (const identity of identities) {
+        if (!identity || typeof identity !== "object" || Array.isArray(identity)) {
+            return {
+                success: false,
+                message: "Invalid identity data: expected object",
+            }
+        }
         const { algorithm, address, signature, timestamp } = identity
 
         if (!algorithm || !address || !signature || !timestamp) {
@@ -34,13 +64,18 @@ export async function applyPqcIdentityAdd(
         const reservedKey = inheritedKeyRefusal({ algorithm })
         if (reservedKey) return { success: false, message: reservedKey }
 
-        accountGCR.identities.pqc[algorithm] =
-            accountGCR.identities.pqc[algorithm] || []
+        if (shapeBound) {
+            const entryRefusal = pqcAssignEntryRefusal(identity, { requireTimestamp: true })
+            if (entryRefusal) return { success: false, message: entryRefusal }
+        }
 
-        const keyExists = accountGCR.identities.pqc[algorithm].some(
-            (key: { address: string; signature: string }) =>
-                key.address === address,
-        )
+        const existingList = Array.isArray(existingPqc[algorithm]) ? existingPqc[algorithm] : []
+        const pending = addedByAlgorithm.get(algorithm) ?? new Set<string>()
+        const keyExists =
+            existingList.some(
+                (key: { address: string; signature: string }) =>
+                    key.address === address,
+            ) || pending.has(address)
 
         if (keyExists) {
             return {
@@ -49,6 +84,23 @@ export async function applyPqcIdentityAdd(
             }
         }
 
+        if (shapeBound && existingList.length + pending.size >= PQC_IDENTITY_MAX_KEYS_PER_ALGORITHM) {
+            return {
+                success: false,
+                message: `Account already has ${PQC_IDENTITY_MAX_KEYS_PER_ALGORITHM} ${algorithm} identities`,
+            }
+        }
+
+        pending.add(address)
+        addedByAlgorithm.set(algorithm, pending)
+    }
+
+    accountGCR.identities.pqc = existingPqc
+
+    for (const identity of identities) {
+        const { algorithm, address, signature, timestamp } = identity
+        accountGCR.identities.pqc[algorithm] =
+            accountGCR.identities.pqc[algorithm] || []
         accountGCR.identities.pqc[algorithm].push({
             address,
             signature,

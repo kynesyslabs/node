@@ -23,6 +23,7 @@ import type {
 } from "./types"
 import type { signedObject } from "../../../../node_modules/@kynesyslabs/demosdk/build/encryption/unifiedCrypto"
 import { PoolBusyError } from "./txValidatorPool.errors"
+import type { XmSignatureCheck, XmSignatureVerdict } from "../../identity/xmSignature"
 
 // Validate batches of every size go through the pool. The point of the pool
 // is to keep crypto work off the main event loop, not to amortize IPC; a
@@ -52,9 +53,11 @@ interface PendingRequest {
  * Which workers a sign or verify may use. Consensus signs and verifies on
  * the least-loaded worker of the whole pool; everything else (gossip, RPC,
  * peers) round-robins over the workers after slot 0, so a burst of their
- * requests never queues in front of consensus work on slot 0.
+ * requests never queues in front of consensus work on slot 0. Transactions
+ * a peer's merge hands us take the least-loaded worker after slot 0: they
+ * are consensus input, but their sender chooses how many there are.
  */
-export type PoolLane = "consensus" | "general"
+export type PoolLane = "consensus" | "merge" | "general"
 
 /**
  * Requests the general lane may hold waiting before verifyUnlessBusy
@@ -71,6 +74,9 @@ export const GENERAL_LANE_MAX_PENDING = 4096
  * key's own failure bucket.
  */
 export const GENERAL_LANE_RESERVED = 1024
+
+/** Cap on concurrent general-lane xm signature checks (`verifyXmSignatureUnlessBusy`). */
+export const XM_VERIFY_MAX_PENDING = GENERAL_LANE_MAX_PENDING / 4
 
 interface WorkerHandle {
     worker: Worker
@@ -129,16 +135,25 @@ function chunkContiguous<T>(items: T[], buckets: number): T[][] {
  *     to inline execution and logs a warning. (Defensive only; `start()`
  *     succeeding implies all workers are ready.)
  */
+/** The algorithms unifiedCrypto.verify knows. */
+const VERIFY_ALGORITHMS: ReadonlySet<unknown> = new Set(["ed25519", "falcon", "ml-dsa"])
+
 export default class TxValidatorPool {
     private static _instance: TxValidatorPool | null = null
     private workers: WorkerHandle[] = []
     private started = false
     private stopping = false
     private nodeShutdownTriggered = false
+    private xmVerifyPending = 0
 
     static getInstance(): TxValidatorPool {
         if (!this._instance) this._instance = new TxValidatorPool()
         return this._instance
+    }
+
+    /** Whether verify() has workers to run on. */
+    isRunning(): boolean {
+        return this.started && this.workers.length > 0
     }
 
     async start(
@@ -286,7 +301,9 @@ export default class TxValidatorPool {
             pending.resolve(msg.results)
         } else if (msg.type === "signResult") {
             pending.resolve(msg.signedObject)
-        } else if (msg.type === "verifyResult") {
+        } else if (msg.type === "verifyResult" || msg.type === "verifyXmSignatureResult") {
+            pending.resolve(msg.result)
+        } else if (msg.type === "verifyRelayTxResult") {
             pending.resolve(msg.result)
         }
     }
@@ -446,6 +463,9 @@ export default class TxValidatorPool {
                 "TxValidatorPool.verify() called but pool is not started",
             )
         }
+        // The algorithm comes from whoever sent the signature: one the crypto
+        // library does not know is an invalid signature, not a worker failure.
+        if (!VERIFY_ALGORITHMS.has(signed?.algorithm)) return false
         const handle = this.pickWorker(lane)
         if (!handle) {
             throw new Error("no workers available")
@@ -455,6 +475,27 @@ export default class TxValidatorPool {
             type: "verify",
             requestId,
             signedObject: signed,
+        })
+    }
+
+    /** Judge the complete relay transaction in a worker, including its hash. */
+    async verifyRelayTx(
+        tx: Transaction,
+        refuseSmallOrderEd25519: boolean,
+        lane: PoolLane = "consensus",
+    ): Promise<TxValidationResult> {
+        if (!this.started || this.workers.length === 0) {
+            throw new Error("TxValidatorPool.verifyRelayTx() called but pool is not started")
+        }
+        const handle = this.pickWorker(lane)
+        if (!handle) throw new Error("no workers available")
+        const requestId = randomUUID()
+        return this.dispatchOne<TxValidationResult>(handle, requestId, {
+            type: "verifyRelayTx",
+            requestId,
+            // Avoid cloning every nested object on the merge thread.
+            txJson: JSON.stringify(tx),
+            refuseSmallOrderEd25519,
         })
     }
 
@@ -473,6 +514,38 @@ export default class TxValidatorPool {
             : GENERAL_LANE_MAX_PENDING
         if (this.generalLanePending() >= cap) throw new PoolBusyError()
         return this.verify(signed)
+    }
+
+    /** Runs an xm signature check in a worker on `lane` without busy caps. */
+    async verifyXmSignature(
+        check: XmSignatureCheck,
+        lane: PoolLane = "general",
+    ): Promise<XmSignatureVerdict> {
+        if (!this.started || this.workers.length === 0) throw new PoolBusyError()
+        const handle = this.pickWorker(lane)
+        if (!handle) throw new Error("no workers available")
+        const requestId = randomUUID()
+        return this.dispatchOne<XmSignatureVerdict>(handle, requestId, {
+            type: "verifyXmSignature",
+            requestId,
+            check,
+        })
+    }
+
+    /** General-lane xm signature check refused with PoolBusyError at XM_VERIFY_MAX_PENDING or GENERAL_LANE_MAX_PENDING. */
+    async verifyXmSignatureUnlessBusy(check: XmSignatureCheck): Promise<XmSignatureVerdict> {
+        if (
+            this.xmVerifyPending >= XM_VERIFY_MAX_PENDING ||
+            this.generalLanePending() >= GENERAL_LANE_MAX_PENDING
+        ) {
+            throw new PoolBusyError()
+        }
+        this.xmVerifyPending++
+        try {
+            return await this.verifyXmSignature(check, "general")
+        } finally {
+            this.xmVerifyPending--
+        }
     }
 
     /**
@@ -605,6 +678,7 @@ export default class TxValidatorPool {
         if (lane === "consensus") return this.leastLoadedWorker()
         // With one worker there is nothing to reserve.
         const first = this.workers.length > 1 ? 1 : 0
+        if (lane === "merge") return this.leastLoadedWorker(first) ?? this.workers[0] ?? null
         const span = this.workers.length - first
         // Walk up to N slots in case some are temporarily empty (between
         // crash + respawn). Returns the first non-empty handle.
@@ -627,10 +701,11 @@ export default class TxValidatorPool {
         return pending
     }
 
-    /** Fewest pending requests wins; ties go to the lower slot, so slot 0. */
-    private leastLoadedWorker(): WorkerHandle | null {
+    /** Fewest pending requests from `fromSlot` on wins; ties go to the lower slot. */
+    private leastLoadedWorker(fromSlot = 0): WorkerHandle | null {
         let best: WorkerHandle | null = null
-        for (const handle of this.workers) {
+        for (let slot = fromSlot; slot < this.workers.length; slot++) {
+            const handle = this.workers[slot]
             if (handle && (!best || handle.pending.size < best.pending.size)) best = handle
         }
         return best

@@ -19,13 +19,17 @@ import type { Transaction, ValidityData } from "@kynesyslabs/demosdk/types"
 import Mempool from "src/libs/blockchain/mempool"
 import { SENDER, chainIs, handMade, onTheWire } from "src/libs/blockchain/validation/editBinding.fixtures"
 import { validateStorageProgramPayload } from "src/libs/blockchain/gcr/gcr_routines/GCRStorageProgramRoutines"
-import { TXS_MAX_BYTES } from "src/libs/gossip/topics"
+import { TXS_MAX_BYTES, TXS_MAX_KEY_NAMES } from "src/libs/gossip/topics"
 
 mockLogger("src/utilities/logger")
 installSubmissionMocks()
 
 // A publish is fire and forget: the mesh takes it whatever the receivers do.
 let gossipOn = true
+// No signing worker here: the relay signature is the envelope's own
+mock.module("src/libs/blockchain/validation/txRelay", () => ({
+    signTxRelay: async (validityData: any) => ({ ...validityData, relay_signature: validityData.signature }),
+}))
 mock.module("src/libs/gossip/GossipManager", () => ({
     __esModule: true,
     default: {
@@ -134,5 +138,13 @@ describe("RPC submission of a storage program, by its size on the tx topic", () 
         const overCap = { p: "é".repeat(1) + "x".repeat(TXS_MAX_BYTES - 9) }
         expect(onTheTopic(overCap).length).toBe(TXS_MAX_BYTES + 1)
         expect(gossipSizeRefusal(overCap as unknown as ValidityData)).toContain(`${TXS_MAX_BYTES}`)
+    })
+
+    it("refuses an envelope the topic validator would refuse for its member names", () => {
+        const names = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, 0]))
+        expect(gossipSizeRefusal({ p: names(TXS_MAX_KEY_NAMES - 8) } as unknown as ValidityData)).toBeNull()
+        expect(gossipSizeRefusal({ p: names(TXS_MAX_KEY_NAMES + 1) } as unknown as ValidityData)).toContain(
+            "distinct member names",
+        )
     })
 })

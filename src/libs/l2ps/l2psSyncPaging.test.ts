@@ -6,7 +6,7 @@
  * fixed number of pages.
  */
 
-import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
 
 const addTransaction = jest.fn(async () => ({ success: true }))
 
@@ -16,6 +16,13 @@ jest.mock("@/libs/blockchain/l2ps_mempool", () => ({
 }))
 
 jest.mock("@/libs/peer", () => ({ Peer: class {} }))
+
+let staked = true
+jest.mock("@/libs/consensus/stakedSet", () => ({ isStaked: async () => staked }))
+let rowRefusal: (tx: { hash: string }) => string | null = () => null
+jest.mock("@/libs/l2ps/syncedRowRefusal", () => ({
+    syncedL2PSRowRefusal: async (_uid: string, tx: { hash: string }) => rowRefusal(tx),
+}))
 
 jest.mock("@/utilities/sharedState", () => ({ getSharedState: {} }))
 
@@ -34,6 +41,7 @@ jest.mock("@/utilities/logger", () => ({
 import log from "@/utilities/logger"
 import {
     clearL2PSSyncCursors,
+    discoverL2PSParticipants,
     MAX_SYNC_CONTINUATIONS,
     MAX_SYNC_PAGES_PER_RUN,
     SYNC_PAGE_LIMIT,
@@ -63,11 +71,17 @@ const tx = (n: number) => ({
 })
 
 beforeEach(() => {
+    staked = true
+    rowRefusal = () => null
     clearL2PSSyncCursors()
     addTransaction.mockClear()
     // Far enough out that a continuation never fires inside a case that
     // does not wait for it.
     setL2PSSyncContinueDelay(60_000)
+})
+
+afterEach(() => {
+    setL2PSSyncContinueDelay(1_000)
 })
 
 describe("syncL2PSWithPeer", () => {
@@ -199,6 +213,80 @@ describe("syncL2PSWithPeer", () => {
         expect(cursors).toEqual([0, 0])
     })
 
+    it("stores 12,001 distinct small rows after a single peer discovery", async () => {
+        setL2PSSyncContinueDelay(1)
+        const total = 12_001
+        const limits = new Set<number>()
+        const peer = {
+            identity: "new-peer",
+            async call(request: any) {
+                const { message, data } = request.params[0]
+                if (message === "getL2PSParticipationById") {
+                    return { result: 200, response: { participating: true } }
+                }
+                const { cursor, limit } = data
+                limits.add(limit)
+                const nextCursor = Math.min(cursor + limit, total)
+                const transactions = Array.from({ length: nextCursor - cursor }, (_, i) => tx(cursor + i + 1))
+                return { result: 200, response: { transactions, nextCursor, hasMore: nextCursor < total } }
+            },
+        }
+
+        await discoverL2PSParticipants([peer as never], ["new-subnet"])
+        for (let i = 0; i < 400 && addTransaction.mock.calls.length < total; i++) {
+            await new Promise(r => setTimeout(r, 5))
+        }
+        expect(limits).toEqual(new Set([32]))
+        expect(addTransaction).toHaveBeenCalledTimes(total)
+        const hashes = addTransaction.mock.calls.map((call: any[]) => call[1].hash)
+        expect(hashes).toEqual(Array.from({ length: total }, (_, i) => hex(i + 1)))
+    })
+
+    for (const [response, extra] of [
+        ["Connection refused", { code: "ECONNREFUSED", url: "http://localhost" }],
+        ["Connection lost", { code: "ECONNRESET", transport: "omni" }],
+    ] as const) {
+        it(`does not schedule a busy retry for ${response}`, async () => {
+            setL2PSSyncContinueDelay(1)
+            let calls = 0
+            const peer = {
+                identity: extra.code,
+                async call() {
+                    calls++
+                    return { result: 503, response, extra, require_reply: false }
+                },
+            }
+            await syncL2PSWithPeer(peer as never, "subnet-1")
+            await Bun.sleep(50)
+            expect(calls).toBe(1)
+        })
+    }
+
+    it("delays busy retries at the last successful cursor and stops at the continuation budget", async () => {
+        setL2PSSyncContinueDelay(10)
+        const cursors: number[] = []
+        const peer = {
+            identity: "busy-peer",
+            async call(request: any) {
+                cursors.push(request.params[0].data.cursor)
+                if (cursors.length === 1) {
+                    return { result: 200, response: { transactions: [tx(1)], nextCursor: 7, hasMore: true } }
+                }
+                return { result: 503, extra: { reason: "busy" }, response: { error: "busy", retryAfterSeconds: 86400, nextCursor: 99 } }
+            },
+        }
+
+        const started = Date.now()
+        await syncL2PSWithPeer(peer as never, "subnet-1")
+        expect(cursors).toEqual([0, 7])
+        for (let i = 0; i < 200 && cursors.length < MAX_SYNC_CONTINUATIONS + 2; i++) {
+            await Bun.sleep(5)
+        }
+        expect(Date.now() - started).toBeGreaterThanOrEqual(8 * MAX_SYNC_CONTINUATIONS)
+        await Bun.sleep(100)
+        expect(cursors).toEqual([0, ...Array(MAX_SYNC_CONTINUATIONS + 1).fill(7)])
+    })
+
     it("stops scheduling its own runs against a peer that never runs out", async () => {
         // A peer answering "more" with a rising cursor for ever would keep
         // this node pulling and storing its pages without end.
@@ -282,3 +370,43 @@ describe("synced rows with a malformed hash", () => {
         expect(String(dropped[0][0])).toContain("Dropped 3 ")
     })
 })
+
+describe("sync sources and rows", () => {
+    it("does not ask a peer that is not a staked validator for rows", async () => {
+        staked = false
+        const { peer, cursors } = peerServing(() => ({ transactions: [tx(1)], nextCursor: 1, hasMore: false }))
+        await syncL2PSWithPeer(peer, "subnet-1")
+        expect(cursors).toEqual([])
+        expect(addTransaction).not.toHaveBeenCalled()
+    })
+
+    it("stores only the rows that are valid transactions of the subnet", async () => {
+        rowRefusal = row => (row.hash === hex(2) ? null : "does not decrypt")
+        const { peer } = peerServing(() => ({ transactions: [tx(1), tx(2), tx(3)], nextCursor: 1, hasMore: false }))
+        await syncL2PSWithPeer(peer, "subnet-1")
+        expect(addTransaction).toHaveBeenCalledTimes(1)
+    })
+
+    it("asks for a page again when its rows cannot be judged now", async () => {
+        rowRefusal = () => {
+            throw new Error("state read failed")
+        }
+        const { peer, cursors } = peerServing(() => ({ transactions: [tx(1)], nextCursor: 5, hasMore: true }))
+        await syncL2PSWithPeer(peer, "subnet-1")
+        rowRefusal = () => null
+        await syncL2PSWithPeer(peer, "subnet-1")
+        expect(cursors.slice(0, 2)).toEqual([0, 0])
+        expect(addTransaction).toHaveBeenCalled()
+    })
+
+    it("does not take an unstaked peer that claims participation as a participant", async () => {
+        staked = false
+        const peer = {
+            identity: "free-key",
+            call: jest.fn(async () => ({ result: 200, response: { participating: true } })),
+        }
+        const found = await discoverL2PSParticipants([peer as never], ["subnet-x"])
+        expect(found.get("subnet-x")).toEqual([])
+    })
+})
+

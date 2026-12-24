@@ -74,11 +74,13 @@ mock.module("src/libs/network/txSubmission", () => ({
 mock.module("./records", () => ({
     buildHeightsRecord: async () => ({}),
     isHeightsRecordShape: () => false,
+    isCanonicalPubkey: () => true,
 }))
 let blockValidation: { result: string; knownHash?: string; block?: unknown } = { result: "ignore" }
 let heightsValidation: { result: string } | Error = { result: "ignore" }
 const confirmedHashes: string[] = []
 const applyingBlocks = new Set<string>()
+let txValidation: { result: string; validityData?: unknown } = { result: "reject" }
 mock.module("./validators", () => ({
     validateBlockMessage: async () => blockValidation,
     applyingBlocks,
@@ -87,11 +89,12 @@ mock.module("./validators", () => ({
         if (heightsValidation instanceof Error) throw heightsValidation
         return heightsValidation
     },
-    validateTxMessage: async () => ({ result: "reject" }),
+    validateTxMessage: async () => txValidation,
 }))
 const degradedGauge: boolean[] = []
 let relaunchFailures = 0
 let recoveries = 0
+const recordVerdict = mock(() => undefined)
 mock.module("./metrics", () => ({
     registerGossipMetrics: () => undefined,
     countHeightsRecord: () => undefined,
@@ -110,7 +113,7 @@ mock.module("./metrics", () => ({
         degradedGauge.push(d)
     },
     countInbound: () => undefined,
-    recordVerdict: () => undefined,
+    recordVerdict,
     countSilenceProbe: () => undefined,
 }))
 
@@ -219,6 +222,48 @@ afterEach(async () => {
 })
 
 describe("GossipManager sidecar lifecycle", () => {
+    it("records the sidecar's tx depth refusals once per stats batch", async () => {
+        const gm = manager() as any
+        recordVerdict.mockClear()
+        await gm.onIpcMessage({ type: "stats", txDepthRefusals: 3 })
+        await gm.onIpcMessage({ type: "stats", txDepthRefusals: 0 })
+        expect(recordVerdict).toHaveBeenCalledTimes(1)
+        expect(recordVerdict).toHaveBeenCalledWith("txs", "depth_refusal", 3)
+    })
+
+    it("admits a gossiped tx as its verified publisher, whatever peer ID authored the message", async () => {
+        const { admissionCaller } = await import("src/libs/network/admissionCaller")
+        const gm = manager() as any
+        spyOn(gm, "send").mockImplementation(() => undefined)
+        const callers: unknown[] = []
+        spyOn(gm, "applyTx").mockImplementation(async () => { callers.push(admissionCaller()) })
+        txValidation = {
+            result: "accept",
+            validityData: { rpc_public_key: { data: "0x" + "AB".repeat(32) }, data: { transaction: { hash: "01" } } },
+        }
+        try {
+            await gm.onGossipMessage("demos/txs/1", Buffer.from("{}"), "12D3KooWfirst")
+            await gm.onGossipMessage("demos/txs/1", Buffer.from("{}"), "12D3KooWsecond")
+        } finally {
+            txValidation = { result: "reject" }
+        }
+        expect(callers).toEqual([
+            { kind: "peer", id: "ab".repeat(32) },
+            { kind: "peer", id: "ab".repeat(32) },
+        ])
+    })
+
+    it("answers a message dropped at its topic's in-flight cap, so the sidecar's verdict slot is freed", async () => {
+        const gm = manager() as any
+        const sent: Array<Record<string, unknown>> = []
+        spyOn(gm, "send").mockImplementation((m: Record<string, unknown>) => { sent.push(m) })
+        spyOn(gm.inflight, "claim").mockImplementation(() => false)
+        const handled = spyOn(gm, "onIpcMessage").mockImplementation(async () => undefined)
+        gm.onIpcData(Buffer.from(JSON.stringify({ type: "message", topic: "demos/txs/1", id: "m1", data: "" }) + "\n"))
+        expect(handled).not.toHaveBeenCalled()
+        expect(sent).toEqual([{ type: "verdict", id: "m1", result: "ignore" }])
+    })
+
     it("allows retry after applying is skipped or fails", async () => {
         const gm = manager() as any
         const send = spyOn(gm, "send").mockImplementation(() => undefined)

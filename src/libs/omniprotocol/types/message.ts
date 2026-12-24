@@ -18,6 +18,10 @@ export interface ParsedOmniMessage<TPayload = unknown> {
     header: OmniMessageHeader
     auth: AuthBlock | null // Present if Flags bit 0 = 1
     payload: TPayload
+    budgetRejected?: boolean
+    largeUntrustedNodeCall?: boolean
+    /** An answer frame no request of ours waits for, dropped from its header with no payload read. */
+    unsolicited?: boolean
 }
 
 export interface SendOptions {
@@ -37,6 +41,8 @@ export interface ReceiveContext {
     receivedAt?: number
     requiresAuth?: boolean
     isAuthenticated?: boolean
+    /** Whether the identity this connection proved is a validator, once the chain has answered. */
+    isProvenValidator?: () => Promise<boolean>
 }
 
 export interface HandlerContext<TPayload = unknown> {

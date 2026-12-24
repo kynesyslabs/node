@@ -8,7 +8,13 @@ import path from "node:path"
 import { createHash } from "node:crypto"
 import { inspect } from "node:util"
 import readline from "node:readline"
-import { BlockPolicy, BLOCKS_TOPIC } from "./blockPolicy.js"
+import {
+    BlockPolicy,
+    BLOCKS_TOPIC,
+    PRECOMMITS_TOPIC,
+    txDepthValidator,
+    validatePrecommitShape,
+} from "./blockPolicy.js"
 
 import { createLibp2p } from "libp2p"
 import { tcp } from "@libp2p/tcp"
@@ -27,23 +33,27 @@ import {
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 
 import { parseTopicLimits, topicValidatorsFor, withinTopicLimit } from "./limits.js"
+import { SourceBudget, TX_SOURCE_BUDGET, TX_STALE_PENALTY } from "./sourceBudget.js"
 import { keepScoreOnReconnect, peerScoring, VERDICT_TIMEOUT_MS, Verdicts } from "./verdicts.js"
 
 // v3: a message carries an id the parent answers with a verdict, which a v2
 // parent does not send.
-const PROTOCOL_VERSION = 3
+// v4: the precommits topic, which a v3 sidecar does not carry.
+const PROTOCOL_VERSION = 4
 const HEIGHTS_TOPIC = "demos/heights/1"
 const TXS_TOPIC = "demos/txs/1"
 // Subscribed on command from the Bun side: only staked nodes ingest txs.
-const ALWAYS_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC]
-const ALL_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC]
+const ALWAYS_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, PRECOMMITS_TOPIC]
+const ALL_TOPICS = [HEIGHTS_TOPIC, BLOCKS_TOPIC, TXS_TOPIC, PRECOMMITS_TOPIC]
 // Reserved for phase 2: set_validators, request, respond
 
 // Messages per topic held for the parent's verdict, at most, and an eighth of
 // that per peer; at the parent's size bounds that is blocks 64 x (1 MiB +
 // 4 KiB) = 64.25 MiB, txs 128 x 256 KiB = 32 MiB, heights 256 x 1 KiB. One
 // height brings a block copy from each committee member that finalised it.
-const PENDING_VERDICTS = { [BLOCKS_TOPIC]: 64, [TXS_TOPIC]: 128, [HEIGHTS_TOPIC]: 256 }
+const PENDING_VERDICTS = {
+    [BLOCKS_TOPIC]: 64, [TXS_TOPIC]: 128, [HEIGHTS_TOPIC]: 256, [PRECOMMITS_TOPIC]: 256,
+}
 
 const PORT = parseInt(process.env.GOSSIP_PORT ?? "9095", 10)
 const KEY_FILE = process.env.GOSSIP_KEY_FILE ?? ".demos_gossip_key"
@@ -80,18 +90,19 @@ const ALLOW_PUBLISH_TO_ZERO_PEERS = true
 
 const slog = (msg) => process.stderr.write(`[SIDECAR] ${msg}\n`)
 
-// The parent's per-topic size bounds. Without them an oversized message
+// The parent's size and tx depth bounds. Without them an oversized message
 // would be relayed across the mesh and only dropped by each node after
 // delivery, so the sidecar does not start.
-let topicLimits
+let topicLimits, validateTxDepth
 try {
+    validateTxDepth = txDepthValidator(process.env.GOSSIP_TX_ENVELOPE_DEPTH, noteTxDepthRefusal)
     topicLimits = parseTopicLimits(process.env.GOSSIP_TOPIC_MAX_BYTES, ALL_TOPICS)
 } catch (e) {
-    slog(`cannot start without topic size bounds: ${e.message}`)
+    slog(`cannot start without topic bounds: ${e.message}`)
     process.exit(1)
 }
 
-const OVERSIZED_LOG_INTERVAL_MS = 30_000
+const REFUSAL_LOG_INTERVAL_MS = 30_000
 let oversizedSinceLog = 0
 let lastOversizedLogAt = 0
 
@@ -100,12 +111,26 @@ let lastOversizedLogAt = 0
 function noteOversized(topic, length) {
     oversizedSinceLog++
     const now = Date.now()
-    if (now - lastOversizedLogAt < OVERSIZED_LOG_INTERVAL_MS) return
+    if (now - lastOversizedLogAt < REFUSAL_LOG_INTERVAL_MS) return
     slog(
         `refused ${oversizedSinceLog} oversized message(s) before relay; last: ${length} bytes on ${topic}`,
     )
     lastOversizedLogAt = now
     oversizedSinceLog = 0
+}
+
+let txDepthRefusals = 0
+let depthRefusalsSinceLog = 0
+let lastDepthLogAt = 0
+
+function noteTxDepthRefusal() {
+    txDepthRefusals++
+    depthRefusalsSinceLog++
+    const now = Date.now()
+    if (now - lastDepthLogAt < REFUSAL_LOG_INTERVAL_MS) return
+    slog(`refused ${depthRefusalsSinceLog} message(s) over the depth limit on ${TXS_TOPIC}`)
+    lastDepthLogAt = now
+    depthRefusalsSinceLog = 0
 }
 
 function componentLogger() {
@@ -223,8 +248,14 @@ const blockPolicy = new BlockPolicy(Date.now, Number.isInteger(sourceBlockBurst)
     : {})
 // Before any subscription, so no message is forwarded unchecked. A block is
 // held to its size bound before the known-block check parses it.
+const txSources = new SourceBudget(TX_SOURCE_BUDGET)
+verdicts.onStale = (topic, source, bytes) => {
+    if (topic === TXS_TOPIC) txSources.drain(source, bytes * TX_STALE_PENALTY)
+}
 const topicValidators = topicValidatorsFor(ALL_TOPICS, topicLimits, noteOversized, {
+    [TXS_TOPIC]: (peer, msg) => txSources.take(peer, msg.data.length) ? validateTxDepth(peer, msg) : "ignore",
     [BLOCKS_TOPIC]: (peer, msg) => blockPolicy.validate(peer, msg),
+    [PRECOMMITS_TOPIC]: validatePrecommitShape,
 })
 for (const [topic, validate] of topicValidators) {
     pubsub.topicValidators.set(topic, validate)
@@ -261,7 +292,9 @@ function statsPayload() {
         }
         inboundSinceLastStats[topic] = 0
     }
-    return { connections: node.getConnections().length, perTopic, lastInboundAt }
+    const stats = { connections: node.getConnections().length, perTopic, lastInboundAt, txDepthRefusals }
+    txDepthRefusals = 0
+    return stats
 }
 
 node.addEventListener("peer:connect", (evt) => {
@@ -286,11 +319,16 @@ pubsub.addEventListener("gossipsub:message", (evt) => {
     const { msg, msgId, propagationSource } = evt.detail
     inboundSinceLastStats[msg.topic] = (inboundSinceLastStats[msg.topic] ?? 0) + 1
     lastInboundAt = Date.now()
-    const held = verdicts.hold(msg.topic, msgId, propagationSource.toString())
+    const held = verdicts.hold(msg.topic, msgId, propagationSource.toString(), msg.data.length)
+    // A transaction the node cannot judge now is dropped, not handed over
+    // to be parsed anyway; blocks and heights still go, as sync relies on them.
+    if (!held && msg.topic === TXS_TOPIC) return
     send({
         type: "message",
         topic: msg.topic,
         from: msg.from?.toString?.() ?? "",
+        // The connected peer that handed it over, which pays for it
+        source: propagationSource.toString(),
         data: Buffer.from(msg.data).toString("base64"),
         // Only a held message is answered; verdicts.js answered the rest.
         ...(held && { id: msgId }),
@@ -304,7 +342,7 @@ async function handleCommand(cmd) {
             break
         }
         case "verdict": {
-            verdicts.settle(cmd.id, cmd.result)
+            verdicts.settle(cmd.id, cmd.result, cmd.stale === true)
             break
         }
         case "hello": {

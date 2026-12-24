@@ -23,7 +23,8 @@ mock.module("src/utilities/sharedState", () => ({ getSharedState: { publicKeyHex
 mock.module("src/libs/consensus/mergePeerEligibility", () => ({
     isMergePeerEligible: async (key: string) => key.toLowerCase() === STAKED,
 }))
-mock.module("src/libs/blockchain/mempool", () => ({ __esModule: true, default: { receive } }))
+const unpooledAtRound = jest.fn(async (hashes: string[]) => hashes.filter(hash => hash !== "0xheld"))
+mock.module("src/libs/blockchain/mempool", () => ({ __esModule: true, default: { receive, unpooledAtRound } }))
 mock.module("src/libs/consensus/v2/routines/peerlistMerge", () => ({
     contributePeerlist,
     localPeerlistContribution: async () => ["obs"],
@@ -42,7 +43,8 @@ mock.module("./endpointConsensus", () => ({ handleConsensusRequest: jest.fn() })
 mock.module("./endpointL2PSHash", () => ({ handleL2PSHashUpdate: jest.fn() }))
 
 const { default: ServerHandlers } = await import("./endpointHandlers")
-const { __resetMergeBudget, chargeMerge } = await import("./mergeBudget")
+const { __resetMergeBudget, chargeMerge, reserveMergeBytes } = await import("./mergeBudget")
+const { MERGE_BYTES_BURST } = await import("src/utilities/constants")
 
 const envelope = (txs: unknown[]) => [{ txs, peerlist: [], blockRef: 5 }]
 
@@ -100,6 +102,32 @@ describe("handleMempool payload shape", () => {
         const res = await ServerHandlers.handleMempool("junk", STAKED)
         expect(res.result).toBe(400)
         expect(receive).not.toHaveBeenCalled()
+    })
+
+    it("answers a pool sent as hashes with the txs the sender lacks and the hashes it wants", async () => {
+        receive.mockImplementationOnce(async () => ({
+            success: true,
+            mempool: [{ hash: "0xheld" }, { hash: "0xours" }],
+        }))
+        const res = await ServerHandlers.handleMempool(
+            [{ txs: [], peerlist: [], blockRef: 5, have: ["0xheld", "0xtheirs"] }],
+            STAKED,
+        )
+        expect(res.result).toBe(200)
+        const reply = res.response as { txs: Array<{ hash: string }>; want: string[] }
+        expect(reply.txs.map(t => t.hash)).toEqual(["0xours"])
+        expect(reply.want).toEqual(["0xtheirs"])
+    })
+
+    it("names no wanted hashes to a sender that sent none, and refuses hashes that are not strings", async () => {
+        receive.mockImplementation(async () => ({ success: true, mempool: [] }))
+        const plain = await ServerHandlers.handleMempool(envelope([]), STAKED)
+        expect((plain.response as { want?: unknown }).want).toBeUndefined()
+        const bad = await ServerHandlers.handleMempool(
+            [{ txs: [], peerlist: [], blockRef: 5, have: ["0xa", 7] }],
+            STAKED,
+        )
+        expect(bad.result).toBe(400)
     })
 
     it("replies with no more of its pool than one frame carries", async () => {
@@ -195,5 +223,25 @@ describe("handleMempool sender budget", () => {
         const res = await ServerHandlers.handleMempool(envelope(full), STAKED)
         expect(res.result).toBe(429)
         expect(res.response).toBe("Mempool exchange over budget")
+    })
+
+    it("charges merge bytes before refusing an oversized tx list", async () => {
+        const oversized = Array.from({ length: 10_001 }, (_, i) => ({ hash: `0x${i}` }))
+        const rawBytes = 16 * 1024 * 1024
+        expect((await ServerHandlers.handleMempool(envelope(oversized), STAKED, { rawBytes })).result).toBe(400)
+        expect((await ServerHandlers.handleMempool(envelope(oversized), STAKED, { rawBytes })).result).toBe(400)
+        expect((await ServerHandlers.handleMempool(envelope(oversized), STAKED, { rawBytes })).result).toBe(429)
+        expect(receive).not.toHaveBeenCalled()
+    })
+
+    it("respects bytes already reserved by an earlier layer", async () => {
+        const payload = envelope([{ hash: "0x1", data: "x".repeat(1024) }])
+        expect(reserveMergeBytes(STAKED, MERGE_BYTES_BURST)).toBeNull()
+        const res = await ServerHandlers.handleMempool(payload, STAKED, {
+            rawBytes: 2048,
+            reservedBytes: 2048,
+        })
+        expect(res.result).toBe(200)
+        expect(receive).toHaveBeenCalledTimes(1)
     })
 })

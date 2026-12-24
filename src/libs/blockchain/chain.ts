@@ -146,6 +146,12 @@ export default class Chain {
         return txOps.getTransactionsFromHashes(hashes)
     }
 
+    static async getTransactionResultsFromHashes(
+        hashes: string[],
+    ): Promise<txOps.TransactionResultRow[]> {
+        return txOps.getTransactionResultsFromHashes(hashes)
+    }
+
     static async getTransactionSizes(hashes: string[]): Promise<Map<string, number>> {
         return txOps.getTransactionSizes(hashes)
     }
@@ -169,7 +175,30 @@ export default class Chain {
         position?: number,
         pendingGCR?: PendingGCRWrite,
     ): Promise<Blocks> {
-        return blockOps.insertBlock(block, blockTxs, position, pendingGCR)
+        // Our precommit is read before the save, while the vote book still holds this height.
+        const precommits = await import("src/libs/gossip/precommits").catch(() => null)
+        let own: string | undefined
+        try {
+            own = precommits?.ownPrecommit(block)
+        } catch {
+            own = undefined
+        }
+        const stored = await blockOps.insertBlock(block, blockTxs, position, pendingGCR)
+        void precommits?.onBlockStored(block, own)
+        return stored
+    }
+
+    static async getBlockCertificate(number: number) {
+        return blockOps.getBlockCertificate(number)
+    }
+
+    static async addBlockSignature(
+        number: number,
+        hash: string,
+        signer: string,
+        signature: string,
+    ): Promise<boolean> {
+        return blockOps.addBlockSignature(number, hash, signer, signature)
     }
 
     static async insertTransaction(transaction: Transaction): Promise<boolean> {

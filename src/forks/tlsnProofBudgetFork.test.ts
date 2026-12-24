@@ -235,6 +235,34 @@ describe("tlsnProofBudget", () => {
         expect(getSharedState.forkConfig.tlsnProofBudget.activationHeight).toBe(7)
     })
 
+    it("schedules tlsnRefusalAccounting at 0 in both genesis files, and refuses it before nonceIntegrity or tlsnProofBudget", () => {
+        for (const genesis of [template, devnet]) {
+            expect(genesis.forks.tlsnRefusalAccounting).toEqual({ activationHeight: 0 })
+        }
+        const refused: [Record<string, number | null>, string][] = [
+            [{ nonceIntegrity: null, tlsnProofBudget: 0 }, "nonceIntegrity is not scheduled"],
+            [{ nonceIntegrity: 0, tlsnProofBudget: 9 }, "tlsnProofBudget is scheduled only at 9"],
+        ]
+        for (const [forks, message] of refused) {
+            getSharedState.forkConfig = cloneDefaultForkConfig()
+            const schedule = Object.fromEntries(
+                Object.entries(forks).map(([name, h]) => [name, { activationHeight: h }]),
+            )
+            expect(() =>
+                loadForkConfigFromGenesis({ forks: { ...schedule, tlsnRefusalAccounting: { activationHeight: 5 } } }),
+            ).toThrow(`tlsnRefusalAccounting is scheduled at 5 but ${message}`)
+        }
+        getSharedState.forkConfig = cloneDefaultForkConfig()
+        loadForkConfigFromGenesis({
+            forks: {
+                nonceIntegrity: { activationHeight: 0 },
+                tlsnProofBudget: { activationHeight: 5 },
+                tlsnRefusalAccounting: { activationHeight: 5 },
+            },
+        })
+        expect(getSharedState.forkConfig.tlsnRefusalAccounting.activationHeight).toBe(5)
+    })
+
     it("verifies no more identity links of a block than its budget; the rest fail without a verify", async () => {
         const block = await links(0, N + 4)
         const out = await applyBlock(101, block)
@@ -381,13 +409,19 @@ describe("the block's grant of presentation checks", () => {
             gcr_edits: edits.map(([context, operation]) => ({ type: "identity", context, operation, account: from })),
         },
     })
-    const storeTx = (hash: string, from: string, nonce: number): any => ({
+    const storeTx = (hash: string, from: string, nonce: number, args?: unknown[]): any => ({
         hash,
         content: {
             type: "native",
             from_ed25519_address: from,
             nonce,
-            data: ["native", { nativeOperation: "tlsn_store", args: ["00".repeat(32), "{}", "onchain"] }],
+            data: [
+                "native",
+                {
+                    nativeOperation: "tlsn_store",
+                    args: args ?? ["00".repeat(32), JSON.stringify({ version: "0.1.0-alpha.12", data: HEX }), "onchain"],
+                },
+            ],
             gcr_edits: [],
         },
     })
@@ -426,6 +460,109 @@ describe("the block's grant of presentation checks", () => {
         expect(grantedChecks(grant, "x1")).toEqual({ used: 0, limit: 0 })
         expect(grantedChecks(grant, "a4")).toEqual({ used: 0, limit: 0 })
         expect(grantedChecks(undefined, "a1")).toBeUndefined()
+    })
+
+    it("excludes invalid-argument stores only when tlsnRefusalAccounting and tlsnVerified are active", () => {
+        const invalid = [
+            storeTx("bad-token", A, 1, ["bad", JSON.stringify({ version: "0.1.0-alpha.12", data: HEX }), "onchain"]),
+            storeTx("bad-storage", A, 2, ["00".repeat(32), JSON.stringify({ version: "0.1.0-alpha.12", data: HEX }), "ipfs"]),
+            storeTx("bad-proof", B, 1, ["00".repeat(32), "{}", "onchain"]),
+        ]
+        const valid = storeTx("good", B, 2)
+
+        // Dormant tlsnRefusalAccounting (default): preserves pre-fork grant behavior even with tlsnVerified active.
+        expect(DEFAULT_FORK_CONFIG.tlsnRefusalAccounting.activationHeight).toBeNull()
+        const preAccounting = grantPresentationChecks([...invalid, valid], 101)
+        for (const tx of invalid) expect(preAccounting.get(tx.hash)).toEqual({ used: 0, limit: 1 })
+        expect(preAccounting.get("good")).toEqual({ used: 0, limit: 1 })
+
+        // Active tlsnRefusalAccounting + tlsnVerified: invalid-argument stores get no slot.
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: 100 }
+        const postFork = grantPresentationChecks([...invalid, valid], 101)
+        for (const tx of invalid) expect(postFork.has(tx.hash)).toBe(false)
+        expect(postFork.get("good")).toEqual({ used: 0, limit: 1 })
+
+        // Dormant tlsnVerified: grantPresentationChecks counts every tlsn_store.
+        getSharedState.forkConfig.tlsnVerified = { ...getSharedState.forkConfig.tlsnVerified, activationHeight: null }
+        const preFork = grantPresentationChecks([...invalid, valid], 101)
+        for (const tx of invalid) expect(preFork.get(tx.hash)).toEqual({ used: 0, limit: 1 })
+        expect(preFork.get("good")).toEqual({ used: 0, limit: 1 })
+    })
+
+    it("under tlsnRefusalAccounting grants the stores before the free identity links", () => {
+        const key = (i: number) => "0x" + i.toString(16).padStart(2, "0").repeat(32)
+        // Two links of 4 checks each would take the whole budget ahead of the store.
+        const links = [identityTx("l1", key(1), 1, Array(4).fill(["tlsn", "add"])), identityTx("l2", key(2), 1, Array(4).fill(["tlsn", "add"]))]
+        const store = storeTx("s1", key(3), 1)
+        const before = grantPresentationChecks([...links, store], 101)
+        expect([...before.values()].reduce((sum, c) => sum + c.limit, 0)).toBeLessThanOrEqual(N)
+
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: 100 }
+        for (const height of [101, 102, 103, 104]) {
+            const grant = grantPresentationChecks([...links, store], height)
+            expect(grant.get("s1")).toEqual({ used: 0, limit: 1 })
+            expect(grant.size).toBe(2)
+        }
+
+        // Nine stores from nine senders: the ninth does not fit, and its sender's link gets no turn after.
+        const stores = Array.from({ length: 9 }, (_, i) => storeTx(`s${i + 10}`, key(i + 10), 1))
+        const late = stores.map(tx => ({ tx, link: identityTx(`l${tx.hash}`, tx.content.from_ed25519_address, 2, [["tlsn", "add"]]) }))
+        const grant = grantPresentationChecks([...stores, ...late.map(l => l.link)], 101)
+        const left = stores.filter(tx => !grant.has(tx.hash))
+        expect(left).toHaveLength(1)
+        expect(grant.has(`l${left[0].hash}`)).toBe(false)
+        expect(grant.size).toBe(8)
+    })
+
+    it("under tlsnRefusalAccounting keeps a sender's stores after its link behind that link", () => {
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: 100 }
+        // A link at nonce 1, then N stores: the stores alone would fill the budget.
+        const block = [
+            identityTx("link", A, 1, [["tlsn", "add"]]),
+            ...Array.from({ length: N }, (_, i) => storeTx(`after${i}`, A, i + 2)),
+        ]
+        for (const height of [101, 102, 103]) {
+            const grant = grantPresentationChecks(block, height)
+            expect(grant.get("link")).toEqual({ used: 0, limit: 1 })
+            expect([...grant.keys()]).toEqual(["link", ...Array.from({ length: N - 1 }, (_, i) => `after${i}`)])
+        }
+        // A store before the link still takes its turn ahead of other senders' links.
+        const lead = [storeTx("first", B, 1), identityTx("then", B, 2, Array(N).fill(["tlsn", "add"]))]
+        const grant = grantPresentationChecks(lead, 101)
+        expect(grant.get("first")).toEqual({ used: 0, limit: 1 })
+        expect(grant.has("then")).toBe(false)
+    })
+})
+
+describe("charging stores refused in prepareTlsnTransitions under tlsnRefusalAccounting", () => {
+    it("charges fee and nonce only when both nonceIntegrity and tlsnRefusalAccounting are active", async () => {
+        const block = await stores(N + 2) // nonces 8..17
+
+        // Active nonceIntegrity, dormant tlsnRefusalAccounting: preserves pre-fork behavior (0 fee, nonce unchanged).
+        getSharedState.forkConfig.nonceIntegrity = { ...getSharedState.forkConfig.nonceIntegrity, activationHeight: 100 }
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: null }
+        const dormant = await applyBlock(101, block)
+        expect(dormant.failedTxs).toHaveLength(N + 2)
+        expect(dormant.nonceChargedTxs).toEqual([])
+        expect(caches.accounts.get(SENDER).nonce).toBe(7)
+        expect(caches.accounts.get(SENDER).balance).toBe(100n * OS)
+
+        // Active tlsnRefusalAccounting, dormant nonceIntegrity: refused before apply, 0 fee, nonce unchanged.
+        getSharedState.forkConfig.nonceIntegrity = { ...getSharedState.forkConfig.nonceIntegrity, activationHeight: null }
+        getSharedState.forkConfig.tlsnRefusalAccounting = { ...getSharedState.forkConfig.tlsnRefusalAccounting, activationHeight: 100 }
+        const pre = await applyBlock(101, block)
+        expect(pre.failedTxs).toHaveLength(N + 2)
+        expect(pre.nonceChargedTxs).toBeUndefined()
+        expect(caches.accounts.get(SENDER).nonce).toBe(7)
+        expect(caches.accounts.get(SENDER).balance).toBe(100n * OS)
+
+        // Both nonceIntegrity and tlsnRefusalAccounting active: every refused store pays its 1 DEM gas fee + nonce (no 2 DEM burn).
+        getSharedState.forkConfig.nonceIntegrity = { ...getSharedState.forkConfig.nonceIntegrity, activationHeight: 100 }
+        const post = await applyBlock(101, block)
+        expect(post.failedTxs).toHaveLength(N + 2)
+        expect(post.nonceChargedTxs).toEqual(block.map(tx => tx.hash))
+        expect(caches.accounts.get(SENDER).nonce).toBe(7 + N + 2)
+        expect(caches.accounts.get(SENDER).balance).toBe(100n * OS - BigInt(N + 2) * OS)
     })
 })
 

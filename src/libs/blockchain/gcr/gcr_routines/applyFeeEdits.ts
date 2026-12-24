@@ -17,7 +17,7 @@ import { generateFeeDistributionEdits } from "./feeDistribution"
  * follow-up. Mirrors the pre-#204 prepend that confirmTransaction used to do,
  * moved here so the gossiped tx stays byte-identical to the signed one.
  */
-export function deriveFeeEditsForApply(tx: Pick<Transaction, "content" | "hash">): GCREditBalance[] {
+export function deriveFeeEditsForApply(tx: Pick<Transaction, "content" | "hash">, quiet = false): GCREditBalance[] {
     if (!chargedFromShippedFee(tx)) return []
     if (!isForkActive("gasFeeSeparation", getSharedState.lastBlockNumber ?? 0)) {
         return []
@@ -45,5 +45,6 @@ export function deriveFeeEditsForApply(tx: Pick<Transaction, "content" | "hash">
         additionalFee: Number(fee.additional_fee),
         txHash: tx.hash ?? "",
         isRollback: false,
+        quiet,
     })
 }

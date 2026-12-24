@@ -14,6 +14,27 @@ import {
     isKeyStorable,
     isTextStorable,
 } from "@/libs/blockchain/validation/postgresStorable"
+import { isForkActive } from "@/forks/forkGates"
+import { getSharedState } from "@/utilities/sharedState"
+
+/** Maximum serialized UTF-8 byte size of `GCRMain.identities` under `txShapeBinding`. */
+export const IDENTITIES_MAX_BYTES = 256 * 1024
+
+const STORED_IDENTITIES_BYTES = Symbol("storedIdentitiesBytes")
+
+function identitiesCapped(): boolean {
+    return isForkActive("txShapeBinding", getSharedState.lastBlockNumber ?? 0)
+}
+
+function serializedJsonBytes(value: unknown): number | null {
+    if (value === null || value === undefined) return 0
+    try {
+        const text = JSON.stringify(value)
+        return text === undefined ? 0 : Buffer.byteLength(text, "utf8")
+    } catch {
+        return null
+    }
+}
 
 /**
  * Whether the rows an edit leaves behind can be written by the block.
@@ -93,7 +114,18 @@ export function unstorableColumn(entity: Function, row: unknown, stored?: Indexe
         if (kind === "indexedText" && !fitsIndexKey(value) && !keptAsStored(stored, property, value)) {
             return property
         }
-        if (kind === "jsonb" && !isJsonbStorable(value)) return property
+        if (kind === "jsonb") {
+            if (!isJsonbStorable(value)) return property
+            if (entity === GCRMain && property === "identities" && identitiesCapped()) {
+                const bytes = serializedJsonBytes(value)
+                const before =
+                    stored !== undefined
+                        ? (stored as Record<PropertyKey, unknown>)[STORED_IDENTITIES_BYTES]
+                        : undefined
+                const grew = typeof before !== "number" || bytes === null || bytes > before
+                if (bytes === null || (bytes > IDENTITIES_MAX_BYTES && grew)) return property
+            }
+        }
     }
     return null
 }
@@ -109,6 +141,10 @@ export function indexedValues(cache: string, row: unknown): IndexedValues | unde
     const values: IndexedValues = {}
     for (const [property, kind] of columnKinds(entity)) {
         if (kind === "indexedText") values[property] = (row as Record<string, unknown>)[property]
+    }
+    if (entity === GCRMain && identitiesCapped()) {
+        const bytes = serializedJsonBytes((row as Record<string, unknown>).identities)
+        if (bytes !== null) (values as Record<PropertyKey, unknown>)[STORED_IDENTITIES_BYTES] = bytes
     }
     return values
 }

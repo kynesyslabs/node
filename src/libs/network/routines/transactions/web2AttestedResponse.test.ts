@@ -6,6 +6,9 @@
  */
 
 import { beforeEach, describe, expect, it, jest, mock } from "bun:test"
+import { createHash } from "node:crypto"
+
+const bodyHash = (data: string) => createHash("sha256").update(data).digest("hex")
 
 const quietLog = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), only: jest.fn() }
 mock.module("src/utilities/logger", () => ({ __esModule: true, default: quietLog }))
@@ -15,7 +18,7 @@ mock.module("src/utilities/constants", () => ({ ...realConstants, WEB2_ATTESTED_
 
 const { Config } = await import("src/config")
 const { DAHRFactory } = await import("src/features/web2/dahr/DAHRFactory")
-const { attestedWeb2Response } = await import("./web2AttestedResponse")
+const { attestedWeb2Response, claimedResultMatches } = await import("./web2AttestedResponse")
 const { __resetAttestedBudget, retainedAttestedBytes, reserveAttestedBytes } = await import(
     "src/features/web2/dahr/attestedBudget"
 )
@@ -28,8 +31,8 @@ const fetched = {
     statusText: "OK",
     headers: { "content-type": "application/json" },
     data: '{"a":1}',
-    responseHash: "aa".repeat(32),
-    responseHeadersHash: "bb".repeat(32),
+    responseHash: bodyHash('{"a":1}'),
+    responseHeadersHash: bodyHash("content-type:application/json"),
     requestHash: "cc".repeat(32),
 }
 const claimed = {
@@ -39,6 +42,7 @@ const claimed = {
     status: 200,
     statusText: "OK",
     headers: fetched.headers,
+    data: fetched.data,
     responseHash: fetched.responseHash,
     responseHeadersHash: fetched.responseHeadersHash,
     requestHash: fetched.requestHash,
@@ -51,10 +55,10 @@ const request: any = {
 
 let sendHTTPRequest: ReturnType<typeof jest.fn>
 
-async function attestedSession(): Promise<string> {
+async function attestedSession(method = "GET"): Promise<string> {
     const dahr = await DAHRFactory.instance.createDAHR(request)
     ;(dahr as any)._proxy.sendHTTPRequest = sendHTTPRequest
-    await dahr.startProxy({ method: "GET", headers: {}, url: "https://example.com/a" } as any)
+    await dahr.startProxy({ method, headers: {}, url: "https://example.com/a" } as any)
     return dahr.sessionId
 }
 
@@ -78,6 +82,28 @@ beforeEach(() => {
 })
 
 describe("attestedWeb2Response", () => {
+    it("matches the same response when header keys are reordered", () => {
+        const fetchedWithHeaders = { ...fetched, headers: { a: "1", b: "2" } }
+        const claimWithHeaders = { ...fetchedWithHeaders, headers: { B: "2", A: "1" } }
+        const reordered = { ...fetchedWithHeaders, responseHeadersHash: bodyHash("a:1\nb:2") }
+        const matching = { ...claimWithHeaders, responseHeadersHash: reordered.responseHeadersHash, targetUrl: claimed.targetUrl }
+        expect(claimedResultMatches(matching, reordered, claimed.targetUrl)).toBe(true)
+        expect(claimedResultMatches({ ...matching, data: null }, reordered, claimed.targetUrl)).toBe(true)
+    })
+
+    it("checks SDK-shaped headers and target URL against a re-fetched response", () => {
+        const { data: _data, ...sdkClaim } = claimed
+        expect(claimedResultMatches(sdkClaim, fetched, claimed.targetUrl)).toBe(true)
+        for (const other of [
+            { ...sdkClaim, headers: { "content-type": "text/html" } },
+            { ...sdkClaim, headers: { ...sdkClaim.headers, "set-cookie": "admin=1" } },
+            { ...sdkClaim, headers: undefined },
+            { ...sdkClaim, targetUrl: "https://bank.example/balance" },
+        ]) {
+            expect(claimedResultMatches(other, fetched, claimed.targetUrl)).toBe(false)
+        }
+    })
+
     it("answers with the attested response once, without fetching", async () => {
         const sessionId = await attestedSession()
         const raw = { url: "https://EXAMPLE.com:443/a#x", method: "GET" }
@@ -85,6 +111,16 @@ describe("attestedWeb2Response", () => {
         expect(reply).toMatchObject({ result: 200, response: { responseHash: fetched.responseHash } })
         expect(sendHTTPRequest).toHaveBeenCalledTimes(1)
         expect(attestedWeb2Response(sessionId, raw, claimed)).toBeNull()
+    })
+
+    it("answers an SDK-shaped POST claim without repeating the origin request", async () => {
+        const sessionId = await attestedSession("POST")
+        const { data: _data, ...sdkClaim } = claimed
+        const raw = { url: "https://example.com/a", method: "POST" }
+        const reply = attestedWeb2Response(sessionId, raw, sdkClaim)
+        expect(reply?.response).toMatchObject({ responseHash: fetched.responseHash, data: fetched.data })
+        expect(sendHTTPRequest).toHaveBeenCalledTimes(1)
+        expect(attestedWeb2Response(sessionId, raw, sdkClaim)).toBeNull()
     })
 
     it("does not answer for a response the tx does not record", async () => {
@@ -95,6 +131,13 @@ describe("attestedWeb2Response", () => {
             { ...claimed, responseHeadersHash: "dd".repeat(32) },
             { ...claimed, status: 201 },
             { ...claimed, requestHash: undefined },
+            { ...claimed, data: '{"a":2}' },
+            { ...claimed, data: { forged: true } },
+            { ...claimed, statusText: "Different" },
+            { ...claimed, headers: { "content-type": "text/html" } },
+            { ...claimed, headers: { ...claimed.headers, "set-cookie": "admin=1" } },
+            { ...claimed, targetUrl: "https://bank.example/balance" },
+            { ...claimed, headers: undefined },
             null,
             "x",
         ]) {
@@ -102,6 +145,12 @@ describe("attestedWeb2Response", () => {
         }
         // None of those used it up.
         expect(attestedWeb2Response(sessionId, raw, claimed)).not.toBeNull()
+    })
+
+    it("accepts a session response when only its Date header differs", async () => {
+        const sessionId = await attestedSession()
+        const signed = { ...claimed, headers: { "Content-Type": "application/json", Date: "Thu, 01 Jan 2026 00:00:00 GMT" } }
+        expect(attestedWeb2Response(sessionId, request.raw, signed)).not.toBeNull()
     })
 
     it("does not answer for another request, session or a bad URL", async () => {
@@ -159,14 +208,22 @@ describe("attested response budget", () => {
         expect(attestedWeb2Response(sessionId, request.raw, claimed)?.response).toEqual(evidenceOnly)
         expect(attestedWeb2Response(sessionId, request.raw, claimed)).toBeNull()
     })
+
+    it("checks the signed result after its kept body expires", async () => {
+        const sessionId = await attestedSession()
+        await Bun.sleep(60)
+        expect(attestedWeb2Response(sessionId, request.raw, { ...claimed, data: '{"a":2}' })).toBeNull()
+        expect(attestedWeb2Response(sessionId, request.raw, claimed)?.response).toEqual(evidenceOnly)
+    })
 })
 
 describe("several responses in one session", () => {
     function responseFor(url: string) {
         const tag = url.slice(-1)
-        return { ...fetched, responseHash: tag.repeat(64), data: `{"u":"${tag}"}` }
+        const data = `{"u":"${tag}"}`
+        return { ...fetched, responseHash: bodyHash(data), data }
     }
-    const claimFor = (url: string) => ({ ...claimed, targetUrl: url, responseHash: responseFor(url).responseHash })
+    const claimFor = (url: string) => ({ ...claimed, targetUrl: url, responseHash: responseFor(url).responseHash, data: responseFor(url).data })
 
     async function sessionWith(urls: string[]): Promise<string> {
         const dahr = await DAHRFactory.instance.createDAHR(request)

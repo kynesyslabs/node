@@ -1,6 +1,7 @@
 /*  NOTE Importing this file automatically spawns a new server that listens for RPC requests */
 
 import log from "src/utilities/logger"
+import Hashing from "src/libs/crypto/hashing"
 import { withAdmissionCaller } from "./admissionCaller"
 import sharedState, { getSharedState } from "src/utilities/sharedState"
 import { PeerManager } from "../peer"
@@ -11,17 +12,28 @@ import GCR from "../blockchain/gcr/gcr"
 import { BunServer, cors, json, jsonResponse } from "./bunServer"
 import { RateLimiter } from "./middleware/rateLimiter"
 import { bodyLimit } from "./middleware/bodyLimit"
+import { isDahrRelayed, RELAYED_REQUEST_REFUSED } from "./relayMarker"
 import { isOperatorRequest } from "./operatorAuth"
 import { isMergePeerEligible } from "../consensus/mergePeerEligibility"
 import { Config } from "src/config"
 import { getAuthContext } from "./authContext"
 import {
+    gateEnabled,
+    getGatewayContext,
+    isDirectLoopback,
+    verifyGatewayRequest,
+} from "./gateway/gatewayAuth"
+import { GATEWAY_REQUIRED, isUngatedGet, isUngatedRpc } from "./gateway/gatewayPolicy"
+import {
+    audienceKey,
+    BODY_BOUND_GCR_ROUTINES,
     BODY_BOUND_METHODS,
     BODY_BOUND_NODE_CALLS,
     LARGE_BODY_METHOD,
     RPC_METHOD_HEADER,
     SUDO_METHODS,
 } from "./peerHttpAuth"
+import { reserveMergeBytes } from "./mergeBudget"
 import { readRpcBody } from "./rpcBody"
 import { admitSudoCall } from "./sudoReplayFloor"
 import { handleError } from "src/errors"
@@ -73,6 +85,7 @@ export async function serverRpcBun() {
 
     // Initialize rate limiter
     const rateLimiter = RateLimiter.getInstance()
+    const reservedMergeBytes = new WeakMap<Request, number>()
 
     // Global concurrency gate for the expensive /identities full-table read.
     // Per-IP rate limiting (above) stops a single source flooding; this gate
@@ -109,7 +122,37 @@ export async function serverRpcBun() {
     //     log.only(message, false)
     //     return response
     // })
+    // A request the DAHR relay sent on a caller's behalf, refused before
+    // anything is read: it may come from a validator's address.
+    server.use(async (req, next) => {
+        if (isDahrRelayed(req.headers)) {
+            return jsonResponse({ result: 403, response: RELAYED_REQUEST_REFUSED }, 403)
+        }
+        return await next()
+    })
     server.use(cors())
+    // A gateway's signature is checked before the rate limiter, which then
+    // counts the request against the client the gateway signed for.
+    server.use(async (req, next) => {
+        const url = new URL(req.url)
+        const verdict = verifyGatewayRequest(req, url)
+        if (verdict && "error" in verdict) {
+            return jsonResponse({ result: 401, response: verdict.error }, 401)
+        }
+        // The main RPC route is gated per method once its body is parsed;
+        // every other route is gated here.
+        const rpcRoute = req.method === "POST" && url.pathname === "/"
+        if (
+            !rpcRoute &&
+            !verdict &&
+            gateEnabled() &&
+            !isUngatedGet(url.pathname) &&
+            !isDirectLoopback(req, server.server?.requestIP(req)?.address)
+        ) {
+            return jsonResponse({ result: 403, response: GATEWAY_REQUIRED }, 403)
+        }
+        return await next()
+    })
     server.use(rateLimiter.createMiddleware())
     server.use(
         bodyLimit({
@@ -139,7 +182,14 @@ export async function serverRpcBun() {
                 const key = auth.publicKey.includes(":")
                     ? auth.publicKey.split(":")[1]
                     : auth.publicKey
-                return (await isMergePeerEligible(key)) ? key : null
+                return (await isMergePeerEligible(key)) ? audienceKey(key) : null
+            },
+            admitLargeBody: (caller, length, req) => {
+                if (reserveMergeBytes(caller, length)) {
+                    return false
+                }
+                reservedMergeBytes.set(req, length)
+                return true
             },
             callerKey: req => rateLimiter.getClientIP(req, server.server),
             trackedMinBytes: TRACKED_BODY_MIN_BYTES,
@@ -153,6 +203,21 @@ export async function serverRpcBun() {
             },
         }),
     )
+    // The main route holds the body to the gateway's hash in readRpcBody;
+    // other POST routes are held to it here, after the size limit.
+    server.use(async (req, next) => {
+        const gateway = getGatewayContext(req)
+        if (gateway && req.method === "POST" && new URL(req.url).pathname !== "/") {
+            const raw = new Uint8Array(await req.clone().arrayBuffer())
+            if (Hashing.sha256Bytes(raw) !== gateway.bodyHash) {
+                return jsonResponse(
+                    { result: 401, response: "Request body does not match the gateway's signed body hash" },
+                    401,
+                )
+            }
+        }
+        return await next()
+    })
     server.use(json())
 
     // ── GET endpoints ─────────────────────────────────────────
@@ -549,7 +614,14 @@ export async function serverRpcBun() {
             const clientIP = rateLimiter.getClientIP(req, server.server)
             const authCtx = getAuthContext(req)
 
-            const body = await readRpcBody(req, authCtx, rpcMaxBodyBytes)
+            const body = await readRpcBody(
+                req,
+                authCtx,
+                rpcMaxBodyBytes,
+                reservedMergeBytes.get(req),
+                rateLimiter.isTrustedInternalRequest(req, clientIP),
+                getGatewayContext(req)?.bodyHash,
+            )
             if ("error" in body) {
                 return jsonResponse({ error: body.error }, body.status)
             }
@@ -560,6 +632,7 @@ export async function serverRpcBun() {
                 clientIP,
                 payload,
                 rateLimiter,
+                body.rawBytes,
             )
 
             if (rateLimitResponse) {
@@ -570,6 +643,18 @@ export async function serverRpcBun() {
                 return jsonResponse(
                     { error: "Invalid request format. Not an RPCRequest" },
                     400,
+                )
+            }
+
+            if (
+                gateEnabled() &&
+                !getGatewayContext(req) &&
+                !isUngatedRpc(payload) &&
+                !isDirectLoopback(req, server.server?.requestIP(req)?.address)
+            ) {
+                return jsonResponse(
+                    { result: 403, response: GATEWAY_REQUIRED, require_reply: false, extra: null },
+                    403,
                 )
             }
 
@@ -616,6 +701,35 @@ export async function serverRpcBun() {
                 )
             }
 
+            const gcrMethod =
+                payload.method === "gcr_routine" ? (payload.params?.[0] as any)?.method : undefined
+            if (gcrMethod !== undefined && typeof gcrMethod !== "string") {
+                return jsonResponse(
+                    {
+                        result: 400,
+                        response: "gcr_routine method must be a string",
+                        require_reply: false,
+                        extra: null,
+                    },
+                    400,
+                )
+            }
+            if (
+                typeof gcrMethod === "string" &&
+                BODY_BOUND_GCR_ROUTINES.has(gcrMethod) &&
+                !(authCtx.verified && authCtx.bodyHash && authCtx.audienceBound)
+            ) {
+                return jsonResponse(
+                    {
+                        result: 401,
+                        response: `${gcrMethod} requires a body-bound signature naming this node as the audience`,
+                        require_reply: false,
+                        extra: null,
+                    },
+                    401,
+                )
+            }
+
             // Peer and sudo methods alike: a request signed for one node is
             // not a request to this one.
             if (BODY_BOUND_METHODS.has(payload.method) && !authCtx.audienceBound) {
@@ -648,8 +762,12 @@ export async function serverRpcBun() {
             // A storage read under the replayable timestamp form is anonymous
             const dispatchSender =
                 isAclStorageRead(payload) && !provesReader(authCtx) ? "" : sender
+            const mergeBytes = {
+                rawBytes: body.rawBytes,
+                reservedBytes: body.reservedBytes,
+            }
             const response = await withAdmissionCaller({ kind: "client", id: clientIP }, () =>
-                processPayload(payload, dispatchSender, clientIP, local),
+                processPayload(payload, dispatchSender, clientIP, local, mergeBytes),
             )
 
             // Surface current rate-limit window so SDK clients can

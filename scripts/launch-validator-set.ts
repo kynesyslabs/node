@@ -13,6 +13,7 @@ import type { EntityManager } from "typeorm"
 import { loadSnapshot } from "src/libs/blockchain/genesis/loadSnapshot"
 import { carryoverSnapshotProblems } from "src/libs/blockchain/genesis/carryover"
 import { identityCarryoverScheduledAtZero } from "src/forks/identityCarryoverGate"
+import { loadForkConfigFromGenesis } from "src/forks/loadForkConfig"
 import { type GenesisValidatorSeed, seedValidators } from "src/libs/blockchain/genesis/seedValidators"
 import { CategorizedLogger } from "src/utilities/tui"
 
@@ -166,6 +167,19 @@ export async function readBlockZeroValidators(
             ],
             warnings: [],
         }
+    }
+    // The snapshot rules depend on this genesis's forks (a seat backed by an
+    // NFT has stake 0), as at a node's first boot. A schedule the node would
+    // refuse is reported by the genesis checks, not here. Quiet for --json.
+    const logger = CategorizedLogger.getInstance()
+    const wasQuiet = logger.isTuiMode()
+    if (!wasQuiet) logger.enableTuiMode()
+    try {
+        loadForkConfigFromGenesis(genesis)
+    } catch {
+        // reported by the genesis checks
+    } finally {
+        if (!wasQuiet) logger.disableTuiMode()
     }
     const carryoverReasons = identityCarryoverScheduledAtZero(genesis)
         ? await carryoverSnapshotProblems(snapshot, genesis?.validators)

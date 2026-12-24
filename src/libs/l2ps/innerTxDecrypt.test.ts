@@ -13,7 +13,7 @@ import { mockLogger } from "@/utilities/testSupport/coreMocks"
 mockLogger()
 
 import type { L2PS } from "@kynesyslabs/demosdk/l2ps"
-import type { Transaction } from "@kynesyslabs/demosdk/types"
+import type { L2PSTransaction, Transaction } from "@kynesyslabs/demosdk/types"
 import { cloneDefaultForkConfig } from "@/forks/forkConfig"
 import { getSharedState } from "@/utilities/sharedState"
 import { l2psTxSignaturePreimage } from "@/libs/crypto/txSignaturePreimage"
@@ -156,12 +156,11 @@ describe("an inner transaction signed for its subnet only, after signatureDomain
         const wallet = await domainSigner()
         const inner = await subnetSigned(wallet, await settledTransfer(wallet, UID), "other_subnet")
         const envelope = await sealed(l2ps, inner)
-        await expect(decryptInnerTx(sdkThat("accepts", inner), envelope, "stored")).rejects.toThrow(
-            INNER_TX_NOT_DOMAIN_SIGNED,
-        )
-        await expect(decryptInnerTx(sdkThat("refuses", inner), envelope, "stored")).rejects.toThrow(
-            "signature does not verify",
-        )
+        for (const behaviour of ["accepts", "refuses"] as const) {
+            await expect(decryptInnerTx(sdkThat(behaviour, inner), envelope, "stored")).rejects.toThrow(
+                "signature does not verify",
+            )
+        }
     })
 
     it.each(["admit", "stored"] as const)("%s opens it and reports the subnet domain", async use => {
@@ -219,14 +218,14 @@ describe("before signatureDomain activation", () => {
     })
 
     it.each(["admit", "stored"] as const)(
-        "%s opens a legacy-signed transfer and gives the SDK no chain id, as before",
+        "%s opens a legacy-signed transfer itself, without the SDK's pure-JS verify",
         async use => {
             const inner = await settledTransfer(await legacySigner(), UID)
             const envelope = await sealed(l2ps, inner)
             const spy = jest.spyOn(l2ps, "decryptTx")
             try {
                 expect((await decryptInnerTx(l2ps, envelope, use)).hash).toBe(inner.hash)
-                expect(spy.mock.calls).toEqual([[envelope]])
+                expect(spy).not.toHaveBeenCalled()
             } finally {
                 spy.mockRestore()
             }
@@ -270,5 +269,132 @@ describe("the paths that open an envelope through ParallelNetworks", () => {
         expect((await decrypt(await sealed(l2ps, legacy)))?.hash).toBe(legacy.hash)
         const foreign = await sealed(l2ps, await settledTransfer(await foreignSigner(), UID, { settlementChainId: CHAIN }))
         await expect(decrypt(foreign)).rejects.toThrow("signature does not verify")
+    })
+})
+
+describe("the inner signature check of an opened envelope", () => {
+    beforeEach(() => chain(0))
+
+    it("never reaches the library's pure-JS ed25519 verify, valid or not", async () => {
+        const { Cryptography } = await import(
+            "../../../node_modules/@kynesyslabs/demosdk/build/encryption/Cryptography.js"
+        )
+        const spy = jest.spyOn(Cryptography, "verify")
+        try {
+            const wallet = await domainSigner()
+            const good = await settledTransfer(wallet, UID)
+            const bad = { ...good, signature: { ...good.signature, data: "11".repeat(64) } } as Transaction
+            for (const use of ["admit", "stored"] as const) {
+                expect((await decryptInnerTx(l2ps, await sealed(l2ps, good), use)).hash).toBe(good.hash)
+                await expect(decryptInnerTx(l2ps, await sealed(l2ps, bad), use)).rejects.toThrow(
+                    "signature does not verify",
+                )
+            }
+            expect(spy).not.toHaveBeenCalled()
+        } finally {
+            spy.mockRestore()
+        }
+    })
+
+    /** `inner`'s envelope with `plaintext` sealed in place of the inner transaction's JSON. */
+    async function resealed(inner: Transaction, plaintext: string): Promise<L2PSTransaction> {
+        const envelope = structuredClone(await sealed(l2ps, inner))
+        const bytes = await l2ps.encryptBytes(new TextEncoder().encode(plaintext))
+        Object.assign((envelope.content.data as any)[1], {
+            encrypted_data: bytes.ciphertext,
+            tag: bytes.tag,
+            nonce: bytes.nonce,
+        })
+        return envelope
+    }
+
+    it("refuses a sealed envelope it cannot open itself, never handing it to the library", async () => {
+        const inner = await settledTransfer(await domainSigner(), UID)
+        const deep = JSON.stringify(inner).replace(/\}$/, `,"x":${"[".repeat(5000)}${"]".repeat(5000)}}`)
+        const spy = jest.spyOn(l2ps, "decryptTx")
+        try {
+            for (const plaintext of [deep, `\uFEFF${JSON.stringify(inner)}`]) {
+                for (const use of ["admit", "stored"] as const) {
+                    await expect(decryptInnerTx(l2ps, await resealed(inner, plaintext), use)).rejects.toThrow(
+                        "Decryption failed",
+                    )
+                }
+            }
+            expect(spy).not.toHaveBeenCalled()
+        } finally {
+            spy.mockRestore()
+        }
+    })
+
+    it("opens the same plaintext resealed, so the refusals above are the plaintext's", async () => {
+        const inner = await settledTransfer(await domainSigner(), UID)
+        const opened = await decryptInnerTx(l2ps, await resealed(inner, JSON.stringify(inner)), "admit")
+        expect(opened.hash).toBe(inner.hash)
+    })
+
+    it("throws a full verify pool, which no caller may take as a refusal", async () => {
+        const { default: TxValidatorPool } = await import("@/libs/blockchain/validation/txValidatorPool")
+        const { PoolBusyError } = await import("@/libs/blockchain/validation/txValidatorPool.errors")
+        const pool = TxValidatorPool.getInstance() as any
+        const running = jest.spyOn(pool, "isRunning").mockReturnValue(true)
+        const busy = jest.spyOn(pool, "verifyUnlessBusy").mockRejectedValue(new PoolBusyError())
+        try {
+            const inner = await settledTransfer(await domainSigner(), UID)
+            const envelope = await sealed(l2ps, { ...inner, signature: { ...inner.signature, type: "falcon" } } as Transaction)
+            for (let i = 0; i < 2; i++) {
+                await expect(decryptInnerTx(l2ps, envelope, "admit")).rejects.toBeInstanceOf(PoolBusyError)
+            }
+        } finally {
+            running.mockRestore()
+            busy.mockRestore()
+        }
+    })
+
+    it("throws a verify worker that does not answer as busy, never as a refusal", async () => {
+        const { default: TxValidatorPool } = await import("@/libs/blockchain/validation/txValidatorPool")
+        const { PoolBusyError } = await import("@/libs/blockchain/validation/txValidatorPool.errors")
+        const pool = TxValidatorPool.getInstance() as any
+        const running = jest.spyOn(pool, "isRunning").mockReturnValue(true)
+        const timedOut = jest
+            .spyOn(pool, "verifyUnlessBusy")
+            .mockRejectedValue(new Error("validator request x timed out after 30000ms"))
+        try {
+            const inner = await settledTransfer(await domainSigner(), UID)
+            const envelope = await sealed(l2ps, { ...inner, signature: { ...inner.signature, type: "falcon" } } as Transaction)
+            for (let i = 0; i < 2; i++) {
+                await expect(decryptInnerTx(l2ps, envelope, "admit")).rejects.toBeInstanceOf(PoolBusyError)
+            }
+            expect(timedOut).toHaveBeenCalledTimes(2)
+        } finally {
+            running.mockRestore()
+            timedOut.mockRestore()
+        }
+    })
+
+    it("opens nothing whose outer shape is not an envelope", async () => {
+        const envelope = structuredClone(await sealed(l2ps, await settledTransfer(await domainSigner(), UID)))
+        ;(envelope.content.data as any)[0] = "somethingElse"
+        const opening = jest.spyOn(l2ps, "decryptBytes")
+        try {
+            for (const use of ["admit", "stored"] as const) {
+                await expect(decryptInnerTx(l2ps, envelope, use)).rejects.toThrow()
+            }
+            expect(opening).not.toHaveBeenCalled()
+        } finally {
+            opening.mockRestore()
+        }
+    })
+
+    it("admit refuses an envelope sealed without a per-call nonce before any decryption", async () => {
+        const wallet = await domainSigner()
+        const envelope = structuredClone(await sealed(l2ps, await settledTransfer(wallet, UID)))
+        delete (envelope.content.data as any)[1].nonce
+        const spy = jest.spyOn(l2ps, "decryptTx")
+        try {
+            await expect(decryptInnerTx(l2ps, envelope, "admit")).rejects.toThrow("without a per-call nonce")
+            expect(spy).not.toHaveBeenCalled()
+        } finally {
+            spy.mockRestore()
+        }
     })
 })

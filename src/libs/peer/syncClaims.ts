@@ -51,7 +51,9 @@ async function probeClaim(
     height: number,
     hash: string,
 ): Promise<void> {
-    if (!from) return
+    // Genesis comes from the genesis file; a claim about block 0 never
+    // starts a fetch
+    if (!from || height < 1) return
     try {
         // Loaded lazily for the same cycle: the probe reaches PeerManager
         const { scheduleHeightProbe } = await import(

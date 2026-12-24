@@ -2,6 +2,7 @@ import { nftGatingScheduled } from "@/forks/nftValidatorGatingGate"
 import log from "src/utilities/logger"
 import { loadNftAllowlist } from "./nftAllowlist"
 import { startSeatProofSlotBackfill } from "./seatProofSlots"
+import { startSeatWatch } from "./seatWatch"
 import {
     endpointHostKey,
     probeSolanaEndpoints,
@@ -59,4 +60,5 @@ export async function ensureNftGatingReady(): Promise<void> {
     if (history !== null) log.warning(`[BOOT] ${history}`)
     // In the background: boot does not wait on Solana
     startSeatProofSlotBackfill()
+    startSeatWatch()
 }

@@ -45,7 +45,7 @@ RPC_PORT=53550
 PG_USER=demosuser
 PG_PASSWORD=demospassword
 # Same list as MAINNET_FORKS in scripts/launch-go-no-go.ts; a test keeps them equal
-MAINNET_FORKS="osDenomination nonceEnforcement signatureDomain editBinding nonceIntegrity quorumParity committeeBinding commitLock finalityProofs identityCarryover stakeApplyChecks txTypeAllowList instantMessagingBinding genesisTxBinding nativeSendBinding feeBinding blockCaps unpinnedCommittee telegramSenderBinding xmRemoveCanonical tokenStakingGate tokenStaking nftValidatorGating gasFeeSeparation web2ProofBinding tlsnProofEnforcement xmProofBinding storageFeeSettlement referenceBlockRoom10 executedTxsOnly l2psSettlement tlsnVerified keylessWeb2Identity peerlistFloor zkProofBudget zkEnrollmentBinding releasedTxSet identityQuorum l2psSettlementBinding secretaryPassOver ed25519SmallOrderRefusal tlsnProofBudget zkCanonicalSignals feePayerBinding txShapeBinding committeeEvidence storageMetadataCap uniformTxFee mempoolBalanceCheck seatHolderChallenge l2psSubnetCap canonicalTxAmounts phaseReplySigning l2psBatchSeats telegramBotKeys"
+MAINNET_FORKS="osDenomination nonceEnforcement signatureDomain editBinding nonceIntegrity quorumParity committeeBinding commitLock finalityProofs identityCarryover stakeApplyChecks txTypeAllowList instantMessagingBinding genesisTxBinding nativeSendBinding feeBinding blockCaps unpinnedCommittee telegramSenderBinding xmRemoveCanonical tokenStakingGate tokenStaking nftValidatorGating gasFeeSeparation web2ProofBinding tlsnProofEnforcement xmProofBinding storageFeeSettlement referenceBlockRoom10 executedTxsOnly l2psSettlement tlsnVerified keylessWeb2Identity peerlistFloor zkProofBudget zkEnrollmentBinding releasedTxSet identityQuorum l2psSettlementBinding secretaryPassOver ed25519SmallOrderRefusal tlsnProofBudget zkCanonicalSignals feePayerBinding txShapeBinding committeeEvidence storageMetadataCap uniformTxFee mempoolBalanceCheck seatHolderChallenge l2psSubnetCap canonicalTxAmounts phaseReplySigning l2psBatchSeats telegramBotKeys storageAclCap tlsnRefusalAccounting"
 
 usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -195,7 +195,7 @@ genesis_hash() { # $1 genesis file -> JSON from scripts/genesis-hash.ts (log lin
     local out
     out=$(cd "${REPO_ROOT}" && bun scripts/genesis-hash.ts --genesis "$1" --snapshot "${FIX}/snapshot" --json --allow-unforgeable 2>>"${RUNLOG}")
     local rc=$?
-    echo "${out}" | sed -n '/^{/,$p'
+    echo "${out}" | sed -n '/^{/,/^}/p'
     return ${rc}
 }
 LAUNCH_JSON=$(genesis_hash "${FIX}/launch.json") || { echo "${LAUNCH_JSON}" >> "${RUNLOG}"; die2 "genesis-hash reports problems with the launch genesis"; }

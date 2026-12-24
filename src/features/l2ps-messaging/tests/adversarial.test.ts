@@ -441,7 +441,7 @@ describe("a history read is bounded and does not depend on the caller's types", 
         // On the socket's state directly: registration refuses such a key first.
         const sent: any[] = []
         const ws = {
-            data: { publicKey: "01" + "00".repeat(31), l2psUid: "subnet_a" },
+            data: { publicKey: "01" + "00".repeat(31), l2psUid: "subnet_a", historyWindow: { count: 0, resetAt: 0 } },
             send: (f: string) => sent.push(JSON.parse(f)),
         }
         const payload = { peerKey: identity().publicKey, proof: "01" + "00".repeat(63) }

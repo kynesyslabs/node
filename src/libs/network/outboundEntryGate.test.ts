@@ -73,7 +73,7 @@ mock.module("src/features/multichain/XMDispatcher", () => ({ __esModule: true, d
 // The fetch returns the response the tx records (see web2Tx)
 const handleWeb2ProxyRequest = jest.fn(async (..._args: unknown[]) => ({
     result: 200,
-    response: { status: 200, responseHash: "h" },
+    response: { status: 200, statusText: "OK", responseHash: "h", responseHeadersHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
 }))
 mock.module("./routines/transactions/handleWeb2ProxyRequest", () => ({ handleWeb2ProxyRequest }))
 mock.module("../utils/web2RequestUtils", () => ({
@@ -113,7 +113,7 @@ function web2Tx(headers: Record<string, string>, authorization = "", resultHeade
             authorization,
             web2Request: {
                 raw: { action: "startProxy", method: "GET", url: "https://example.com/", headers },
-                result: { status: 200, responseHash: "h", headers: resultHeaders },
+                result: { status: 200, statusText: "OK", responseHash: "h", responseHeadersHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", targetUrl: "https://example.com/", headers: resultHeaders },
             },
         },
     })

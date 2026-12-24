@@ -229,6 +229,7 @@ export async function verifyGcrEditsMatch(
             additionalFee,
             txHash: tx.hash ?? "",
             isRollback: false,
+            quiet: true,
         })
         // FAIL CLOSED (Greptile P1, iter2): generateFeeDistributionEdits
         // returns [] both when fees are genuinely zero AND when

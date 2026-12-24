@@ -20,7 +20,7 @@ import {
 } from "@kynesyslabs/demosdk/types"
 import _ from "lodash"
 import log from "src/utilities/logger"
-import { chargeMerge } from "./mergeBudget"
+import { chargeMerge, inPeerMergeQueue, reserveMergeBytes } from "./mergeBudget"
 import { getSharedState } from "src/utilities/sharedState"
 import PeerManager from "src/libs/peer/PeerManager"
 import Mempool from "src/libs/blockchain/mempool"
@@ -43,10 +43,76 @@ import { isMergePeerEligible } from "src/libs/consensus/mergePeerEligibility"
 import {
     capMergeReply,
     getMempoolLimits,
+    txWireBytes,
 } from "src/libs/blockchain/mempoolLimits"
+import { audienceKey } from "./peerHttpAuth"
 
-// Bounds the hellos one call can start.
+// Bounds per-call and per-window peerlist announcements per sender.
 const MAX_ANNOUNCED_PEERS = 200
+export const PEERLIST_SENDER_COOLDOWN_MS = 15_000
+export const PEERLIST_WINDOW_MS = 60_000
+export const PEERLIST_MAX_PEERS_PER_WINDOW = 200
+const MAX_PEERLIST_SENDER_ENTRIES = 1024
+
+interface PeerlistSenderState {
+    lastCallAt: number
+    windowStart: number
+    announcedInWindow: number
+}
+
+const peerlistSenderState = new Map<string, PeerlistSenderState>()
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export function __resetPeerlistBudget(): void {
+    peerlistSenderState.clear()
+}
+
+function peerlistBudgetFor(
+    sender: string,
+    now: number,
+): { remaining: number; record: (announcedCount: number) => void } | null {
+    const key = audienceKey(sender)
+    let state = peerlistSenderState.get(key)
+    if (state) {
+        if (now - state.lastCallAt < PEERLIST_SENDER_COOLDOWN_MS) {
+            return null
+        }
+        if (now - state.windowStart >= PEERLIST_WINDOW_MS) {
+            state.windowStart = now
+            state.announcedInWindow = 0
+        }
+    }
+    const remaining = PEERLIST_MAX_PEERS_PER_WINDOW - (state ? state.announcedInWindow : 0)
+    if (remaining <= 0) {
+        return null
+    }
+    return {
+        remaining,
+        record(announcedCount: number) {
+            if (!state) {
+                if (peerlistSenderState.size >= MAX_PEERLIST_SENDER_ENTRIES) {
+                    for (const [k, s] of peerlistSenderState) {
+                        if (
+                            now - s.lastCallAt >= PEERLIST_SENDER_COOLDOWN_MS &&
+                            now - s.windowStart >= PEERLIST_WINDOW_MS
+                        ) {
+                            peerlistSenderState.delete(k)
+                        }
+                    }
+                }
+                state = {
+                    lastCallAt: now,
+                    windowStart: now,
+                    announcedInWindow: announcedCount,
+                }
+                peerlistSenderState.set(key, state)
+            } else {
+                state.lastCallAt = now
+                state.announcedInWindow += announcedCount
+            }
+        },
+    }
+}
 
 /**
  * ServerHandlers facade — delegates to focused sub-modules:
@@ -122,7 +188,11 @@ export default class ServerHandlers {
         return { extra, requireReply, response }
     }
 
-    static async handleMempool(content: any, sender = ""): Promise<any> {
+    static async handleMempool(
+        content: any,
+        sender = "",
+        wire?: { rawBytes?: number; reservedBytes?: number },
+    ): Promise<any> {
         // This is the consensus mempool merge between committee members. It
         // admits txs on signature and coherence alone, with no nonce, balance
         // or fee check (a balance check under `mempoolBalanceCheck`), because the sending validator already admitted them;
@@ -136,6 +206,26 @@ export default class ServerHandlers {
                 extra: "Mempool not merged",
                 requireReply: false,
             }
+        }
+
+        // Charge request bytes against the merge budget before validating the
+        // payload shape, unless a prior HTTP layer already reserved them.
+        let reservedBytes = wire?.reservedBytes
+        if (reservedBytes === undefined) {
+            const rawBytes = wire?.rawBytes ?? txWireBytes(content)
+            const overBytes = reserveMergeBytes(sender, rawBytes)
+            if (overBytes) {
+                log.debug(
+                    `[handleMempool] merge from ${sender} over budget (${overBytes}); not merged`,
+                )
+                return {
+                    result: 429,
+                    response: "Mempool exchange over budget",
+                    extra: "Mempool not merged",
+                    requireReply: false,
+                }
+            }
+            reservedBytes = rawBytes
         }
 
         const envelope =
@@ -159,7 +249,24 @@ export default class ServerHandlers {
             }
         }
 
-        const overBudget = chargeMerge(sender, txs)
+        // The hashes of the sender's pool: what it holds is not sent back,
+        // and it is told which of them this node lacks.
+        const have: string[] | null =
+            envelope && Array.isArray(envelope.have) ? envelope.have : null
+        if (
+            have &&
+            (have.length > getMempoolLimits().maxTxs ||
+                have.some(hash => typeof hash !== "string" || hash.length > 128))
+        ) {
+            return {
+                result: 400,
+                response: "Invalid mempool payload",
+                extra: "Mempool not merged",
+                requireReply: false,
+            }
+        }
+
+        const overBudget = chargeMerge(sender, txs, reservedBytes)
         if (overBudget) {
             log.debug(
                 `[handleMempool] merge from ${sender} over budget (${overBudget}); not merged`,
@@ -180,11 +287,22 @@ export default class ServerHandlers {
         try {
             // The request vouches for the identity txs it carries, in the
             // round the sender names (see identityQuorum).
-            response = await Mempool.receive(txs, true, {
-                from: sender,
-                round: envelope?.blockRef,
-                mergePeer: sender,
-            })
+            const queued = await inPeerMergeQueue(sender, () =>
+                Mempool.receive(txs, true, {
+                    from: sender,
+                    round: envelope?.blockRef,
+                    mergePeer: sender,
+                }),
+            )
+            if (queued === null) {
+                return {
+                    result: 429,
+                    response: "Mempool exchange busy",
+                    extra: "Mempool not merged",
+                    requireReply: false,
+                }
+            }
+            response = queued.value
         } catch (error) {
             log.error("[handleMempool] Error receiving mempool: " + error)
         }
@@ -203,14 +321,16 @@ export default class ServerHandlers {
         if (envelope) {
             const after =
                 typeof envelope.after === "string" ? envelope.after : null
+            const held = have ? new Set(have) : null
             const pending = (response.mempool as Array<{ hash: string }>)
-                .filter(tx => after === null || tx.hash > after)
+                .filter(tx => (after === null || tx.hash > after) && !held?.has(tx.hash))
                 .sort((a, b) => (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0))
             const replyTxs = capMergeReply(pending)
             responsePayload = {
                 txs: replyTxs,
                 peerlist: await localPeerlistContribution(envelope.blockRef),
                 ...(replyTxs.length < pending.length ? { more: true } : {}),
+                ...(have && response.success ? { want: await Mempool.unpooledAtRound(have) } : {}),
             }
         } else {
             responsePayload = capMergeReply(response.mempool)
@@ -248,23 +368,40 @@ export default class ServerHandlers {
             }
         }
 
+        const budget = peerlistBudgetFor(sender, Date.now())
+        if (!budget) {
+            return {
+                result: 429,
+                extra: { peerlistState: "rejected" },
+                requireReply,
+                response: false,
+            }
+        }
+
         const announced: Peer[] = []
         const seen = new Set<string>()
+        const limit = Math.min(MAX_ANNOUNCED_PEERS, budget.remaining)
         for (const entry of content.slice(0, MAX_ANNOUNCED_PEERS)) {
+            if (announced.length >= limit) {
+                break
+            }
             const identity = entry?.identity
             const url = entry?.connection?.string
-            if (
-                typeof identity !== "string" ||
-                typeof url !== "string" ||
-                seen.has(identity)
-            ) {
+            if (typeof identity !== "string" || typeof url !== "string") {
                 continue
             }
-            seen.add(identity)
+            const normalized = audienceKey(identity)
+            if (seen.has(normalized)) {
+                continue
+            }
+            seen.add(normalized)
             announced.push(new Peer(url, identity))
         }
 
-        await PeerManager.getInstance().setPeers(announced)
+        budget.record(announced.length)
+        if (announced.length > 0) {
+            await PeerManager.getInstance().setPeers(announced)
+        }
         return { extra: { peerlistState: "merged" }, requireReply, response: true }
     }
 }

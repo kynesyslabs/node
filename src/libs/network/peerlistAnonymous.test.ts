@@ -58,7 +58,7 @@ mock.module("src/libs/blockchain/gcr/gcr", () => ({
 
 const { default: PeerManager } = await import("src/libs/peer/PeerManager")
 const { Peer } = await import("src/libs/peer")
-const { default: ServerHandlers } = await import("./endpointHandlers")
+const { default: ServerHandlers, __resetPeerlistBudget } = await import("./endpointHandlers")
 const { isNetworkAhead, clearDiscreditedHeights } = await import(
     "src/libs/consensus/v2/routines/networkAheadVeto"
 )
@@ -76,6 +76,7 @@ function knownValidator() {
 }
 
 beforeEach(() => {
+    __resetPeerlistBudget()
     hellos.length = 0
     validators.length = 0
     validators.push({

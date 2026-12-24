@@ -37,6 +37,10 @@ export interface StoredPresentationInput {
     tip: number
     /** Block time, unix seconds, that freshness is judged against. */
     blockTimeSec: number
+    /** Admission only: upper-bound clock for future-skew checks; defaults to `blockTimeSec`. */
+    futureTimeSec?: number
+    /** Rebuild only: defer freshness checks to block apply's consensus timestamp. */
+    deferFreshness?: boolean
     /** The checks the block granted this transaction (`tlsnProofBudget`); none outside a block's apply. */
     checks?: PresentationChecks
     /** Admission only: the facts of this store's pass at `tip` (broadcastChecks), reused without the verifier. */
@@ -69,7 +73,7 @@ const refuse = (reason: string): StoredPresentationVerdict => ({ ok: false, reas
 const HEX = /^(?:[0-9a-fA-F]{2})*$/
 
 /** The presentation bytes and canonical proof of a store's `proof` arg, or why it is refused. */
-function decodeProof(
+export function decodeStoredProof(
     proof: string,
     maxBytes: number,
 ): { ok: true; data: string; canonical: string } | { ok: false; reason: string } {
@@ -93,7 +97,9 @@ function decodeProof(
     if (typeof data !== "string" || data.length === 0 || !HEX.test(data)) {
         return { ok: false, reason: "proof data is not hex" }
     }
-    // The byte cap itself is the gate's, judged on this same hex.
+    if (data.length > maxBytes * 2) {
+        return { ok: false, reason: `presentation is larger than the ${maxBytes} bytes the chain verifies` }
+    }
     const hex = data.toLowerCase()
     return { ok: true, data: hex, canonical: JSON.stringify({ version, data: hex }) }
 }
@@ -109,17 +115,20 @@ export function verifyStoredPresentation(input: StoredPresentationInput): Stored
     const params = tlsnVerifiedParams(input.tip)
     if (!params) throw new Error(`[TLSNotary] tlsnVerified is not active at ${input.tip}`)
 
-    const decoded = decodeProof(input.proof, params.maxPresentationBytes)
+    const decoded = decodeStoredProof(input.proof, params.maxPresentationBytes)
     if (decoded.ok === false) return refuse(decoded.reason)
 
     // A reused pass is judged again only for its attested time, against the window and in the words judgePresentation uses.
     const t = input.passed?.attestedTimeSec
-    if (t !== undefined && t < input.blockTimeSec - params.freshnessWindowSec) return { ok: false, afterVerify: "stale", reason: `attestation is stale: attested at ${t}, more than ${params.freshnessWindowSec}s before the block time ${input.blockTimeSec}` }
-    if (t !== undefined && t > input.blockTimeSec + params.futureSkewSec) return { ok: false, reason: `attestation is from the future: attested at ${t}, more than ${params.futureSkewSec}s after the block time ${input.blockTimeSec}` }
+    if (!input.deferFreshness && t !== undefined) {
+        const futureSec = input.futureTimeSec ?? input.blockTimeSec
+        if (t < input.blockTimeSec - params.freshnessWindowSec) return { ok: false, afterVerify: "stale", reason: `attestation is stale: attested at ${t}, more than ${params.freshnessWindowSec}s before the block time ${input.blockTimeSec}` }
+        if (t > futureSec + params.futureSkewSec) return { ok: false, reason: `attestation is from the future: attested at ${t}, more than ${params.futureSkewSec}s after the block time ${futureSec}` }
+    }
     if (input.passed) return { ok: true, ...input.passed, canonicalProof: decoded.canonical }
     const verdict = judgePresentation(
         decoded.data,
-        { height: input.tip, blockTimeSec: input.blockTimeSec },
+        { height: input.tip, blockTimeSec: input.blockTimeSec, futureTimeSec: input.futureTimeSec, deferFreshness: input.deferFreshness },
         input.checks,
     )
     if (verdict.ok === false) {

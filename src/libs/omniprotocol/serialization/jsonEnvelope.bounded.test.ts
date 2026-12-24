@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 
-import { JsonShapeError } from "@/libs/network/boundedJson"
+import { JsonShapeError, MAX_JSON_DEPTH } from "@/libs/network/boundedJson"
 import { PrimitiveEncoder } from "./primitives"
 import { decodeJsonRequest, decodeRpcResponse, encodeJsonRequest } from "./jsonEnvelope"
 
@@ -22,7 +22,7 @@ describe("Omni JSON envelope bounds", () => {
     })
 
     it("refuses a nested answer too", () => {
-        const body = Buffer.from('{"response":' + "[".repeat(100) + "]".repeat(100) + "}")
+        const body = Buffer.from('{"response":' + "[".repeat(MAX_JSON_DEPTH) + "]".repeat(MAX_JSON_DEPTH) + "}")
         const buffer = Buffer.concat([
             PrimitiveEncoder.encodeUInt16(200),
             PrimitiveEncoder.encodeUInt32(body.length),

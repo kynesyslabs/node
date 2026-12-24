@@ -1,5 +1,5 @@
 import { PrimitiveDecoder, PrimitiveEncoder } from "./primitives"
-import { parseBoundedJson } from "@/libs/network/boundedJson"
+import { BULK_PEER_METHODS, CLIENT_JSON_LIMITS, parseBoundedJson, type JsonLimits } from "@/libs/network/boundedJson"
 
 const enum NodeCallValueType {
     String = 0x01,
@@ -221,6 +221,7 @@ function toBigInt(value: unknown): bigint {
 function decodeNodeCallParam(
     buffer: Buffer,
     offset: number,
+    limits?: JsonLimits,
 ): { value: unknown; bytesRead: number } {
     let cursor = offset
     const type = PrimitiveDecoder.decodeUInt8(buffer, cursor)
@@ -248,7 +249,7 @@ function decodeNodeCallParam(
             cursor += json.bytesRead
             try {
                 return {
-                    value: parseBoundedJson(json.value.toString("utf8")),
+                    value: parseBoundedJson(json.value.toString("utf8"), limits),
                     bytesRead: cursor - offset,
                 }
             } catch {
@@ -261,7 +262,7 @@ function decodeNodeCallParam(
             cursor += count.bytesRead
             const values: unknown[] = []
             for (let i = 0; i < count.value; i++) {
-                const decoded = decodeNodeCallParam(buffer, cursor)
+                const decoded = decodeNodeCallParam(buffer, cursor, limits)
                 cursor += decoded.bytesRead
                 values.push(decoded.value)
             }
@@ -328,7 +329,21 @@ function encodeNodeCallValue(value: unknown): {
     }
 }
 
-export function decodeNodeCallRequest(buffer: Buffer): NodeCallRequestPayload {
+/**
+ * `trustedSender`: the caller proved a validator's or this node's key, whose
+ * calls (a pool merge, a block push) combine many transactions; anyone
+ * else's request is one request, held to the client name bound.
+ */
+/** The method a NODE_CALL request names, read without decoding its parameters. */
+export function nodeCallMethod(buffer: Buffer): string {
+    try {
+        return PrimitiveDecoder.decodeString(buffer, 0).value
+    } catch {
+        return ""
+    }
+}
+
+export function decodeNodeCallRequest(buffer: Buffer, trustedSender = false): NodeCallRequestPayload {
     let offset = 0
     const method = PrimitiveDecoder.decodeString(buffer, offset)
     offset += method.bytesRead
@@ -336,9 +351,14 @@ export function decodeNodeCallRequest(buffer: Buffer): NodeCallRequestPayload {
     const paramCount = PrimitiveDecoder.decodeUInt16(buffer, offset)
     offset += paramCount.bytesRead
 
+    // One request's parameters share one name count. Only a validator's
+    // bulk call (a pool merge, a consensus message) is parsed without it.
+    const limits: JsonLimits | undefined = trustedSender && BULK_PEER_METHODS.has(method.value)
+        ? undefined
+        : { ...CLIENT_JSON_LIMITS, seenNames: new Set<string>(), seenMembers: { count: 0 } }
     const params: unknown[] = []
     for (let i = 0; i < paramCount.value; i++) {
-        const decoded = decodeNodeCallParam(buffer, offset)
+        const decoded = decodeNodeCallParam(buffer, offset, limits)
         offset += decoded.bytesRead
         params.push(decoded.value)
     }
@@ -379,9 +399,20 @@ export function encodeNodeCallResponse(
     return Buffer.concat(parts)
 }
 
+/** `bound` limits the JSON the answer carries (see `peerReplyBound`). */
 export function decodeNodeCallResponse(
     buffer: Buffer,
+    bound?: JsonLimits,
 ): NodeCallResponsePayload {
+    // Every document in the answer counts against one name and member bound.
+    const limits =
+        bound === undefined
+            ? undefined
+            : {
+                  ...bound,
+                  ...(bound.maxKeyNames === undefined ? {} : { seenNames: new Set<string>() }),
+                  ...(bound.maxMembers === undefined ? {} : { seenMembers: { count: 0 } }),
+              }
     let offset = 0
 
     const status = PrimitiveDecoder.decodeUInt16(buffer, offset)
@@ -415,7 +446,7 @@ export function decodeNodeCallResponse(
             const decoded = PrimitiveDecoder.decodeVarBytes(buffer, offset)
             offset += decoded.bytesRead
             try {
-                value = parseBoundedJson(decoded.value.toString("utf8"))
+                value = parseBoundedJson(decoded.value.toString("utf8"), limits)
             } catch {
                 value = {}
             }
@@ -426,7 +457,7 @@ export function decodeNodeCallResponse(
             offset += count.bytesRead
             const values: unknown[] = []
             for (let i = 0; i < count.value; i++) {
-                const element = decodeNodeCallParam(buffer, offset)
+                const element = decodeNodeCallParam(buffer, offset, limits)
                 offset += element.bytesRead
                 values.push(element.value)
             }
@@ -447,7 +478,7 @@ export function decodeNodeCallResponse(
 
     let extraValue: unknown = null
     try {
-        extraValue = parseBoundedJson(extra.value.toString("utf8"))
+        extraValue = parseBoundedJson(extra.value.toString("utf8"), limits)
     } catch {
         extraValue = null
     }
@@ -535,6 +566,7 @@ export function decodePeerlistSyncResponse(
 export interface OmniErrorReply {
     error: string
     code?: number
+    retryAfterMs?: number
 }
 
 /**
@@ -547,9 +579,11 @@ export function decodeOmniErrorReply(buffer: Buffer): OmniErrorReply | null {
     try {
         const body = parseBoundedJson(buffer.toString("utf8"))
         if (!body || typeof body.error !== "string") return null
-        return typeof body.code === "number"
-            ? { error: body.error, code: body.code }
-            : { error: body.error }
+        return {
+            error: body.error,
+            ...(typeof body.code === "number" ? { code: body.code } : {}),
+            ...(typeof body.retryAfterMs === "number" ? { retryAfterMs: body.retryAfterMs } : {}),
+        }
     } catch {
         return null
     }

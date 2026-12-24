@@ -568,6 +568,23 @@ export class ConnectionPool extends EventEmitter {
         )
     }
 
+    /** Prove this socket's identity before unsigned catch-up requests. */
+    async sendWithProof(
+        peerIdentity: string,
+        connectionString: string,
+        opcode: number,
+        payload: Buffer,
+        privateKey: Buffer,
+        publicKey: Buffer,
+        options: ConnectionOptions = {},
+    ): Promise<Buffer> {
+        return this.request(peerIdentity, connectionString, options, async (connection, remaining) => {
+            const deadline = remaining.timeout === undefined ? undefined : Date.now() + remaining.timeout
+            await connection.proveIdentity(privateKey, publicKey, remaining)
+            return connection.send(opcode, payload, remainingOptions(remaining, deadline))
+        })
+    }
+
     /**
      * Send an authenticated request to a peer
      * Convenience method that handles connection lifecycle with authentication

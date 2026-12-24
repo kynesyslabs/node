@@ -3,6 +3,7 @@
 // lives in endpointExecution.ts; this module owns the validation rules that
 // sit between the tx and the GCR edits that mutate the Validators table.
 
+import { admissionCaller } from "src/libs/network/admissionCaller"
 import forge from "node-forge"
 
 import Chain from "src/libs/blockchain/chain"
@@ -284,6 +285,30 @@ export default class ValidatorsManagement {
                 valid: false,
                 message: "A top-up cannot carry an NFT proof",
             }
+        }
+        // On an active seat a top-up that sets no new address changes
+        // nothing, and it pays no gas, so it would only take a seat slot.
+        if (
+            existing!.status === VALIDATOR_STATUS_ACTIVE &&
+            (!payload.connectionUrl || payload.connectionUrl === existing!.connection_url)
+        ) {
+            return {
+                valid: false,
+                message: "A top-up of an active seat must set a new connectionUrl",
+            }
+        }
+        // A top-up re-activates an unstaking seat, so it passes only while
+        // the seat's wallet still holds the NFT: otherwise a seat whose NFT
+        // was sold could undo its own unstake and keep sitting.
+        if (
+            existing!.status === VALIDATOR_STATUS_UNSTAKING &&
+            existing!.nft_mint &&
+            existing!.nft_owner &&
+            (await seatHolderChallenge(options))
+        ) {
+            const owner = await verifyCurrentOwner(existing!.nft_mint, existing!.nft_owner, withIntakeBudget(options))
+            keepOutage(owner)
+            if (owner.status !== "valid") return fromCheck(owner, "NFT ownership")
         }
         return { valid: true, message: "Validator stake increase valid" }
     }
@@ -621,7 +646,7 @@ function withIntakeBudget(options: SolanaReadOptions): SolanaReadOptions {
     let claimed = false
     const onBeforeRead = () => {
         if (claimed) return null
-        const busy = seatIntakeRefusal(Date.now(), options.local)
+        const busy = seatIntakeRefusal(Date.now(), options.local, admissionCaller())
         if (busy === null) claimed = true
         return busy
     }

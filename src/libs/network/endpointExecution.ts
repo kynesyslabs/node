@@ -321,21 +321,9 @@ export async function handleExecuteTransaction(
         .publicKey
 
     const hexOurKey = uint8ArrayToHex(ourKey as Uint8Array)
-    const queriedTx = _.cloneDeep(validatedData.data.transaction)
-    if (!queriedTx.blockNumber) {
-        log.warning(
-            "[handleExecuteTransaction] Queried tx has no block number: " +
-                queriedTx.hash,
-        )
-        const lastBlockNumber = await Chain.getLastBlockNumber()
-        queriedTx.blockNumber = lastBlockNumber + 1
-        log.warning(
-            "[handleExecuteTransaction] Queried tx block number set to: " +
-                queriedTx.blockNumber,
-        )
-    }
-
-    if (validatedData.rpc_public_key.data !== hexOurKey) {
+    // Who signed the envelope, and that the signature holds, before any copy
+    // or other work on the transaction: the request is unauthenticated.
+    if (validatedData.rpc_public_key?.data !== hexOurKey) {
         log.warning(
             "[handleExecuteTransaction] Invalid validityData signature key (not us) 💀",
         )
@@ -346,12 +334,26 @@ export async function handleExecuteTransaction(
     }
 
     const handleVerifyStart = Date.now()
-    const signatureValid = await verifyValidityDataSignature(validatedData)
+    let verifierBusy = false
+    const signatureValid = await verifyValidityDataSignature(
+        validatedData,
+        () => {
+            verifierBusy = true
+        },
+        { unlessBusy: true },
+    )
 
     const handleVerifyEnd = Date.now()
     log.only(
         `[SERVER] Transaction verified in ${handleVerifyEnd - handleVerifyStart}ms`,
     )
+
+    if (verifierBusy) {
+        result.success = false
+        result.response = false
+        result.extra = "This node is busy verifying signatures; send the transaction again shortly"
+        return result
+    }
 
     if (!signatureValid) {
         log.error(
@@ -364,6 +366,20 @@ export async function handleExecuteTransaction(
         result.response = false
         result.extra = "Invalid signature"
         return result
+    }
+
+    const queriedTx = _.cloneDeep(validatedData.data.transaction)
+    if (!queriedTx.blockNumber) {
+        log.warning(
+            "[handleExecuteTransaction] Queried tx has no block number: " +
+                queriedTx.hash,
+        )
+        const lastBlockNumber = await Chain.getLastBlockNumber()
+        queriedTx.blockNumber = lastBlockNumber + 1
+        log.warning(
+            "[handleExecuteTransaction] Queried tx block number set to: " +
+                queriedTx.blockNumber,
+        )
     }
 
     // The signed value, not the envelope's copy; -1 fails the window check.
@@ -415,9 +431,11 @@ export async function handleExecuteTransaction(
     const cloneTxEnd = Date.now()
     log.only(`[SERVER] Cloned tx in ${cloneTxEnd - cloneTxStart}ms`)
     // An identity or native tx this node holds or applied is refused before it is checked again, with the reply the mempool's refusal gets below (Mempool.addTransaction).
+    // So is an identity tx whose nonce is taken: the pool would refuse it after its proofs were verified, which a replay would buy for free.
     const known = tx.content.type !== "identity" && tx.content.type !== "native" ? null
         : (await Chain.checkTxExists(tx.hash)) ? "Transaction already executed"
-        : (await Mempool.checkTransactionByHash(tx.hash)) ? "Transaction already in mempool" : null
+        : (await Mempool.checkTransactionByHash(tx.hash)) ? "Transaction already in mempool"
+        : tx.content.type === "identity" ? await Mempool.pendingNonceRefusal(tx) : null
     if (known) {
         result.success = false
         result.response = { message: "Failed to add transaction to mempool" }
@@ -592,7 +610,7 @@ export async function handleExecuteTransaction(
             // what the chain records as attested.
             result.success =
                 web2Result?.result === 200 &&
-                claimedResultMatches(recorded?.result, web2Result.response)
+                claimedResultMatches(recorded?.result, web2Result.response, recorded?.raw?.url)
             if (web2Result?.result === 200 && !result.success) {
                 result.response = {
                     result: 409,

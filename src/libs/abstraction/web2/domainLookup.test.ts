@@ -11,9 +11,17 @@ mock.module("@/utilities/logger", () => ({ __esModule: true, default: quietLog }
 mock.module("src/utilities/logger", () => ({ __esModule: true, default: quietLog }))
 
 const { fetchDomainProof } = await import("./domain")
+const { Config } = await import("@/config")
 
+const insecureBefore = process.env.WEB2_INSECURE_TLS
+const setInsecure = (value: string | undefined) => {
+    if (value === undefined) delete process.env.WEB2_INSECURE_TLS
+    else process.env.WEB2_INSECURE_TLS = value
+    Config.resetInstance()
+}
 afterEach(() => {
     ;(dns.promises.lookup as any).mockRestore?.()
+    setInsecure(insecureBefore)
 })
 
 describe("domain proof host lookup", () => {
@@ -31,5 +39,16 @@ describe("domain proof host lookup", () => {
     it("still refuses a host that resolves to a link-local address", async () => {
         spyOn(dns.promises, "lookup").mockImplementation((async () => [{ address: "169.254.169.254", family: 4 }]) as any)
         await expect(fetchDomainProof("https://meta.example.org/.well-known/demos-cci.txt")).rejects.toThrow("non-public address")
+    })
+
+    it("refuses loopback and private targets on a node without the dev setting", async () => {
+        setInsecure("false")
+        for (const address of ["127.0.0.1", "10.0.0.5", "192.168.1.10", "fd00::1"]) {
+            spyOn(dns.promises, "lookup").mockImplementation((async () => [{ address, family: address.includes(":") ? 6 : 4 }]) as any)
+            await expect(fetchDomainProof("https://inner.example.org/.well-known/demos-cci.txt")).rejects.toThrow(
+                "non-public address",
+            )
+            ;(dns.promises.lookup as any).mockRestore?.()
+        }
     })
 })

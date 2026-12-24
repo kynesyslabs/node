@@ -22,7 +22,7 @@ mock.module("src/libs/blockchain/chain", () => ({ default: { getBlockByHash: loo
 mock.module("@/forks", () => ({ serializeBlockContent: JSON.stringify }))
 const sha256 = (s: string | Uint8Array) => createHash("sha256").update(s).digest("hex")
 mock.module("src/libs/crypto/hashing", () => ({ default: { sha256, sha256Bytes: sha256 } }))
-mock.module("./records", () => ({ isHeightsRecordShape: () => false, verifyHeightsRecord: quiet }))
+mock.module("./records", () => ({ isHeightsRecordShape: () => false, isCanonicalPubkey: () => true, verifyHeightsRecord: quiet }))
 mock.module("./metrics", () => ({ recordVerdict: quiet, countTxRateLimited: quiet }))
 const { validateBlockMessage, confirmBlock, applyingBlocks, resetBlockOriginBudgets } = await import("./validators")
 const encode = (b: unknown) => new TextEncoder().encode(JSON.stringify(b))

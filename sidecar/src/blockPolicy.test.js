@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { BlockPolicy } from "./blockPolicy.js"
+import { BlockPolicy, topLevelHash, validatePrecommitShape } from "./blockPolicy.js"
 
 const hash = "ab".repeat(32)
 const ourKey = "cd".repeat(32)
@@ -59,3 +59,58 @@ describe("sidecar block budget per relaying peer", () => {
         assert.equal(policy.validate("relay", fresh()), "accept")
     })
 })
+
+describe("sidecar precommit shape validator", () => {
+    const valid = {
+        height: 100,
+        round: 1_800_000_000,
+        hash: "ab".repeat(32),
+        signer: "0x" + "cd".repeat(32),
+        signature: "0x" + "ef".repeat(64),
+    }
+    const encode = (value) => ({ data: new TextEncoder().encode(JSON.stringify(value)) })
+
+    it("accepts a valid five-key precommit and rejects extra keys, nesting, padding, or oversized signatures", () => {
+        assert.equal(validatePrecommitShape("peer", encode(valid)), "accept")
+        assert.equal(validatePrecommitShape("peer", encode({ ...valid, extra: 1 })), "reject")
+        assert.equal(validatePrecommitShape("peer", encode({ ...valid, extra: [[[1]]] })), "reject")
+        assert.equal(
+            validatePrecommitShape("peer", { data: new TextEncoder().encode(JSON.stringify(valid) + " ".repeat(256)) }),
+            "reject",
+        )
+        assert.equal(
+            validatePrecommitShape("peer", encode({ ...valid, signature: "a".repeat(10 * 1024 + 1) })),
+            "reject",
+        )
+    })
+
+    it("dedups a known block without parsing it, however many members it has", () => {
+        const policy = new BlockPolicy()
+        policy.remember(hash)
+        const members = Array.from({ length: 96_000 }, (_, i) => `"k${i}":0`).join(",")
+        const flat = { data: new TextEncoder().encode(`{"hash":"${hash}",${members}}`) }
+        const parse = JSON.parse
+        let parsed = 0
+        JSON.parse = (...args) => { parsed++; return parse(...args) }
+        try {
+            assert.equal(policy.validate("relay", flat), "ignore")
+        } finally {
+            JSON.parse = parse
+        }
+        assert.equal(parsed, 0)
+    })
+
+    it("reads only the top-level hash member, the last one as JSON.parse keeps", () => {
+        const enc = text => new TextEncoder().encode(text)
+        assert.equal(topLevelHash(enc(JSON.stringify({ number: 1, hash }))), hash)
+        assert.equal(topLevelHash(enc(JSON.stringify({ content: { hash }, hash: "x" }))), null)
+        // JSON.parse keeps the later, escaped "hash": no hash is read.
+        assert.equal(topLevelHash(enc(`{"hash":"${hash}","ha\\u0073h":"${"b".repeat(64)}"}`)), null)
+        assert.equal(topLevelHash(enc(JSON.stringify({ content: { hash } }))), null)
+        assert.equal(topLevelHash(enc(`{"hash":"${"ef".repeat(32)}","hash":"${hash}"}`)), hash)
+        assert.equal(topLevelHash(enc(`{"hash":"${hash}","hash":{"a":1}}`)), null)
+        assert.equal(topLevelHash(enc(`{"note":"\\"hash\\":","hash":"${hash}"}`)), hash)
+        assert.equal(topLevelHash(enc(`["hash","${hash}"]`)), null)
+    })
+})
+

@@ -177,6 +177,13 @@ const reader = {
             leaves: async () =>
                 [...table.values()].map(r => ({ storageAddress: r.storageAddress, smtLeaf: r.smtLeaf, version: "1" })),
             rows: async (addresses: string[]) => addresses.flatMap(a => (table.has(a) ? [stored(table.get(a))] : [])),
+            // The row's content stands in for its Postgres row version.
+            versions: async (addresses: string[]) =>
+                addresses.flatMap(a => {
+                    if (!table.has(a)) return []
+                    const row = stored(table.get(a))
+                    return [{ storageAddress: a, version: JSON.stringify(row), sizeBytes: Number(row.sizeBytes), aclBytes: 0, metadataBytes: null }]
+                }),
             history: (from: number, to: number) => readStorageHistory(em, from, to),
         }),
     fillLeaves: async () => {},

@@ -2,9 +2,11 @@ import type { Transaction as SdkTransaction } from "@kynesyslabs/demosdk/types"
 import Transaction from "src/libs/blockchain/transaction"
 import Chain from "src/libs/blockchain/chain"
 import {
-    isWithinDeepWindow,
+    isWithinPoolWindow,
     signedReferenceBlock,
 } from "src/libs/blockchain/referenceBlockWindow"
+import { pendingTxSignatureContext } from "src/forks/signatureDomainGate"
+import { ed25519RefusedNatively } from "./txValidator"
 
 export type TxAdmissionCode =
     | "structure"
@@ -24,7 +26,7 @@ export interface TxAdmissionVerdict {
 export interface TxAdmissionOptions {
     /** Chain head the reference-block window is measured against. */
     head: number
-    /** Enforce the deep reference-block window. Off for RPC intake, which holds the signed value to the inclusion window itself. */
+    /** Enforce the pool reference-block window (isWithinPoolWindow). Off for RPC intake, which holds the signed value to the inclusion window itself. */
     checkWindow?: boolean
     /** Reject a tx that is already pending locally. */
     checkMempool?: boolean
@@ -62,7 +64,7 @@ export async function checkTxAdmissible(
         const referenceBlock = signedReferenceBlock(tx)
         if (
             referenceBlock === null ||
-            !isWithinDeepWindow(referenceBlock, options.head)
+            !isWithinPoolWindow(referenceBlock, options.head)
         ) {
             return {
                 ok: false,
@@ -77,12 +79,11 @@ export async function checkTxAdmissible(
         return { ok: false, code: "coherence", reason: coherence.reason }
     }
 
-    const signature = await Transaction.validateSignature(
-        txObj,
-        options.sender ?? null,
-    )
-    if (!signature.success) {
-        return { ok: false, code: "signature", reason: signature.message }
+    // A signature the native verify refuses is turned away before any
+    // lookup; a resent transaction is refused by the lookups before the full
+    // signature check runs again.
+    if (ed25519RefusedNatively(txObj, pendingTxSignatureContext())) {
+        return { ok: false, code: "signature", reason: "Transaction signature verification failed" }
     }
 
     if (await Chain.checkTxExists(tx.hash)) {
@@ -104,6 +105,11 @@ export async function checkTxAdmissible(
                 reason: "Transaction already in mempool",
             }
         }
+    }
+
+    const signature = await Transaction.validateSignature(txObj, options.sender ?? null)
+    if (!signature.success) {
+        return { ok: false, code: "signature", reason: signature.message }
     }
 
     return { ok: true }

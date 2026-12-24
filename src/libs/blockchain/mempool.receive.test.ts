@@ -53,12 +53,14 @@ jest.mock("src/libs/blockchain/chain", () => ({
 // switches on to see the window move. A test of a round before identityQuorum
 // switches that one off, and one switches ed25519SmallOrderRefusal off.
 let roomFork = false
+let executedOnlyFork = false
 let identityQuorumOff = false
 let smallOrderFork = true
 let canonicalFork = true
 let balanceCheckFork = true
 jest.mock("@/forks", () => ({
-    isForkActive: jest.fn((name: string) =>
+    isForkActive: jest.fn((name: string, height: number) =>
+        name === "nonceIntegrity" ? height >= 101 :
         name === "mempoolBalanceCheck"
             ? balanceCheckFork
             : name === "identityQuorum"
@@ -67,7 +69,9 @@ jest.mock("@/forks", () => ({
               ? smallOrderFork
               : name === "canonicalTxAmounts"
                 ? canonicalFork
-                : name !== "referenceBlockRoom10" || roomFork,
+                : name === "executedTxsOnly"
+                  ? executedOnlyFork
+                  : name !== "referenceBlockRoom10" || roomFork,
     ),
 }))
 
@@ -103,7 +107,7 @@ const poolValidate = jest.fn(async (txs: Array<{ hash: string }>, ..._rules: any
 })
 jest.mock("src/libs/blockchain/validation/txValidatorPool", () => ({
     __esModule: true,
-    default: { getInstance: () => ({ validate: poolValidate }) },
+    default: { getInstance: () => ({ validate: poolValidate, verifyRelayTx }) },
 }))
 
 let relayRefusals = new Map<string, string>()
@@ -112,16 +116,21 @@ const verifySystemRelayTx = jest.fn(async (t: { hash: string }) =>
         ? { valid: false, hash: t.hash, reason: relayRefusals.get(t.hash) }
         : { valid: true, hash: t.hash },
 )
+const verifyRelayTx = jest.fn(async (t: { hash: string }) =>
+    relayRefusals.has(t.hash)
+        ? { valid: false, hash: t.hash, reason: relayRefusals.get(t.hash) }
+        : { valid: true, hash: t.hash },
+)
 jest.mock("src/libs/blockchain/validation/systemRelayTx", () => ({
     isSystemRelayTx: (t: any) => t?.content?.type === "l2psBatch",
     verifySystemRelayTx,
-    verifyRelaySignatureHere: async () => true,
 }))
 
 const editsVerdict: { ok: boolean; reason?: string } = { ok: true }
 /** The options of each admissionReads the merge made. */
 const admissionReadsOptions: unknown[] = []
 jest.mock("src/libs/blockchain/validation/editBinding", () => ({
+    expectsNonceEdit: (t: any) => ["native", "storage", "validatorChallenge"].includes(t.content.type),
     verifyAdmissionEdits: jest.fn(async () => editsVerdict),
     // The reads feed verifyAdmissionEdits, mocked above, and tell the merge whether the tip it judged at
     // settles batches: as isForkActive above, every fork is active there.
@@ -212,17 +221,33 @@ const tx = (hash: string, referenceBlock: number, status = "pending") =>
         },
     }) as any
 
+const relayBatch = (hash: string) => {
+    const batch = tx(hash, 100)
+    batch.signature = { type: "ed25519", data: "abcd" }
+    batch.content = {
+        ...batch.content,
+        type: "l2psBatch",
+        from: "0xabc",
+        to: "0xabc",
+        amount: 0,
+        transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0 },
+    }
+    return batch
+}
+
 function resetReceiveState() {
     onChainHashes = new Set()
     badSignatures = new Set()
     relayRefusals = new Map()
     verifySystemRelayTx.mockClear()
+    verifyRelayTx.mockClear()
     insertedRows = []
     mempoolRows = []
     logError.mockClear()
     getExistingTransactionHashes.mockClear()
     blockCapsOn = false
     releasedListOn = true
+    Mempool.gapped.clear()
     roomFork = false
     identityQuorumOff = false
     balanceCheckFork = true
@@ -298,6 +323,22 @@ describe("Mempool.receive admission", () => {
             tx("0xfuture", 101),
         ])
         expect(insertedRows.map(r => r.hash).sort()).toEqual(["0xcutoff", "0xfive"])
+    })
+
+    it("under executedTxsOnly takes only the window the pool keeps and its debits are summed over", async () => {
+        roomFork = true
+        executedOnlyFork = true
+        try {
+            await Mempool.receive([
+                tx("0xedge", 90),
+                tx("0xbehind", 89),
+                tx("0xdeep", 60),
+                tx("0xfuture", 101),
+            ])
+            expect(insertedRows.map(r => r.hash)).toEqual(["0xedge"])
+        } finally {
+            executedOnlyFork = false
+        }
     })
 
     it("drops a tx whose signature fails and keeps the rest of the batch", async () => {
@@ -450,6 +491,52 @@ describe("Mempool.receive admission", () => {
         }
     })
 
+    it("verifies at most MERGE_FEE_FREE_TXS_MAX txs with no fee debit per peer merge, on the merge lane", async () => {
+        const { MERGE_FEE_FREE_TXS_MAX } = await import("@/utilities/constants")
+        // The cap is judged before signatures; balances are another test's
+        balanceCheckFork = false
+        const paying = new Set(["0xpay1", "0xpay2"])
+        const debit = spyOn(Mempool as any, "feePayerDebit").mockImplementation(((t: { hash: string }) =>
+            paying.has(t.hash) ? { payer: "0xp", payerKey: "0xp", requiredDebit: 1n } : null) as any)
+        const usage = spyOn(Mempool, "getUsage").mockResolvedValue({ count: 0, bytes: 0 })
+        try {
+            const free = Array.from({ length: MERGE_FEE_FREE_TXS_MAX + 40 }, (_, i) => tx(`0xf${i.toString(16)}`, 100))
+            const batch = [...free.slice(0, 10), tx("0xpay1", 100), ...free.slice(10), tx("0xpay2", 100)]
+
+            for (const options of [{ mergePeer: "0xpeer" }, { replySources: new Map<string, string>() }]) {
+                poolValidate.mockClear()
+                await Mempool.receive(structuredClone(batch), true, options)
+                const verified = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+                expect(verified).toHaveLength(MERGE_FEE_FREE_TXS_MAX + 2)
+                expect(verified).toContain("0xpay1")
+                expect(verified).toContain("0xpay2")
+                // The first ones in the order sent are kept
+                expect(verified.slice(0, 10)).toEqual(free.slice(0, 10).map(t => t.hash))
+                expect(verified).not.toContain(free[free.length - 1].hash)
+                expect(poolValidate.mock.calls.every(call => call[3] === "merge")).toBe(true)
+            }
+
+            // Consensus work (a rebuild) is not held to it and keeps its lane
+            poolValidate.mockClear()
+            await Mempool.receive(structuredClone(batch), false, { rebuild: true })
+            const rebuilt = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+            expect(rebuilt).toHaveLength(batch.length)
+            expect(poolValidate.mock.calls.every(call => call[3] === "consensus")).toBe(true)
+
+            // Where each member forges its own pool a cut would split the
+            // committee: every tx is verified, still on the merge lane
+            releasedListOn = false
+            poolValidate.mockClear()
+            await Mempool.receive(structuredClone(batch), true, { mergePeer: "0xpeer" })
+            const own = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+            expect(own).toHaveLength(batch.length)
+            expect(poolValidate.mock.calls.every(call => call[3] === "merge")).toBe(true)
+        } finally {
+            debit.mockRestore()
+            usage.mockRestore()
+        }
+    })
+
     it("holds no merge to the ceiling where each member forges its own pool", async () => {
         releasedListOn = false
         const { MERGE_POOL_CEILING_BYTES } = await import("@/utilities/constants")
@@ -486,6 +573,22 @@ describe("Mempool.receive admission", () => {
         } finally {
             usage.mockRestore()
         }
+    })
+
+    it("checks a tx two members send at once only for the first request", async () => {
+        balanceCheckFork = false
+        poolValidate.mockClear()
+        await Promise.all([
+            Mempool.receive(["0xa", "0xb", "0xb"].map(h => tx(h, 100)), false, { mergePeer: "0xp1" }),
+            Mempool.receive(["0xb", "0xc"].map(h => tx(h, 100)), false, { mergePeer: "0xp2" }),
+        ])
+        const verified = poolValidate.mock.calls.flatMap(call => (call[0] as Array<{ hash: string }>).map(t => t.hash))
+        expect(verified.sort()).toEqual(["0xa", "0xb", "0xc"])
+        expect(insertedRows.map((row: { hash: string }) => row.hash).sort()).toEqual(["0xa", "0xb", "0xc"])
+        // Nothing stays marked once both requests are done
+        poolValidate.mockClear()
+        await Mempool.receive([tx("0xd", 100)], false, { mergePeer: "0xp2" })
+        expect(poolValidate.mock.calls).toHaveLength(1)
     })
 
     it("answers an empty request with nothing when no diff is wanted", async () => {
@@ -648,6 +751,69 @@ describe("the round's seat transactions", () => {
         expect(await bound(full)).toEqual(await bound(peer))
         expect(await bound(full)).not.toContain(seats[SEAT_TXS_JUDGED_PER_BATCH])
         expect(await bound(full)).toContain("0xpay")
+    })
+
+    it("give no slot to a seat tx whose nonce cannot run this round", async () => {
+        const { default: GCR } = await import("./gcr/gcr")
+        const confirmed: Record<string, number> = { ["0x" + "aa".repeat(32)]: 5, ["0x" + "bb".repeat(32)]: 9 }
+        const nonces = spyOn(GCR, "getAccountNonces").mockImplementation((async (keys: string[]) =>
+            Object.fromEntries(keys.map(k => [k, confirmed[k] ?? 0]))) as any)
+        const withNonce = (t: any, account: string, nonce: number) => {
+            t.content = { ...t.content, nonce, gcr_edits: [{ type: "nonce", operation: "add", account, amount: 1 }] }
+            return t
+        }
+        try {
+            const attacker = "0x" + "aa".repeat(32)
+            const honest = "0x" + "bb".repeat(32)
+            // Lower hashes than the honest tx, nonces far past the confirmed 5
+            const gapped = Array.from({ length: SEAT_TXS_JUDGED_PER_BATCH + 4 }, (_, i) =>
+                withNonce({ ...seatTx(`0x0${i.toString(16).padStart(4, "0")}`), content: { ...seatTx("0x").content, type: "validatorUnstake" } }, attacker, 100 + i))
+            const ready = withNonce(seatTx("0xf0"), honest, 10)
+            // Runnable after the sender's other pooled tx takes nonce 10
+            const chained = withNonce(seatTx("0xf1"), honest, 11)
+            const behind = withNonce(seatTx("0xf2"), honest, 9)
+            for (const t of [...gapped, ready, chained, behind]) recordSeatVerdict(t.hash, { success: true })
+
+            const kept = (await Mempool.boundSeatTransactions([...gapped, ready, chained, behind])).map(t => t.hash)
+            expect(kept).toEqual([ready.hash, chained.hash])
+
+            // Without the tx before it, the chained one waits too
+            const alone = (await Mempool.boundSeatTransactions([...gapped, chained])).map(t => t.hash)
+            expect(alone).toEqual([])
+        } finally {
+            nonces.mockRestore()
+        }
+    })
+
+    it("give a seat tx its slot only with the seat tx its nonce follows", async () => {
+        const { default: GCR } = await import("./gcr/gcr")
+        const nonces = spyOn(GCR, "getAccountNonces").mockImplementation((async (keys: string[]) =>
+            Object.fromEntries(keys.map(k => [k, 3]))) as any)
+        const withNonce = (t: any, account: string, nonce: number) => {
+            t.content = { ...t.content, nonce, gcr_edits: [{ type: "nonce", operation: "add", account, amount: 1 }] }
+            return t
+        }
+        try {
+            // Each account's second tx hashes below every first tx
+            const account = (i: number) => "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32)
+            const firsts = Array.from({ length: SEAT_TXS_JUDGED_PER_BATCH }, (_, i) =>
+                withNonce(seatTx(`0xf${i.toString(16).padStart(4, "0")}`), account(i), 4))
+            const seconds = Array.from({ length: SEAT_TXS_JUDGED_PER_BATCH }, (_, i) =>
+                withNonce(seatTx(`0x0${i.toString(16).padStart(4, "0")}`), account(i), 5))
+            const all = [...firsts, ...seconds]
+            for (const t of all) recordSeatVerdict(t.hash, { success: true })
+
+            const kept = new Set((await Mempool.boundSeatTransactions(all)).map(t => t.hash))
+            expect(kept.size).toBe(SEAT_TXS_JUDGED_PER_BATCH)
+            // Whole chains: half the accounts, both txs each, all of which run
+            const half = SEAT_TXS_JUDGED_PER_BATCH / 2
+            for (let i = 0; i < SEAT_TXS_JUDGED_PER_BATCH; i++) {
+                expect(kept.has(firsts[i].hash)).toBe(i < half)
+                expect(kept.has(seconds[i].hash)).toBe(i < half)
+            }
+        } finally {
+            nonces.mockRestore()
+        }
     })
 
     it("keep the locked block's txs and every tx before nftValidatorGating", async () => {
@@ -937,6 +1103,136 @@ describe("Mempool.receive per-sender cap", () => {
         t.content = { ...t.content, from: SENDER, nonce }
         return t
     }
+    function installNonceRows(confirmed = 0, queued: ReturnType<typeof tx>[] = []) {
+        blockCapsOn = true
+        const repo = Mempool.repo as any
+        repo.manager = { getRepository: () => ({ find: async () => [{ pubkey: SENDER, nonce: confirmed }] }) }
+        const query = repo.query
+        repo.query = (sql: string, ...args: unknown[]) => sql.includes("AS nonce_content")
+            ? [...insertedRows, ...queued].map(row => ({ hash: row.hash, nonce_content: row.content }))
+            : query(sql, ...args)
+    }
+
+    function transfer(nonce: number) {
+        const t = fromSender("0xrun" + nonce, nonce)
+        t.content.type = "native"
+        return t
+    }
+
+    it("uses the pending height and canonical signing key at activation", async () => {
+        installNonceRows(3)
+        const row = transfer(4)
+        row.content.from = "0xother"
+        row.content.from_ed25519_address = SENDER.slice(2)
+        await Mempool.receive([row], false)
+        expect(insertedRows).toHaveLength(1)
+        expect(Mempool.gapped.bytes).toBe(0)
+    })
+
+    it("moves an identical queued hash into the round while keeping its reservation", async () => {
+        const row = transfer(2)
+        installNonceRows(0, [{ ...row, blockNumber: 101 }])
+        const { MEMPOOL_MAX_GAPPED_BYTES } = await import("@/utilities/constants")
+        Mempool.gapped.note(row.hash, MEMPOOL_MAX_GAPPED_BYTES)
+        await Mempool.receive([row], false)
+        expect(insertedRows).toMatchObject([{ hash: row.hash, blockNumber: 100 }])
+        expect(Mempool.gapped.bytes).toBe(MEMPOOL_MAX_GAPPED_BYTES)
+    })
+
+    for (const reverse of [false, true]) {
+        it("checks a challenge against the retained merge prefix, reversed " + reverse, async () => {
+            installNonceRows()
+            const first = transfer(1)
+            const second = transfer(2)
+            second.content.type = "validatorChallenge"
+            await Mempool.receive(reverse ? [second, first] : [first, second], false)
+            expect(insertedRows.map(row => row.hash)).toEqual([first.hash, second.hash])
+        })
+
+        it("keeps a contiguous run inside the signing account window, reversed " + reverse, async () => {
+            installNonceRows(3)
+            const rows = Array.from({ length: 21 }, (_, i) => transfer(i + 1))
+            for (const row of rows) {
+                row.content.from_ed25519_address = SENDER
+                row.content.from = "0xother"
+            }
+            await Mempool.receive(reverse ? rows.reverse() : rows, false)
+            expect(insertedRows.map(r => Number(r.nonce))).toEqual(Array.from({ length: 16 }, (_, i) => i + 4))
+            expect(Mempool.gapped.bytes).toBe(0)
+        })
+    }
+
+    it("refuses duplicate executable nonces within and across merges", async () => {
+        installNonceRows()
+        const duplicate = { ...transfer(1), hash: "0xsecond" }
+        await Mempool.receive([duplicate, transfer(1)], false)
+        expect(insertedRows).toHaveLength(1)
+        await Mempool.receive([{ ...transfer(1), hash: "0xthird" }], false)
+        expect(insertedRows).toHaveLength(1)
+    })
+
+    it("shares the waiting count across merges and accounts for pooled bytes", async () => {
+        installNonceRows()
+        await Mempool.receive([transfer(4), transfer(3), transfer(2)], false)
+        await Mempool.receive([transfer(6), transfer(5)], false)
+        expect(insertedRows.map(r => r.nonce)).toEqual([2, 3, 4, 5])
+        expect(Mempool.gapped.hashes).toEqual(insertedRows.map(r => String(r.hash)))
+        await Mempool.receive([transfer(1), transfer(6)], false)
+        expect(insertedRows.slice(-2).map(r => r.nonce)).toEqual([1, 6])
+    })
+
+    it("applies the shared byte budget to the entire merge", async () => {
+        installNonceRows()
+        const { MEMPOOL_MAX_GAPPED_BYTES } = await import("@/utilities/constants")
+        Mempool.gapped.note("held", MEMPOOL_MAX_GAPPED_BYTES)
+        ;(Mempool.repo as any).find = async () => [{ hash: "held" }]
+        const other = transfer(2)
+        other.content.from = "0x" + "cd".repeat(32)
+        other.hash = "0xother"
+        await Mempool.receive([other, transfer(1), transfer(2)], false)
+        expect(insertedRows.map(r => r.nonce)).toEqual([1, 2])
+    })
+
+    it("does not charge a failed insert to the shared budget", async () => {
+        installNonceRows()
+        const { chunkedInsert } = await import("./chainDb")
+        ;(chunkedInsert as any).mockRejectedValueOnce(new Error("insert failed"))
+        const errors = spyOn(console, "error").mockImplementation(() => {})
+        try {
+            await Mempool.receive([transfer(2)], false)
+            expect(insertedRows).toEqual([])
+            expect(Mempool.gapped.bytes).toBe(0)
+            await Mempool.receive([transfer(2)], false)
+            expect(Mempool.gapped.bytes).toBeGreaterThan(0)
+        } finally {
+            errors.mockRestore()
+        }
+    })
+
+    it("applies the challenge nonce restriction only to ordinary merges", async () => {
+        blockCapsOn = true
+        const repo = Mempool.repo as any
+        repo.manager = { getRepository: () => ({ find: async () => [] }) }
+        for (const rebuild of [false, true]) {
+            const t = fromSender("0xchallenge" + rebuild, 2)
+            t.content.type = "validatorChallenge"
+            await Mempool.receive([t], false, { rebuild })
+        }
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xchallengetrue"])
+    })
+
+    for (const lockedCandidate of [false, true]) {
+        it("restores the requested nonce run with lockedCandidate=" + lockedCandidate, async () => {
+            blockCapsOn = true
+            const repo = Mempool.repo as any
+            repo.manager = { getRepository: () => ({ find: async () => [] }) }
+            const rows = Array.from({ length: 18 }, (_, i) => fromSender("0xrestore" + i, i + 1))
+            for (const row of rows) row.content.type = "native"
+            await Mempool.receive(rows, false, { rebuild: true, lockedCandidate })
+            expect(insertedRows.map(r => r.hash)).toEqual(rows.map(r => r.hash))
+        })
+    }
+
     // The sender already holds the admission cap (64) in this pool.
     const fullHold = () =>
         Array.from({ length: 64 }, (_, i) => ({
@@ -1217,7 +1513,7 @@ describe("Mempool per-sender cap: what stays queued past it", () => {
     })
 
     const fromSender = (hash: string, nonce: number, from = SENDER, type = "demoswork") => {
-        const t = tx(hash, 100)
+        const t = type === "l2psBatch" ? relayBatch(hash) : tx(hash, 100)
         t.content = { ...t.content, from, nonce, type }
         return t
     }
@@ -1399,8 +1695,15 @@ describe("Mempool per-sender cap: the txs of a running round's lists", () => {
 describe("Mempool.receive: system relay txs", () => {
     beforeEach(resetReceiveState)
 
-    const batch = (hash: string) =>
-        ({ ...tx(hash, 100), content: { ...tx(hash, 100).content, type: "l2psBatch" } }) as any
+    const batch = relayBatch
+
+    it("refuses an unstorable relay before dispatch and keeps the other rows", async () => {
+        const bad = batch("0xbad")
+        bad.content.nonce = Infinity
+        await Mempool.receive([bad, batch("0xbatch"), tx("0xa", 100)])
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xbatch", "0xa"])
+        expect(verifyRelayTx).toHaveBeenCalledTimes(1)
+    })
 
     it("admits a peer's l2psBatch that its producer's rule verifies", async () => {
         // Every member forms the block from its own merged pool: a batch only
@@ -1408,7 +1711,8 @@ describe("Mempool.receive: system relay txs", () => {
         // others', and no block reaches agreement while it stays pooled.
         await Mempool.receive([batch("0xbatch"), tx("0xa", 100)])
         expect(insertedRows.map(r => r.hash)).toEqual(["0xbatch", "0xa"])
-        expect(verifySystemRelayTx).toHaveBeenCalledTimes(1)
+        expect(verifyRelayTx).toHaveBeenCalledTimes(1)
+        expect(verifySystemRelayTx).not.toHaveBeenCalled()
     })
 
     it("drops a relay tx its producer's rule refuses and keeps the rest", async () => {
@@ -1420,6 +1724,17 @@ describe("Mempool.receive: system relay txs", () => {
                 String(c[0]).includes("Invalid tx 0xforged: Transaction is not coherent"),
             ),
         ).toBe(true)
+    })
+
+    it("leaves a relay tx out when no worker verdict is available", async () => {
+        verifyRelayTx.mockRejectedValueOnce(new Error("worker unavailable"))
+        await Mempool.receive([batch("0xbatch"), tx("0xa", 100)])
+        expect(insertedRows.map(r => r.hash)).toEqual(["0xa"])
+        expect(verifyRelayTx).toHaveBeenCalledTimes(1)
+        expect(logError).toHaveBeenCalledWith(
+            "[Mempool.receive] Skipped tx 0xbatch: relay verification unavailable: worker unavailable",
+        )
+        expect(logError.mock.calls.some(c => String(c[0]).includes("Invalid tx 0xbatch"))).toBe(false)
     })
 
     it("still judges a standard tx by the standard rule", async () => {
@@ -1435,10 +1750,10 @@ describe("Mempool.receive: system relay txs", () => {
         } finally {
             smallOrderFork = true
         }
-        expect(verifySystemRelayTx).toHaveBeenCalledWith(
+        expect(verifyRelayTx).toHaveBeenCalledWith(
             expect.objectContaining({ hash: "0xbatch" }),
             true,
-            expect.any(Function),
+            "consensus",
         )
     })
 
@@ -1462,17 +1777,17 @@ describe("Mempool.receive: system relay txs", () => {
 
     it("judges a block being rebuilt by ed25519SmallOrderRefusal at tip + 1", async () => {
         for (const on of [false, true]) {
-            verifySystemRelayTx.mockClear()
+            verifyRelayTx.mockClear()
             smallOrderFork = on
             try {
                 await Mempool.receive([batch(`0xbatch${on}`)], false, { rebuild: true })
             } finally {
                 smallOrderFork = true
             }
-            expect(verifySystemRelayTx).toHaveBeenCalledWith(
+            expect(verifyRelayTx).toHaveBeenCalledWith(
                 expect.objectContaining({ hash: `0xbatch${on}` }),
                 on,
-                expect.any(Function),
+                "consensus",
             )
         }
     })

@@ -119,6 +119,7 @@ beforeEach(() => {
     for (const identity of Object.keys(manager.getOfflinePeers())) {
         manager.removeOfflinePeer(identity)
     }
+    manager.resetAddressChanges()
     validators.length = 0
     validatorRows = async () => validators
     ;(peerManager as any).sayHelloToPeer = async () => "unreachable"
@@ -316,7 +317,7 @@ describe("the entries of a reply's list that get a hello", () => {
         ])
     })
 
-    it("take addresses that differ in scheme, host or port as different addresses", async () => {
+    it("count every address on one host as one, whatever its scheme or port", async () => {
         const urls = [
             "http://erin.example:53550",
             "https://erin.example:53550",
@@ -327,12 +328,34 @@ describe("the entries of a reply's list that get a hello", () => {
         await helloAnswered(unseenAt([...urls, ...urls, ...urls]))
 
         expect(followed).toEqual([
-            ...[...urls, ...urls].map((url, i): [string, string] => [
-                unseenKey(i + 1),
-                url,
-            ]),
+            [unseenKey(1), urls[0]],
+            [unseenKey(2), urls[1]],
+            [unseenKey(4), urls[3]],
+            [unseenKey(8), urls[3]],
             [DAVE, DAVE_URL],
         ])
+    })
+
+    it("greet no more strangers at once than the hello-back slots allow, holding each slot until its greeting ends", async () => {
+        const { MAX_PENDING_STRANGER_HELLOS, pendingStrangerHellos } = await import("./helloBackSlots")
+        let open: () => void = () => undefined
+        const held = new Promise<void>(resolve => (open = resolve))
+        ;(peerManager as any).sayHelloToPeer = async (peer: any) => {
+            followed.push([peer.identity, peer.connection.string])
+            await held
+            return "unreachable"
+        }
+        const hosts = Array.from({ length: MAX_PENDING_STRANGER_HELLOS + 8 }, (_, i) => `http://host${i}.example:53550`)
+
+        const done = helloAnswered(hosts.map((url, i) => ({ url, publicKey: unseenKey(i + 1) })))
+        while (followed.length < MAX_PENDING_STRANGER_HELLOS) await Bun.sleep(1)
+        await Bun.sleep(10)
+
+        expect(followed).toHaveLength(MAX_PENDING_STRANGER_HELLOS)
+        expect(pendingStrangerHellos()).toBe(MAX_PENDING_STRANGER_HELLOS)
+        open()
+        await done
+        expect(pendingStrangerHellos()).toBe(0)
     })
 
     it("reach a key this node knows at its held address, however many keys the list names there", async () => {
@@ -354,11 +377,13 @@ describe("the entries of a reply's list that get a hello", () => {
 
         // The held addresses and the addresses listed for known keys are not
         // among the two: the third key not known at Bob's address is left out.
+        // Bob is no validator, so his greeting and the first unknown key's
+        // hold the two hello-back slots of his host, and the second unknown
+        // key waits for a later list; the staked keys need no slot.
         expect(followed).toEqual([
             [BOB, BOB_URL],
             [unseenKey(1), BOB_URL],
             [CAROL, BOB_URL],
-            [unseenKey(2), BOB_URL],
             [DAVE, BOB_URL],
             [unseenKey(4), ELSEWHERE],
             [unseenKey(5), ELSEWHERE],
@@ -614,9 +639,11 @@ describe("the hellos one exchange starts", () => {
     })
 
     it("go to the peers a peer list names, one each, and not to the peers those list", async () => {
-        // A peer list is not held to the size of a reply's list; each peer it
-        // names answers with as long a list as a reply contributes.
+        // A peer list of staked validators is not held to the size of a
+        // reply's list or stranger hello slots; each peer it names answers
+        // with as long a list as a reply contributes.
         const listed = unseen(HELLO_PEERLIST_SAMPLE_SIZE + 8)
+        for (const { publicKey, url } of listed) stake(publicKey, url)
         const listedByThose = listed.flatMap(({ publicKey }) => {
             const theirs = unseen(HELLO_PEERLIST_SAMPLE_SIZE)
             lists.set(publicKey, theirs)

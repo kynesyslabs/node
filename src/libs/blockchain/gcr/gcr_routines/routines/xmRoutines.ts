@@ -17,6 +17,8 @@ import { xmRemoveCanonicalActiveAtApply } from "@/forks/xmRemoveCanonicalGate"
 import {
     canonicalWalletAddress,
     canonicalXmAddress,
+    xmNetworkListed,
+    xmPointsNetwork,
 } from "@/libs/identity/xmProof"
 
 /**
@@ -61,6 +63,10 @@ export async function applyXmIdentityAdd(
     }
     const reservedKey = inheritedKeyRefusal({ chain, subchain })
     if (reservedKey) return { success: false, message: reservedKey }
+    // Admission refuses these too; apply holds a block to the same list.
+    if (!xmNetworkListed(chain, subchain)) {
+        return { success: false, message: `Unsupported network: ${chain}/${subchain}` }
+    }
 
     const addressToStore = displayAddress || targetAddress
     const normalizedAddress = isEVM
@@ -94,6 +100,7 @@ export async function applyXmIdentityAdd(
 
     accountGCR.identities.xm[chain][subchain].push(data)
     async function awardPoints() {
+        if (!xmPointsNetwork(chain, subchain, normalizedAddress)) return
         /**
          * Check if this is the first connection
          */
@@ -192,6 +199,8 @@ export async function applyXmIdentityRemove(
     )
 
     async function deductPoints() {
+        // Only a points network awarded anything to take back.
+        if (!xmPointsNetwork(chain, subchain, normalizedAddress)) return
         /**
          * Deduct incentive points for wallet unlinking
          */
@@ -246,6 +255,7 @@ export async function rollbackXmIdentityAdd(
         message: "Identity add rolled back",
         entity: accountGCR,
         sideEffect: async () => {
+            if (!xmPointsNetwork(chain, subchain, address)) return
             await IncentiveManager.walletUnlinked(
                 accountGCR.pubkey,
                 address,
@@ -311,6 +321,7 @@ export async function rollbackXmIdentityRemove(
         message: "Identity remove rolled back",
         entity: accountGCR,
         sideEffect: async () => {
+            if (!xmPointsNetwork(chain, subchain, normalizedAddress)) return
             const isFirst = await isFirstConnection(
                 "web3",
                 { chain, subchain, address: normalizedAddress },

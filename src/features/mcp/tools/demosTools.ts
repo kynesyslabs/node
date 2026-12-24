@@ -11,6 +11,7 @@ import { z } from "zod"
 import { MCPTool } from "../MCPServer"
 import { getSharedState } from "@/utilities/sharedState"
 import { PeerManager } from "@/libs/peer"
+import { readBlockValue } from "@/libs/network/runBlockRead"
 import Chain from "@/libs/blockchain/chain"
 import log from "@/utilities/logger"
 
@@ -145,12 +146,21 @@ function createNetworkTools(): MCPTool[] {
  * @internal
  */
 function createBlockchainTools(): MCPTool[] {
+    // Tool handlers have no per-client address.
+    function singleBlock<T>(read: (args: T) => Promise<unknown>) {
+        return async (args: T) => {
+            const reply = await readBlockValue("mcp", () => read(args))
+            if (reply.result !== 200) throw new Error("Block read busy")
+            return reply.response
+        }
+    }
+
     return [
         {
             name: "get_last_block",
             description: "Get information about the last block in the chain",
             inputSchema: z.object({}),
-            handler: async () => {
+            handler: singleBlock(async () => {
                 try {
                     const lastBlock = await Chain.getLastBlock()
                     return {
@@ -166,7 +176,7 @@ function createBlockchainTools(): MCPTool[] {
                     )
                     throw new Error("Failed to get last block")
                 }
-            },
+            }),
         },
         {
             name: "get_block_by_number",
@@ -177,7 +187,7 @@ function createBlockchainTools(): MCPTool[] {
                     .min(0)
                     .describe("The block number to retrieve"),
             }),
-            handler: async (args: { blockNumber: number }) => {
+            handler: singleBlock(async (args: { blockNumber: number }) => {
                 try {
                     const block = await Chain.getBlockByNumber(args.blockNumber)
                     if (!block) {
@@ -197,7 +207,7 @@ function createBlockchainTools(): MCPTool[] {
                     )
                     throw new Error(`Failed to get block ${args.blockNumber}`)
                 }
-            },
+            }),
         },
         {
             name: "get_chain_height",

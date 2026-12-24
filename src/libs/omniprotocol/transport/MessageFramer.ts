@@ -9,19 +9,24 @@ import type {
     ParsedOmniMessage,
 } from "../types/message"
 import { PrimitiveDecoder, PrimitiveEncoder } from "../serialization/primitives"
-import { AuthBlockParser } from "../auth/parser"
+import { AUTH_BLOCK_MAX_BYTES, AuthBlockParser } from "../auth/parser"
 import type { AuthBlock } from "../auth/types"
 import { InvalidAuthBlockFormatError } from "../types/errors"
 import {
     SMALL_REQUEST_MAX_PAYLOAD_SIZE,
     SMALL_REQUEST_OPCODES,
+    PREAUTH_MAX_PAYLOAD_SIZE,
+    OMNI_REQUEST_MIN_CHARGE_BYTES,
+    UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
 } from "../constants"
+import { OmniOpcode } from "../protocol/opcodes"
 
 /** A frame announced a payload larger than the framer currently accepts. */
 export class FrameTooLargeError extends Error {
     constructor(
         public readonly payloadLength: number,
         public readonly limit: number,
+        public readonly kind: "nodeCall" | "smallRequest" | "authBlock" | "connection" = "connection",
     ) {
         super(`Payload size ${payloadLength} exceeds maximum ${limit}`)
         this.name = "FrameTooLargeError"
@@ -51,6 +56,12 @@ export class MessageFramer {
 
     /** Minimum header size in bytes */
     private static readonly HEADER_SIZE = 12
+    /** The opcode every answer travels under. */
+    private static readonly ANSWER_OPCODE = 0xff
+    /** Room for an auth block, which the announced frame size leaves out. */
+    private static readonly AUTH_BLOCK_ROOM = AUTH_BLOCK_MAX_BYTES
+    /** Storage kept between frames however little is buffered. */
+    private static readonly SPARE_KEEP_BYTES = 64 * 1024
     /** Checksum size in bytes (CRC32) */
     private static readonly CHECKSUM_SIZE = 4
     /** Minimum complete message size */
@@ -73,6 +84,20 @@ export class MessageFramer {
     }
 
     private smallRequestCaps = false
+    private trustedNodeCalls = false
+    private admitNodeCall: ((bytes: number) => boolean) | null = null
+    private nodeCallAdmitted = false
+    private nodeCallRejected = false
+
+    /** Check the announced size once, before CRC or auth verification. */
+    setNodeCallAdmission(admit: (bytes: number) => boolean): void {
+        this.admitNodeCall = admit
+    }
+
+    /** Only a chain-recognized validator may bypass the NODE_CALL limits. */
+    trustNodeCalls(): void {
+        this.trustedNodeCalls = true
+    }
 
     /**
      * Hold requests on SMALL_REQUEST_OPCODES to SMALL_REQUEST_MAX_PAYLOAD_SIZE,
@@ -84,6 +109,20 @@ export class MessageFramer {
 
     private largeFrameAllowed: (opcode: number, sequence: number) => boolean =
         () => false
+
+    private unwantedReply: (sequence: number, payloadLength: number) => boolean = () => false
+    /** Bytes of an unwanted answer frame still to drop as they arrive. */
+    private skipping = 0
+
+    /**
+     * Answer frames (0xff) that `unwanted` names, by sequence and announced
+     * payload length, are dropped from their header: their bytes are
+     * discarded as they arrive, never buffered, checksummed or decoded, and
+     * extractMessage reports them as unsolicited.
+     */
+    setUnwantedReply(unwanted: (sequence: number, payloadLength: number) => boolean): void {
+        this.unwantedReply = unwanted
+    }
 
     /**
      * Frames past the lowered cap that `allowed` names (e.g. the answer to a
@@ -110,10 +149,28 @@ export class MessageFramer {
     }
 
     /**
+     * Drops the reference to a large storage once every buffered byte has
+     * been taken: a frame already returned keeps its own view, and an idle
+     * connection does not hold the size of the largest frame it ever read.
+     */
+    private releaseDrainedStore(): void {
+        if (this.buffer.length === 0 && this.store.length > 64 * 1024) {
+            this.store = Buffer.alloc(0)
+            this.buffer = this.store
+        }
+    }
+
+    /**
      * Add data received from TCP socket
      * @param chunk Raw data from socket
      */
     addData(chunk: Buffer): void {
+        if (this.skipping > 0) {
+            const dropped = Math.min(this.skipping, chunk.length)
+            this.skipping -= dropped
+            chunk = chunk.subarray(dropped)
+            if (chunk.length === 0) return
+        }
         const live = this.buffer.length
         const needed = live + chunk.length
         // Where the buffered bytes sit in the storage, or -1 when they are not in it.
@@ -122,8 +179,13 @@ export class MessageFramer {
                 ? this.buffer.byteOffset - this.store.byteOffset
                 : -1
         if (start < 0 || start + needed > this.store.length) {
-            // Doubles while a frame is partial, so a frame is copied a bounded number of times.
-            const store = Buffer.allocUnsafeSlow(live > 0 ? needed * 2 : needed)
+            // Doubles while a frame is partial, so a frame is copied a bounded
+            // number of times, but not past the frame the header announces.
+            let size = live > 0 ? needed * 2 : needed
+            if (live >= MessageFramer.HEADER_SIZE) {
+                size = Math.max(needed, Math.min(size, this.announcedFrameBytes() + MessageFramer.AUTH_BLOCK_ROOM))
+            }
+            const store = Buffer.allocUnsafeSlow(size)
             store.set(this.buffer, 0)
             this.store = store
             start = 0
@@ -154,6 +216,14 @@ export class MessageFramer {
         // Check if auth block is present (Flags bit 0)
         let auth: AuthBlock | null = null
         if (this.isAuthRequired(header)) {
+            // Refused as soon as its lengths show it past the bound, which
+            // the storage of a partial frame is sized on.
+            const authSize = AuthBlockParser.knownSize(this.buffer, offset)
+            if (authSize > AUTH_BLOCK_MAX_BYTES) {
+                this.buffer = Buffer.alloc(0)
+                this.store = Buffer.alloc(0)
+                throw new FrameTooLargeError(authSize, AUTH_BLOCK_MAX_BYTES, "authBlock")
+            }
             // A partial auth block waits for more data.
             if (!AuthBlockParser.isComplete(this.buffer, offset)) {
                 return null
@@ -185,6 +255,13 @@ export class MessageFramer {
         const totalSize =
             offset + header.payloadLength + MessageFramer.CHECKSUM_SIZE
 
+        if (header.opcode === 0xff && this.unwantedReply(header.sequence, header.payloadLength)) {
+            const held = Math.min(this.buffer.length, totalSize)
+            this.skipping = totalSize - held
+            this.buffer = this.buffer.subarray(held)
+            return { header, auth: null, payload: Buffer.alloc(0), unsolicited: true }
+        }
+
         // Check if we have the complete message
         if (this.buffer.length < totalSize) {
             return null // Need more data
@@ -193,6 +270,13 @@ export class MessageFramer {
         // Extract complete message
         const messageBuffer = this.buffer.subarray(0, totalSize)
         this.buffer = this.buffer.subarray(totalSize)
+        this.nodeCallAdmitted = false
+        this.releaseDrainedStore()
+        if (this.nodeCallRejected) {
+            this.nodeCallRejected = false
+            // Refuse before CRC, signature verification, or JSON decoding.
+            return { header, auth: null, payload: Buffer.alloc(0), budgetRejected: true }
+        }
 
         // Parse payload and checksum
         const payload = messageBuffer.subarray(
@@ -213,6 +297,9 @@ export class MessageFramer {
             header,
             auth,
             payload,
+            largeUntrustedNodeCall: header.opcode === OmniOpcode.NODE_CALL &&
+                header.payloadLength > UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE &&
+                !this.trustedNodeCalls,
         }
     }
 
@@ -245,6 +332,8 @@ export class MessageFramer {
         // Extract complete message
         const messageBuffer = this.buffer.subarray(0, totalSize)
         this.buffer = this.buffer.subarray(totalSize)
+        this.nodeCallAdmitted = false
+        this.releaseDrainedStore()
 
         // Parse payload and checksum
         const payloadOffset = MessageFramer.HEADER_SIZE
@@ -289,8 +378,8 @@ export class MessageFramer {
             PrimitiveDecoder.decodeUInt8(this.buffer, offset)
         offset += opcodeBytes
 
-        // Flags (1 byte) - skip for now, not in current header structure
-        const { bytesRead: flagsBytes } = PrimitiveDecoder.decodeUInt8(
+        // Flags (1 byte); bit 0 announces an auth block.
+        const { value: flags, bytesRead: flagsBytes } = PrimitiveDecoder.decodeUInt8(
             this.buffer,
             offset,
         )
@@ -324,6 +413,21 @@ export class MessageFramer {
             throw new FrameTooLargeError(
                 payloadLength,
                 SMALL_REQUEST_MAX_PAYLOAD_SIZE,
+                "smallRequest",
+            )
+        }
+        if (
+            this.smallRequestCaps &&
+            opcode === OmniOpcode.NODE_CALL &&
+            !this.trustedNodeCalls &&
+            payloadLength > ((flags & 1) ? PREAUTH_MAX_PAYLOAD_SIZE : UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE)
+        ) {
+            this.buffer = Buffer.alloc(0)
+            this.store = Buffer.alloc(0)
+            throw new FrameTooLargeError(
+                payloadLength,
+                (flags & 1) ? PREAUTH_MAX_PAYLOAD_SIZE : UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE,
+                "nodeCall",
             )
         }
         if (payloadLength > limit) {
@@ -331,6 +435,18 @@ export class MessageFramer {
             this.buffer = Buffer.alloc(0)
             this.store = Buffer.alloc(0)
             throw new FrameTooLargeError(payloadLength, limit)
+        }
+
+        // Every request a peer that is not a proven validator sends is
+        // answered on the main thread, so each one is charged, a small one
+        // (a ping) at the least a request costs; answers are not requests.
+        if (this.smallRequestCaps && opcode !== MessageFramer.ANSWER_OPCODE &&
+            !this.trustedNodeCalls && !this.nodeCallAdmitted) {
+            const charge = Math.max(payloadLength, OMNI_REQUEST_MIN_CHARGE_BYTES)
+            if (this.admitNodeCall && !this.admitNodeCall(charge)) {
+                this.nodeCallRejected = true
+            }
+            this.nodeCallAdmitted = true
         }
 
         return {
@@ -380,11 +496,43 @@ export class MessageFramer {
     }
 
     /**
+     * Bytes of memory the framer holds: its storage, which outlives the
+     * frames read from it, not only the bytes still buffered.
+     */
+    getRetainedBytes(): number {
+        return this.buffer.length > 0 && this.buffer.buffer !== this.store.buffer
+            ? this.store.length + this.buffer.length
+            : this.store.length
+    }
+
+    /**
+     * Gives up storage the buffered bytes no longer need, so a socket that
+     * goes quiet after a large frame does not keep its storage. Storage still
+     * sized for the frame being received is kept.
+     */
+    releaseSpare(): void {
+        const live = this.buffer.length
+        if (this.store.length <= MessageFramer.SPARE_KEEP_BYTES) return
+        if (this.store.length <= 2 * Math.max(live, this.announcedFrameBytes() + MessageFramer.AUTH_BLOCK_ROOM)) return
+        if (live === 0) {
+            this.buffer = Buffer.alloc(0)
+            this.store = this.buffer
+            return
+        }
+        const store = Buffer.allocUnsafeSlow(live)
+        store.set(this.buffer, 0)
+        this.store = store
+        this.buffer = store
+    }
+
+    /**
      * Clear internal buffer (e.g., after connection reset)
      */
     clear(): void {
         this.buffer = Buffer.alloc(0)
         this.store = Buffer.alloc(0)
+        this.nodeCallAdmitted = false
+        this.skipping = 0
     }
 
     /**

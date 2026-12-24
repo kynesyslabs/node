@@ -15,9 +15,28 @@ export type IdentityAdmission = { ok: true } | { ok: false; reason: string }
  * Where the transaction arrives from. "gossip" is gossip at this node, judged
  * as "ingest" is, its TLSN check in a slot broadcasts share (broadcastChecks);
  * "ingest" is the consensus mempool merge before `blockCaps`; "merge" is the
- * merge under `blockCaps`.
+ * merge under `blockCaps`; "rebuild" is that merge fetching a released list
+ * or rebuilding a locked candidate, whose txs the committee already chose.
  */
-export type IdentityAdmissionMode = "ingest" | "gossip" | "merge"
+export type IdentityAdmissionMode = "ingest" | "gossip" | "merge" | "rebuild"
+
+/**
+ * Whether the merge in `mode` admits `tx` without its proof check, apply
+ * checking it again. A ZK attestation is checked in a merge all the same:
+ * the pairing is local and its verdict the same on every member, and one
+ * admitted unchecked would take one of its block's ZK_PROOF_CHECKS_PER_BLOCK
+ * checks for free, ahead of honest attestations. A rebuild checks none:
+ * dropping a listed tx would leave the member a different block.
+ */
+function mergeSkipsProof(tx: Transaction, mode: IdentityAdmissionMode): boolean {
+    if (mode === "rebuild") return proofRecheckedAtApply(tx)
+    if (mode !== "merge") return false
+    return proofRecheckedAtApply(tx) && !isZkAttestation(tx)
+}
+
+function isZkAttestation(tx: Transaction): boolean {
+    return (tx.content?.data?.[1] as { method?: unknown } | undefined)?.method === "zk_attestationadd"
+}
 
 /**
  * Why a `zk_attestationadd` carries a public signal that is not in canonical
@@ -36,6 +55,19 @@ function nonCanonicalAttestation(tx: Transaction): string | null {
 }
 
 /**
+ * Whether checkIdentityAdmission runs a full proof check on `tx` in `mode`,
+ * rather than answering from the payload alone.
+ */
+export function runsFullIdentityProof(tx: Transaction, mode: IdentityAdmissionMode): boolean {
+    if (tx?.content?.type !== "identity") return false
+    const data = tx.content.data as unknown
+    if (Array.isArray(data) && data[0] === "awardPoints") return false
+    const sender = tx.content.from_ed25519_address
+    if (typeof sender !== "string" || sender.length === 0) return false
+    return !mergeSkipsProof(tx, mode)
+}
+
+/**
  * Runs the identity proof checks the RPC confirm path runs (signatures, web2
  * posts, provider scores) for a transaction reaching this node by gossip or by
  * the consensus mempool merge. Without it, a transaction pushed straight into
@@ -51,9 +83,10 @@ function nonCanonicalAttestation(tx: Transaction): string | null {
  *
  * Fails closed: an unreachable provider, a thrown error or the deadline
  * refuses the transaction. The one exception is the merge, for kinds whose
- * proof apply checks again: there the check is not run and the transaction
- * is admitted, unless it is a ZK attestation with a public signal not in
- * canonical decimal form, which the payload alone decides. Whether a check
+ * proof apply checks again other than a ZK attestation (see mergeSkipsProof),
+ * and a rebuild, for every such kind: there the check is not run and the
+ * transaction is admitted, unless it is a ZK attestation with a public signal
+ * not in canonical decimal form, which the payload alone decides. Whether a check
  * finishes in time differs between members, so
  * admitting only on a timeout, or refusing only on a definite failure, would
  * have members keep different txs and forge different blocks; admitting
@@ -87,7 +120,7 @@ export async function checkIdentityAdmission(
         return { ok: false, reason: "identity transaction has no ed25519 sender" }
     }
 
-    if (mode === "merge" && proofRecheckedAtApply(tx)) {
+    if (mergeSkipsProof(tx, mode)) {
         const malformed = nonCanonicalAttestation(tx)
         return malformed ? { ok: false, reason: malformed } : { ok: true }
     }
@@ -112,7 +145,12 @@ export async function checkIdentityAdmission(
             const { default: handleIdentityRequest } = await import(
                 "@/libs/network/routines/transactions/handleIdentityRequest"
             )
-            const result = await handleIdentityRequest(tx, sender, { broadcast: mode === "gossip", deadlineAt })
+            const { withAdmissionDeadline } = await import("@/libs/identity/admissionDeadline")
+            const result = await withAdmissionDeadline(
+                deadlineAt,
+                () => handleIdentityRequest(tx, sender, { broadcast: mode === "gossip", deadlineAt }),
+                mode,
+            )
             return result.success
                 ? { ok: true }
                 : { ok: false, reason: result.message }

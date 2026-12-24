@@ -7,6 +7,7 @@ import {
     MIN_JSON_CONTAINERS,
     jsonShapeProblem,
     parseBoundedJson,
+    topLevelMemberIs,
 } from "./boundedJson"
 
 const FOUR_MIB = 4 * 1024 * 1024
@@ -19,6 +20,16 @@ describe("parseBoundedJson", () => {
         }
         const text = JSON.stringify(tx)
         expect(parseBoundedJson(text)).toEqual(tx)
+    })
+
+    it("parses a block reply carrying a transaction nested as deep as admission allows", async () => {
+        const { TX_MAX_NESTING } = await import("src/libs/blockchain/validation/postgresStorable")
+        // The transaction object itself is one level; its data fills the rest
+        let data: unknown = 1
+        for (let i = 0; i < TX_MAX_NESTING - 3; i++) data = [data]
+        const tx = { hash: "0x1", content: { data } }
+        const reply = { result: 200, response: { block: { number: 1 }, transactions: [tx] }, extra: null }
+        expect(parseBoundedJson(JSON.stringify(reply))).toEqual(reply)
     })
 
     it("accepts nesting up to the depth bound and refuses one level more", () => {
@@ -59,5 +70,56 @@ describe("parseBoundedJson", () => {
     it("still leaves malformed JSON to JSON.parse", () => {
         expect(() => parseBoundedJson('{"a":"unterminated')).toThrow(SyntaxError)
         expect(() => parseBoundedJson("{]")).toThrow(SyntaxError)
+    })
+})
+
+describe("topLevelMemberIs", () => {
+    const M = "web2ProxyRequest"
+    // Each document with whether JSON.parse(doc).method === M.
+    const docs: Array<[string, boolean]> = [
+        [`{"method":"${M}"}`, true],
+        [` {\n "method" :\t"${M}" , "params":[] }`, true],
+        [`{"params":[{"method":"${M}"}],"method":"ping"}`, false],
+        [`{"params":{"method":"${M}"},"method":"${M}"}`, true],
+        [`{"method":"${M}","params":[],"method":"ping"}`, false],
+        [`{"method":"ping","params":[],"method":"${M}"}`, true],
+        [`{"\\u006dethod":"web2\\u0050roxyRequest"}`, true],
+        [`{"me\\thod":"${M}"}`, false],
+        [`{"method":"${M}\\u0000"}`, false],
+        [`{"method":["${M}"]}`, false],
+        [`{"method":{"method":"${M}"}}`, false],
+        [`{"method":5,"x":"${M}"}`, false],
+        [`{"method":"${M}","method":null}`, false],
+        [`{"x":"method","y":"${M}"}`, false],
+        [`{"a":{"b":"}"},"c":"\\"","method":"${M}"}`, true],
+        [`{"a":"\\\\","method":"${M}"}`, true],
+        [`["method","${M}"]`, false],
+    ]
+
+    it("agrees with JSON.parse on the method member", () => {
+        for (const [doc, expected] of docs) {
+            expect((JSON.parse(doc) as { method?: unknown }).method === M).toBe(expected)
+            expect([doc, topLevelMemberIs(doc, "method", M)]).toEqual([doc, expected])
+        }
+    })
+
+    it("finds the member after a large value without parsing it", () => {
+        const doc = JSON.stringify({ params: [{ h: "x".repeat(FOUR_MIB) }], method: M })
+        expect(topLevelMemberIs(doc, "method", M)).toBe(true)
+        expect(topLevelMemberIs(doc.replace(`"${M}"`, '"ping"'), "method", M)).toBe(false)
+    })
+})
+
+describe("distinct member name bound", () => {
+    const keyed = (keys: string[]) => JSON.stringify(keys.map(k => ({ [k]: 0 })))
+
+    it("does not count array index names", () => {
+        const keys = Array.from({ length: 50 }, (_, i) => String(4_294_967_294 - i))
+        expect(jsonShapeProblem(keyed(keys), { maxKeyNames: 10 })).toBeNull()
+    })
+
+    it("counts ten-digit names past the last array index", () => {
+        const keys = Array.from({ length: 50 }, (_, i) => String(4_294_967_295 + i))
+        expect(jsonShapeProblem(keyed(keys), { maxKeyNames: 10 })).toBe("more than 10 distinct member names")
     })
 })

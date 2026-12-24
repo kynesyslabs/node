@@ -52,7 +52,7 @@ mock.module("src/libs/gossip/metrics", () => ({
     countTxRateLimited: () => undefined,
 }))
 
-const { verifyBlock } = await import("./verifyBlock")
+const { verifyBlock, __resetVerifiedCopies: resetVerifiedCopies } = await import("./verifyBlock")
 // The gossip block validator, on this real verifyBlock and verifier pool
 const { validateBlockMessage } = await import("src/libs/gossip/validators")
 const storedChain = (await import("src/libs/blockchain/chain")).default as any
@@ -98,7 +98,9 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
+    resetVerifiedCopies()
     resetPoolCache()
+    sharedState.forkConfig.blockCaps = { activationHeight: null }
     sharedState.shardSize = 4
     sharedState.forkConfig.committeeBinding.activationHeight = 0
     chain.peerlist = signers.map(s => s.identity)
@@ -116,6 +118,70 @@ describe("verifyBlock with real ed25519 signatures", () => {
     it("accepts a quorum of committee signatures", async () => {
         const block = await signedBy(makeBlock("a"), committeeSigners.slice(0, 3))
         expect(await verifyBlock(block)).toEqual({ valid: true })
+    })
+
+    it("verifies the same copy once, and a copy with another certificate again", async () => {
+        const block = await signedBy(makeBlock("a"), committeeSigners.slice(0, 3))
+        const verify = jest.spyOn(validatorPool, "verify")
+        try {
+            expect(await verifyBlock(block)).toEqual({ valid: true })
+            const first = verify.mock.calls.length
+            expect(first).toBeGreaterThan(0)
+            expect(await verifyBlock(block)).toEqual({ valid: true })
+            expect(verify.mock.calls.length).toBe(first)
+
+            const other = await signedBy(makeBlock("a"), committeeSigners.slice(0, 4))
+            expect(await verifyBlock(other)).toEqual({ valid: true })
+            expect(verify.mock.calls.length).toBeGreaterThan(first)
+        } finally {
+            verify.mockRestore()
+        }
+    })
+
+    it("accepts nine genuine pool signatures with blockCaps active before committee binding", async () => {
+        sharedState.forkConfig.blockCaps.activationHeight = 0
+        sharedState.forkConfig.committeeBinding.activationHeight = null
+        const pool = allSigners.slice(0, 10)
+        chain.peerlist = pool.map(s => s.identity)
+        resetPoolCache()
+
+        const block = await signedBy(makeBlock("a"), pool.slice(0, 9))
+        expect(Object.keys(block.validation_data.signatures)).toHaveLength(9)
+        expect(await verifyBlock(block)).toEqual({ valid: true })
+    })
+
+    it("allows twice the shard size in signature keys and applies the limit from activation", async () => {
+        const block = await signedBy(makeBlock("a"), committeeSigners)
+        const signatures = block.validation_data.signatures
+        sharedState.forkConfig.blockCaps.activationHeight = block.number
+        expect(await verifyBlock(block)).toEqual({ valid: true })
+        for (let i = 0; i < 4; i++) signatures[i] = ""
+        expect(await verifyBlock(block)).toEqual({ valid: true })
+        signatures.extra = ""
+        expect((await verifyBlock(block)).valid).toBe(false)
+        sharedState.forkConfig.blockCaps.activationHeight = block.number + 1
+        expect(await verifyBlock(block)).toEqual({ valid: true })
+    })
+
+    it("refuses two million signature keys before reading signature values", async () => {
+        const block = makeBlock("a")
+        sharedState.forkConfig.blockCaps.activationHeight = 0
+        sharedState.forkConfig.canonicalSigners.activationHeight = 0
+        const signatures = block.validation_data.signatures
+        for (let i = 0; i < 2_000_000; i++) signatures[i] = ""
+        Object.defineProperty(signatures, "0", {
+            get() {
+                throw new Error("signature value read")
+            },
+        })
+        try {
+            expect(await verifyBlock(block)).toEqual({
+                valid: false,
+                reason: "block exceeds the signature key limit",
+            })
+        } finally {
+            sharedState.forkConfig.canonicalSigners.activationHeight = null
+        }
     })
 
     it("does not count a signature over another block's hash", async () => {

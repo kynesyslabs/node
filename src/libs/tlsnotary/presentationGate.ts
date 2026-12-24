@@ -55,6 +55,10 @@ export interface PresentationClock {
     height: number
     /** Time of the block the transaction lands in, unix seconds. */
     blockTimeSec: number
+    /** Admission only: upper-bound clock for future-skew checks when the next block may be later than `blockTimeSec`. */
+    futureTimeSec?: number
+    /** Rebuild only: defer freshness checks to block apply's consensus timestamp. */
+    deferFreshness?: boolean
 }
 
 /**
@@ -285,15 +289,16 @@ function judgeWith(
     if (!Number.isSafeInteger(out.time)) {
         return refuseBytes("attested time is not an integer")
     }
-    if (out.time < clock.blockTimeSec - params.freshnessWindowSec) {
+    if (!clock.deferFreshness && out.time < clock.blockTimeSec - params.freshnessWindowSec) {
         return refuse(
             `attestation is stale: attested at ${out.time}, more than ${params.freshnessWindowSec}s before the block time ${clock.blockTimeSec}`,
             "stale", // a store's admission judges it by the wall clock, which may be set back
         )
     }
-    if (out.time > clock.blockTimeSec + params.futureSkewSec) {
+    const futureSec = clock.futureTimeSec ?? clock.blockTimeSec
+    if (!clock.deferFreshness && out.time > futureSec + params.futureSkewSec) {
         return refuse(
-            `attestation is from the future: attested at ${out.time}, more than ${params.futureSkewSec}s after the block time ${clock.blockTimeSec}`,
+            `attestation is from the future: attested at ${out.time}, more than ${params.futureSkewSec}s after the block time ${futureSec}`,
             "future", // a store's admission judges it by the wall clock, which catches up
         )
     }

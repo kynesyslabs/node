@@ -32,6 +32,7 @@ import { applyGasFeeSeparation } from "@/libs/blockchain/routines/applyGasFeeSep
 import ParallelNetworks from "@/libs/l2ps/parallelNetworks"
 import { checkInnerTxBalance } from "@/libs/l2ps/balanceCheck"
 import { decryptInnerTx } from "@/libs/l2ps/innerTxDecrypt"
+import { hexAccountKey } from "../gcr/normalizePubkey"
 import { normalizePubkey, withDerivedFeeEdits } from "../gcr/handleGCR"
 import {
     derivedGasEdit,
@@ -331,7 +332,7 @@ async function checkNonceAndEdit(
 
     // Check nonce > current nonce
     const currentNonce = await GCR.getAccountNonce(
-        normalizePubkey(tx.content.from_ed25519_address || tx.content.from),
+        hexAccountKey(tx.content.from_ed25519_address || tx.content.from),
     )
 
     if (tx.content.nonce <= currentNonce) {

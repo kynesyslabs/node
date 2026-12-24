@@ -147,6 +147,8 @@ describe("the secretary's answer to a member's phase report", () => {
     for (const list of [LIST, []]) {
         it(`carries its list of ${list.length} transactions once phase 4 is released, as the greenlight does`, async () => {
             const { manager, members } = round(OURS, TX_SET_PHASE)
+            const candidate = { height: HEIGHT, attempt: NOW, secretary: OURS, parent: "hash-9", lock: null }
+            manager.keepCandidate(candidate)
             manager.ownTxSet = [...list]
             Object.assign(manager, { releasedPhase: TX_SET_PHASE })
 
@@ -159,9 +161,10 @@ describe("the secretary's answer to a member's phase report", () => {
             expect(res.result).toBe(200)
             expect((res.extra as any).greenlight).toBe(true)
             expect((res.extra as any).txSet).toEqual(list)
+            expect((res.extra as any).candidate).toEqual(candidate)
             const greenlight = (members[1].longCall.mock.calls[0][0] as any).params[0]
             expect(greenlight.method).toBe("greenlight")
-            expect(greenlight.params).toEqual([HEIGHT, NOW, TX_SET_PHASE, undefined, list])
+            expect(greenlight.params).toEqual([HEIGHT, NOW, TX_SET_PHASE, undefined, list, candidate])
         })
     }
 
@@ -214,7 +217,7 @@ describe("a member's last phase report to the secretary", () => {
         // The member is at its last phase: the round does not wait out a timeout for it
         expect(manager.shard.validationPhases[MEMBER].currentPhase).toBe(LAST_PHASE)
         expect(manager.shard.validationPhases[MEMBER].waitStatus).toBe(true)
-        expect([...untakenTxs(HEIGHT)]).toEqual([LIST[1]])
+        expect([...untakenTxs(HEIGHT, 1)]).toEqual([LIST[1]])
     })
 
     it("names nothing at another phase, and nothing from outside the round", async () => {
@@ -234,6 +237,6 @@ describe("a member's last phase report to the secretary", () => {
         })
 
         expect(res.result).toBe(401)
-        expect(untakenTxs(HEIGHT).size).toBe(0)
+        expect(untakenTxs(HEIGHT, 1).size).toBe(0)
     })
 })

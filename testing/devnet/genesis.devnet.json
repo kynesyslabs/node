@@ -82,6 +82,9 @@
     "storageMetadataCap": {
       "activationHeight": 0
     },
+    "storageAclCap": {
+      "activationHeight": 0
+    },
     "uniformTxFee": {
       "activationHeight": 0
     },
@@ -126,6 +129,9 @@
     },
     "telegramBotKeys": {
       "activationHeight": null
+    },
+    "tlsnRefusalAccounting": {
+      "activationHeight": 0
     },
     "tlsnVerified": {
       "activationHeight": 0,

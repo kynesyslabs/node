@@ -1,3 +1,4 @@
+import { ReadAbiBudget } from "../readAbiBudget"
 /**
  * The Aptos and Ripple XM executors log no params, call arguments, results,
  * signed payloads or full errors: SDK and chain errors can quote any of them.
@@ -71,7 +72,7 @@ describe("Aptos contract_read logging", () => {
         spyOn(axios, "post").mockResolvedValue({ data: [RESULT] })
         const res = await xmParser.execute({
             operations: { read: aptos("contract_read", viewParams) },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         expect(res.read).toMatchObject({ result: [RESULT], status: "success" })
         expectNotLogged(ARG, RESULT)
@@ -83,15 +84,14 @@ describe("Aptos contract_read logging", () => {
         )
         const res = await xmParser.execute({
             operations: { read: aptos("contract_read", viewParams) },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         expect(res.read.error).toContain(ARG)
         expectNotLogged(ARG)
     })
 
-    it("the SDK variant logs no params, arguments or error text", async () => {
-        spyOn(multichain.APTOS.prototype, "connect").mockResolvedValue(true)
-        spyOn(multichain.APTOS.prototype, "readFromContractDirect").mockRejectedValue(
+    it("the default export logs no params, arguments or error text", async () => {
+        spyOn(axios, "post").mockRejectedValue(
             new Error(`view function failed for arguments ["${ARG}"]`),
         )
         const res = await handleAptosContractRead(aptos("contract_read", viewParams))
@@ -112,7 +112,7 @@ describe("Aptos contract_read logging", () => {
             operations: {
                 read: aptos("contract_read", { ...viewParams, args: "null", typeArguments: "null" }),
             },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         expect(res.read as unknown).toEqual({ status: "failed", error: nodeRejection })
         expect(post).toHaveBeenCalledTimes(1)
@@ -120,36 +120,34 @@ describe("Aptos contract_read logging", () => {
         expect(logged.join("\n")).toContain("with 0 argument(s) and 0 type argument(s)")
     })
 
-    it("the SDK variant passes args of \"null\" on to the view call instead of failing in the count log line", async () => {
-        spyOn(multichain.APTOS.prototype, "connect").mockResolvedValue(true)
-        const view = spyOn(multichain.APTOS.prototype, "readFromContractDirect").mockResolvedValue(
-            [RESULT] as any,
-        )
+    it("the default export passes args of \"null\" on to the view call instead of failing in the count log line", async () => {
+        const post = spyOn(axios, "post").mockResolvedValue({ data: [RESULT] })
         const res = await handleAptosContractRead(
             aptos("contract_read", { ...viewParams, args: "null", typeArguments: "null" }),
         )
 
         expect(res).toEqual({ result: [RESULT], status: true })
-        expect(view.mock.calls[0].slice(3)).toEqual([null, null])
+        expect(post.mock.calls[0][1]).toMatchObject({ arguments: "null", type_arguments: "null" })
+        expect(logged.join("\n")).toContain("with 0 argument(s) and 0 type argument(s)")
     })
 })
 
 describe("Aptos balance_query logging", () => {
     it("logs no address, balance or error text", async () => {
-        spyOn(multichain.APTOS.prototype, "connect").mockResolvedValue(true)
-        spyOn(multichain.APTOS.prototype, "getAPTBalanceDirect").mockRejectedValue(
+        const post = spyOn(axios, "post").mockRejectedValue(
             new Error(`account ${ARG} not found`),
         )
         const res = await xmParser.execute({
             operations: {
                 balance: aptos("balance_query", {
-                    address: ARG,
+                    address: "0xa11ce",
                     coinType: "0x1::aptos_coin::AptosCoin",
                 }),
             },
-        } as any)
+        } as any, new ReadAbiBudget())
 
-        expect(res.balance.error).toContain(ARG)
+        expect(post).toHaveBeenCalled()
+        expect(res.balance.error).not.toContain(ARG)
         expectNotLogged(ARG)
     })
 })
@@ -196,7 +194,7 @@ describe("Ripple pay logging", () => {
                     task: { type: "pay", signedPayloads: [TX_BLOB] },
                 },
             },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         // A submit that throws may still have reached the ledger
         expect(res.pay).toMatchObject({ result: "unknown" })
@@ -228,7 +226,7 @@ describe("Ripple pay logging", () => {
                     task: { type: "pay", signedPayloads: [TX_BLOB] },
                 },
             },
-        } as any)
+        } as any, new ReadAbiBudget())
 
         // The caller's URL was used, and the caller still gets it in the error
         expect(connect).toHaveBeenCalledTimes(1)

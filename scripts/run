@@ -692,7 +692,7 @@ if [ ! -z "$RUNTIME" ]; then
 			echo "❌ Error: Bun runtime requested but Bun is not installed"
 			exit 1
 		fi
-		START_COMMAND="bun run start:bun"
+		START_COMMAND="bun -r tsconfig-paths/register src/index.ts"
 		;;
 	*)
 		echo "❌ Error: Invalid runtime specified. Use 'bun' only (node deprecated)"
@@ -702,7 +702,7 @@ if [ ! -z "$RUNTIME" ]; then
 else
 	# Default behavior: Check if Bun is available and set the start command
 	if command -v bun &>/dev/null; then
-		START_COMMAND="bun run start:bun"
+		START_COMMAND="bun -r tsconfig-paths/register src/index.ts"
 		log_verbose "Using Bun runtime with command: ${START_COMMAND}"
 	else
 		echo "❌ Error: Bun is not installed and is required to run the node (since 0.9.5)"
@@ -715,7 +715,7 @@ else
 		exit 1
 	fi
 	# Temporary overriding
-	START_COMMAND="bun start:bun" # REVIEW Consider using bun directly
+	START_COMMAND="bun -r tsconfig-paths/register src/index.ts"
 fi
 
 echo "🚀 Starting your Demos Network node..."
@@ -736,6 +736,8 @@ if [ -n "${EXPOSED_URL:-}" ]; then
 fi
 export PEER_LIST_FILE=$PEER_LIST_FILE
 export RESTORE=${RESTORE}
+# Turns off Bun's 16 ms garbage collection timer unless an interval is set.
+[[ -n "${BUN_GC_TIMER_INTERVAL:-}" ]] || export BUN_GC_TIMER_DISABLE=1
 if [[ ! -z "${GOSSIP_PORT}" ]]; then
 	export GOSSIP_PORT=$GOSSIP_PORT
 fi
@@ -799,6 +801,9 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 			exit 1
 		fi
 		echo "✅ Database cleaned"
+		# Signing records are kept: they are bound to their genesis, and a
+		# new chain is accepted only with DEMOS_SIGNING_RECORD_REBIND=true
+		# (docs/runbooks/validator-key.md).
 	fi
 
 	# Finally starting the database

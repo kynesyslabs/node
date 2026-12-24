@@ -64,12 +64,13 @@ async function handleGreenlight(
     response: RPCResponse,
 ): Promise<RPCResponse | null> {
     try {
-        const [blockRef, timestamp, validatorPhase, peerlist, txSet] = params as [
+        const [blockRef, timestamp, validatorPhase, peerlist, txSet, candidate] = params as [
             number, // blockRef
             number, // timestamp
             number, // validatorPhase
             unknown?, // merged peerlist, phase 3 only
             unknown?, // released transaction list, phase 4 only
+            unknown?, // commitLock candidate, phase 4 only
         ]
 
         const manager = SecretaryManager.getInstance(blockRef)
@@ -103,6 +104,7 @@ async function handleGreenlight(
             validatorPhase,
             peerlist,
             txSet,
+            candidate,
         )
         response.result = greenLightReceived ? 200 : 400
         response.response = greenLightReceived
@@ -555,9 +557,10 @@ async function routeConsensusRoutine(
                 )
                 log.debug("Is us: " + isUs)
                 // A member's last report may name listed transactions it
-                // could not forge.
-                if (phase === LAST_PHASE && untakenTxs != null) {
-                    manager.receiveUntakenTxs(peerKey, untakenTxs)
+                // could not forge; its first, those of an earlier attempt at
+                // this height.
+                if ((phase === LAST_PHASE || phase === 1) && untakenTxs != null) {
+                    manager.receiveUntakenTxs(peerKey, untakenTxs, phase === 1)
                 }
                 const data = await manager.receiveValidatorPhase(peerKey, phase)
                 response.result = 200
@@ -574,6 +577,8 @@ async function routeConsensusRoutine(
                 // A member released on its phase 4 report takes the round's
                 // transaction list from this answer.
                 const txSet = data.greenlight ? manager.txSetForPhase(phase) : null
+                const candidate = data.greenlight ? manager.candidateForPhase(phase) : undefined
+                if (candidate !== undefined) data["candidate"] = candidate
                 if (txSet) {
                     data["txSet"] = txSet
                 }

@@ -635,6 +635,48 @@ describe("node-authored transactions that carry no edits", () => {
     })
 })
 
+describe("a Work while atomicWork is dormant", () => {
+    const work = async () =>
+        onTheWire(
+            await DemosTransactions.atomicWork(
+                {
+                    intent: { profile: "p" },
+                    authorizations: [],
+                    edits: [{ type: "work-attempt", workId: "w", attemptId: "a", canonicalBytesHash: "h" }],
+                    transfers: [{ to: PEER, amount: "25" }],
+                } as never,
+                demos,
+            ),
+        )
+
+    it("is refused by pool admission, which gossip and the merge share, as apply refuses it", async () => {
+        chainIs(true)
+        getSharedState.forkConfig.atomicWork.activationHeight = null
+        expect(await verifyAdmissionEdits(await work())).toEqual({
+            ok: false,
+            reason: "Work edits are not active at this height",
+        })
+        expect((await verifyAdmissionEdits(await wire("native"))).ok).toBe(true)
+    })
+
+    it("is kept in a locked candidate's rebuild, where apply judges it", async () => {
+        chainIs(true)
+        getSharedState.forkConfig.atomicWork.activationHeight = null
+        const { admissionReads } = await import("./editBinding")
+        expect(await verifyAdmissionEdits(await work(), admissionReads({ lockedCandidate: true }))).not.toMatchObject({
+            reason: "Work edits are not active at this height",
+        })
+    })
+
+    it("is judged on its edits once the fork is active", async () => {
+        chainIs(true)
+        getSharedState.forkConfig.atomicWork.activationHeight = 0
+        expect(await verifyAdmissionEdits(await work())).not.toMatchObject({
+            reason: "Work edits are not active at this height",
+        })
+    })
+})
+
 describe("the editBinding fork gates admission as well as apply", () => {
     it("keeps admission as it was while the fork is dormant", async () => {
         chainIs(true, null)
@@ -696,6 +738,7 @@ describe("the editBinding fork gates admission as well as apply", () => {
             nonceBound: false,
             governance: true,
             typeAllowList: false,
+            workActive: false,
             genesisBound: false,
             messageBinding: false,
             stakeChecks: false,
@@ -717,6 +760,7 @@ describe("the editBinding fork gates admission as well as apply", () => {
             nonceBound: false,
             governance: true,
             typeAllowList: false,
+            workActive: false,
             genesisBound: false,
             messageBinding: false,
             stakeChecks: false,

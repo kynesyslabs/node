@@ -21,6 +21,7 @@ import {
     boundedEd25519Signature,
     boundedTxAttrs,
     boundedTxSignature,
+    restoreBatchDomain,
 } from "src/libs/blockchain/validation/unhashedFields"
 import {
     RawTransaction,
@@ -36,6 +37,7 @@ import log from "src/utilities/logger"
 import prefetchIdentities from "./validation/prefetchIdentities"
 import { validateTxSignature, type TxSignatureDomain } from "./validation/txValidator"
 import TxValidatorPool from "./validation/txValidatorPool"
+import { PoolBusyError } from "./validation/txValidatorPool.errors"
 import {
     isForkActive,
     serializeTransactionContent,
@@ -219,7 +221,7 @@ export default class Transaction implements ITransaction {
         tx: Transaction,
         sender: string = null,
         domain?: TxSignatureDomain,
-    ): Promise<{ success: boolean; message: string }> {
+    ): Promise<{ success: boolean; message: string; busy?: boolean }> {
         // INFO: Ensure tx signer is the sender of the tx request
         // TIP: This function is also called without the sender to validate mempool txs
         if (
@@ -238,11 +240,23 @@ export default class Transaction implements ITransaction {
         // pure validator so this method and Mempool.receive share one source of
         // truth for the crypto rules. The DB lookup that the PQC-no-co-signature
         // branch needs is pre-resolved here as a single-tx prefetch.
+        const context = domain ?? pendingTxSignatureContext()
         const hints = await prefetchIdentities([tx])
-        const result = await validateTxSignature(tx, hints[tx.hash] ?? null, {
-            ...(domain ?? pendingTxSignatureContext()),
-            ed25519SmallOrderRefusal: true,
-        })
+        // Off the main thread: ed25519 through node:crypto, a post-quantum
+        // signature in a verify worker, refused as busy rather than queued.
+        const pool = TxValidatorPool.getInstance()
+        let result: Awaited<ReturnType<typeof validateTxSignature>>
+        try {
+            result = await validateTxSignature(
+                tx,
+                hints[tx.hash] ?? null,
+                { ...context, ed25519SmallOrderRefusal: true, ed25519Native: true },
+                pool.isRunning() ? signed => pool.verifyUnlessBusy(signed) : undefined,
+            )
+        } catch (error) {
+            if (!(error instanceof PoolBusyError)) throw error
+            return { success: false, message: "Signature verification is busy, retry later", busy: true }
+        }
 
         return {
             success: result.valid,
@@ -423,7 +437,7 @@ export default class Transaction implements ITransaction {
             blockNumber: tx.blockNumber,
             // The unsigned parts a peer may serve padded are cut to what
             // is signed or verified
-            signature: JSON.stringify(boundedTxSignature(tx.signature)),
+            signature: JSON.stringify(boundedTxSignature(tx.signature, tx.content.type)),
             ed25519_signature: boundedEd25519Signature(tx.signature, tx.ed25519_signature),
             status: tx.status,
             hash: tx.hash,
@@ -472,6 +486,7 @@ export default class Transaction implements ITransaction {
         // Keys the signer left out stay out: adding one from its column
         // changes the hash.
         tx.content = JSON.parse(rawTx.content) as TransactionContent
+        tx.signature = restoreBatchDomain(tx.signature, tx.content?.type)
         tx.ed25519_signature = rawTx.ed25519_signature
         tx.attrs = typeof rawTx.attrs === "string" ? JSON.parse(rawTx.attrs) : rawTx.attrs
 

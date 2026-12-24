@@ -67,6 +67,29 @@ const XM_REMOVE = { chain: "eth", subchain: "mainnet", targetAddress: "0x" + "ab
 const identity = (context: string, method = "xm_identity_remove", payload: unknown = XM_REMOVE) =>
     handMade("identity", { context, method, payload }).then(onTheWire)
 const d402 = (payload: unknown) => handMade("d402_payment", payload, PEER).then(onTheWire)
+const unstakeExit = async (
+    type: "validatorUnstake" | "validatorExit",
+    data: unknown,
+): Promise<Transaction> => {
+    const tx =
+        type === "validatorUnstake"
+            ? await DemosTransactions.unstake(demos)
+            : await DemosTransactions.validatorExit(demos)
+    ;(tx.content as any).data = data
+    return onTheWire(tx)
+}
+/** A stake or challenge body as an SDK builder ships it (built on unstake: those builders read the network). */
+const seatTx = async (
+    type: "validatorStake" | "validatorChallenge",
+    payload: unknown,
+): Promise<Transaction> => {
+    const tx = await DemosTransactions.unstake(demos)
+    ;(tx.content as any).type = type
+    ;(tx.content as any).data = [type, payload]
+    return onTheWire(tx)
+}
+const NFT = { mint: "M".repeat(44), owner: "O".repeat(44), proofTx: "P".repeat(88) }
+const CHALLENGE = { validator: PEER, evidenceTx: "E".repeat(88), proofTx: "P".repeat(88) }
 const STORE = "stor-" + "ab".repeat(20)
 /**
  * A storage program create. The SDK signer cannot price some of these bodies
@@ -138,6 +161,58 @@ async function malformed(): Promise<Array<[Transaction, string]>> {
             await storage({ data: { s: "x".repeat(700_000) }, metadata: { m: "y".repeat(400_000) } }),
             "storage data and metadata take 1100016 bytes, more than 1048576",
         ],
+        [
+            await unstakeExit("validatorUnstake", ["validatorUnstake", { pad: "x".repeat(1024) }]),
+            'validatorUnstake payload carries an unknown field "pad"',
+        ],
+        [
+            await unstakeExit("validatorExit", ["validatorExit", { extra: "y".repeat(1024) }]),
+            'validatorExit payload carries an unknown field "extra"',
+        ],
+        [
+            await unstakeExit("validatorUnstake", ["validatorUnstake", "x".repeat(1024)]),
+            "validatorUnstake payload must be an object",
+        ],
+        [
+            await unstakeExit("validatorExit", ["validatorExit", {}, "extra"]),
+            'validatorExit data must be ["validatorExit", {}]',
+        ],
+        [
+            await unstakeExit("validatorUnstake", ["other", {}]),
+            'validatorUnstake data must be ["validatorUnstake", {}]',
+        ],
+        [
+            await seatTx("validatorStake", { amount: "0", connectionUrl: "https://n.example", pad: "x".repeat(4096) }),
+            'validatorStake payload carries an unknown field "pad"',
+        ],
+        [
+            await seatTx("validatorStake", { amount: "0", connectionUrl: "https://" + "a".repeat(4 * 1024 * 1024) }),
+            "validatorStake connectionUrl must be a string of at most 300 bytes",
+        ],
+        [
+            await seatTx("validatorStake", { amount: "1".repeat(41), connectionUrl: "https://n.example" }),
+            "validatorStake amount must be a string of 1 to 40 characters",
+        ],
+        [
+            await seatTx("validatorStake", { amount: "0", connectionUrl: "https://n.example", nft: { ...NFT, pad: 1 } }),
+            'validatorStake nft carries an unknown field "pad"',
+        ],
+        [
+            await seatTx("validatorStake", { amount: "0", connectionUrl: "https://n.example", nft: { ...NFT, proofTx: "P".repeat(129) } }),
+            "validatorStake nft.proofTx must be a string of 1 to 128 characters",
+        ],
+        [
+            await seatTx("validatorChallenge", { ...CHALLENGE, evidenceTx: "E".repeat(4096) }),
+            "validatorChallenge evidenceTx must be a string of 1 to 128 characters",
+        ],
+        [
+            await seatTx("validatorChallenge", { ...CHALLENGE, validator: PEER.toUpperCase() }),
+            "validatorChallenge validator must be a lowercase 0x-prefixed 32-byte address",
+        ],
+        [
+            await seatTx("validatorChallenge", { ...CHALLENGE, note: "x" }),
+            'validatorChallenge payload carries an unknown field "note"',
+        ],
     ]
 }
 
@@ -150,6 +225,11 @@ async function wellFormed(): Promise<Transaction[]> {
         await d402({ to: PEER, amount: 5 }),
         await builtStorage({ data: nested(64), metadata: { m: nested(63) } }),
         await builtStorage({ encoding: "binary", data: "AAAA" }),
+        onTheWire(await DemosTransactions.unstake(demos)),
+        onTheWire(await DemosTransactions.validatorExit(demos)),
+        await seatTx("validatorStake", { amount: "0", connectionUrl: "https://n.example:53550", nft: NFT }),
+        await seatTx("validatorStake", { amount: "5000000000", connectionUrl: "https://n.example" }),
+        await seatTx("validatorChallenge", CHALLENGE),
     ]
 }
 
@@ -184,6 +264,27 @@ describe("the shape rules", () => {
             },
         }
         expect(txShapeRefusal(tx)).toBe("identity method \"points_assign\" is not accepted")
+    })
+
+    it("refuse an identity envelope with extra elements or fields, and a removal naming nothing", () => {
+        const idTx = (data: unknown) => ({
+            content: { type: "identity", to: SENDER, from: SENDER, amount: 0, nonce: 8, data },
+        })
+        const env = { context: "ud", method: "ud_identity_remove", payload: { domain: "a.crypto" } }
+        expect(txShapeRefusal(idTx(["identity", env]))).toBeNull()
+        expect(txShapeRefusal(idTx(["identity", env, "x".repeat(1000)]))).toBe('identity data must be ["identity", payload]')
+        expect(txShapeRefusal(idTx(["other", env]))).toBe('identity data must be ["identity", payload]')
+        expect(txShapeRefusal(idTx(["identity", { ...env, padding: "x" }]))).toBe(
+            'identity payload carries an unknown field "padding"',
+        )
+        for (const empty of [undefined, null, "", {}, []]) {
+            expect(txShapeRefusal(idTx(["identity", { ...env, payload: empty }]))).toBe(
+                "ud_identity_remove names no identity to remove",
+            )
+        }
+        expect(
+            txShapeRefusal(idTx(["identity", { context: "pqc", method: "pqc_identity_remove", payload: [] }])),
+        ).toBe("pqc_identity_remove names no identity to remove")
     })
 
     it("leave a points award to its own rule", () => {

@@ -334,7 +334,11 @@ describe("edit binding on transactions built by the SDK, as received", () => {
 
     for (const post of [true, false]) {
         describe(post ? "after osDenomination" : "before osDenomination", () => {
-            beforeEach(() => chainIs(post))
+            beforeEach(() => {
+                chainIs(post)
+                // A Work is admitted only once the fork is active (see below)
+                getSharedState.forkConfig.atomicWork.activationHeight = 0
+            })
 
             for (const [name, build, needsPostFork] of cases) {
                 if (needsPostFork && !post) continue

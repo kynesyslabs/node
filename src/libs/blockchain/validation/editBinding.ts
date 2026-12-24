@@ -44,7 +44,8 @@ import { GCRGeneration } from "@kynesyslabs/demosdk/websdk"
 import Chain from "src/libs/blockchain/chain"
 import log from "src/utilities/logger"
 import { isForkActive } from "@/forks/forkGates"
-import { readState } from "@/libs/blockchain/gcr/stateReadError"
+import { l2psBatchSeatsActive } from "@/forks/l2psBatchSeatsGate"
+import { readState, StateReadError } from "@/libs/blockchain/gcr/stateReadError"
 import { ensureNetworkParametersCurrent } from "@/libs/blockchain/routines/loadNetworkParameters"
 import { governanceGateRefusal } from "@/forks/governanceGate"
 import { tokenStakingOpen, tokenStakingRefusal } from "@/forks/tokenStakingGate"
@@ -58,7 +59,9 @@ import {
 } from "@/forks/nftValidatorGatingGate"
 import { awardBucketRefusal } from "@/libs/blockchain/gcr/awardBuckets"
 import { getSharedState } from "@/utilities/sharedState"
-import { carriesWorkEdits } from "@/libs/atomic-work/atomicApply"
+import { web2ResultRefusal } from "@/features/web2/dahr/responseMatch"
+import { carriesWorkEdits, WORK_DORMANT_REFUSAL } from "@/libs/atomic-work/atomicApply"
+import { tlsnArgsRefusal, tlsnVerifiedAtTip } from "@/libs/blockchain/gcr/tlsnTransitions"
 import type { ProofChecks } from "@/libs/l2ps/settlement/admission"
 import { generateGcrEdits } from "./generateGcrEdits"
 import { valueRulesRefusal, type ValueRules } from "./nativeValueRules"
@@ -179,6 +182,8 @@ export interface EditBindingState extends ValueRules {
     settlementBound: boolean
     /** txShapeBinding: the signed body has the shape its rules read (`txShapeRefusal`). */
     shapeBound: boolean
+    /** atomicWork: Work edits apply. */
+    workActive?: boolean
     tip: number
 }
 
@@ -202,6 +207,7 @@ export async function editBindingState(): Promise<EditBindingState> {
         shapeBound: isForkActive("txShapeBinding", tip),
         sendBound: isForkActive("nativeSendBinding", tip),
         feeBound: isForkActive("feeBinding", tip),
+        workActive: isForkActive("atomicWork", tip),
         tip,
     }
 }
@@ -239,6 +245,18 @@ export interface AdmissionReads {
     state(): Promise<EditBindingState>
     validators(): Promise<ReadonlySet<string>>
     parameters(): Promise<void>
+    pendingBatches(): Promise<{ hash: string; content?: unknown }[]>
+    pendingProjection?(settlement: import("@/libs/l2ps/settlement/validation").ParsedSettlement, hash: string,
+        readNonces: import("@/libs/l2ps/settlement/batchSeats").TipL2PSNonces): Promise<string | null>
+    cheapRefusal?(
+        tx: { hash?: unknown; content?: unknown },
+        validators: ReadonlySet<string>,
+    ): Promise<import("@/libs/l2ps/settlement/admission").SettlementCheapResult>
+    producerFeeRefusal(tx: { hash: string; content?: unknown }): Promise<string | null>
+    tipL2PSNonces(signers: string[], uid: string): Promise<Map<string, bigint>>
+    /** Balances and L2PS subnets at the tip, for settlement coverage and the subnet limit. */
+    tipAccounts(accounts: string[]): ReturnType<import("@/libs/l2ps/settlement/batchSeats").TipAccounts>
+    acceptedBatch?(tx: { hash: string; content?: unknown }): void
     /** The txs restore a locked candidate (`ReceiveOptions.lockedCandidate`). */
     readonly lockedCandidate: boolean
     /** The txs are a released list's (`ReceiveOptions.listChecks`). */
@@ -259,6 +277,20 @@ export function admissionReads(
     let state: Promise<EditBindingState> | undefined
     let validators: Promise<ReadonlySet<string>> | undefined
     let parameters: Promise<void> | undefined
+    let pendingBatches: Promise<{ hash: string; content?: unknown }[]> | undefined
+    const feeRefusals = new Map<string, Promise<string | null>>()
+    const feeBalanceCache = new Map<string, bigint>()
+    const cheapRefusals = new Map<
+        string,
+        {
+            validators: ReadonlySet<string>
+            result: Promise<import("@/libs/l2ps/settlement/admission").SettlementCheapResult>
+        }
+    >()
+    const nonceCache = new Map<string, Map<string, bigint>>()
+    const accountCache = new Map<string, { balance: bigint; l2psNonces: Record<string, unknown> }>()
+    const acceptedBatches: { hash: string; content?: unknown }[] = []
+    let projection: ReturnType<typeof import("@/libs/l2ps/settlement/admission").createPendingProjection> | undefined
     const reads: AdmissionReads = {
         state: () => (state ??= readState("fork state", editBindingState)),
         validators: () =>
@@ -269,6 +301,76 @@ export function admissionReads(
             (parameters ??= readState("network parameters", () =>
                 ensureNetworkParametersCurrent(),
             )),
+        pendingBatches: async () => [...await (pendingBatches ??= readState("settlement pending batches", async () => {
+            const { default: Mempool } = await import("@/libs/blockchain/mempool")
+            return Mempool.listPendingSettlementBatches()
+        })), ...acceptedBatches],
+        pendingProjection: async (settlement, hash, readNonces) => {
+            if (!projection) {
+                const { createPendingProjection } = await import("@/libs/l2ps/settlement/admission")
+                projection = createPendingProjection(() => reads.pendingBatches())
+            }
+            return projection.refusal(settlement, hash, readNonces)
+        },
+        cheapRefusal: (tx, currentValidators) => {
+            const hash = typeof tx.hash === "string" && tx.hash.length > 0 ? tx.hash : null
+            const cached = hash ? cheapRefusals.get(hash) : undefined
+            if (cached && cached.validators === currentValidators) return cached.result
+            const result = (async () => {
+                const { settlementCheapRefusal } = await import("@/libs/l2ps/settlement/admission")
+                return settlementCheapRefusal(tx, currentValidators)
+            })()
+            if (hash) cheapRefusals.set(hash, { validators: currentValidators, result })
+            return result
+        },
+        producerFeeRefusal: tx => {
+            const result = feeRefusals.get(tx.hash) ?? (async () => {
+                const { producerFeeRefusal, tipFeeBalances } = await import("@/libs/l2ps/settlement/batchSeats")
+                return producerFeeRefusal(tx, async edits => {
+                    const accounts = [...new Set(edits.map(e => e.account))]
+                    for (const account of accounts) {
+                        const held = accountCache.get(account)
+                        if (held && !feeBalanceCache.has(account)) feeBalanceCache.set(account, held.balance)
+                    }
+                    const missing = edits.filter(e => !feeBalanceCache.has(e.account))
+                    if (missing.length) {
+                        const fetched = await readState("settlement producer balances", () => tipFeeBalances(missing))
+                        for (const account of accounts) {
+                            if (!feeBalanceCache.has(account)) feeBalanceCache.set(account, fetched.get(account) ?? 0n)
+                        }
+                    }
+                    // Fresh map: feeBalanceRefusal mutates the map it receives.
+                    return new Map(accounts.map(account => [account, feeBalanceCache.get(account) ?? 0n]))
+                })
+            })()
+            feeRefusals.set(tx.hash, result)
+            return result
+        },
+        tipL2PSNonces: async (signers, uid) => {
+            const cached = nonceCache.get(uid) ?? new Map<string, bigint>()
+            const missing = [...new Set(signers)].filter(signer => !cached.has(signer))
+            if (missing.length) {
+                const { tipL2PSNonces } = await import("@/libs/l2ps/settlement/batchSeats")
+                for (const [signer, nonce] of await readState("settlement signer L2PS nonces", () => tipL2PSNonces(missing, uid)))
+                    cached.set(signer, nonce)
+                nonceCache.set(uid, cached)
+            }
+            return new Map(signers.map(signer => [signer, cached.get(signer) ?? 0n]))
+        },
+        tipAccounts: async accounts => {
+            const missing = [...new Set(accounts)].filter(account => !accountCache.has(account))
+            if (missing.length) {
+                const { tipAccounts } = await import("@/libs/l2ps/settlement/batchSeats")
+                for (const [account, held] of await readState("settlement account balances", () => tipAccounts(missing)))
+                    accountCache.set(account, held)
+            }
+            return new Map(accounts.map(account => [account, accountCache.get(account) ?? { balance: 0n, l2psNonces: {} }]))
+        },
+        acceptedBatch: tx => {
+            if ((tx.content as { type?: unknown } | undefined)?.type !== "l2psBatch") return
+            acceptedBatches.push(tx)
+            projection?.addAccepted(tx)
+        },
         lockedCandidate: options.lockedCandidate === true,
         listChecks: options.listChecks,
         mergeUnchecked: options.merge ? new Set() : undefined,
@@ -291,15 +393,61 @@ export async function loadAdmissionReads(
     txs: Transaction[],
     reads: AdmissionReads,
 ): Promise<void> {
-    const { messageBinding, feeBound, settling } = await reads.state()
+    const { messageBinding, feeBound, settling, tip } = await reads.state()
     const batches = settling && txs.some(isSettlementBatch)
     if (batches && reads.mergeUnchecked) {
         // Lazy: the settlement checks reach gcr.ts, which imports this module.
         const { mergeUncheckedBatches } = await import("@/libs/l2ps/settlement/admission")
         for (const hash of mergeUncheckedBatches(txs)) reads.mergeUnchecked.add(hash)
     }
-    if ((feeBound || batches) && txs.length > 0) await reads.parameters()
-    if ((messageBinding && txs.some(isNodeMessage)) || batches) await reads.validators()
+    const checkedBatches = batches
+        ? txs.filter(tx => isSettlementBatch(tx) && (reads.lockedCandidate || !reads.mergeUnchecked?.has(tx.hash)))
+        : []
+    if ((feeBound || checkedBatches.length > 0) && txs.length > 0) await reads.parameters()
+    if ((messageBinding && txs.some(isNodeMessage)) || checkedBatches.length > 0) await reads.validators()
+    if (checkedBatches.length > 0 && !reads.lockedCandidate && l2psBatchSeatsActive(tip + 1)) {
+        const { settlementBatchFeeRefusal, settlementCheapRefusal } = await import("@/libs/l2ps/settlement/admission")
+        const validators = await reads.validators()
+        const eligible = [] as { tx: Transaction; parsed: import("@/libs/l2ps/settlement/validation").ParsedSettlement }[]
+        for (const tx of checkedBatches) {
+            // A batch a check throws on is refused alone, by its own verification later.
+            try {
+                if (await settlementBatchFeeRefusal(tx, tip)) continue
+                const checked = await (reads.cheapRefusal
+                    ? reads.cheapRefusal(tx, validators)
+                    : settlementCheapRefusal(tx, validators))
+                if (!checked.refusal && checked.parsed) eligible.push({ tx, parsed: checked.parsed })
+            } catch (error) {
+                if (error instanceof StateReadError) throw error
+            }
+        }
+        if (eligible.length && !reads.listChecks) await reads.pendingBatches()
+        if (!reads.listChecks) for (const { parsed } of eligible) {
+            await reads.tipL2PSNonces([...new Set(parsed.transfers.map(t => t.signer))], parsed.l2psUid)
+        }
+        if (eligible.length && !reads.listChecks) {
+            // Read here, where a failed read aborts the merge, not in a batch's check, which would refuse it alone.
+            const { settlementReadAccounts } = await import("@/libs/l2ps/settlement/batchSeats")
+            const accounts = new Set<string>()
+            for (const { tx, parsed } of eligible) {
+                try {
+                    for (const account of await settlementReadAccounts(tx as never, parsed)) accounts.add(account)
+                } catch (error) {
+                    if (error instanceof StateReadError) throw error
+                    // A malformed batch is refused by its own verification later.
+                }
+            }
+            await reads.tipAccounts([...accounts].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+        }
+        for (const { tx } of eligible) {
+            try {
+                await reads.producerFeeRefusal(tx)
+            } catch (error) {
+                if (error instanceof StateReadError) throw error
+                // A malformed batch is refused by its own verification later.
+            }
+        }
+    }
 }
 
 /**
@@ -706,24 +854,41 @@ export async function verifyAdmissionEdits(
         if (genesisRefusal) return refuse(genesisRefusal)
         const featureRefusal = featureGateRefusal(tx, state)
         if (featureRefusal) return refuse(featureRefusal)
+        // Apply refuses a Work while the fork is dormant, and the refused
+        // transaction is still stored in the block, its fee unpaid: the pool
+        // takes none in, by whichever path it comes. Likewise a TLSNotary
+        // request or store apply refuses for its arguments alone; its proof is
+        // judged where broadcasts are and at apply, under the block's
+        // presentation budget. Both are pool rules, not block rules: a locked
+        // candidate's rebuild keeps such a transaction, since a node that did
+        // not have the rule may have put it in the block, and apply judges it.
+        if (!reads.lockedCandidate) {
+            if (state.workActive !== true && carriesWorkEdits(tx)) {
+                return refuse(WORK_DORMANT_REFUSAL)
+            }
+            const tlsnRefusal = tlsnVerifiedAtTip() ? tlsnArgsRefusal(tx) : null
+            if (tlsnRefusal) return refuse(tlsnRefusal)
+        }
         if (messageBinding && isNodeMessage(tx)) {
             const messageRefusal = nodeMessageRefusal(tx, await reads.validators())
             if (messageRefusal) return refuse(messageRefusal)
-        }
-        if (state.settling && isSettlementBatch(tx)) {
-            const batchRefusal = await settlementBatchRefusal(tx, reads)
-            if (batchRefusal) return refuse(batchRefusal)
         }
         const governanceRefusal = governanceGateRefusal(tx, governance)
         if (governanceRefusal) return refuse(governanceRefusal)
         const stakingRefusal = tokenStakingRefusal(tx, state.stakingOpen)
         if (stakingRefusal) return refuse(stakingRefusal)
+        const web2Refusal = web2ResultRefusal(tx)
+        if (web2Refusal) return refuse(web2Refusal)
         // A fee judged on parameters a failed read left behind a governance
         // change would refuse what every peer accepts. A batch loaded them
         // first; a single intake refuses until they can be read.
         if (state.feeBound) await reads.parameters()
         const valueRefusal = await valueRulesRefusal(tx, state)
         if (valueRefusal) return refuse(valueRefusal)
+        if (state.settling && isSettlementBatch(tx)) {
+            const batchRefusal = await settlementBatchRefusal(tx, reads)
+            if (batchRefusal) return refuse(batchRefusal)
+        }
         const verdict = active
             ? await verifyEditsAtApply(tx, { postFork, nftGating: state.nftGating })
             : await verifyAdmissionEditsBeforeBinding(tx)
@@ -753,9 +918,26 @@ export async function settlementBatchRefusal(
 ): Promise<string | null> {
     // Lazy: the settlement checks reach gcr.ts, which imports this module.
     const { settlementAdmissionRefusal } = await import("@/libs/l2ps/settlement/admission")
+    if (!reads.lockedCandidate && reads.mergeUnchecked?.has(tx.hash)) {
+        return settlementAdmissionRefusal(tx, new Set(), {
+            tip: 0,
+            lockedCandidate: reads.lockedCandidate,
+            mergeUnchecked: reads.mergeUnchecked,
+        })
+    }
     await reads.parameters()
     const { lockedCandidate, listChecks, mergeUnchecked, mergePeer } = reads
-    return settlementAdmissionRefusal(tx, await reads.validators(), { tip: (await reads.state()).tip, lockedCandidate, listChecks, mergeUnchecked, mergePeer })
+    const tip = (await reads.state()).tip
+    const pendingBatches = !lockedCandidate && !listChecks && l2psBatchSeatsActive(tip + 1)
+        ? () => reads.pendingBatches() : undefined
+    return settlementAdmissionRefusal(tx, await reads.validators(), {
+        tip, lockedCandidate, listChecks, mergeUnchecked, mergePeer, pendingBatches,
+        pendingProjection: reads.pendingProjection,
+        cheapRefusal: reads.cheapRefusal,
+        producerFeeRefusal: candidate => reads.producerFeeRefusal(candidate),
+        tipNonces: (signers, uid) => reads.tipL2PSNonces(signers, uid),
+        tipAccounts: accounts => reads.tipAccounts(accounts),
+    })
 }
 
 /** What admission checked before `editBinding`, kept for nodes on either side of its height. */
@@ -796,6 +978,8 @@ export async function verifyRpcEdits(tx: Transaction): Promise<EditVerdict> {
         if (governanceRefusal) return refuse(governanceRefusal)
         const stakingRefusal = tokenStakingRefusal(tx, state.stakingOpen)
         if (stakingRefusal) return refuse(stakingRefusal)
+        const web2Refusal = web2ResultRefusal(tx)
+        if (web2Refusal) return refuse(web2Refusal)
         if (active) return await verifyAdmissionEdits(tx)
         if (state.feeBound) await ensureNetworkParametersCurrent()
         const valueRefusal = await valueRulesRefusal(tx, state)

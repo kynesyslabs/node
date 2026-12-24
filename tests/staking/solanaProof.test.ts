@@ -57,6 +57,7 @@ jest.mock("@/features/staking/solanaRpc", () => ({
 import {
     CACHE_CAP,
     keepOutage,
+    OWNER_SLOT_MAX_LEAD,
     proofSupersedes,
     readRecordedProofSlot,
     resetSolanaProofCacheForTesting,
@@ -74,6 +75,8 @@ const verifyProofSupersedes = async (newSlot: number, recordedProofTx: string, o
 const MINT = "7M7TxyCHoX3jmUNh68QxWWnUSbxJwEUTJoN5dHxTctGH"
 const OWNER = "2edqWDWbFkTjkcTb4zzj3PwQBHJeXbFuiAynm4bj46yP"
 const BUYER = "35MxXW1w6WodorZqZxoZVpXaukNo2n6q2T8zwgamPL3e"
+const HOLDER_ATA = "HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH"
+const EMPTY_ATA = "11111111111111111111111111111112"
 const SIG = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
 const SIG2 = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM9hxRbmg6uMLCpjxvBuHFTaN8wPBaDJVHxuN6Lw6dZZMCt"
 const VALIDATOR = "0x" + "a".repeat(64)
@@ -112,9 +115,28 @@ function parsedTx(over: {
     }
 }
 
+const largestHeld = (slot = 7, emptyCount = 0) => ({
+    context: { slot },
+    value: [
+        { address: HOLDER_ATA, amount: "1", decimals: 0, uiAmount: 1 },
+        ...Array.from({ length: emptyCount }, () => ({ address: EMPTY_ATA, amount: "0", decimals: 0, uiAmount: 0 })),
+    ],
+})
+const largestEmpty = (slot = 7) => ({ context: { slot }, value: [] })
+const tokenAccountInfo = (slot = 7, owner = OWNER, amount = "1", mint = MINT) => ({
+    context: { slot },
+    value: {
+        data: {
+            program: "spl-token",
+            parsed: { type: "account", info: { mint, owner, tokenAmount: { amount } } },
+        },
+    },
+})
+
 const connection = {
     getParsedTransaction: jest.fn<(sig: string) => Promise<unknown>>(),
-    getParsedTokenAccountsByOwner: jest.fn<() => Promise<unknown>>(),
+    getTokenLargestAccounts: jest.fn<() => Promise<unknown>>(),
+    getParsedAccountInfo: jest.fn<() => Promise<unknown>>(),
 }
 
 const STAKE_TS = 1_700_000_600_000 // 10 minutes after the proof's block time
@@ -232,32 +254,61 @@ describe("verifyNftProof", () => {
 
 describe("verifyCurrentOwner", () => {
     it("is valid when the wallet holds one unit of the mint", async () => {
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue({
-            context: { slot: 7 },
-            value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }],
-        })
+        connection.getTokenLargestAccounts.mockResolvedValue(largestHeld(7))
+        connection.getParsedAccountInfo.mockResolvedValue(tokenAccountInfo(7, OWNER, "1"))
         expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
     })
 
-    it("is invalid when the wallet no longer holds it", async () => {
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue({ context: { slot: 7 }, value: [] })
+    it("is valid when empty accounts appear alongside the single holding account", async () => {
+        connection.getTokenLargestAccounts.mockResolvedValue(largestHeld(7, 19))
+        connection.getParsedAccountInfo.mockResolvedValue(tokenAccountInfo(7, OWNER, "1"))
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
+    })
+
+    it("is invalid when the holding account belongs to another wallet", async () => {
+        connection.getTokenLargestAccounts.mockResolvedValue(largestHeld(7))
+        connection.getParsedAccountInfo.mockResolvedValue(tokenAccountInfo(7, BUYER, "1"))
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("invalid")
+    })
+
+    it("is invalid when the wallet no longer holds it", async () => {
+        connection.getTokenLargestAccounts.mockResolvedValue(largestEmpty(7))
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("invalid")
+        expect(connection.getParsedAccountInfo).not.toHaveBeenCalled()
+    })
+
+    it("is unreachable when the holding account no longer holds 1 unit on the follow-up read", async () => {
+        connection.getTokenLargestAccounts.mockResolvedValue(largestHeld(7))
+        connection.getParsedAccountInfo.mockResolvedValue(tokenAccountInfo(7, OWNER, "0"))
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
+    })
+
+    it("is unreachable when getTokenLargestAccounts reports more than one account holding 1 unit", async () => {
+        connection.getTokenLargestAccounts.mockResolvedValue({
+            context: { slot: 7 },
+            value: [
+                { address: HOLDER_ATA, amount: "1", decimals: 0, uiAmount: 1 },
+                { address: EMPTY_ATA, amount: "1", decimals: 0, uiAmount: 1 },
+            ],
+        })
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
+        expect(connection.getParsedAccountInfo).not.toHaveBeenCalled()
     })
 
     it("keeps an unreachable answer for a minute instead of asking again at every merge", async () => {
         const now = jest.spyOn(Date, "now").mockReturnValue(1_700_000_000_000)
-        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        connection.getTokenLargestAccounts.mockRejectedValueOnce(new Error("timeout"))
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
-        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(1)
+        expect(connection.getTokenLargestAccounts).toHaveBeenCalledTimes(1)
         now.mockReturnValue(1_700_000_000_000 + UNREACHABLE_CACHE_MS)
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue({ context: { slot: 7 }, value: [] })
+        connection.getTokenLargestAccounts.mockResolvedValue(largestEmpty(7))
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("invalid")
         now.mockRestore()
     })
 
     it("is unreachable on a transport failure", async () => {
-        connection.getParsedTokenAccountsByOwner.mockRejectedValue(new Error("429"))
+        connection.getTokenLargestAccounts.mockRejectedValue(new Error("429"))
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
     })
 })
@@ -321,19 +372,22 @@ describe("a fresh read (merge and block building)", () => {
     const proof = { mint: MINT, owner: OWNER, proofTx: SIG }
     const recorded = { mint: MINT, owner: OWNER, proofTx: SIG }
     const fresh = { fresh: true }
-    const holds = { context: { slot: 7 }, value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }] }
+    const mockHolds = () => {
+        connection.getTokenLargestAccounts.mockResolvedValue(largestHeld(7))
+        connection.getParsedAccountInfo.mockResolvedValue(tokenAccountInfo(7, OWNER, "1"))
+    }
 
     it("reads Solana again inside the minute an admission read was unreachable", async () => {
         connection.getParsedTransaction.mockRejectedValueOnce(new Error("timeout"))
-        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        connection.getTokenLargestAccounts.mockRejectedValueOnce(new Error("timeout"))
         expect((await verifyNftProof(proof, VALIDATOR, STAKE_TS)).status).toBe("unreachable")
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
 
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        mockHolds()
         expect((await verifyNftProof(proof, VALIDATOR, STAKE_TS, undefined, fresh)).status).toBe("valid")
         expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("valid")
         expect(connection.getParsedTransaction).toHaveBeenCalledTimes(2)
-        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(2)
+        expect(connection.getTokenLargestAccounts).toHaveBeenCalledTimes(2)
     })
 
     it("reads the challenge evidence and the superseded proof again too", async () => {
@@ -355,73 +409,76 @@ describe("a fresh read (merge and block building)", () => {
     })
 
     it("still records an outage it meets, so admission does not read again", async () => {
-        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        connection.getTokenLargestAccounts.mockRejectedValueOnce(new Error("timeout"))
         expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
-        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(1)
+        expect(connection.getTokenLargestAccounts).toHaveBeenCalledTimes(1)
     })
 
     it("clears the outage for admission once a fresh read is answered", async () => {
-        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        connection.getTokenLargestAccounts.mockRejectedValueOnce(new Error("timeout"))
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        mockHolds()
         expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("valid")
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("valid")
-        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(3)
+        expect(connection.getTokenLargestAccounts).toHaveBeenCalledTimes(3)
     })
 })
 
 describe("an unmarked read (one run alongside the stake's proof)", () => {
     const unmarked = { unmarked: true }
-    const holds = { context: { slot: 7 }, value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }] }
+    const mockHolds = () => {
+        connection.getTokenLargestAccounts.mockResolvedValue(largestHeld(7))
+        connection.getParsedAccountInfo.mockResolvedValue(tokenAccountInfo(7, OWNER, "1"))
+    }
 
     it("leaves no outage mark, so the next admission reads again", async () => {
-        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        connection.getTokenLargestAccounts.mockRejectedValueOnce(new Error("timeout"))
         expect((await verifyCurrentOwner(MINT, OWNER, unmarked)).status).toBe("unreachable")
         connection.getParsedTransaction.mockRejectedValueOnce(new Error("timeout"))
         expect((await readRecordedProofSlot(SIG, unmarked)).status).toBe("unreachable")
 
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        mockHolds()
         connection.getParsedTransaction.mockResolvedValue(parsedTx({ slot: 100 }))
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("valid")
         expect(await readRecordedProofSlot(SIG)).toEqual({ status: "valid", slot: 100 })
-        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(2)
+        expect(connection.getTokenLargestAccounts).toHaveBeenCalledTimes(2)
     })
 
     it("marks the outage once keepOutage says its answer was needed", async () => {
-        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        connection.getTokenLargestAccounts.mockRejectedValueOnce(new Error("timeout"))
         const owner = await verifyCurrentOwner(MINT, OWNER, unmarked)
         connection.getParsedTransaction.mockRejectedValueOnce(new Error("timeout"))
         const recorded = await readRecordedProofSlot(SIG, unmarked)
         keepOutage(owner)
         keepOutage(recorded)
 
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        mockHolds()
         connection.getParsedTransaction.mockResolvedValue(parsedTx({ slot: 100 }))
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
         expect((await readRecordedProofSlot(SIG)).status).toBe("unreachable")
-        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(1)
+        expect(connection.getTokenLargestAccounts).toHaveBeenCalledTimes(1)
         expect(connection.getParsedTransaction).toHaveBeenCalledTimes(1)
     })
 
     it("still answers from a mark a needed read left", async () => {
-        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        connection.getTokenLargestAccounts.mockRejectedValueOnce(new Error("timeout"))
         expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        mockHolds()
         expect((await verifyCurrentOwner(MINT, OWNER, unmarked)).status).toBe("unreachable")
-        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(1)
+        expect(connection.getTokenLargestAccounts).toHaveBeenCalledTimes(1)
     })
 
     it("keeps a mark once: a read answered from it does not extend it", async () => {
         const now = jest.spyOn(Date, "now").mockReturnValue(1_700_000_000_000)
-        connection.getParsedTokenAccountsByOwner.mockRejectedValueOnce(new Error("timeout"))
+        connection.getTokenLargestAccounts.mockRejectedValueOnce(new Error("timeout"))
         keepOutage(await verifyCurrentOwner(MINT, OWNER, unmarked))
         now.mockReturnValue(1_700_000_000_000 + UNREACHABLE_CACHE_MS - 1)
         keepOutage(await verifyCurrentOwner(MINT, OWNER, unmarked))
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue(holds)
+        mockHolds()
         now.mockReturnValue(1_700_000_000_000 + UNREACHABLE_CACHE_MS)
         expect((await verifyCurrentOwner(MINT, OWNER, unmarked)).status).toBe("valid")
-        expect(connection.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(2)
+        expect(connection.getTokenLargestAccounts).toHaveBeenCalledTimes(2)
         now.mockRestore()
     })
 })
@@ -440,15 +497,20 @@ describe("the outage marks past the cache cap", () => {
 
 describe("verifyCurrentOwner across endpoints", () => {
     const fresh = { fresh: true }
-    const holds = { context: { slot: 7 }, value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }] }
-    const empty = { context: { slot: 6 }, value: [] }
-    const endpoint = (answer: unknown) => ({
-        getParsedTokenAccountsByOwner: jest.fn(async () => {
+    type StubAnswer = { context: { slot: number }; holds: boolean } | Error
+    const holds: StubAnswer = { context: { slot: 7 }, holds: true }
+    const empty: StubAnswer = { context: { slot: 6 }, holds: false }
+    const endpoint = (answer: StubAnswer) => ({
+        getTokenLargestAccounts: jest.fn(async () => {
             if (answer instanceof Error) throw answer
-            return answer
+            return answer.holds ? largestHeld(answer.context.slot) : largestEmpty(answer.context.slot)
+        }),
+        getParsedAccountInfo: jest.fn(async () => {
+            if (answer instanceof Error) throw answer
+            return tokenAccountInfo(answer.context.slot, answer.holds ? OWNER : BUYER, "1")
         }),
     })
-    const use = (...answers: unknown[]) => {
+    const use = (...answers: StubAnswer[]) => {
         const list = answers.map(endpoint)
         ownerEndpoints = () => list
     }
@@ -489,38 +551,48 @@ describe("verifyCurrentOwner across endpoints", () => {
         expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
     })
 
-    it("holds back two held answers behind one host that read gone at a later slot", async () => {
-        // Two hosts still at slot 40 have not seen the transfer the third read at 900
+    it("does not let one host that read gone at a later slot hold back two that agree", async () => {
         const stale = { ...holds, context: { slot: 40 } }
-        use(stale, stale, { context: { slot: 900 }, value: [] })
-        const r = await verifyCurrentOwner(MINT, OWNER, fresh)
-        expect(r.status).toBe("unreachable")
-        expect((r as { reason: string }).reason).toContain("later slot")
+        use(stale, stale, { context: { slot: 150 }, holds: false })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 40 })
+        // Again and again: it never holds the seat, however often it disagrees
+        for (let i = 0; i < 3; i++) {
+            use({ ...holds, context: { slot: 200 + i } }, { ...holds, context: { slot: 200 + i } }, { context: { slot: 260 + i }, holds: false })
+            expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("valid")
+        }
         // Caught up, they see the transfer too
-        use({ ...empty, context: { slot: 950 } }, { ...empty, context: { slot: 950 } }, { context: { slot: 950 }, value: [] })
+        use({ ...empty, context: { slot: 950 } }, { ...empty, context: { slot: 950 } }, { context: { slot: 950 }, holds: false })
         expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
     })
 
-    it("outvotes a host that keeps naming a slot ahead once the others are past its first one", async () => {
-        use({ ...holds, context: { slot: 1000 } }, { ...holds, context: { slot: 1000 } }, { context: { slot: 1100 }, value: [] })
-        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
-        use({ ...holds, context: { slot: 1200 } }, { ...holds, context: { slot: 1200 } }, { context: { slot: 1300 }, value: [] })
+    it("outvotes a host that keeps naming a slot ahead", async () => {
+        use({ ...holds, context: { slot: 1000 } }, { ...holds, context: { slot: 1000 } }, { context: { slot: 1100 }, holds: false })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1000 })
+        use({ ...holds, context: { slot: 1200 } }, { ...holds, context: { slot: 1200 } }, { context: { slot: 1300 }, holds: false })
         expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1200 })
         // Asked again on the same answers, it still outvotes the host
         expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1200 })
-        use({ ...holds, context: { slot: 1400 } }, { ...holds, context: { slot: 1400 } }, { context: { slot: 1500 }, value: [] })
+        use({ ...holds, context: { slot: 1400 } }, { ...holds, context: { slot: 1400 } }, { context: { slot: 1500 }, holds: false })
         expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1400 })
     })
 
     it("does not believe a slot far past every other host", async () => {
-        use(holds, holds, { context: { slot: Number.MAX_SAFE_INTEGER }, value: [] })
+        use(holds, holds, { context: { slot: Number.MAX_SAFE_INTEGER }, holds: false })
         expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 7 })
+    })
+
+    it("does not hold a verdict back for a host that leads the others by more than a minute of slots", async () => {
+        const lead = (slot: number) => ({ ...holds, context: { slot } })
+        use(lead(1000), lead(1000), { context: { slot: 1000 + OWNER_SLOT_MAX_LEAD + 1 }, holds: false })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 1000 })
+        use(lead(2000), lead(2000), { context: { slot: 2000 + OWNER_SLOT_MAX_LEAD }, holds: false })
+        expect(await verifyCurrentOwner(MINT, OWNER, fresh)).toEqual({ status: "valid", slot: 2000 })
     })
 
     it("refuses on two hosts that say gone against one that says held", async () => {
         use(empty, empty, holds)
-        // The held answer is at a later slot than both: held back once
-        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("unreachable")
+        // The held answer is at a later slot than both: one host does not hold the verdict back
+        expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
         use(empty, empty, { ...holds, context: { slot: 5 } })
         expect((await verifyCurrentOwner(MINT, OWNER, fresh)).status).toBe("invalid")
     })
@@ -601,10 +673,8 @@ describe("evidence and superseding proofs from a partial answer", () => {
                 ? parsedTx({ slot: 100 })
                 : parsedTx({ slot: 200, pre: [[MINT, OWNER, "1"]], post: [[MINT, OWNER, "0"]] }),
         )
-        connection.getParsedTokenAccountsByOwner.mockResolvedValue({
-            context: { slot: 9 },
-            value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }],
-        })
+        connection.getTokenLargestAccounts.mockResolvedValue(largestHeld(9))
+        connection.getParsedAccountInfo.mockResolvedValue(tokenAccountInfo(9, OWNER, "1"))
 
         askEverySolana.mockRejectedValueOnce(busy)
         expect(await verifyNftProof(proof, VALIDATOR, STAKE_TS)).toMatchObject({ status: "unreachable", busy: true })

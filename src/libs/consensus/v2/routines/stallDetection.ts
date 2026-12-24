@@ -17,6 +17,8 @@ import {
 } from "./getShard"
 import { isForkActive } from "@/forks/forkGates"
 import { countMissedSignature } from "@/features/metrics/consensusMetrics"
+import { isRound } from "../commitLock/messages"
+import { precommitBook } from "../commitLock/votes"
 
 const FRESHNESS_WINDOWS = 2
 
@@ -31,7 +33,13 @@ export async function recordSyncedBlock(block: Block): Promise<void> {
 
         const ourKey = getSharedState.publicKeyHex
         const signatures = block.validation_data?.signatures ?? {}
-        if (signatures[ourKey]) {
+        // A precommit of ours that arrived after the quorum is not in the
+        // stored copy yet.
+        const round = block.validation_data?.round
+        const precommitted =
+            isRound(round) &&
+            precommitBook.precommitsFor(block.number, round, block.hash)[ourKey] !== undefined
+        if (signatures[ourKey] || precommitted) {
             getSharedState.consecutiveMissedShardBlocks = 0
             return
         }

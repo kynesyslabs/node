@@ -1,5 +1,7 @@
+import { holdHeight } from "src/libs/blockchain/routines/blockInHand"
 import fs from "node:fs"
-import { withAdmissionCaller } from "src/libs/network/admissionCaller"
+import { gossipTxCaller, withAdmissionCaller } from "src/libs/network/admissionCaller"
+import { mayDialGossipOf } from "./gossipDialGate"
 import net from "node:net"
 import path from "node:path"
 import { spawn, ChildProcess } from "node:child_process"
@@ -29,10 +31,13 @@ import {
     validateTxMessage,
 } from "./validators"
 import type { GossipVerdict } from "./validators"
+import type { PrecommitRecord } from "./precommits"
 import {
     BLOCKS_TOPIC,
     HEIGHTS_TOPIC,
+    PRECOMMITS_TOPIC,
     TOPIC_MAX_BYTES,
+    TX_ENVELOPE_DEPTH,
     TOPIC_MAX_INFLIGHT,
     TXS_TOPIC,
 } from "./topics"
@@ -54,6 +59,7 @@ import {
 } from "./metrics"
 import {
     INBOUND_SILENCE_MS,
+    shouldRedial,
     judgeSidecarHealth,
     relaunchDelayMs,
     RestartBudget,
@@ -62,15 +68,19 @@ import {
 import { getStakedSet } from "src/libs/consensus/stakedSet"
 import { markSubsystem, subsystemError } from "src/utilities/subsystemRegistry"
 
-const TOPIC_LABELS: Readonly<Record<string, "heights" | "blocks" | "txs">> = {
+const TOPIC_LABELS: Readonly<
+    Record<string, "heights" | "blocks" | "txs" | "precommits">
+> = {
     [HEIGHTS_TOPIC]: "heights",
     [BLOCKS_TOPIC]: "blocks",
     [TXS_TOPIC]: "txs",
+    [PRECOMMITS_TOPIC]: "precommits",
 }
 
 // v2: remember_block, which a v1 sidecar does not know.
 // v3: verdict, which a v2 sidecar does not know.
-const PROTOCOL_VERSION = 3
+// v4: the precommits topic, which a v3 sidecar does not carry.
+const PROTOCOL_VERSION = 4
 const READY_TIMEOUT_MS = 10_000
 const IPC_RETRY_INTERVAL_MS = 100
 const STOP_KILL_ESCALATION_MS = 2000
@@ -181,6 +191,7 @@ export class GossipManager {
     private lingering: ChildProcess | null = null
     private lastSilenceProbeAt = 0
     private aloneLogged = false
+    private lastRedialAt = 0
     private sidecarTail: string[] = []
     /** Budget refusals in a row; grows the backoff for a sidecar that keeps dying after a good launch. */
     private flapStreak = 0
@@ -281,6 +292,7 @@ export class GossipManager {
         this.lastTickAt = Date.now()
         this.heightsTimer = setInterval(() => {
             this.checkSidecarHealth(cfg.heightsIntervalMs)
+            this.redialWhenDisconnected()
             this.publishOwnHeights().catch(e =>
                 log.warning(
                     `[GOSSIP] heights publish failed: ${
@@ -327,6 +339,7 @@ export class GossipManager {
                 GOSSIP_KEY_FILE: cfg.keyFile,
                 GOSSIP_IPC_PATH: this.ipcPath(),
                 GOSSIP_TOPIC_MAX_BYTES: JSON.stringify(TOPIC_MAX_BYTES),
+                GOSSIP_TX_ENVELOPE_DEPTH: String(TX_ENVELOPE_DEPTH),
             },
             stdio: ["pipe", "ignore", "pipe"],
         })
@@ -398,14 +411,7 @@ export class GossipManager {
         this.txSubscribed = false
         const staked = await isSelfStaked().catch(() => false)
         if (this.started && staked) this.setTxSubscription(true)
-        const addrs = new Set<string>()
-        for (const peer of PeerManager.getInstance().getAll()) {
-            for (const a of peer.gossip?.addrs ?? []) addrs.add(a)
-        }
-        if (addrs.size > 0) {
-            this.send({ type: "dial", addrs: [...addrs] })
-            log.info(`[GOSSIP] re-dialing ${addrs.size} known multiaddr(s)`)
-        }
+        await this.dialKnownPeers()
         // Its exit during the awaits above was ignored as part of the
         // launch, so it must fail the launch here or nothing relaunches it.
         if (
@@ -801,7 +807,12 @@ export class GossipManager {
                 continue
             }
             const topic = msg.type === "message" ? String(msg.topic) : null
-            if (topic !== null && !this.claimValidationSlot(topic)) continue
+            if (topic !== null && !this.claimValidationSlot(topic)) {
+                // The sidecar holds a verdict slot for every message it
+                // delivers: a dropped one is answered, or its slot stays held.
+                this.sendVerdict(typeof msg.id === "string" ? msg.id : undefined, "ignore")
+                continue
+            }
             this.onIpcMessage(msg)
                 .catch(e =>
                     log.error(
@@ -858,6 +869,10 @@ export class GossipManager {
                     lastInboundAt: Number(msg.lastInboundAt ?? 0),
                 }
                 this.lastStatsAt = Date.now()
+                const refused = Number(msg.txDepthRefusals)
+                if (Number.isSafeInteger(refused) && refused > 0) {
+                    recordVerdict("txs", "depth_refusal", refused)
+                }
                 for (const [topic, t] of Object.entries(perTopic)) {
                     countInbound(topic, t.inbound ?? 0)
                 }
@@ -888,6 +903,7 @@ export class GossipManager {
                         Buffer.from(String(msg.data), "base64"),
                         String(msg.from ?? ""),
                         id,
+                        String(msg.source ?? ""),
                     )
                 } catch (e) {
                     // The sidecar keeps the first verdict on a message and drops later ones.
@@ -1099,6 +1115,31 @@ export class GossipManager {
         this.send({ type: "dial", addrs })
     }
 
+    /** Dials every gossip address held for a known peer. */
+    private async dialKnownPeers(): Promise<void> {
+        const addrs = new Set<string>()
+        for (const peer of PeerManager.getInstance().getAll()) {
+            if (!peer.gossip?.addrs?.length) continue
+            if (!(await mayDialGossipOf(peer.identity).catch(() => false))) continue
+            for (const a of peer.gossip.addrs) addrs.add(a)
+        }
+        if (addrs.size > 0) {
+            this.send({ type: "dial", addrs: [...addrs] })
+            log.info(`[GOSSIP] re-dialing ${addrs.size} known multiaddr(s)`)
+        }
+    }
+
+    /** Dials known peers again while the sidecar reports no connections. */
+    private redialWhenDisconnected(): void {
+        if (this.restarting || this.stopping || !this.readyInfo) return
+        const now = Date.now()
+        if (!shouldRedial({ now, connections: this.lastStats?.connections, lastRedialAt: this.lastRedialAt })) return
+        this.lastRedialAt = now
+        void this.dialKnownPeers().catch(e =>
+            log.warning(`[GOSSIP] re-dial failed: ${e instanceof Error ? e.message : String(e)}`),
+        )
+    }
+
     private setTxSubscription(on: boolean): void {
         if (!this.started || this.txSubscribed === on) return
         this.txSubscribed = on
@@ -1236,6 +1277,20 @@ export class GossipManager {
         return true
     }
 
+    /** Publishes one committee member's precommit for a committed block. */
+    async publishPrecommit(record: PrecommitRecord): Promise<boolean> {
+        if (!(await this.mayPublish(PRECOMMITS_TOPIC))) return false
+        this.send({
+            type: "publish",
+            topic: PRECOMMITS_TOPIC,
+            data: Buffer.from(JSON.stringify(record)).toString("base64"),
+        })
+        log.debug(
+            `[GOSSIP] published precommit for block ${record.height} (${record.hash})`,
+        )
+        return true
+    }
+
     private lastReady = false
     private lastMeshCount = -1
 
@@ -1280,10 +1335,11 @@ export class GossipManager {
 
     /**
      * Answers a message the sidecar holds (it sent an `id`): the sidecar
-     * forwards it on "accept", and a "reject" lowers the sender's score.
+     * forwards it on "accept", a "reject" lowers the sender's score, and a
+     * stale one costs the relaying peer more of its budget.
      */
-    private sendVerdict(id: string | undefined, result: GossipVerdict): void {
-        if (id !== undefined) this.send({ type: "verdict", id, result })
+    private sendVerdict(id: string | undefined, result: GossipVerdict, stale = false): void {
+        if (id !== undefined) this.send({ type: "verdict", id, result, ...(stale && { stale }) })
     }
 
     // Every delivered message is validated here; the verdict goes back to
@@ -1293,6 +1349,7 @@ export class GossipManager {
         data: Buffer,
         from: string,
         id?: string,
+        source = "",
     ): Promise<void> {
         // The payload is parsed once, by its topic's validator, after the
         // budgets that bound how many a sender gets parsed.
@@ -1319,6 +1376,7 @@ export class GossipManager {
             if (result !== "accept" || !block) return
             if (applyingBlocks.has(block.hash)) return
             applyingBlocks.add(block.hash)
+            const releaseHeight = holdHeight(block.number)
             let applied = false
             try {
                 log.info(
@@ -1327,19 +1385,31 @@ export class GossipManager {
                 applied = await this.applyBlock(block)
             } finally {
                 applyingBlocks.delete(block.hash)
+                releaseHeight()
                 if (applied) {
                     confirmBlock(block.hash)
                     this.send({ type: "remember_block", hash: block.hash })
                 }
             }
         } else if (topic === TXS_TOPIC) {
-            const { result, validityData } = await validateTxMessage(
+            const { result, validityData, stale } = await validateTxMessage(
+                new Uint8Array(data),
+                from,
+                source,
+            )
+            this.sendVerdict(id, result, stale === true)
+            if (result !== "accept" || !validityData) return
+            // Budgets go by the publisher validateTxMessage verified, not the
+            // libp2p author, which is a peer ID anyone can mint.
+            await withAdmissionCaller(gossipTxCaller(validityData), () => this.applyTx(validityData))
+        } else if (topic === PRECOMMITS_TOPIC) {
+            // Loaded on first use: the precommit gate pulls in the chain and peer modules.
+            const { validatePrecommitMessage } = await import("./precommits")
+            const { result } = await validatePrecommitMessage(
                 new Uint8Array(data),
                 from,
             )
             this.sendVerdict(id, result)
-            if (result !== "accept" || !validityData) return
-            await withAdmissionCaller({ kind: "peer", id: String(from) }, () => this.applyTx(validityData))
         } else {
             this.sendVerdict(id, "ignore")
         }
@@ -1427,10 +1497,12 @@ export class GossipManager {
                 known.peerId !== record.peerId ||
                 known.addrs.join(",") !== record.addrs.join(",")
             ) {
-                log.debug(
-                    `[GOSSIP] new transport binding for ${record.pubkey}: peerId ${record.peerId}, dialing advertised addrs`,
-                )
-                this.dial(record.addrs)
+                if (await mayDialGossipOf(record.pubkey).catch(() => false)) {
+                    log.debug(
+                        `[GOSSIP] new transport binding for ${record.pubkey}: peerId ${record.peerId}, dialing advertised addrs`,
+                    )
+                    this.dial(record.addrs)
+                }
             }
         } else if (record.url) {
             this.helloUnknownPeer(record.pubkey, record.url)

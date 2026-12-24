@@ -3,6 +3,11 @@ import {
     MAX_PENDING_SEAT_TXS_PER_SENDER,
     REFUSED_VERDICT_TTL_MS,
     SEAT_ADMISSION_CACHE_CAP,
+    SEAT_INTAKE_BURST,
+    SEAT_INTAKE_BUSY,
+    SEAT_INTAKE_REFILL_MS,
+    SEAT_INTAKE_SOURCE_BURST,
+    SEAT_INTAKE_SOURCE_REFILL_MS,
     SEAT_TX_RATE_LIMIT,
     SEAT_TX_RATE_WINDOW_MS,
     challengeVerdictKey,
@@ -12,6 +17,8 @@ import {
     rememberRefused,
     resetSeatAdmissionForTesting,
     seatAdmittedHere,
+    seatIntakeRefusal,
+    seatIntakeSourceKey,
     seatPoolRefusal,
     seatRateRefusal,
     stakeVerdictKey,
@@ -62,16 +69,22 @@ describe("seat transaction rate", () => {
 })
 
 describe("seat transactions held in the pool", () => {
-    it("refuses once a sender holds the cap of stakes and challenges", () => {
+    it("refuses once a sender holds the cap across any seat transaction types", () => {
         expect(seatPoolRefusal([])).toBeNull()
         expect(seatPoolRefusal(["validatorStake", "native", "native"])).toBeNull()
         expect(seatPoolRefusal(["validatorStake", "validatorChallenge"])).toBe(
             `Sender already holds 2 seat transactions in the pool (at most ${MAX_PENDING_SEAT_TXS_PER_SENDER})`,
         )
+        expect(seatPoolRefusal(["validatorUnstake", "validatorExit"])).toBe(
+            `Sender already holds 2 seat transactions in the pool (at most ${MAX_PENDING_SEAT_TXS_PER_SENDER})`,
+        )
+        expect(seatPoolRefusal(["validatorUnstake", "validatorStake"])).toBe(
+            `Sender already holds 2 seat transactions in the pool (at most ${MAX_PENDING_SEAT_TXS_PER_SENDER})`,
+        )
     })
 
-    it("counts only the transactions that read Solana", () => {
-        expect(seatPoolRefusal(["validatorUnstake", "validatorExit", "validatorStake"])).toBeNull()
+    it("does not count non-seat transaction types", () => {
+        expect(seatPoolRefusal(["native", "identity", "storageProgram", "validatorUnstake"])).toBeNull()
     })
 })
 
@@ -179,5 +192,64 @@ describe("global seat-transaction intake budget", () => {
         const after1h = after10s + 3_600_000
         for (let i = 0; i < burst; i++) expect(check(after1h)).toBeNull()
         expect(check(after1h)).toBe("seat transaction intake busy")
+    })
+})
+
+describe("seat intake by source", () => {
+    const client = (id: string) => ({ kind: "client" as const, id })
+    const peer = (id: string) => ({ kind: "peer" as const, id })
+
+    it("lets one client take only its share, leaving the lane to other clients", () => {
+        for (let i = 0; i < SEAT_INTAKE_SOURCE_BURST; i++) {
+            expect(seatIntakeRefusal(T0, false, client("198.51.100.7"))).toBeNull()
+        }
+        // A stream from that address is refused without spending the lane
+        for (let i = 0; i < 50; i++) {
+            expect(seatIntakeRefusal(T0 + i * 100, false, client("198.51.100.7"))).toBe(SEAT_INTAKE_BUSY)
+        }
+        expect(seatIntakeRefusal(T0 + 5_000, false, client("203.0.113.9"))).toBeNull()
+        expect(seatIntakeRefusal(T0 + SEAT_INTAKE_SOURCE_REFILL_MS, false, client("198.51.100.7"))).toBeNull()
+    })
+
+    it("counts every address of an IPv6 /64 as one client", () => {
+        for (let i = 0; i < SEAT_INTAKE_SOURCE_BURST; i++) {
+            expect(seatIntakeRefusal(T0, false, client(`2001:db8:1:2::${i + 1}`))).toBeNull()
+        }
+        expect(seatIntakeRefusal(T0, false, client("2001:db8:1:2:ffff::9"))).toBe(SEAT_INTAKE_BUSY)
+        expect(seatIntakeRefusal(T0, false, client("2001:db8:1:3::1"))).toBeNull()
+        expect(seatIntakeSourceKey("client", "::ffff:198.51.100.7")).toBe("client:198.51.100.7")
+    })
+
+    it("keeps judging relayed seat txs while clients keep the client lane empty", () => {
+        let id = 0
+        // Many client addresses together drain the client lane
+        for (let i = 0; i < SEAT_INTAKE_BURST; i++) seatIntakeRefusal(T0, false, client(`192.0.2.${id++}`))
+        expect(seatIntakeRefusal(T0, false, client(`192.0.2.${id++}`))).toBe(SEAT_INTAKE_BUSY)
+        expect(seatIntakeRefusal(T0, false, peer("0x" + "aa".repeat(32)))).toBeNull()
+        expect(seatIntakeRefusal(T0, false, peer("0x" + "bb".repeat(32)))).toBeNull()
+        // and the client lane refills at its own pace
+        expect(seatIntakeRefusal(T0 + SEAT_INTAKE_REFILL_MS, false, client(`192.0.2.${id++}`))).toBeNull()
+    })
+
+    it("leaves room for another client while five client sources ask as fast as they may", () => {
+        const flooders = ["192.0.2.1", "192.0.2.2", "192.0.2.3", "2001:db8:1::1", "2001:db8:2::1"]
+        let admitted = 0
+        // Two minutes: the five ask every 200 ms, an honest sixth every 2 s
+        for (let t = 0; t <= 120_000; t += 200) {
+            for (const f of flooders) seatIntakeRefusal(T0 + t, false, client(f))
+            if (t % 2_000 === 0 && t >= 2_000) {
+                if (seatIntakeRefusal(T0 + t, false, client("203.0.113.50")) === null) admitted++
+            }
+        }
+        // The sixth takes its share whenever it asks within it
+        expect(admitted).toBeGreaterThanOrEqual(SEAT_INTAKE_SOURCE_BURST + 1)
+    })
+
+    it("spends nothing of the lane when the source is refused", () => {
+        for (let i = 0; i < SEAT_INTAKE_SOURCE_BURST; i++) seatIntakeRefusal(T0, false, client("198.51.100.7"))
+        for (let i = 0; i < 10; i++) seatIntakeRefusal(T0, false, client("198.51.100.7"))
+        const left = SEAT_INTAKE_BURST - SEAT_INTAKE_SOURCE_BURST
+        for (let i = 0; i < left; i++) expect(seatIntakeRefusal(T0, false, client(`192.0.2.${i}`))).toBeNull()
+        expect(seatIntakeRefusal(T0, false, client("192.0.2.200"))).toBe(SEAT_INTAKE_BUSY)
     })
 })

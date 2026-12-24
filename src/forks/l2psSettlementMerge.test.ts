@@ -18,7 +18,7 @@
  * verifying and counts its calls.
  */
 
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 import { createHash } from "node:crypto"
 
 import { installPoolStorageMocks, installPoolValidationMocks } from "@/libs/blockchain/mempool.fixtures"
@@ -27,7 +27,7 @@ import { BATCH_SIGNATURE_DOMAIN } from "@/libs/l2ps/constants"
 import { MAX_SETTLEMENT_BATCHES_PER_BLOCK as MAX } from "@/libs/l2ps/settlement/blockCap"
 import { mockLogger } from "@/utilities/testSupport/coreMocks"
 
-const inserted = installPoolStorageMocks()
+const inserted = installPoolStorageMocks(false)
 installPoolValidationMocks()
 mockLogger()
 // PEER is merge-eligible, in any case, as the real check reads a sender.
@@ -55,7 +55,17 @@ const { CHAIN_ID, batchTx, key, recordOf, signedTransfer } = await import(
     "@/libs/l2ps/settlement/__fixtures__/settlementKit"
 )
 const admission = await import("@/libs/l2ps/settlement/admission")
-const { verifyAdmissionEdits } = await import("@/libs/blockchain/validation/editBinding")
+const editBinding = await import("@/libs/blockchain/validation/editBinding")
+const { verifyAdmissionEdits } = editBinding
+const originalAdmissionReads = editBinding.admissionReads
+const readsSpy = spyOn(editBinding, "admissionReads").mockImplementation(options => {
+    const reads = originalAdmissionReads(options)
+    reads.producerFeeRefusal = async () => null
+    reads.tipL2PSNonces = async signers => new Map(signers.map(signer => [signer, 0n]))
+    reads.tipAccounts = async accounts =>
+        new Map(accounts.map(account => [account, { balance: 1_000n * OS, l2psNonces: {} }]))
+    return reads
+})
 const { default: log } = (await import("src/utilities/logger")) as unknown as {
     default: { error: { mock: { calls: unknown[][] }; mockClear: () => void } }
 }
@@ -76,12 +86,13 @@ const NODE = key(200)
 /**
  * A batch NODE's aggregator built and signed, for Alice's L2PS nonce
  * `nonce`: each nonce is another statement, and later batches carry higher
- * transaction nonces.
+ * transaction nonces. `edit` changes the body before it is signed.
  */
-const batch = (nonce: bigint, verifies = true, signer = NODE) => {
+const batch = (nonce: bigint, verifies = true, signer = NODE, edit?: (content: Record<string, unknown>) => void) => {
     const record = recordOf([signedTransfer({ from: ALICE, to: BOB.account, amount: 5n * OS, fee: 3n * OS, nonce })])
     record.proof = verifies ? { verifies: true } : { protocol: "plonk", test: true }
     const tx = batchTx(record, { from: signer.account })
+    edit?.(tx.content)
     const text = JSON.stringify(tx.content)
     tx.hash = createHash("sha256").update(text).digest("hex")
     tx.signature = {
@@ -152,6 +163,17 @@ beforeEach(() => {
     pool.pooledBatchesChecked = true
     pool.unprovenLocked = new Set()
     pool.repo = {
+        manager: { connection: { getMetadata: () => ({ columns: [{}] }) } },
+        createQueryBuilder: () => ({
+            insert: () => ({ into: () => ({ values: (rows: Record<string, unknown>[]) => ({
+                orIgnore: () => {},
+                orUpdate: () => {},
+                execute: async () => {
+                    inserted.push(...rows)
+                    return { identifiers: rows.map(row => ({ hash: row.hash })) }
+                },
+            }) }) }),
+        }),
         find: async ({ where }: { where: { hash?: { value: string[] } } }) =>
             where.hash ? inserted.filter(row => where.hash!.value.includes(row.hash as string)) : [...inserted],
         delete: async ({ hash }: { hash: { value: string[] } }) => {
@@ -199,8 +221,26 @@ afterEach(() => {
     ;(getSharedState as any).feeDistribution = saved.feeDistribution
 })
 
+afterAll(() => readsSpy.mockRestore())
+
 describe("one sender's settlement batches in peers' merges, with releasedTxSet active", () => {
     beforeEach(releasedSchedule)
+
+    it("pools both released-list batches served later-first with batch seats active or inactive", async () => {
+        const first = batch(1n)
+        const second = batch(2n)
+        for (const seats of [null, 0]) {
+            inserted.length = 0
+            admission.__resetSettlementProofChecks()
+            releasedSchedule()
+            getSharedState.forkConfig.l2psBatchSeats.activationHeight = seats
+            await Mempool.receive(structuredClone([second, first]) as never, false, {
+                rebuild: true,
+                listChecks: { started: 0 },
+            })
+            expect(pooled()).toEqual(hashes([first, second]))
+        }
+    })
 
     it("is a schedule under which members forge from the secretary's released list", () => {
         expect(releasedTxSetActive(100)).toBe(true)
@@ -227,11 +267,13 @@ describe("one sender's settlement batches in peers' merges, with releasedTxSet a
         const failing = Array.from({ length: MAX + 5 }, (_, i) => batch(BigInt(i + 1), false))
         const valid = batch(100n)
         const txs = [...failing, valid]
-        // In one merge the valid batch ranks past the first MAX, which fail.
+        // In one merge the valid batch ranks past the first MAX, of which the first checked fails and the
+        // rest are refused unchecked.
         expect(await member([txs])).toEqual([])
         expect(await member([[...txs].reverse()])).toEqual([])
-        expect(verifier.calls).toBe(2 * MAX)
-        // One merge per batch: the first MAX to arrive at the tip are checked, counted for their sender.
+        expect(verifier.calls).toBe(2)
+        // One merge per batch: the first to arrive at the tip is checked; once one fails, the sender's
+        // further new batches there are refused unchecked.
         expect(await member(txs.map(tx => [tx]))).toEqual([])
         expect(await member([...txs].reverse().map(tx => [tx]))).toEqual([valid.hash])
         // The valid batch the other member pools reaches it in the next merge, at the next tip.
@@ -286,6 +328,7 @@ describe("the proof checks this node's own merges start, counted for their sende
 
     const UNVERIFIED = "settlement proof does not verify"
     const SENDER_SPENT = `settlement proof was not checked: this sender's batches started ${MAX} proof checks at this height`
+    const SENDER_FAILED = "settlement proof was not checked: a proof of this sender's failed at this height"
     const PEER_BURST = admission.MERGE_PEER_CHECKS_BURST / admission.MERGE_PEER_SHARE
     const PEER_SPENT = `settlement proof was not checked: merges start at most ${admission.MERGE_PEER_CHECKS_PER_SECOND / admission.MERGE_PEER_SHARE} proof checks a second for each peer and ${admission.MERGE_PEER_CHECKS_PER_SECOND} for all peers; retry later`
     /** `count` batches of `signer`, each another statement, from Alice's nonce `first` on. */
@@ -305,44 +348,60 @@ describe("the proof checks this node's own merges start, counted for their sende
         })
 
     it(`start at most ${MAX} proof checks for one sender's batches at a tip: its further new batches are refused unchecked`, async () => {
-        await ownMerge(batches(MAX, 1n, false))
+        const checked = batches(MAX, 1n)
+        await ownMerge(checked)
         expect(verifier.calls).toBe(MAX)
-        expect(pooled()).toEqual([])
-        const more = batches(MAX, 100n, false)
+        expect(pooled()).toEqual(hashes(checked))
+        const more = batches(MAX, 100n)
         await ownMerge(more)
         expect(verifier.calls).toBe(MAX)
         expect(refusals(more)).toEqual(Array(MAX).fill(SENDER_SPENT))
-        expect(pooled()).toEqual([])
+        expect(pooled()).toEqual(hashes(checked))
+    })
+
+    it("start one failing proof check of a sender at a tip: its further new batches there are refused unchecked, and checked once the tip moves", async () => {
+        const failing = batches(MAX, 1n, false)
+        await ownMerge(failing)
+        expect(refusals(failing)).toEqual([UNVERIFIED, ...Array(MAX - 1).fill(SENDER_FAILED)])
+        const valid = [batch(200n)]
+        await ownMerge(valid)
+        expect(refusals(valid)).toEqual([SENDER_FAILED])
+        expect(verifier.calls).toBe(1)
+        chainTip.height = 101
+        await ownMerge(valid)
+        expect(pooled()).toEqual(hashes(valid))
+        expect(verifier.calls).toBe(2)
     })
 
     it("check a sender's batches again once the tip moves, the refusals at the last tip not kept", async () => {
-        await ownMerge(batches(MAX, 1n, false))
-        const more = [...batches(MAX - 1, 100n, false), batch(200n)]
+        const checked = batches(MAX, 1n)
+        await ownMerge(checked)
+        const more = [...batches(MAX - 1, 100n), batch(200n, false)]
         await ownMerge(more)
         expect(refusals(more)).toEqual(Array(MAX).fill(SENDER_SPENT))
         expect(verifier.calls).toBe(MAX)
         chainTip.height = 101
         await ownMerge(more)
-        expect(refusals(more.slice(0, MAX - 1))).toEqual(Array(MAX - 1).fill(UNVERIFIED))
-        expect(pooled()).toEqual([more[MAX - 1].hash])
+        expect(refusals(more.slice(MAX - 1))).toEqual([UNVERIFIED])
+        expect(pooled()).toEqual(hashes([...checked, ...more.slice(0, MAX - 1)]))
         expect(verifier.calls).toBe(2 * MAX)
     })
 
     it("leave a peer's merge requests to the peer buckets, which do not spend the sender's checks at the tip", async () => {
         const clock = spyOn(performance, "now").mockReturnValue(1_000)
         try {
-            const requested = batches(PEER_BURST, 1n, false)
+            const requested = batches(PEER_BURST, 1n)
             for (let i = 0; i < requested.length; i += MAX) {
                 await Mempool.receive(structuredClone(requested.slice(i, i + MAX)) as never, true, { mergePeer: PEER })
             }
             expect(verifier.calls).toBe(PEER_BURST)
-            const next = batches(1, 1000n, false)
+            const next = batches(1, 1000n)
             await Mempool.receive(structuredClone(next) as never, true, { mergePeer: PEER })
             expect(refusals(next)).toEqual([PEER_SPENT])
             // The sender's checks at the tip are untouched: this node's own merge checks MAX new batches.
-            const own = batches(MAX, 2000n, false)
+            const own = batches(MAX, 2000n)
             await ownMerge(own)
-            expect(refusals(own)).toEqual(Array(MAX).fill(UNVERIFIED))
+            expect(pooled()).toEqual(hashes([...requested, ...own]))
             expect(verifier.calls).toBe(PEER_BURST + MAX)
         } finally {
             clock.mockRestore()
@@ -350,13 +409,14 @@ describe("the proof checks this node's own merges start, counted for their sende
     })
 
     it("leave the released list's batches of a sender whose checks at the tip are spent to be checked in its fetch, counted for the list", async () => {
-        await ownMerge(batches(MAX, 1n, false))
+        const checked = batches(MAX, 1n)
+        await ownMerge(checked)
         const listed = batches(MAX, 100n)
         await ownMerge(listed)
         expect(refusals(listed)).toEqual(Array(MAX).fill(SENDER_SPENT))
         expect(verifier.calls).toBe(MAX)
         await fetchListed(listed)
-        expect(pooled()).toEqual(hashes(listed))
+        expect(pooled()).toEqual(hashes([...checked, ...listed]))
         expect(verifier.calls).toBe(2 * MAX)
     })
 
@@ -421,21 +481,20 @@ describe("the proof checks this node's own merges start, counted for their sende
         })
 
         it("(h) pool the released list's batches a fetch judged at the tip before it moved, counted for the list, and leave the checks at the new tip as they were", async () => {
-            const judged = batches(MAX, 1n, false)
+            const judged = batches(MAX, 1n)
             const listed = batches(MAX, 100n)
             const listChecks = { started: 0 }
             // While the fetch reads the validator set, the tip moves and this node's own merge spends the sender's checks there.
             tipMovesInNextMerge(() => ownMerge(judged))
             await Mempool.receive(structuredClone(listed) as never, false, { rebuild: true, listChecks })
-            expect(pooled()).toEqual(hashes(listed))
+            expect(pooled()).toEqual(hashes([...judged, ...listed]))
             expect(listChecks.started).toBe(MAX)
             expect(verifier.calls).toBe(2 * MAX)
             // The checks at tip 101 are as they were: the sender's are spent, and its verdicts are kept.
             const next = [batch(1000n)]
             await ownMerge(next)
             expect(refusals(next)).toEqual([SENDER_SPENT])
-            await ownMerge([judged[0]])
-            expect(refusals([judged[0]])).toEqual([UNVERIFIED])
+            expect(await verifyAdmissionEdits(structuredClone(judged[0]) as never)).toEqual({ ok: true })
             expect(verifier.calls).toBe(2 * MAX)
         })
     })
@@ -534,10 +593,10 @@ describe("the proof checks a merge peer's requests start, over every merge trans
     beforeEach(releasedSchedule)
     /** PEER's own bucket: a quarter of the bucket of all peers. */
     const PEER_BURST = admission.MERGE_PEER_CHECKS_BURST / admission.MERGE_PEER_SHARE
-    /** Requests of MAX new batches each whose proofs fail, `count` batches in all from Alice's nonce `first` on. */
-    const failingRequests = (count: number, first = 1) =>
+    /** Requests of MAX new batches each, whose proofs verify or not, `count` batches in all from Alice's nonce `first` on. */
+    const newRequests = (count: number, verifies: boolean, first = 1) =>
         Array.from({ length: count / MAX }, (_, r) =>
-            Array.from({ length: MAX }, (_, i) => batch(BigInt(first + r * MAX + i), false)),
+            Array.from({ length: MAX }, (_, i) => batch(BigInt(first + r * MAX + i), verifies)),
         )
     /** One OmniProtocol MEMPOOL_MERGE request on a connection authenticated as `peer`: its status. */
     const omni = async (peer: string, txs: Batch[]) => {
@@ -563,9 +622,15 @@ describe("the proof checks a merge peer's requests start, over every merge trans
     })
     afterEach(() => clock.mockRestore())
 
-    it(`stop at ${PEER_BURST} for repeated omni merge requests of one peer, each with new batches whose proofs fail`, async () => {
-        for (const txs of failingRequests(4 * MAX)) expect(await omni(PEER, txs)).toBe(200)
+    it(`stop at ${PEER_BURST} for repeated omni merge requests of one peer, each with new batches`, async () => {
+        for (const txs of newRequests(4 * MAX, true)) expect(await omni(PEER, txs)).toBe(200)
         expect(verifier.calls).toBe(PEER_BURST)
+        expect(pooled()).toHaveLength(PEER_BURST)
+    })
+
+    it("stop at one check for repeated omni merge requests of one peer with new batches of one sender whose proofs fail", async () => {
+        for (const txs of newRequests(4 * MAX, false)) expect(await omni(PEER, txs)).toBe(200)
+        expect(verifier.calls).toBe(1)
         expect(pooled()).toEqual([])
     })
 
@@ -575,19 +640,19 @@ describe("the proof checks a merge peer's requests start, over every merge trans
         const written = PEER.toUpperCase().replace("0X", "0x")
         const OTHER = "0x" + "b2".repeat(32)
         // The peer's omni requests spend its own bucket.
-        for (const txs of failingRequests(3 * MAX)) expect(await omni(PEER, txs)).toBe(200)
+        for (const txs of newRequests(3 * MAX, true)) expect(await omni(PEER, txs)).toBe(200)
         expect(verifier.calls).toBe(PEER_BURST)
         // Its HTTP request is refused while the bucket of all peers holds
         // checks, which another peer's request takes.
-        expect(await http(written, [batch(2_000n, false)])).toBe(200)
+        expect(await http(written, [batch(2_000n)])).toBe(200)
         expect(verifier.calls).toBe(PEER_BURST)
-        await Mempool.receive(structuredClone([batch(2_001n, false)]) as never, true, { mergePeer: OTHER })
+        await Mempool.receive(structuredClone([batch(2_001n)]) as never, true, { mergePeer: OTHER })
         expect(verifier.calls).toBe(PEER_BURST + 1)
         // A fifth of a second later the peer's own bucket holds one check, which its HTTP request takes.
         clock.mockReturnValue(1_200)
-        expect(await http(written, [batch(2_000n, false)])).toBe(200)
+        expect(await http(written, [batch(2_000n)])).toBe(200)
         expect(verifier.calls).toBe(PEER_BURST + 2)
-        expect(pooled()).toEqual([])
+        expect(pooled()).toHaveLength(PEER_BURST + 2)
     })
 })
 
@@ -624,4 +689,42 @@ describe("a settlement batch a locked candidate's rebuild pools", () => {
         expect(await Mempool.dropUnprovenBatches(101)).toBe(0)
         expect(verifier.calls).toBe(2)
     })
+})
+
+describe("a settlement batch whose gcr_edits are not a list of edits, under the fee forks, with releasedTxSet active", () => {
+    const PAID = { network_fee: String(OS), rpc_fee: String(OS), additional_fee: String(OS), rpc_address: null }
+    beforeEach(() => {
+        releasedSchedule()
+        mainnetForks({
+            l2psSettlement: 0,
+            l2psBatchSeats: 0,
+            releasedTxSet: 0,
+            blockCaps: 0,
+            gasFeeSeparation: 0,
+            feeBinding: 0,
+            uniformTxFee: 0,
+        })
+    })
+
+    const receives: [string, object, boolean][] = [
+        ["a peer's merge", { mergePeer: PEER }, true],
+        ["a released list's fetch", { rebuild: true, listChecks: { started: 0 } }, false],
+    ]
+    for (const [name, options, peerMerge] of receives) {
+        it(`is refused alone in ${name}, which pools the other batches`, async () => {
+            const paying = batch(1n, true, NODE, content => {
+                content.transaction_fee = PAID
+            })
+            for (const edits of [{}, "x", 5, [null]]) {
+                inserted.length = 0
+                admission.__resetSettlementProofChecks()
+                const malformed = batch(2n, false, NODE, content => {
+                    content.transaction_fee = PAID
+                    content.gcr_edits = edits
+                })
+                await Mempool.receive(structuredClone([paying, malformed]) as never, peerMerge, options)
+                expect(pooled()).toEqual([paying.hash])
+            }
+        })
+    }
 })

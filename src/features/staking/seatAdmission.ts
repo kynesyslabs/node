@@ -6,6 +6,8 @@
  * them, so two nodes holding different limits still apply blocks alike.
  */
 
+import { SEAT_TX_TYPES } from "@/forks/nftValidatorGatingGate"
+
 /** The seat transactions that read Solana when they are judged. */
 export const SOLANA_SEAT_TX_TYPES: ReadonlySet<string> = new Set([
     "validatorStake",
@@ -19,10 +21,31 @@ export const SEAT_TX_RATE_WINDOW_MS = 60_000
 /** Seat transactions one sender may hold in the pool at once. */
 export const MAX_PENDING_SEAT_TXS_PER_SENDER = 2
 
-/** Global intake token bucket for seat txs reading Solana (burst 6, 1 per 2 s); bounds starts, not lane places. */
+/**
+ * Seat transactions of one sender a block takes, predecessors included. A
+ * peer's merge is not held to the pool cap, so without it one validator's
+ * chain of seat txs could take every seat slot of each block.
+ */
+export const SEAT_TXS_PER_SENDER_PER_BLOCK = MAX_PENDING_SEAT_TXS_PER_SENDER
+
+/**
+ * Intake token buckets for seat txs reading Solana (burst 6, 1 per 2 s): one
+ * for RPC clients and one for gossip peers, so a stream of dummy stakes from
+ * clients cannot keep stakes and challenges other nodes relay from being
+ * judged. They bound starts, not lane places.
+ */
 export const SEAT_INTAKE_BURST = 6
 export const SEAT_INTAKE_REFILL_MS = 2_000
 export const SEAT_INTAKE_BUSY = "seat transaction intake busy"
+/**
+ * What one source (a client address, an IPv6 /64, or a relaying peer) may
+ * take of its lane: one start a minute after a burst of two, a thirtieth of
+ * the lane's refill, so a handful of sources together cannot keep the lane
+ * empty for the others; it takes thirty. Clients behind one proxy share one
+ * source unless the node trusts the proxy's forwarded address.
+ */
+export const SEAT_INTAKE_SOURCE_BURST = 2
+export const SEAT_INTAKE_SOURCE_REFILL_MS = 60_000
 
 /**
  * Seat transactions one merge, one received batch or one own-pool re-judge
@@ -54,10 +77,14 @@ export const REFUSED_VERDICT_TTL_MS = 10 * 60_000
  */
 export const SEAT_ADMISSION_CACHE_CAP = 10_000
 
+type Credit = { creditMs: number; refilledAt: number | null }
+type IntakeLane = "client" | "peer"
+
 const attempts = new Map<string, number[]>()
 const refused = new Map<string, { until: number; reason: string }>()
-let intakeCreditMs = SEAT_INTAKE_BURST * SEAT_INTAKE_REFILL_MS
-let intakeRefilledAt: number | null = null
+const fullLane = (): Credit => ({ creditMs: SEAT_INTAKE_BURST * SEAT_INTAKE_REFILL_MS, refilledAt: null })
+let lanes: Record<IntakeLane, Credit> = { client: fullLane(), peer: fullLane() }
+const sources = new Map<string, Credit>()
 
 function bounded<V>(map: Map<string, V>, key: string, value: V, expired: (v: V) => boolean): void {
     // Re-inserted, so a map's insertion order is its write order.
@@ -102,13 +129,55 @@ export function refundSeatRate(sender: string, at: number): void {
     if (idx >= 0) recent!.splice(idx, 1)
 }
 
-/** Intake token-bucket refusal for RPC confirm / gossip, or null (spends one token); `local: true` skips the bucket. */
-export function seatIntakeRefusal(now: number = Date.now(), local = false): string | null {
+/** Refills `credit` to `now`; a clock that steps back grants nothing. */
+function refill(credit: Credit, now: number, capMs: number): void {
+    if (credit.refilledAt !== null && now > credit.refilledAt) {
+        credit.creditMs = Math.min(capMs, credit.creditMs + (now - credit.refilledAt))
+    }
+    credit.refilledAt = now
+}
+
+/**
+ * The key one source is budgeted under: an IPv6 client by its /64, which one
+ * holder can fill with addresses, any other source as given.
+ */
+export function seatIntakeSourceKey(kind: IntakeLane, id: string): string {
+    let key = id.toLowerCase().replace(/^::ffff:(?=\d+\.)/, "")
+    if (kind === "client" && key.includes(":")) {
+        const [head, tail] = key.split("::")
+        const left = head ? head.split(":") : []
+        const right = tail ? tail.split(":") : []
+        const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right]
+        key = groups.slice(0, 4).map(g => g.replace(/^0+(?=.)/, "")).join(":") + "::/64"
+    }
+    return `${kind}:${key}`
+}
+
+/**
+ * Intake refusal for an RPC confirm or a gossiped seat tx, or null, in which
+ * case one start is spent from the caller's lane and, when the caller is
+ * known, from its source. `local: true` skips the buckets.
+ */
+export function seatIntakeRefusal(
+    now: number = Date.now(),
+    local = false,
+    caller: { kind: IntakeLane; id: string } | null = null,
+): string | null {
     if (local) return null
-    if (intakeRefilledAt !== null && now > intakeRefilledAt) intakeCreditMs = Math.min(SEAT_INTAKE_BURST * SEAT_INTAKE_REFILL_MS, intakeCreditMs + (now - intakeRefilledAt))
-    intakeRefilledAt = now
-    if (intakeCreditMs < SEAT_INTAKE_REFILL_MS) return SEAT_INTAKE_BUSY
-    intakeCreditMs -= SEAT_INTAKE_REFILL_MS
+    const lane = lanes[caller?.kind ?? "client"]
+    refill(lane, now, SEAT_INTAKE_BURST * SEAT_INTAKE_REFILL_MS)
+    let source: Credit | undefined
+    if (caller !== null) {
+        const key = seatIntakeSourceKey(caller.kind, caller.id)
+        source = sources.get(key) ?? { creditMs: SEAT_INTAKE_SOURCE_BURST * SEAT_INTAKE_SOURCE_REFILL_MS, refilledAt: null }
+        refill(source, now, SEAT_INTAKE_SOURCE_BURST * SEAT_INTAKE_SOURCE_REFILL_MS)
+        // Full again is the same as never seen, so such entries go first
+        bounded(sources, key, source, v => v.creditMs >= SEAT_INTAKE_SOURCE_BURST * SEAT_INTAKE_SOURCE_REFILL_MS)
+        if (source.creditMs < SEAT_INTAKE_SOURCE_REFILL_MS) return SEAT_INTAKE_BUSY
+    }
+    if (lane.creditMs < SEAT_INTAKE_REFILL_MS) return SEAT_INTAKE_BUSY
+    lane.creditMs -= SEAT_INTAKE_REFILL_MS
+    if (source) source.creditMs -= SEAT_INTAKE_SOURCE_REFILL_MS
     return null
 }
 
@@ -118,7 +187,7 @@ export function seatIntakeRefusal(now: number = Date.now(), local = false): stri
  */
 export function seatPoolRefusal(pendingTypes: readonly unknown[]): string | null {
     const held = pendingTypes.filter(
-        type => typeof type === "string" && SOLANA_SEAT_TX_TYPES.has(type),
+        type => typeof type === "string" && SEAT_TX_TYPES.has(type),
     ).length
     return held >= MAX_PENDING_SEAT_TXS_PER_SENDER
         ? `Sender already holds ${held} seat transactions in the pool (at most ${MAX_PENDING_SEAT_TXS_PER_SENDER})`
@@ -179,6 +248,6 @@ export function resetSeatAdmissionForTesting(): void {
     attempts.clear()
     refused.clear()
     admitted.clear()
-    intakeCreditMs = SEAT_INTAKE_BURST * SEAT_INTAKE_REFILL_MS
-    intakeRefilledAt = null
+    lanes = { client: fullLane(), peer: fullLane() }
+    sources.clear()
 }

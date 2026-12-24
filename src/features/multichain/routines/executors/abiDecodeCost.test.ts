@@ -66,6 +66,23 @@ describe("replyDecodeCost", () => {
         expect(replyDecodeCost(types("uint256[]"), bytesOf(reply))).toBeNull()
     })
 
+    it("refuses string offsets that alias one long string", () => {
+        // 150 entries of a string[] all pointing at one 58 KB string: within the
+        // byte cap and, by copies alone, within the budget; ethers would decode
+        // about 8.7 MB of strings from it.
+        const n = 150
+        const text = "a".repeat(58_000)
+        const data = Buffer.from(text).toString("hex").padEnd(Math.ceil(text.length / 32) * 64, "0")
+        const reply =
+            word(32) + word(n) + word(n * 32).repeat(n) + word(text.length) + data
+        expect(reply.length / 2).toBeLessThan(64 * 1024)
+        expect(coder.decode(["string[]"], "0x" + reply)[0]).toHaveLength(n)
+        expect(replyDecodeCost(types("string[]"), Buffer.from(reply, "hex"))).toBeNull()
+        // the same strings honestly encoded are each carried in the reply
+        const honest = coder.encode(["string[]"], [Array.from({ length: 4 }, () => "b".repeat(10_000))])
+        expect(replyDecodeCost(types("string[]"), bytesOf(honest))).not.toBeNull()
+    })
+
     it("stops the walk once it passes the budget", () => {
         const reply = bytesOf(coder.encode(["uint256[]"], [Array.from({ length: 2000 }, () => 1n)]))
         const started = performance.now()
@@ -83,4 +100,24 @@ describe("readReplyRefusal", () => {
     ])("refuses a reply that is %s", (_label, raw) => {
         expect(readReplyRefusal(types("uint256"), raw)).toContain("not hex data")
     })
+})
+
+it("charges each repeated array element and adds address checksum work", () => {
+    const n = 45
+    const reply = bytesOf("0x" + word(32) + word(n) + word(n * 32).repeat(n) + word(n) + word(7).repeat(n))
+    expect(replyDecodeCost(types("uint256[][]"), reply)).toBeNull()
+
+    const scalar = bytesOf("0x" + word(1))
+    expect(replyDecodeCost(types("address"), scalar)!).toBeGreaterThan(replyDecodeCost(types("uint256"), scalar)!)
+    const addresses = bytesOf("0x" + word(32) + word(512) + word(1).repeat(512))
+    expect(replyDecodeCost(types("address[]"), addresses)).toBeNull()
+})
+
+it("deducts decoding from the remaining transaction budget", () => {
+    const reply = "0x" + word(1)
+    const outputs = types("uint256")
+    const budget = { decodeCost: replyDecodeCost(outputs, bytesOf(reply))! }
+    expect(readReplyRefusal(outputs, reply, budget)).toBeNull()
+    expect(budget.decodeCost).toBe(0)
+    expect(readReplyRefusal(outputs, reply, budget)).toContain("too costly")
 })

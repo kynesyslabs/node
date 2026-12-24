@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test"
 
 import { parseSeatUrl, parseSelection, seedRow, seedsRefusal } from "./genesis-seeds"
 
+const REPO = new URL("..", import.meta.url).pathname
+
 describe("parseSelection", () => {
     it("keeps the order given and accepts commas", () => {
         expect(parseSelection("3, 1 2", 3)).toEqual([3, 1, 2])
@@ -76,5 +78,25 @@ describe("seedsRefusal", () => {
         expect(refusal).toContain(`do not verify on Solana: ${invalid}`)
         expect(refusal).toContain(`re-run launch-go-no-go before sealing: ${unread}`)
         expect(refusal).not.toContain(`do not verify on Solana: ${unread}`)
+    })
+})
+
+describe("reserveStdout", () => {
+    it("keeps the node logger and console output off stdout", async () => {
+        const code = `
+            import { reserveStdout } from "./scripts/genesis-seeds"
+            import { loadNftAllowlist } from "./src/features/staking/nftAllowlist"
+            const emit = reserveStdout()
+            loadNftAllowlist()
+            console.log("console noise")
+            emit(JSON.stringify({ validators: [], mnemonics: {} }) + "\\n")
+            await new Promise(r => setTimeout(r, 200))
+        `
+        const proc = Bun.spawn([process.execPath, "-e", code], { cwd: REPO, stdout: "pipe", stderr: "pipe" })
+        const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+        expect(await proc.exited).toBe(0)
+        expect(JSON.parse(out)).toEqual({ validators: [], mnemonics: {} })
+        expect(err).toContain("[NFT ALLOWLIST] loaded")
+        expect(err).toContain("console noise")
     })
 })

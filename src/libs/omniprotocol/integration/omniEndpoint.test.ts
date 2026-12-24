@@ -52,6 +52,23 @@ function fakePeer(url = URL_A) {
 }
 
 describe("advertised Omni endpoint", () => {
+    it("proves the tx-fetch socket before its unsigned request", async () => {
+        const adapter = preferred()
+        adapter.recordOmniEndpoint(PEER, URL_A, 63551)
+        const sendWithProof = jest.fn(async () => {
+            return Buffer.from(JSON.stringify({ error: "NODE_CALL byte budget exceeded", code: 0xf429, retryAfterMs: 2345 }))
+        })
+        ;(adapter as any).connectionPool = { sendWithProof }
+        const peer = fakePeer()
+        const response = await adapter.adaptCall(peer, {
+            method: "nodeCall", params: [{ message: "getTxsByHashes", data: { hashes: [] } }],
+        }, false)
+        expect(sendWithProof).toHaveBeenCalledTimes(1)
+        expect(response.result).toBe(429)
+        expect(response.extra.code).toBe("NODE_CALL_BUSY")
+        expect(response.extra.retryAfterMs).toBe(2345)
+        expect(peer.httpCall).not.toHaveBeenCalled()
+    })
     it("is required before a peer is called over Omni", () => {
         const adapter = preferred()
         expect(adapter.shouldUseOmni(PEER, URL_A)).toBe(false)
@@ -159,6 +176,48 @@ describe("a request timeout on a live Omni connection", () => {
         expect(response.extra.inconclusive).toBe(true)
         expect(peer.httpCall).not.toHaveBeenCalled()
         expect(adapter.shouldUseOmni(PEER, URL_A)).toBe(false)
+    })
+})
+
+describe("HTTP fallback after an Omni connect is refused", () => {
+    it("keeps the call's 1 MiB reply limit in both Omni modes", async () => {
+        const oversizedReply = JSON.stringify({
+            result: 200,
+            response: "x".repeat(1024 * 1024),
+            require_reply: false,
+        })
+        const server = Bun.serve({
+            port: 0,
+            fetch: () => new Response(oversizedReply, {
+                headers: { "content-type": "application/json" },
+            }),
+        })
+        try {
+            const url = `http://127.0.0.1:${server.port}`
+            for (const mode of ["OMNI_ONLY", "OMNI_PREFERRED"] as const) {
+                const adapter = preferred()
+                adapter.migrationMode = mode
+                if (mode === "OMNI_PREFERRED") {
+                    adapter.recordOmniEndpoint(PEER, url, 63551)
+                }
+                const send = jest.fn(async () => {
+                    throw Object.assign(new Error("connect refused"), { code: "ECONNREFUSED" })
+                })
+                ;(adapter as any).connectionPool = { send }
+                sharedState.omniAdapter = adapter
+                const response = await new Peer(url, PEER).call(
+                    { method: "hello_peer", params: [] },
+                    false,
+                    { maxResponseBytes: 1024 * 1024 },
+                )
+                expect(send).toHaveBeenCalledTimes(1)
+                expect(response.result).toBe(413)
+                expect(response.extra.code).toBe("PEER_REPLY_TOO_LARGE")
+            }
+        } finally {
+            sharedState.omniAdapter = null
+            server.stop(true)
+        }
     })
 })
 

@@ -7,8 +7,11 @@
  * every status that still holds the envelope.
  */
 
+import { generateKeyPairSync } from "node:crypto"
 import { beforeEach, describe, expect, it, jest } from "bun:test"
 import { mockLogger } from "@/libs/blockchain/testSupport/mockMempoolDeps"
+import { callerKey, pageReads } from "../routines/nodecalls/inFlightCap"
+import { READ_PAGE_MAX_BYTES } from "src/utilities/constants"
 
 const getByUID = jest.fn(async (..._args: unknown[]) => [] as any[])
 const getByOriginalHashes = jest.fn(async (..._args: unknown[]) => [] as any[])
@@ -51,6 +54,20 @@ mockLogger("src/utilities/logger")
 
 // Imported once the mocks are registered: a static import is evaluated first,
 // loads the real mempool, and cycles back through the handler index.
+const validator = "0x" + "ab".repeat(32)
+const cachedKeys = new Set<string>()
+const refreshValidatorKeys = jest.fn(async () => { cachedKeys.add(validator) })
+jest.mock("../middleware/rateLimiter", () => ({
+    RateLimiter: {
+        getInstance: () => ({
+            refreshValidatorKeys,
+            isTrustedPeerKey: (key: string) => cachedKeys.has(key),
+            isWhitelistedIP: () => false,
+            isWhitelistedKey: () => false,
+        }),
+    },
+}))
+
 const { l2psHandlers } = await import("./l2psHandlers")
 
 const legacyRow = (id: number) => ({
@@ -162,6 +179,130 @@ describe("getL2PSMempoolInfo", () => {
 })
 
 describe("getL2PSTransactions", () => {
+    it("reserves reads for a validator with a cold Omni cache and a warm HTTP cache", async () => {
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        getSubnetTransactions.mockImplementation(async () => {
+            await held
+            return { rows: [], nextCursor: 0, hasMore: false }
+        })
+        const read = (sender: string, ip = "192.0.2.1") =>
+            l2psHandlers.getL2PSTransactions({ l2psUid: "subnet-1" } as any, {} as any, sender, ip)
+        // The handler receives the verified sender from the transport.
+        const keys = Array.from({ length: 32 }, () => {
+            const { publicKey } = generateKeyPairSync("ed25519")
+            return "0x" + publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex")
+        })
+        jest.mock("../server_rpc", () => ({ emptyResponse: {} }))
+        jest.mock("./index", () => ({ handlerRegistry: l2psHandlers }))
+        const { handleNodeCall } = await import("../../omniprotocol/protocol/handlers/control")
+        const { encodeNodeCallRequest, decodeNodeCallResponse } = await import("../../omniprotocol/serialization/control")
+        const payload = encodeNodeCallRequest({
+            method: "nodeCall", params: [{ message: "getL2PSTransactions", data: { l2psUid: "subnet-1" } }],
+        })
+        const omniRead = async (peerIdentity: string) => decodeNodeCallResponse(await handleNodeCall({
+            message: { payload }, context: { peerIdentity, isAuthenticated: true, remoteAddress: "192.0.2.2" },
+        } as any) as Buffer)
+        const signed = keys.map((key, i) => read(key, `203.0.113.${i + 1}`))
+        await new Promise(resolve => setTimeout(resolve, 10))
+        const active = getSubnetTransactions.mock.calls.length
+        refreshValidatorKeys.mockClear()
+        const anonymous = Array.from({ length: 6 + 192 - keys.length }, (_, i) =>
+            read("", `198.51.100.${i + 1}`),
+        )
+        await new Promise(resolve => setTimeout(resolve, 10))
+        const anonymousRefreshes = refreshValidatorKeys.mock.calls.length
+        cachedKeys.clear()
+        const peer = omniRead(validator)
+        const overflow = omniRead(keys[0])
+        await new Promise(resolve => setTimeout(resolve, 10))
+        const withValidator = getSubnetTransactions.mock.calls.length
+        refreshValidatorKeys.mockRejectedValueOnce(new Error("refresh failed"))
+        const failed = read(validator)
+        const http = read(validator)
+        await Bun.sleep(10)
+        const withHttp = getSubnetTransactions.mock.calls.length
+        release()
+        const replies = await Promise.all([...signed, ...anonymous])
+        expect(active).toBe(6)
+        expect(withValidator).toBe(7)
+        expect((await failed).result).toBe(503)
+        expect(withHttp).toBe(8)
+        expect((await http).result).toBe(200)
+        expect(anonymousRefreshes).toBe(0)
+        expect((await peer).status).toBe(200)
+        expect((await overflow).status).toBe(503)
+        expect(replies.every(reply => reply.result === 200)).toBe(true)
+    })
+
+    it("leaves a block pool slot free for a caller with ten outstanding history reads", async () => {
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        getSubnetTransactions.mockImplementation(async () => {
+            await held
+            return { rows: [], nextCursor: 0, hasMore: false }
+        })
+        const sender = "0xabc"
+        const calls = Array.from({ length: 10 }, () => {
+            const response: any = {}
+            return l2psHandlers.getL2PSTransactions({ l2psUid: "subnet-1" } as any, response, sender, "192.0.2.1")
+        })
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(getSubnetTransactions).toHaveBeenCalledTimes(2)
+        const otherResponse: any = {}
+        const otherCaller = l2psHandlers.getL2PSTransactions(
+            { l2psUid: "subnet-1" } as any, otherResponse, "", "192.0.2.2",
+        )
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(getSubnetTransactions).toHaveBeenCalledTimes(3)
+        // Two active reads and eight queued reads fill the caller's history allowance.
+        const getBlocks = async () => ({ result: 200, response: [], extra: {} })
+        const blockReply = await pageReads.run(callerKey(sender, "192.0.2.1"), getBlocks)
+        release()
+        const replies = await Promise.all([...calls, otherCaller])
+        expect(blockReply.result).toBe(200)
+        expect(replies.map(reply => reply.result)).toEqual(Array(11).fill(200))
+        expect(getSubnetTransactions).toHaveBeenCalledTimes(11)
+    })
+
+    it("returns the requested small rows across database batches", async () => {
+        const rows = Array.from({ length: 70 }, (_, index) => ({
+            ...legacyRow(index + 1), encrypted_payload: { id: index + 1 },
+        }))
+        getSubnetTransactions.mockImplementation(async (_uid: string, limit: number, from: { afterId: number }) => {
+            const remaining = rows.slice(from.afterId)
+            const batch = remaining.slice(0, limit)
+            return { rows: batch, nextCursor: batch.at(-1)?.id ?? from.afterId, hasMore: remaining.length > limit }
+        })
+        const response: any = {}
+        await l2psHandlers.getL2PSTransactions({ l2psUid: "subnet-1", limit: 70 } as any, response)
+        expect(response.result).toBe(200)
+        expect(response.response.count).toBe(70)
+        expect(response.response.nextCursor).toBe(70)
+        expect(response.response.hasMore).toBe(false)
+        expect(getSubnetTransactions).toHaveBeenCalledTimes(3)
+    })
+
+    it("ends a full history page at the reply byte limit and provides a continuation cursor", async () => {
+        const rows = Array.from({ length: 100 }, (_, index) => ({
+            ...legacyRow(index + 1),
+            encrypted_payload: { data: "x".repeat(200_000) },
+        }))
+        getSubnetTransactions.mockImplementation(async (_uid: string, limit: number, from: { afterId: number }) => {
+            const remaining = rows.slice(from.afterId)
+            return {
+                rows: remaining.slice(0, limit),
+                nextCursor: Math.min(from.afterId + limit, rows.length),
+                hasMore: remaining.length > limit,
+            }
+        })
+        const response: any = {}
+        await l2psHandlers.getL2PSTransactions({ l2psUid: "subnet-1", limit: 100 } as any, response)
+        expect(response.result).toBe(200)
+        expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(READ_PAGE_MAX_BYTES)
+        expect(response.response.hasMore).toBe(true)
+        expect(response.response.nextCursor).toBe(response.response.count)
+    })
     it("recovers a legacy row's ciphertext from the queue after it has been batched", async () => {
         getSubnetTransactions.mockResolvedValue({
             rows: [legacyRow(1), legacyRow(2)],

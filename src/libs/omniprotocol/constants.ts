@@ -94,6 +94,34 @@ export const PREAUTH_MAX_PAYLOAD_SIZE = 4 * 1024 * 1024
  */
 export const SMALL_REQUEST_MAX_PAYLOAD_SIZE = 64 * 1024
 
+/** Largest NODE_CALL request payload before the sender proves a validator identity. */
+export const UNSIGNED_NODE_CALL_MAX_PAYLOAD_SIZE = 256 * 1024
+/** Capacity of the per-connection token bucket, refilled over 10 seconds. */
+export const UNSIGNED_NODE_CALL_CONNECTION_BYTES = 8 * 1024 * 1024
+/** Capacity of the per-IP token bucket, refilled over 10 seconds. */
+export const UNSIGNED_NODE_CALL_IP_BYTES = 8 * 1024 * 1024
+export const UNSIGNED_NODE_CALL_IP_WINDOW_MS = 10_000
+/**
+ * Least bytes a request from a peer that is not a proven validator is charged
+ * against those buckets, whatever its size: about 200 small requests a
+ * second per address.
+ */
+export const OMNI_REQUEST_MIN_CHARGE_BYTES = 4 * 1024
+export const UNSIGNED_NODE_CALL_TRACKED_IPS = 10_000
+
+/**
+ * Answers a peer may send on our outbound connection that no request waits
+ * for, past the late answers of our timed-out requests, before we close it.
+ */
+export const UNSOLICITED_REPLIES_PER_MINUTE = 64
+/**
+ * Largest connection reply (sequence 0) a node we dial may send: the
+ * server's capacity refusal is a short JSON error, sent once before anything else.
+ */
+export const CONNECTION_REPLY_MAX_BYTES = 1024
+/** Most timed-out requests per connection whose late answers are not counted. */
+export const LATE_ANSWERS_MAX = 256
+
 /** Request opcodes held to SMALL_REQUEST_MAX_PAYLOAD_SIZE. */
 export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
     OmniOpcode.PING,
@@ -123,6 +151,7 @@ export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
     OmniOpcode.GCR_GET_ACCOUNT_BY_IDENTITY,
     OmniOpcode.GCR_GET_ADDRESS_INFO,
     OmniOpcode.GCR_GET_ADDRESS_NONCE,
+    OmniOpcode.WEB2_PROXY_REQUEST,
     OmniOpcode.GET_TWEET,
     OmniOpcode.GET_DISCORD_MESSAGE,
     OmniOpcode.GET_DOMAIN_PROOF,
@@ -133,7 +162,11 @@ export const SMALL_REQUEST_OPCODES: ReadonlySet<number> = new Set([
     OmniOpcode.PROTO_CAPABILITY_EXCHANGE,
     OmniOpcode.PROTO_PING,
     OmniOpcode.PROTO_DISCONNECT,
+    OmniOpcode.PROTO_ERROR,
 ])
+
+/** Characters of a peer-reported protocol error message the node logs. */
+export const PROTO_ERROR_LOGGED_CHARS = 256
 
 /**
  * Auth blocks on one connection that may fail verification before it is

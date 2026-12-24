@@ -53,6 +53,8 @@ export class BroadcastManager {
     private static deliveredSyncData = new Map<string, string>()
     private static syncDataBroadcastInFlight = false
     private static syncDataBroadcastPending = false
+    private static readonly KNOWN_HEIGHT_CHECK_MAX_IN_FLIGHT = 2
+    private static knownHeightChecksInFlight = new Set<string>()
 
     /**
      * Broadcasts a new block to the network
@@ -251,6 +253,31 @@ export class BroadcastManager {
      * verified quorum is a fork that must not pass silently.
      */
     static async checkBlockAtKnownHeight(sender: string, block: Block) {
+        if (
+            !block ||
+            typeof block.number !== "number" ||
+            !Number.isInteger(block.number) ||
+            block.number < 0 ||
+            typeof block.hash !== "string" ||
+            block.hash.length === 0
+        ) {
+            return
+        }
+        if (
+            block.number === getSharedState.lastBlockNumber &&
+            block.hash === getSharedState.lastBlockHash
+        ) {
+            return
+        }
+        const key = `${block.number}:${block.hash}`
+        if (
+            BroadcastManager.knownHeightChecksInFlight.has(key) ||
+            BroadcastManager.knownHeightChecksInFlight.size >=
+                BroadcastManager.KNOWN_HEIGHT_CHECK_MAX_IN_FLIGHT
+        ) {
+            return
+        }
+        BroadcastManager.knownHeightChecksInFlight.add(key)
         try {
             const ours = await Chain.getBlockByNumber(block.number)
             if (!ours || ours.hash === block.hash) return
@@ -259,6 +286,8 @@ export class BroadcastManager {
             log.error(
                 `[handleNewBlock] Conflict check of block ${block?.number} failed: ${e instanceof Error ? e.message : String(e)}`,
             )
+        } finally {
+            BroadcastManager.knownHeightChecksInFlight.delete(key)
         }
     }
 

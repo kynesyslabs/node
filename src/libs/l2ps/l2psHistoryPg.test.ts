@@ -204,6 +204,20 @@ describe.skipIf(!PG_URL)(`L2PS history on Postgres (TZ=${process.env.TZ ?? "unse
             expect(seen.slice(1)).toEqual(["tie-6", "tie-5", "tie-4", "tie-3", "tie-2", "tie-1", "tie-0"])
         })
 
+        it("keeps the single-query order across a keyset boundary inside a timestamp tie", async () => {
+            await insertAt("newer", 3000)
+            for (let i = 0; i < 35; i++) await insertAt(`tie-${i}`, 2000)
+            await insertAt("older", 1000)
+
+            const read = L2PSTransactionExecutor.getAccountTransactions.bind(L2PSTransactionExecutor)
+            const all = await read("subnet-1", "alice", 100)
+            const first = await read("subnet-1", "alice", 32)
+            const second = await read("subnet-1", "alice", 32, 0, 0, first[31])
+
+            expect(second.map(row => row.hash)).toEqual(["tie-3", "tie-2", "tie-1", "tie-0", "older"])
+            expect([...first, ...second].map(row => row.id)).toEqual(all.map(row => row.id))
+        })
+
         it("applies since in the query and keeps the other subnets and parties out", async () => {
             await insertAt("old", 1000)
             await insertAt("edge", 2000)

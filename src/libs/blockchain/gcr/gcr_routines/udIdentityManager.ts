@@ -1,10 +1,16 @@
-import { ethers, namehash, JsonRpcProvider, verifyMessage } from "ethers"
+import { ethers, namehash, JsonRpcProvider, Network, verifyMessage } from "ethers"
 
 import log from "@/utilities/logger"
 import IdentityManager from "./identityManager"
 import readGCRForUser from "./readGCRForUser"
 import { detectSignatureType } from "./signatureDetector"
 import { SolanaDomainResolver } from "./udSolanaResolverHelper"
+import { udEvmRequest } from "./udRpcBounds"
+import { DEFAULT_UD_CALLER, gatedResolution } from "./udResolutionGate"
+import type { UdCaller } from "./udResolutionGate.types"
+import { runningAdmissionMode } from "@/libs/identity/admissionDeadline"
+import { checkUdDomain } from "./udDomain"
+import { verifyUdChallenge } from "./udChallenge"
 import { SavedUdIdentity } from "@/model/entities/types/IdentityTypes"
 
 import {
@@ -60,6 +66,26 @@ const UD_RECORD_KEYS = [
     "token.SOL.SOL.SOL.address",
     "token.SOL.SOL.USDC.address",
 ]
+
+/**
+ * One provider per endpoint for the life of the node, with its chain fixed.
+ * A provider left to detect its network retries every second forever once
+ * the endpoint fails, and a new one per resolution would pile those loops up
+ * with every request.
+ */
+const udProviders = new Map<string, JsonRpcProvider>()
+
+export function udProvider(rpcUrl: string, chainId: number): JsonRpcProvider {
+    const key = `${chainId}:${rpcUrl}`
+    let provider = udProviders.get(key)
+    if (!provider) {
+        const network = Network.from(chainId)
+        provider = new JsonRpcProvider(udEvmRequest(rpcUrl), network, { staticNetwork: network })
+        provider.disableCcipRead = true
+        udProviders.set(key, provider)
+    }
+    return provider
+}
 
 export class UDIdentityManager {
     constructor() {}
@@ -206,9 +232,10 @@ export class UDIdentityManager {
         registryAddress: string,
         networkName: "polygon" | "base" | "sonic" | "ethereum",
         registryType: "UNS" | "CNS",
+        chainId: number,
     ): Promise<UnifiedDomainResolution | null> {
         try {
-            const provider = new JsonRpcProvider(rpcUrl)
+            const provider = udProvider(rpcUrl, chainId)
             const registry = new ethers.Contract(
                 registryAddress,
                 registryAbi,
@@ -279,6 +306,24 @@ export class UDIdentityManager {
      */
     public static async resolveUDDomain(
         domain: string,
+        caller: UdCaller = DEFAULT_UD_CALLER,
+    ): Promise<UnifiedDomainResolution> {
+        checkUdDomain(domain)
+        return gatedResolution(domain, () => this.resolveUncached(domain), Date.now, caller)
+    }
+
+    /**
+     * The pool an identity check by `sender` resolves in: admission's on the
+     * RPC confirm path (no admission running) and for gossip, none in the
+     * consensus mempool merge or a rebuild.
+     */
+    private static admissionCaller(sender: string): UdCaller {
+        const mode = runningAdmissionMode()
+        return mode === undefined || mode === "gossip" ? { lane: "admission", client: sender } : { lane: "consensus" }
+    }
+
+    private static async resolveUncached(
+        domain: string,
     ): Promise<UnifiedDomainResolution> {
         // Convert domain to tokenId using namehash algorithm
         const tokenId = namehash(domain)
@@ -288,30 +333,35 @@ export class UDIdentityManager {
         const evmNetworks = [
             {
                 name: "polygon" as const,
+                chainId: 137,
                 rpc: "https://polygon-rpc.com",
                 registry: polygonUnsRegistryAddress,
                 type: "UNS" as const,
             },
             {
                 name: "base" as const,
+                chainId: 8453,
                 rpc: "https://mainnet.base.org",
                 registry: baseUnsRegistryAddress,
                 type: "UNS" as const,
             },
             {
                 name: "sonic" as const,
+                chainId: 146,
                 rpc: "https://rpc.soniclabs.com",
                 registry: sonicUnsRegistryAddress,
                 type: "UNS" as const,
             },
             {
                 name: "ethereum" as const,
+                chainId: 1,
                 rpc: "https://eth.llamarpc.com",
                 registry: ethereumUnsRegistryAddress,
                 type: "UNS" as const,
             },
             {
                 name: "ethereum" as const,
+                chainId: 1,
                 rpc: "https://eth.llamarpc.com",
                 registry: ethereumCnsRegistryAddress,
                 type: "CNS" as const,
@@ -327,6 +377,7 @@ export class UDIdentityManager {
                     network.registry,
                     network.name,
                     network.type,
+                    network.chainId,
                 ),
             ),
         )
@@ -376,6 +427,13 @@ export class UDIdentityManager {
         sender: string,
     ): Promise<{ success: boolean; message: string }> {
         try {
+            if (!payload?.payload || typeof payload.payload !== "object") {
+                return {
+                    success: false,
+                    message: "Invalid UD identity payload",
+                }
+            }
+
             // Phase 5: Updated to use signingAddress + signatureType
             const {
                 domain,
@@ -387,8 +445,17 @@ export class UDIdentityManager {
                 registryType,
             } = payload.payload
 
+            // Step 0: Enforce signedData length bound and challenge sender binding
+            const challengeCheck = verifyUdChallenge(signedData, sender)
+            if (challengeCheck.ok === false) {
+                return {
+                    success: false,
+                    message: challengeCheck.message,
+                }
+            }
+
             // Step 1: Resolve domain to get all authorized addresses
-            const resolution = await this.resolveUDDomain(domain)
+            const resolution = await this.resolveUDDomain(domain, this.admissionCaller(sender))
             log.debug(
                 `Verifying UD domain ${domain}: signing_address=${signingAddress}, signature_type=${signatureType}, network=${resolution.network}, authorized_addresses=${resolution.authorizedAddresses.length}`,
             )
@@ -473,41 +540,6 @@ export class UDIdentityManager {
 
             if (!signatureValid.success) {
                 return signatureValid
-            }
-
-            // Step 7: Verify challenge contains correct Demos public key
-            // SECURITY: Use strict validation instead of substring matching to prevent attacks
-            // Expected format: "Link {signingAddress} to Demos identity {demosPublicKey}\n..."
-            try {
-                // Allow optional 0x prefix in the challenge message
-                const demosIdentityRegex =
-                    /Link .+ to Demos identity (?:0x)?([a-fA-F0-9]+)/
-                const match = signedData.match(demosIdentityRegex)
-
-                // Normalize both values by removing 0x prefix and lowercasing for comparison
-                const normalizedMatch = match?.[1]
-                    ?.replace(/^0x/i, "")
-                    .toLowerCase()
-                const normalizedSender = sender
-                    .replace(/^0x/i, "")
-                    .toLowerCase()
-
-                if (!match || normalizedMatch !== normalizedSender) {
-                    return {
-                        success: false,
-                        message:
-                            "Challenge message does not contain correct Demos public key or format is invalid",
-                    }
-                }
-            } catch (error) {
-                log.error(
-                    `Error parsing challenge message for sender validation: ${error}`,
-                )
-                return {
-                    success: false,
-                    message:
-                        "Invalid challenge message format - could not verify Demos public key",
-                }
             }
 
             log.info(
@@ -643,7 +675,7 @@ export class UDIdentityManager {
         identities?: Record<string, Record<string, Record<string, any>[]>>,
     ): Promise<boolean> {
         if (!resolutionData) {
-            resolutionData = await this.resolveUDDomain(domain)
+            resolutionData = await this.resolveUDDomain(domain, this.admissionCaller(address))
         }
 
         if (!identities) {

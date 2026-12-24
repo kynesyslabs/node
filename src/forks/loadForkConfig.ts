@@ -26,6 +26,7 @@ import type {
     TxShapeBindingConfig,
     CommitteeEvidenceConfig,
     StorageMetadataCapConfig,
+    StorageAclCapConfig,
     UniformTxFeeConfig,
     MempoolBalanceCheckConfig,
     BlockCapsConfig,
@@ -338,7 +339,9 @@ function loadForkConfigFromGenesisInner(genesisData: any): void {
     assertAtomicWorkAfterNonceEnforcement()
     assertHasReleasedList("l2psSettlement")
     assertHasReleasedList("mempoolBalanceCheck")
+    assertBatchSeatsHaveFees()
     assertCommitteeEvidenceHasItsRules()
+    assertTlsnRefusalAccountingHasItsRules()
 
     primeFeeDistributionFromForkConfig()
 }
@@ -392,6 +395,36 @@ function assertHasReleasedList(fork: "l2psSettlement" | "mempoolBalanceCheck"): 
         if (h !== null && (height === null || height > h)) {
             const late = height === null ? "not scheduled" : `scheduled only at ${height}`
             throw new ForkConfigValidationError(`[FORKS] ${fork} is scheduled at ${h} but ${name} is ${late}`)
+        }
+    }
+}
+
+function assertBatchSeatsHaveFees(): void {
+    const seats = getSharedState.forkConfig.l2psBatchSeats?.activationHeight ?? null
+    if (seats === null) return
+    for (const name of ["uniformTxFee", "gasFeeSeparation", "feeBinding"] as const) {
+        const height = getSharedState.forkConfig[name]?.activationHeight ?? null
+        if (height === null || height > seats || (height === seats && seats > 0)) {
+            const late = height === null ? "not scheduled" : height === seats
+                ? `scheduled at ${height} (must activate earlier)` : `scheduled only at ${height}`
+            throw new ForkConfigValidationError(`[FORKS] l2psBatchSeats is scheduled at ${seats} but ${name} is ${late}`)
+        }
+    }
+}
+
+/**
+ * tlsnRefusalAccounting charges a refused TLSN transition its fee and nonce
+ * under nonceIntegrity, and changes what tlsnProofBudget grants: scheduled
+ * before either, a block would apply half of the rule.
+ */
+function assertTlsnRefusalAccountingHasItsRules(): void {
+    const accounting = getSharedState.forkConfig.tlsnRefusalAccounting?.activationHeight ?? null
+    if (accounting === null) return
+    for (const name of ["nonceIntegrity", "tlsnProofBudget"] as const) {
+        const height = getSharedState.forkConfig[name]?.activationHeight ?? null
+        if (height === null || height > accounting) {
+            const late = height === null ? "not scheduled" : `scheduled only at ${height}`
+            throw new ForkConfigValidationError(`[FORKS] tlsnRefusalAccounting is scheduled at ${accounting} but ${name} is ${late}`)
         }
     }
 }
@@ -610,6 +643,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
         case "storageMetadataCap":
             getSharedState.forkConfig.storageMetadataCap = config as StorageMetadataCapConfig
             return
+        case "storageAclCap":
+            getSharedState.forkConfig.storageAclCap = config as StorageAclCapConfig
+            return
         case "uniformTxFee":
             getSharedState.forkConfig.uniformTxFee = config as UniformTxFeeConfig
             return
@@ -633,6 +669,9 @@ function writeForkConfig(name: ForkName, config: ForkConfig): void {
             return
         case "telegramBotKeys":
             getSharedState.forkConfig.telegramBotKeys = config as TelegramBotKeysConfig
+            return
+        case "tlsnRefusalAccounting":
+            getSharedState.forkConfig.tlsnRefusalAccounting = config as BaseForkConfig
             return
         default: {
             // Exhaustiveness guard — a new ForkName added to the union
@@ -845,6 +884,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as CommitteeEvidenceConfig
         case "storageMetadataCap":
             return base as StorageMetadataCapConfig
+        case "storageAclCap":
+            return base as StorageAclCapConfig
         case "uniformTxFee":
             return base as UniformTxFeeConfig
         case "mempoolBalanceCheck":
@@ -861,6 +902,8 @@ function validateForkEntry(name: ForkName, raw: unknown): ForkConfig {
             return base as L2psBatchSeatsConfig
         case "telegramBotKeys":
             return validateTelegramBotKeysEntry(base, entry)
+        case "tlsnRefusalAccounting":
+            return base
         default: {
             const _exhaustive: never = name
             void _exhaustive

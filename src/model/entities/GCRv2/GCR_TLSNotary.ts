@@ -33,6 +33,18 @@ export class GCRTLSNotary {
     @Column({ type: "text", name: "proof", nullable: true })
     proof: string | null
 
+    /** The state hash commits to this stored digest in place of the proof. */
+    @Column({
+        type: "text",
+        asExpression: "tlsn_proof_hash(\"proof\")",
+        generatedType: "STORED",
+        nullable: true,
+        select: false,
+        insert: false,
+        update: false,
+    })
+    proofHash?: string | null
+
     @Column({ type: "text", name: "storageType", nullable: true })
     storageType: "onchain" | "ipfs" | null
 

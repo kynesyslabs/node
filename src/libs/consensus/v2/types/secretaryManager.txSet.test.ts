@@ -40,7 +40,7 @@ const { default: SecretaryManager, parseReleasedTxSet } = await import("./secret
 const { Waiter } = await import("src/utilities/waiter")
 /* eslint-enable @typescript-eslint/naming-convention */
 const { LAST_PHASE, TX_SET_PHASE } = await import("./validationStatusTypes")
-const { resetRoundTxs, untakenTxs } = await import("../routines/roundTxs")
+const { endRoundTxs, holdRoundTxs, noteOwnUntakenTxs, noteUntakenReport, resetRoundTxs, untakenTxs } = await import("../routines/roundTxs")
 const { BLOCK_MAX_TXS } = await import("src/utilities/constants")
 
 type Member = {
@@ -142,6 +142,8 @@ describe("the secretary's phase 4 release", () => {
             [MEMBER_A]: phase(TX_SET_PHASE, true),
             [MEMBER_B]: phase(3, false),
         })
+        const candidate = { height: 101, attempt: NOW, secretary: OUR_KEY, parent: "hash-100", lock: null }
+        manager.keepCandidate(candidate)
         await manager.receiveValidatorPhase(OUR_KEY, TX_SET_PHASE)
         await sleep(10)
 
@@ -149,7 +151,8 @@ describe("the secretary's phase 4 release", () => {
         await sleep(10)
 
         expect(answer.greenlight).toBe(true)
-        expect(greenlightParams(members[MEMBER_B])).toEqual([101, NOW, TX_SET_PHASE, undefined, LIST])
+        expect(greenlightParams(members[MEMBER_B])).toEqual([101, NOW, TX_SET_PHASE, undefined, LIST, candidate])
+        expect(greenlightParams(members[MEMBER_A])).toEqual(greenlightParams(members[MEMBER_B]))
         // What the answer to its report carries
         expect(manager.txSetForPhase(TX_SET_PHASE)).toEqual(LIST)
         // The first release is not repeated to the members it reached
@@ -339,6 +342,42 @@ describe("a member's last phase report", () => {
     })
 })
 
+describe("a member's first phase report", () => {
+    beforeEach(() => resetRoundTxs())
+
+    const firstReport = async (manager: InstanceType<typeof SecretaryManager>) => {
+        const secretary = manager.shard.members[0] as unknown as Member
+        secretary.longCall = jest.fn(async () => ({
+            result: 200,
+            response: "ok",
+            require_reply: false,
+            extra: { greenlight: false, timestamp: NOW, blockRef: 101 },
+        }))
+        manager.ourValidatorPhase = phase(1, true) as any
+        const sent = manager.sendOurValidatorPhaseToSecretary(1)
+        await sleep(10)
+        await manager.receiveGreenLight(NOW, 1, undefined, undefined)
+        await sent
+        return (secretary.longCall.mock.calls[0][0] as any).params[0].params
+    }
+
+    test("carries what could not be forged of an earlier list at this height to the next secretary", async () => {
+        noteOwnUntakenTxs(101, ["hash-2"])
+        expect(await firstReport(memberRound())).toEqual([1, "seed", 101, ["hash-2"], NONCE])
+    })
+
+    test("carries only what we could not forge, not what members reported to us as secretary", async () => {
+        noteOwnUntakenTxs(101, ["hash-2"])
+        noteUntakenReport(101, MEMBER_A, ["hash-3"])
+        expect(await firstReport(memberRound())).toEqual([1, "seed", 101, ["hash-2"], NONCE])
+    })
+
+    test("names nothing from another height", async () => {
+        noteOwnUntakenTxs(100, ["hash-2"])
+        expect(await firstReport(memberRound())).toEqual([1, "seed", 101, null, NONCE])
+    })
+})
+
 describe("what a member could not forge of the secretary's list", () => {
     beforeEach(() => resetRoundTxs())
 
@@ -348,8 +387,20 @@ describe("what a member could not forge of the secretary's list", () => {
         manager.receiveUntakenTxs(MEMBER_A, ["hash-2"])
         manager.receiveUntakenTxs(MEMBER_A, ["hash-3"])
 
-        expect([...untakenTxs(101)]).toEqual(["hash-2", "hash-3"])
-        expect(untakenTxs(102).size).toBe(0)
+        expect([...untakenTxs(101, 1)]).toEqual(["hash-2", "hash-3"])
+        expect(untakenTxs(102, 1).size).toBe(0)
+    })
+
+    test("counts each member once: one member's reports alone do not reach two", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(TX_SET_PHASE, false), [MEMBER_A]: phase(TX_SET_PHASE, false) })
+
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-1", "hash-2"])
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-1", "hash-2"])
+        manager.receiveUntakenTxs(MEMBER_A.toUpperCase().replace("0X", "0x"), ["hash-1"])
+        expect(untakenTxs(101, 2).size).toBe(0)
+
+        manager.receiveUntakenTxs(MEMBER_B, ["hash-2"])
+        expect([...untakenTxs(101, 2)]).toEqual(["hash-2"])
     })
 
     test("counts only transactions the secretary listed", () => {
@@ -357,7 +408,7 @@ describe("what a member could not forge of the secretary's list", () => {
 
         manager.receiveUntakenTxs(MEMBER_A, ["hash-9", "hash-1"])
 
-        expect([...untakenTxs(101)]).toEqual(["hash-1"])
+        expect([...untakenTxs(101, 1)]).toEqual(["hash-1"])
     })
 
     test("is not read from a malformed report, nor before the secretary made its list", () => {
@@ -368,7 +419,29 @@ describe("what a member could not forge of the secretary's list", () => {
         manager.ownTxSet = null
         manager.receiveUntakenTxs(MEMBER_A, ["hash-1"])
 
-        expect(untakenTxs(101).size).toBe(0)
+        expect(untakenTxs(101, 1).size).toBe(0)
+    })
+
+    test("carried from an earlier attempt, is taken before the secretary lists, for what a list at this height named", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(1, false), [MEMBER_A]: phase(1, false) })
+        manager.ownTxSet = null
+        // As a member of the failed attempt, this node took its secretary's
+        // list; that attempt's round has ended since
+        holdRoundTxs(101, ["hash-1", "hash-2"])
+        endRoundTxs(101)
+
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-2", "hash-9"], true)
+
+        expect([...untakenTxs(101, 1)]).toEqual(["hash-2"])
+    })
+
+    test("carried, names nothing when no list at this height was made or taken here", () => {
+        const { manager } = secretaryRound({ [OUR_KEY]: phase(1, false), [MEMBER_A]: phase(1, false) })
+        manager.ownTxSet = null
+
+        manager.receiveUntakenTxs(MEMBER_A, ["hash-2"], true)
+
+        expect(untakenTxs(101, 1).size).toBe(0)
     })
 
     test("is not recorded by a member of the round", () => {
@@ -377,7 +450,7 @@ describe("what a member could not forge of the secretary's list", () => {
 
         manager.receiveUntakenTxs(MEMBER_A, ["hash-1"])
 
-        expect(untakenTxs(101).size).toBe(0)
+        expect(untakenTxs(101, 1).size).toBe(0)
     })
 
     test("a member that reports its last phase without a vote is released with the others, once all reported", async () => {
@@ -458,4 +531,40 @@ describe("the answer to a member's phase report", () => {
         await manager.receiveGreenLight(NOW, TX_SET_PHASE, undefined, LIST)
         expect(await sent).toBe(NOW)
     })
+})
+
+test("keeps one phase 4 candidate from the drawn secretary in this round", async () => {
+    const active = { activationHeight: 0 }
+    sharedState.forkConfig = {
+        commitLock: active, committeeBinding: active, releasedTxSet: active,
+        blockCaps: active, nonceIntegrity: active,
+    }
+    try {
+        const manager = memberRound()
+        const proposal = { height: 101, attempt: NOW, secretary: SECRETARY, parent: "hash-100", lock: null }
+        const deliver = (candidate: unknown, timestamp = NOW) =>
+            manager.receiveGreenLight(timestamp, TX_SET_PHASE, undefined, LIST, candidate)
+        Object.assign(manager, { drawnSecretary: MEMBER_A })
+        expect(await deliver(proposal)).toBe(false)
+        Object.assign(manager, { drawnSecretary: SECRETARY })
+        expect(await deliver(proposal, NOW - 1)).toBe(false)
+        expect(manager.candidateForPhase(TX_SET_PHASE)).toBeUndefined()
+        expect(await deliver(proposal)).toBe(true)
+        expect(manager.candidateForPhase(TX_SET_PHASE)).toEqual(proposal)
+        expect(await deliver({ ...proposal, lock: { hash: "different" } })).toBe(false)
+        expect(manager.candidateForPhase(TX_SET_PHASE)).toBeUndefined()
+        expect(manager.keepCandidate(proposal)).toBe(false)
+    } finally {
+        sharedState.forkConfig = {}
+    }
+})
+
+test("keeps the elected secretary once it releases a candidate", async () => {
+    const manager = memberRound()
+    manager.keepCandidate({ secretary: SECRETARY, lock: null })
+    Object.assign(manager.secretary, { connect: async () => false })
+    await expect(manager.handleSecretaryGoneOffline()).rejects.toThrow("Cannot replace")
+    expect(manager.candidateSecretary()?.identity).toBe(SECRETARY)
+    manager.shard.secretaryKey = OUR_KEY
+    expect(manager.candidateSecretary()).toBeNull()
 })

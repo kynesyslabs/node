@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, spyOn, mock, jest } from "bun:test"
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn, mock, jest } from "bun:test"
 import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { Address } from "@ton/core"
@@ -37,6 +37,18 @@ mock.module("@kynesyslabs/demosdk/xm-localsdk", () => ({
     APTOS: localsdk("aptos.js").APTOS,
 }))
 const IdentityManager = (await import("./identityManager")).default
+// verifyPayload checks worker-chain proof signatures in a worker of the validator pool.
+const TxValidatorPool = (await import("@/libs/blockchain/validation/txValidatorPool")).default
+let savedIdentity: unknown
+beforeAll(async () => {
+    savedIdentity = getSharedState.identity
+    getSharedState.identity = { masterSeed: new Uint8Array(128).fill(7) } as never
+    await TxValidatorPool.getInstance().start(1)
+})
+afterAll(async () => {
+    await TxValidatorPool.getInstance().stop()
+    getSharedState.identity = savedIdentity as never
+})
 const { NomisApiClient } = await import("@/libs/identity/tools/nomis")
 const { EthosApiClient } = await import("@/libs/identity/tools/ethos")
 const { HumanPassportProvider } = await import("@/libs/identity/tools/humanpassport")
@@ -136,6 +148,26 @@ describe("IdentityManager.verifyPayload: xm proof quality", () => {
             const r = await IdentityManager.verifyPayload(payload, SENDER)
             expect(performance.now() - start).toBeLessThan(100)
             expect(r).toEqual({ success: false, message: "publicKey is longer than 256 characters" })
+            expect(IdentityManager.filterConnections).not.toHaveBeenCalled()
+        })
+
+        it("refuses non-string proof fields before any lookup or decoding", async () => {
+            for (const field of [
+                "chain",
+                "targetAddress",
+                "signature",
+                "signedData",
+                "publicKey",
+                "displayAddress",
+                "subchain",
+            ] as const) {
+                const payload = await payloadFor(tonFixture(), SENDER)
+                payload.target_identity[field] = { length: 1e8 }
+                const start = performance.now()
+                const r = await IdentityManager.verifyPayload(payload, SENDER)
+                expect(performance.now() - start).toBeLessThan(100)
+                expect(r).toEqual({ success: false, message: `${field} must be a string` })
+            }
             expect(IdentityManager.filterConnections).not.toHaveBeenCalled()
         })
     })

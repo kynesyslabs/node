@@ -20,7 +20,7 @@ jest.mock("@/features/staking/nftAllowlist", () => ({
     isAllowlistedMint: jest.fn(() => true),
 }))
 
-import { Connection } from "@solana/web3.js"
+import { Connection, PublicKey } from "@solana/web3.js"
 import { verifySeededNfts } from "@/features/staking/seedNft"
 import {
     proofSupersedes,
@@ -87,9 +87,19 @@ function parsedTx(over: {
     }
 }
 
-const HOLDS = {
+const HOLDER_ATA = new PublicKey("HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH")
+const LARGEST_HOLDS = {
     context: { slot: 7 },
-    value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: "1" } } } } } }],
+    value: [{ address: HOLDER_ATA, amount: "1", decimals: 0, uiAmount: 1 }],
+}
+const HOLDS_ACCOUNT = {
+    context: { slot: 7 },
+    value: {
+        data: {
+            program: "spl-token",
+            parsed: { type: "account", info: { mint: MINT, owner: OWNER, tokenAmount: { amount: "1" } } },
+        },
+    },
 }
 const HANG = Symbol("hang")
 
@@ -116,8 +126,11 @@ beforeAll(() => {
         const known = stubs[new URL(this.rpcEndpoint).host] ?? {}
         return answer(signature in known ? known[signature] : null) as never
     } as never)
-    jest.spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockImplementation(
-        (async () => HOLDS) as never,
+    jest.spyOn(Connection.prototype, "getTokenLargestAccounts").mockImplementation(
+        (async () => LARGEST_HOLDS) as never,
+    )
+    jest.spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(
+        (async () => HOLDS_ACCOUNT) as never,
     )
     // Every stub endpoint keeps full history (solanaFullHistoryWarning, read by verifySeededNfts).
     jest.spyOn(Connection.prototype, "getFirstAvailableBlock").mockImplementation((async () => 0) as never)

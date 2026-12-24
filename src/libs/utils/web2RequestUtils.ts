@@ -1,6 +1,7 @@
 import { IWeb2Payload } from "@kynesyslabs/demosdk/types"
 import { skeletons } from "@kynesyslabs/demosdk/websdk"
 import required from "@/utilities/required"
+import { web2HeaderCountProblem } from "src/features/web2/web2RequestLimits"
 
 /**
  * Parses a web2 proxy request.
@@ -10,7 +11,18 @@ import required from "@/utilities/required"
 export function parseWeb2ProxyRequest(
     rawPayload: IWeb2Payload,
 ): IWeb2Payload["message"] {
-    required(rawPayload.message, "Web2 proxy request message is required")
+    required(rawPayload?.message, "Web2 proxy request message is required")
+    required(
+        rawPayload.message.web2Request?.raw,
+        "Web2 proxy request raw data is required",
+    )
+
+    const headerProblem = web2HeaderCountProblem(
+        rawPayload.message.web2Request.raw.headers,
+    )
+    if (headerProblem) {
+        throw new Error(headerProblem)
+    }
 
     const {
         sessionId,

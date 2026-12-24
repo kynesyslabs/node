@@ -33,6 +33,7 @@ import {
     rollbackTLSNIdentityRemove,
 } from "./routines"
 import type { EditPlace } from "./routines/removedIdentities"
+import { identityAccountGrowthRefusal, identityAccountSize } from "@/libs/identity/identityAccountBounds"
 
 export default class GCRIdentityRoutines {
     static async apply(
@@ -93,6 +94,34 @@ export default class GCRIdentityRoutines {
             }
         }
 
+        // A link that grows the account (not a rollback, which restores what
+        // a block held) is measured on the state it leaves behind.
+        const bounded =
+            !identityEdit.isRollback &&
+            identityEdit.operation === "add" &&
+            (identityEdit.context as string) !== "points"
+        const before = bounded ? structuredClone(accountGCR.identities) : null
+        const result = await GCRIdentityRoutines.applyOperation(identityEdit, accountGCR, simulate, entities, place)
+        if (bounded && result.success) {
+            const refusal = identityAccountGrowthRefusal(
+                identityAccountSize(before),
+                identityAccountSize(accountGCR.identities),
+            )
+            if (refusal) {
+                accountGCR.identities = before
+                return { success: false, message: refusal }
+            }
+        }
+        return result
+    }
+
+    private static async applyOperation(
+        identityEdit: Extract<GCREdit, { type: "identity"; context: unknown }>,
+        accountGCR: GCRMain,
+        simulate: boolean | undefined,
+        entities: GCREntityCaches | undefined,
+        place: EditPlace | undefined,
+    ): Promise<GCRResult> {
         let operation = identityEdit.operation
         if (identityEdit.isRollback) {
             if (operation === "add") {

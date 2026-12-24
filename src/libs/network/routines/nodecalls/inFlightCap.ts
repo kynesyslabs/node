@@ -1,8 +1,9 @@
 import { RPCResponse } from "@kynesyslabs/demosdk/types"
+import { withCallerPageCap } from "src/libs/blockchain/readPage"
 
 // The shape finalityShared's refusal gives; importing it from there would
 // load the chain modules into the handler registry's import cycle.
-const BUSY: RPCResponse = {
+export const BUSY: RPCResponse = {
     result: 503,
     response: { error: "busy", retryAfterSeconds: 1 },
     extra: { reason: "busy" },
@@ -43,6 +44,8 @@ export class InFlightCap {
  * 503 busy.
  */
 export class KeyedInFlightCap {
+    private sharedRunning = 0
+    private sharedWaiting = 0
     private running = 0
     private readonly byKey = new Map<string, number>()
     private readonly waiting: Array<{ key: string; go: () => void }> = []
@@ -54,19 +57,30 @@ export class KeyedInFlightCap {
         readonly waitPerKey: number,
         readonly waitMax: number,
         readonly waitMs: number,
+        private readonly sharedLimits?: { active: number; waiting: number },
     ) {}
 
+    private limitsFor(key: string) {
+        return key.startsWith("trusted:") ? undefined : this.sharedLimits
+    }
+
     private fits(key: string): boolean {
+        const limits = this.limitsFor(key)
+        if (limits && this.sharedRunning >= limits.active) {
+            return false
+        }
         return this.running < this.max && (this.byKey.get(key) ?? 0) < this.perKey
     }
 
     private take(key: string): void {
         this.running++
+        if (this.limitsFor(key)) this.sharedRunning++
         this.byKey.set(key, (this.byKey.get(key) ?? 0) + 1)
     }
 
     private release(key: string): void {
         this.running--
+        if (this.limitsFor(key)) this.sharedRunning--
         const left = (this.byKey.get(key) ?? 1) - 1
         if (left > 0) this.byKey.set(key, left)
         else this.byKey.delete(key)
@@ -84,6 +98,9 @@ export class KeyedInFlightCap {
         if (this.waiting.length >= this.waitMax || queued >= this.waitPerKey) {
             return false
         }
+        const limits = this.limitsFor(key)
+        if (limits && this.sharedWaiting >= limits.waiting) return false
+        if (limits) this.sharedWaiting++
         this.waitingByKey.set(key, queued + 1)
         try {
             return await new Promise<boolean>(resolve => {
@@ -103,6 +120,7 @@ export class KeyedInFlightCap {
                 this.waiting.push(entry)
             })
         } finally {
+            if (limits) this.sharedWaiting--
             const left = (this.waitingByKey.get(key) ?? 1) - 1
             if (left > 0) this.waitingByKey.set(key, left)
             else this.waitingByKey.delete(key)
@@ -125,14 +143,48 @@ export function callerKey(sender: string, clientIP?: string): string {
 }
 
 /**
- * Block and transaction readers (getBlocks, getTransactions, getTxsByHashes,
- * the block lookups): each reply up to READ_PAGE_MAX_BYTES or
- * TX_REPLY_MAX_BYTES. Two per caller and 16 in all bound what they hold to
- * about 200 MiB; up to 8 more per caller wait up to 10 s for their turn.
+ * Shared by getBlocks, Omni block pages, getTransactions, getTxsByHashes,
+ * RPC block, header, previous-hash and block transaction lookups, and the
+ * get_last_block and get_block_by_number MCP tools, getTransactionHistory
+ * and getMempool. Each page is capped at READ_PAGE_MAX_BYTES or
+ * TX_REPLY_MAX_BYTES, and at PUBLIC_READ_PAGE_MAX_BYTES for a caller other
+ * than a validator. Two per caller and 16 in all
+ * bound what they hold to about 200 MiB; up to 8 more per caller wait up to
+ * 10 s for their turn. Four of the slots are kept for validators.
  */
-export const pageReads = new KeyedInFlightCap(2, 16, 8, 256, 10_000)
+/** A keyed cap whose reads run under the caller's page byte cap (withCallerPageCap). */
+export class PageReadCap extends KeyedInFlightCap {
+    override run(key: string, work: () => Promise<RPCResponse>): Promise<RPCResponse> {
+        return super.run(key, () => withCallerPageCap(key, work))
+    }
+}
+
+export const pageReads = new PageReadCap(2, 16, 8, 256, 10_000, {
+    // Callers other than validators (keys from trustedCallerKey) share 12
+    // active slots, so outsiders holding them cannot stall block sync.
+    active: 12,
+    waiting: 192,
+})
+
+/** Keep subnet and account history reads from occupying block sync slots. */
+export const l2psHistoryReads = new PageReadCap(2, 8, 8, 256, 10_000, {
+    // Only trusted peers (including validators) use the trusted: prefix. IP callers and
+    // other signing keys share six active slots and 192 waiting positions,
+    // leaving two active slots and 64 waiting positions for trusted peers.
+    active: 6,
+    waiting: 192,
+})
+
+/** Keep atomic Work status and receipt reads bounded per caller and node-wide. */
+export const atomicWorkReads = new KeyedInFlightCap(2, 8, 4, 64, 10_000)
 
 /** getBlockSegment: up to 8 MiB of block content each. */
 export const segmentBuilds = new InFlightCap(4)
-/** getTransactionProof: every result leaf of a block each. */
-export const transactionProofBuilds = new InFlightCap(8)
+/**
+ * getTransactionProof: a block's result leaves each, read once per block and
+ * then held. Two per caller; callers other than validators share six slots.
+ */
+export const transactionProofBuilds = new KeyedInFlightCap(2, 8, 4, 64, 10_000, {
+    active: 6,
+    waiting: 48,
+})
