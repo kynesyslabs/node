@@ -211,18 +211,19 @@ What it can abuse in Demos-specific state:
    not reach is a lasting takeover through the committed peerlist, which
    is a consensus rule of its own. `--plan` prints the counts as the
    advisory line "owner and operator concentration" (NOTE, never FAIL), and
-   the T-0 go/no-go lists them as warnings. Providers stay capped at 3:
-   a provider is infrastructure many parties share, one outage from a
-   stall.
+   the T-0 go/no-go lists them as warnings. Providers and regions are
+   reported the same way (decided 2026-12-24 for the launch hosts at hand):
+   a provider or region over these bounds is one outage from a stall, and
+   the warning names it.
 2. **Know the owners (KYC of node buyers)** and make the owner column true:
    the tooling counts names, it cannot see two names that are one person.
    The concentration report is only as true as this column.
 3. **Widen the set**: more independent owners make each sampled committee
    more diverse.
 4. **Region share under a third** and **stake share under a third** per
-   provider and region: enforced as the checks "region share" and "stake
-   share". An owner's or operator's stake share is reported with their
-   counts. Stake share matters only once governance is on, but genesis
+   provider and region: reported by the advisory lines "region share" and
+   "owner and operator concentration", never refused. An owner's or
+   operator's stake share is reported with their counts. Stake share matters only once governance is on, but genesis
    stakes cannot be changed later without the staking fork.
 5. **Equivocation and committee-share monitoring from block 1**: alert on
    precommit equivocation (the existing double-sign alert), on any block
@@ -260,11 +261,10 @@ What it can abuse in Demos-specific state:
 
 | Check (`--plan` line) | Rule | Code |
 |---|---|---|
-| provider cap | no provider runs more than `min(launch, 10) − 7` | `validatorTable` in `scripts/launch-go-no-go.ts` |
-| voting power per provider | no provider holds more than a third of the first committee | `validatorTable` |
-| owner and operator concentration (advisory) | lists owners and operators over the same bounds or a third of block 0's stake, and, on the mainnet chain id, entries without an owner; never fails | `validatorTable`, `stakeShare`, `missingOwnerWarnings` |
-| region share | no region hosts a third or more of the launch validators | `validatorTable` |
-| stake share | no provider or region holds a third or more of block 0's `staked_amount` | `stakeShare` |
+| owner and operator concentration (advisory) | lists owners, operators, providers and regions over a third of block 0's stake, owners and operators over `min(launch, 10) − 7` validators or a third of the first committee, and, on the mainnet chain id, entries without an owner; never fails | `validatorTable`, `stakeShare`, `missingOwnerWarnings` |
+| provider concentration (advisory) | lists providers running more than `min(launch, 10) − 7` validators or holding more than a third of the first committee; never fails | `validatorTable` in `scripts/launch-go-no-go.ts` |
+| region share (advisory) | lists regions hosting a third or more of the launch validators; never fails | `validatorTable` |
+| stake share | every block 0 `staked_amount` is a decimal integer | `stakeShare` |
 
 The T-0 go/no-go (`checkLaunch`) applies the same rules, so a table that
 was edited after `--plan` is caught on launch day; the concentration

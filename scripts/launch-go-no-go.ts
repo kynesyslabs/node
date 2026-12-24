@@ -340,7 +340,7 @@ export interface ValidatorTable {
     missingOwner: string[]
     /** Owner and operator counts above the committee cap or a third of the votes: warnings, never NO-GO. */
     concentration: string[]
-    /** The region share reasons, also listed in reasons. */
+    /** The region share notes, also listed in concentration. */
     regionReasons: string[]
     warnings: string[]
     operatorCounts: Record<string, number>
@@ -355,11 +355,11 @@ export interface ValidatorTable {
 
 /**
  * The launch validator table rules: every launch validator has an operator
- * and a provider, no provider runs more than the committee can lose with q
- * still signing or holds more than a third of the votes, and no region holds
- * a third of the launch validators. Owners and operators may run as many
- * validators as they hold seats for; above the same bounds they are
- * reported in concentration and warnings, not refused.
+ * and a provider. An owner, operator, provider or region above the seats a
+ * committee can lose with q still signing, above a third of the votes, or
+ * (a region) with a third of the launch validators is reported in
+ * concentration and warnings, not refused: the network lets anyone run as
+ * many validators as they hold seats for, on the hosts they have.
  */
 export function validatorTable(
     launchIds: string[],
@@ -395,7 +395,7 @@ export function validatorTable(
     const unmapped = launch.filter(id => !entries.has(id) && !incomplete.has(id))
     const badEntries = launch.filter(id => incomplete.has(id))
     if (operatorsMap === null) {
-        reasons.push("no operator/provider map given; the provider cap cannot be checked")
+        reasons.push("no operator/provider map given; concentration cannot be reported")
     } else {
         if (unmapped.length > 0) {
             reasons.push(`${unmapped.length} launch validators have no operator/provider entry: ${unmapped.join(", ")}`)
@@ -422,49 +422,40 @@ export function validatorTable(
         const region = entries.get(id)?.region
         return region === undefined ? null : groupName(region)
     })
-    // A provider is infrastructure many parties share, one outage from a stall,
-    // so it stays capped. Owners and operators are parties, and the network
-    // lets a party run as many validators as it holds seats for: a committee
-    // it fills can stall or censor while it holds the seats, and that is the
-    // accepted risk, so their counts are reported instead of refused
+    // Concentration is reported, not refused (2026-11-26: "run as many nodes
+    // as you want"). An owner, operator, provider or region above these bounds
+    // is one party or one outage from a stall; the launch accepts that risk
+    // and the warnings name it
     const concentration: string[] = []
     for (const [kind, counts] of [
         ["operator", operatorCounts],
         ["provider", providerCounts],
         ["owner", ownerCounts],
     ] as const) {
-        const out = kind === "provider" ? reasons : concentration
         for (const [name, n] of Object.entries(counts)) {
             if (n > groupCap) {
-                out.push(
-                    kind === "provider"
-                        ? `${kind} ${name} runs ${n} of ${launch.length} launch validators; the cap is ${groupCap} ` +
-                              `(shardSize ${shardSize} - quorum ${quorum})`
-                        : `${kind} ${name} runs ${n} of ${launch.length} launch validators, more than the ${groupCap} ` +
-                              `seats a committee can lose (shardSize ${shardSize} - quorum ${quorum})`,
+                concentration.push(
+                    `${kind} ${name} runs ${n} of ${launch.length} launch validators, more than the ${groupCap} ` +
+                        `seats a committee can lose (shardSize ${shardSize} - quorum ${quorum})`,
                 )
             }
-            // One validator, one vote (quorumThreshold counts signatures). The
-            // cap above already implies this; it is checked on its own so a
-            // change to either rule cannot loosen the other
+            // One validator, one vote (quorumThreshold counts signatures)
             const seats = Math.min(n, committeeSeats)
             if (committeeSeats > 0 && seats * 3 > committeeSeats) {
-                out.push(
+                concentration.push(
                     `${kind} ${name} can hold ${seats} of the ${committeeSeats} first-committee votes, ` +
                         "more than a third of the voting power",
                 )
             }
         }
     }
-    // A region is not one party, so it is not held to the committee cap; a
-    // third of the set in one region is still one outage from a stall
     const regionReasons: string[] = []
     for (const [name, n] of Object.entries(regionCounts)) {
         if (launch.length > 0 && n * 3 >= launch.length) {
             regionReasons.push(`region ${name} hosts ${n} of ${launch.length} launch validators, a third or more of the set`)
         }
     }
-    reasons.push(...regionReasons)
+    concentration.push(...regionReasons)
     warnings.push(...concentration)
     return {
         entries,
@@ -507,9 +498,9 @@ export function missingOwnerWarnings(genesis: { properties?: unknown } | null, t
  * One owner, operator, provider or region holding a third or more of block
  * 0's stake. Stake weighs no consensus vote, but it weighs the governance
  * tally once networkGovernance is on, where more than a third is a veto and
- * two thirds pass a proposal alone. A provider or region share is a NO-GO
- * reason; an owner or operator share is concentration, reported as a
- * warning, since a party may hold as many seats as it buys.
+ * two thirds pass a proposal alone. Every share is concentration, reported
+ * as a warning, since a party may hold as many seats as it buys on the
+ * hosts it has.
  */
 export function stakeShare(
     rows: ValidatorRow[],
@@ -549,8 +540,7 @@ export function stakeShare(
         for (const [name, sum] of sums) {
             if (sum * 3n >= total) {
                 const percent = Number((sum * 10000n) / total) / 100
-                const out = kind === "owner" || kind === "operator" ? concentration : reasons
-                out.push(`${kind} ${name} holds ${sum} of the ${total} block 0 stake (${percent}%), a third or more`)
+                concentration.push(`${kind} ${name} holds ${sum} of the ${total} block 0 stake (${percent}%), a third or more`)
             }
         }
     }
@@ -1439,11 +1429,10 @@ export function launchPlanChecks(input: LaunchPlanInput): PlanCheck[] {
     const quorum = quorumThreshold(input.shardSize)
     const genesisReasons = mainnetGenesisReasons(input.genesis)
     const forkReasons = mainnetForkReasons(input.genesis)
+    const entryReasons = table.reasons
     const regional = new Set(table.regionReasons)
-    const groupReasons = table.reasons.filter(r => !regional.has(r))
-    const capReasons = groupReasons.filter(r => / runs \d+ of \d+ launch validators; the cap is /.test(r))
-    const powerReasons = groupReasons.filter(r => r.includes("of the voting power"))
-    const entryReasons = groupReasons.filter(r => !capReasons.includes(r) && !powerReasons.includes(r))
+    const providerNotes = table.concentration.filter(r => r.startsWith("provider "))
+    const partyNotes = table.concentration.filter(r => !regional.has(r) && !providerNotes.includes(r))
     if (table.missingRegion.length > 0) {
         entryReasons.push(`${table.missingRegion.length} launch validators have no region: ${table.missingRegion.join(", ")}`)
     }
@@ -1486,15 +1475,14 @@ export function launchPlanChecks(input: LaunchPlanInput): PlanCheck[] {
                 : [],
         ),
         check("validator table", entryReasons),
-        check("provider cap", capReasons),
-        check("voting power per provider", powerReasons),
         {
             name: "owner and operator concentration",
             ok: true,
             advisory: true,
-            details: [...missingOwnerWarnings(input.genesis, table), ...table.concentration, ...share.concentration],
+            details: [...missingOwnerWarnings(input.genesis, table), ...partyNotes, ...share.concentration],
         },
-        check("region share", table.regionReasons),
+        { name: "provider concentration", ok: true, advisory: true, details: providerNotes },
+        { name: "region share", ok: true, advisory: true, details: table.regionReasons },
         check("stake share", share.reasons),
         check(
             "pinned identities",
@@ -1877,7 +1865,7 @@ async function runPlan(
         console.log(
             `operators: ${JSON.stringify(table.operatorCounts)} providers: ${JSON.stringify(table.providerCounts)} ` +
                 `owners: ${JSON.stringify(table.ownerCounts)} regions: ${JSON.stringify(table.regionCounts)} ` +
-                `provider cap ${table.groupCap} of ${table.committeeSeats} first-committee seats`,
+                `concentration bound ${table.groupCap} of ${table.committeeSeats} first-committee seats`,
         )
     }
     return checks.every(c => c.ok) ? 0 : 1
@@ -2075,7 +2063,7 @@ async function main(): Promise<number> {
         }
         console.log(
             `operators: ${JSON.stringify(decision.operatorCounts)} providers: ${JSON.stringify(decision.providerCounts)} ` +
-                `owners: ${JSON.stringify(decision.ownerCounts)} regions: ${JSON.stringify(decision.regionCounts)} provider cap ${decision.groupCap}`,
+                `owners: ${JSON.stringify(decision.ownerCounts)} regions: ${JSON.stringify(decision.regionCounts)} concentration bound ${decision.groupCap}`,
         )
         for (const w of decision.warnings) console.log(`warning: ${w}`)
         if (decision.go) {
