@@ -908,6 +908,12 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 			echo "❌ Could not check that the database is empty (or the check timed out after 30s); not running migration:run"
 			exit 1
 		fi
+		# The node's own boot check creates the `migrations` table before it
+		# refuses, so a database that holds only that table, with no row, is
+		# still an empty one.
+		if [[ "${tables}" == "1" ]] && [[ "$(docker exec -e PGCONNECT_TIMEOUT=10 -e PGOPTIONS="-c statement_timeout=20000" postgres_"${PG_PORT}" timeout 30 psql -U demosuser -d demos -tAc "SELECT count(*) FROM migrations" 2>/dev/null)" == "0" ]]; then
+			tables=0
+		fi
 		if [[ "${tables}" -ne 0 ]]; then
 			[[ -n "${if_empty}" ]] && return 0
 			echo "❌ The database still has ${tables} table(s) in the public schema, so the wipe did not take effect"

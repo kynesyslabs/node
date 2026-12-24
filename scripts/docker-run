@@ -703,6 +703,13 @@ if [[ "$SUBCOMMAND" == "up" && ( "$WIPE_VOLUMES" == "true" || "$STARTS_NODE" == 
         # The probe is bounded (connect, query, and `timeout` for a server that
         # accepts and then stops answering): a hang must not stall the launcher.
         TABLE_COUNT="$("${COMPOSE[@]}" exec -T postgres sh -c 'PGCONNECT_TIMEOUT=10 PGOPTIONS="-c statement_timeout=20000" timeout 30 psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema()"')" || TABLE_COUNT=""
+        # The node's own boot check creates the `migrations` table before it
+        # refuses, so a database that holds only that table, with no row, is
+        # still an empty one.
+        if [[ "$TABLE_COUNT" == "1" ]]; then
+            MIGRATION_ROWS="$("${COMPOSE[@]}" exec -T postgres sh -c 'PGCONNECT_TIMEOUT=10 PGOPTIONS="-c statement_timeout=20000" timeout 30 psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM migrations"' 2>/dev/null)" || MIGRATION_ROWS=""
+            [[ "$MIGRATION_ROWS" == "0" ]] && TABLE_COUNT=0
+        fi
         if [[ ! "$TABLE_COUNT" =~ ^[0-9]+$ ]]; then
             if [[ "$WIPE_VOLUMES" == "true" ]]; then
                 echo "ERROR: --clean could not check that the database is empty (or the check timed out after 30s); not running migration:run." >&2

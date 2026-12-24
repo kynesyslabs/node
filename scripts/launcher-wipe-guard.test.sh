@@ -125,6 +125,11 @@ compose)
         fi
         exit 0 ;;
     exec)
+        # the row count of the `migrations` table: no such table unless the case sets it
+        if [[ "$*" == *"FROM migrations"* ]]; then
+            [[ -n "${STUB_MIGRATIONS_ROWS:-}" ]] && { echo "$STUB_MIGRATIONS_ROWS"; exit 0; }
+            exit 1
+        fi
         psql_hang "$*"
         [[ "${STUB_FAIL_PSQL:-0}" == 1 ]] && exit 1
         if [[ -n "${STUB_PSQL_TABLES:-}" ]]; then echo "$STUB_PSQL_TABLES"; exit 0; fi
@@ -164,6 +169,10 @@ exec)
         if [[ "$*" == *"ALTER USER demosuser WITH PASSWORD"* ]]; then
             echo "SET PASSWORD" >>"$STUB_ST/calls.log"
             exit 0
+        fi
+        if [[ "$*" == *"FROM migrations"* ]]; then
+            [[ -n "${STUB_MIGRATIONS_ROWS:-}" ]] && { echo "$STUB_MIGRATIONS_ROWS"; exit 0; }
+            exit 1
         fi
         psql_hang "$*"
         [[ "${STUB_FAIL_PSQL:-0}" == 1 ]] && exit 1
@@ -295,7 +304,7 @@ check() {
     LAST_OUT="$out"
 }
 
-start_case() { N=$((N + 1)); unset STUB_FAIL_DOWN STUB_FAIL_VOLRM STUB_FAIL_RM STUB_SUDO_OK STUB_FAIL_PSQL STUB_PSQL_TABLES STUB_HANG_PSQL STUB_HANG_UP STUB_NO_NODE PG_HOST PG_USER PG_PASSWORD PG_DATABASE CHECK_TIMEOUT; new_world; }
+start_case() { N=$((N + 1)); unset STUB_MIGRATIONS_ROWS STUB_FAIL_DOWN STUB_FAIL_VOLRM STUB_FAIL_RM STUB_SUDO_OK STUB_FAIL_PSQL STUB_PSQL_TABLES STUB_HANG_PSQL STUB_HANG_UP STUB_NO_NODE PG_HOST PG_USER PG_PASSWORD PG_DATABASE CHECK_TIMEOUT; new_world; }
 
 # the migration must have been given the launcher's own container as its database
 expect_pinned_connection() {
@@ -361,6 +370,16 @@ check "docker-run up -d (no --clean) on a populated database -> never migrates" 
 # A new instance starts on an empty database: `up` creates the schema itself
 start_case
 check "docker-run up -d (no --clean) on an empty database -> migrates once" ok 1 "$W/scripts/docker-run" up -d
+
+# A start that failed at the node's boot check left an empty `migrations` table
+start_case; export STUB_PSQL_TABLES=1 STUB_MIGRATIONS_ROWS=0
+check "docker-run up -d: only an empty migrations table -> migrates once" ok 1 "$W/scripts/docker-run" up -d
+
+start_case; export STUB_PSQL_TABLES=1 STUB_MIGRATIONS_ROWS=3
+check "docker-run up -d: migrations table with rows -> never migrates" ok 0 "$W/scripts/docker-run" up -d
+
+start_case; export STUB_PSQL_TABLES=1
+check "docker-run up -d: one table that is not migrations -> never migrates" ok 0 "$W/scripts/docker-run" up -d
 
 start_case
 check "docker-run up -d postgres (node not started) on an empty database -> never migrates" ok 0 "$W/scripts/docker-run" up -d postgres
@@ -499,6 +518,12 @@ check "run (plain start) on a populated database -> never migrates" ok 0 "$W/scr
 # A new install starts on an empty database: the plain start creates the schema
 start_case; mkdir -p "$W/postgres_5332"; : >"$W/postgres_5332/docker-compose.yml"
 check "run (plain start) on an empty database -> migrates once" ok 1 "$W/scripts/run" -t -m
+
+start_case; mkdir -p "$W/postgres_5332"; : >"$W/postgres_5332/docker-compose.yml"; export STUB_PSQL_TABLES=1 STUB_MIGRATIONS_ROWS=0
+check "run (plain start): only an empty migrations table -> migrates once" ok 1 "$W/scripts/run" -t -m
+
+start_case; mkdir -p "$W/postgres_5332"; : >"$W/postgres_5332/docker-compose.yml"; export STUB_PSQL_TABLES=1 STUB_MIGRATIONS_ROWS=3
+check "run (plain start): migrations table with rows -> never migrates" ok 0 "$W/scripts/run" -t -m
 
 start_case; seed_datadir; export STUB_FAIL_RM=1
 check "run -b true (restore): data dir removal fails -> stops before migrate" fail 0 "$W/scripts/run" -b true -t -m
