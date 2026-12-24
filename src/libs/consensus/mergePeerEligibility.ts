@@ -4,6 +4,7 @@ import { getSharedState } from "src/utilities/sharedState"
 import log from "src/utilities/logger"
 import { getStakedSet } from "./stakedSet"
 import { getEligiblePool } from "./v2/routines/getShard"
+import { validatorsRequired } from "@/config/requireValidators"
 
 function describe(e: unknown): string {
     return e instanceof Error ? e.message : String(e)
@@ -14,7 +15,7 @@ function describe(e: unknown): string {
  * shard selection itself would admit.
  *
  *  1. In the active validator set at the local head.
- *  2. The set is empty and `DEMOS_REQUIRE_VALIDATORS` is not "true": a bare
+ *  2. The set is empty and `DEMOS_REQUIRE_VALIDATORS` is "false": a bare
  *     development network has no validator rows (they are seeded only from a
  *     snapshot), so shard selection falls back to the nodes it can see, and
  *     the merge must do the same or every node would know only its own pool.
@@ -49,7 +50,7 @@ export async function isMergePeerEligible(sender: string): Promise<boolean> {
         }
         if (
             activeCount === 0 &&
-            process.env.DEMOS_REQUIRE_VALIDATORS !== "true"
+            !validatorsRequired()
         ) {
             return (
                 id === getSharedState.publicKeyHex?.toLowerCase() ||

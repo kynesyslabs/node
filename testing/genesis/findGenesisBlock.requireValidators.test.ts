@@ -116,25 +116,22 @@ afterAll(() => {
 })
 
 describe("findGenesisBlock and DEMOS_REQUIRE_VALIDATORS", () => {
-    it("refuses a mainnet chain id when the variable is unset", async () => {
-        delete process.env.DEMOS_REQUIRE_VALIDATORS
+    it("refuses a mainnet chain id when the variable is false", async () => {
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
         const message = await bootMessage(4242)
         expect(message).toContain("Refusing to boot")
         expect(message).toContain(REFUSAL)
     })
 
-    it("refuses a mainnet chain id when the variable is false", async () => {
-        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
-        expect(await bootMessage(4242)).toContain(REFUSAL)
-    })
-
-    it("gets past the check on a mainnet chain id when the variable is true", async () => {
+    it("gets past the check on a mainnet chain id when the variable is unset or true", async () => {
+        delete process.env.DEMOS_REQUIRE_VALIDATORS
+        expect(await bootMessage(4242)).not.toContain(REFUSAL)
         process.env.DEMOS_REQUIRE_VALIDATORS = "true"
         expect(await bootMessage(4242)).not.toContain(REFUSAL)
     })
 
     it("reports every missing setting of a mainnet chain id in one refusal", async () => {
-        delete process.env.DEMOS_REQUIRE_VALIDATORS
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
         const { Config } = await import("src/config")
         // The loaded config is frozen; rebuild it with PROD off, then put it back
         process.env.PROD = "false"
@@ -150,7 +147,7 @@ describe("findGenesisBlock and DEMOS_REQUIRE_VALIDATORS", () => {
     })
 
     it("does not apply the check to the testnet or the devnet", async () => {
-        delete process.env.DEMOS_REQUIRE_VALIDATORS
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
         for (const id of [1, 1337]) {
             expect(await bootMessage(id)).not.toContain(REFUSAL)
         }
@@ -181,8 +178,8 @@ describe("findGenesisBlock on a fresh start", () => {
 })
 
 describe("findGenesisBlock on a stored block 0 and DEMOS_REQUIRE_VALIDATORS", () => {
-    it("refuses a block 0 on a mainnet chain id when the variable is unset", async () => {
-        delete process.env.DEMOS_REQUIRE_VALIDATORS
+    it("refuses a block 0 on a mainnet chain id when the variable is false", async () => {
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
         const message = await restartMessage(4242)
         expect(message).toContain("Refusing to boot")
         expect(message).toContain(REFUSAL)

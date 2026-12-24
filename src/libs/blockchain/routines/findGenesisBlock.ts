@@ -58,6 +58,7 @@ import {
     loadShardSizeFromGenesisBlock,
     readGenesisShardSize,
 } from "@/libs/consensus/genesisShardSize"
+import { validatorsRequired } from "@/config/requireValidators"
 
 function getLatestGCRRecoveryData() {
     if (!Config.getInstance().core.restore) {
@@ -138,11 +139,6 @@ function applyRecoveryData(genesisData, recoveryGenesis) {
     genesisData["balances"] = Object.entries(finalBalances)
 }
 
-/** Read as getShard and peerlistMerge read it: only the exact string "true" switches it on. */
-function requireValidatorsEnabled(): boolean {
-    return process.env.DEMOS_REQUIRE_VALIDATORS === "true"
-}
-
 /**
  * The genesis file's data, or `fallback` when no file was read (`undefined`).
  * A file that holds JSON `null` is still data, so only `undefined` falls back.
@@ -162,7 +158,7 @@ function bootSettingProblems(pin: string, chainId: unknown): string[] {
         env: process.env,
         prod: Config.getInstance().core.prod,
         xffMode: configuredXffMode(),
-        requireValidators: requireValidatorsEnabled(),
+        requireValidators: validatorsRequired(),
     })
 }
 

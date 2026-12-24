@@ -191,6 +191,11 @@ RUN if [ "$PRUNE_MODULES" = "true" ]; then \
         echo "node_modules size after prune:  $(du -sh node_modules | cut -f1)"; \
     fi
 
+# Makes the files copied from the checkout readable by the node's non-root
+# user, whatever file modes the build host has. Only files that are not
+# already readable by everyone are changed; node_modules is skipped.
+RUN find /app -path /app/node_modules -prune -o ! -perm -a+r -exec chmod a+rX {} +
+
 # =============================================================================
 # Stage 2: runtime
 # Minimal image with only what the node needs at run time. Runs as non-root.

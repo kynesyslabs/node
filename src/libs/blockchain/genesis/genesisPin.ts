@@ -118,11 +118,11 @@ export function devModeProblem(prod: boolean, chainId: unknown): string | null {
 }
 
 /**
- * A node on a mainnet chain id runs with DEMOS_REQUIRE_VALIDATORS=true. Without
- * it the shard selection and the peerlist merge fall back to every online peer
+ * A node on a mainnet chain id does not run with DEMOS_REQUIRE_VALIDATORS=false.
+ * With it the shard selection and the peerlist merge fall back to every online peer
  * when the validator set is empty, which is acceptable on a test network only.
- * `requireValidators` is the value those paths read: the variable is exactly
- * "true".
+ * `requireValidators` is the value those paths read: on unless the variable is
+ * exactly "false".
  */
 export function requireValidatorsProblem(
     requireValidators: boolean,

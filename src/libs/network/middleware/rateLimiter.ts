@@ -26,6 +26,7 @@ import {
     RATE_LIMIT_MAX_TRACKED_COUNTERS,
     RATE_LIMIT_VERIFIES_IN_FLIGHT,
 } from "@/utilities/constants"
+import { validatorsRequired } from "@/config/requireValidators"
 
 /** Separates the bucket name from the client IP in a counter key. */
 const BUCKET_SEPARATOR = "|"
@@ -949,7 +950,7 @@ export class RateLimiter {
         if (
             this.validatorKeys.size === 0 &&
             this.noValidatorRows &&
-            process.env.DEMOS_REQUIRE_VALIDATORS !== "true"
+            !validatorsRequired()
         ) {
             return !!PeerManager.getInstance().getPeer(publicKey)
         }

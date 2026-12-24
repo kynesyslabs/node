@@ -19,6 +19,7 @@ import {
     stakedAtParent,
     tallyReports,
 } from "./peerlistEvidence"
+import { validatorsRequired } from "@/config/requireValidators"
 
 export const MERGE_PEERLIST_MAX_ENTRIES_PER_PEER = 1000
 /** Entries of one report that are read before the rest is ignored. */
@@ -425,7 +426,7 @@ export async function computeMergedPeerlist(
         // getEligiblePool, subsequent shard selection without a stake.
         // Tolerated only for bootstrap/dev networks, where there is no
         // validator set to filter against yet.
-        if (process.env.DEMOS_REQUIRE_VALIDATORS === "true") {
+        if (validatorsRequired()) {
             throw new Error(
                 "[peerlistMerge] no active validators AND DEMOS_REQUIRE_VALIDATORS=true; refusing to commit an unfiltered peerlist",
             )

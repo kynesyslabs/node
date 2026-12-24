@@ -13,6 +13,7 @@ import { DEFAULT_CONFIG } from "./defaults"
 import type { AppConfig, ForkScheduleMismatchPolicy } from "./types"
 import { validateBuildProvenance, validateExposedUrl } from "./nodeUrl"
 import { NODE_VERSION } from "../utilities/nodeVersion"
+import { validatorsRequired } from "./requireValidators"
 
 // Ensure .env is loaded before reading any env vars.
 // This must happen here (not in index.ts) because ES module imports
@@ -233,8 +234,7 @@ export function loadConfig(): Readonly<AppConfig> {
                     EnvKey.FORK_SCHEDULE_MISMATCH_POLICY,
                     d.core.forkScheduleMismatchPolicy,
                 ),
-                // Read as getShard reads it: only the exact string switches it on
-                process.env[EnvKey.DEMOS_REQUIRE_VALIDATORS] === "true",
+                validatorsRequired(),
             ),
         },
 
@@ -637,7 +637,7 @@ function parseSignalingRegisterMode(raw: string): "transitional" | "strict" {
  * silently give an operator who typed "abstian" the opposite of what they meant.
  *
  * `warn` is for devnets and testnets. A mainnet validator (the one setting
- * that marks it, DEMOS_REQUIRE_VALIDATORS=true) that kept voting on another
+ * that marks it, DEMOS_REQUIRE_VALIDATORS, on by default) that kept voting on another
  * fork schedule inside the pre-activation window would sign blocks its
  * peers reject at the activation height, so the pair is refused.
  */

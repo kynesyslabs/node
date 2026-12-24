@@ -19,6 +19,7 @@ import { quorumThreshold } from "../quorum"
 import { isForkActive } from "@/forks/forkGates"
 import { setCommitteeOffline } from "@/features/metrics/consensusMetrics"
 import getCommonValidatorSeed from "./getCommonValidatorSeed"
+import { validatorsRequired } from "@/config/requireValidators"
 
 // The eligible pool is a pure function of on-chain state at a given
 // block, so it is memoised per block number. Sync verification walks
@@ -168,7 +169,7 @@ function localViewFallback(): string[] {
 
 /** Throw when strict mode forbids operating without an active validator set. */
 function assertValidatorsNotRequired(reason: string): void {
-    if (process.env.DEMOS_REQUIRE_VALIDATORS === "true") {
+    if (validatorsRequired()) {
         throw new Error(
             `[getShard] ${reason} AND DEMOS_REQUIRE_VALIDATORS=true; refusing to operate`,
         )

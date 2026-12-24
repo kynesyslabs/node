@@ -1,86 +1,374 @@
 {
-    "properties": {
-        "id": 8587492,
-        "name": "DEMOS",
-        "currency": "DEM",
-        "shardSize": 10
+  "properties": {
+    "id": 8587492,
+    "name": "DEMOS",
+    "currency": "DEM",
+    "shardSize": 10,
+    "sudoPubkey": "0x3427c24bfe6ef8aaaec95adfb08447b8e7a9a5a5ab758797960760630c09cbf4"
+  },
+  "mutables": {
+    "minBlocksForValidationOnlineStatus": 4
+  },
+  "forks": {
+    "osDenomination": {
+      "activationHeight": 0
     },
-    "mutables": {
-        "minBlocksForValidationOnlineStatus": 4
+    "nonceEnforcement": {
+      "activationHeight": 0
     },
-    "forks": {
-        "osDenomination": {
-            "activationHeight": 0
+    "signatureDomain": {
+      "activationHeight": 0
+    },
+    "editBinding": {
+      "activationHeight": 0
+    },
+    "nonceIntegrity": {
+      "activationHeight": 0
+    },
+    "quorumParity": {
+      "activationHeight": 0
+    },
+    "committeeBinding": {
+      "activationHeight": 0
+    },
+    "commitLock": {
+      "activationHeight": 0
+    },
+    "finalityProofs": {
+      "activationHeight": 0
+    },
+    "identityCarryover": {
+      "activationHeight": 0
+    },
+    "stakeApplyChecks": {
+      "activationHeight": 0
+    },
+    "txTypeAllowList": {
+      "activationHeight": 0
+    },
+    "instantMessagingBinding": {
+      "activationHeight": 0
+    },
+    "genesisTxBinding": {
+      "activationHeight": 0
+    },
+    "nativeSendBinding": {
+      "activationHeight": 0
+    },
+    "feeBinding": {
+      "activationHeight": 0
+    },
+    "feePayerBinding": {
+      "activationHeight": 0
+    },
+    "txShapeBinding": {
+      "activationHeight": 0
+    },
+    "committeeEvidence": {
+      "activationHeight": 0
+    },
+    "storageMetadataCap": {
+      "activationHeight": 0
+    },
+    "storageAclCap": {
+      "activationHeight": 0
+    },
+    "uniformTxFee": {
+      "activationHeight": 0
+    },
+    "mempoolBalanceCheck": {
+      "activationHeight": 0
+    },
+    "blockCaps": {
+      "activationHeight": 0
+    },
+    "releasedTxSet": {
+      "activationHeight": 0
+    },
+    "ed25519SmallOrderRefusal": {
+      "activationHeight": 0
+    },
+    "secretaryPassOver": {
+      "activationHeight": 0
+    },
+    "unpinnedCommittee": {
+      "activationHeight": 0
+    },
+    "telegramSenderBinding": {
+      "activationHeight": 0
+    },
+    "xmRemoveCanonical": {
+      "activationHeight": 0
+    },
+    "tokenStakingGate": {
+      "activationHeight": 0
+    },
+    "tokenStaking": {
+      "activationHeight": 0
+    },
+    "nftValidatorGating": {
+      "activationHeight": 0
+    },
+    "seatHolderChallenge": {
+      "activationHeight": 0
+    },
+    "canonicalTxAmounts": {
+      "activationHeight": 0
+    },
+    "phaseReplySigning": {
+      "activationHeight": 0
+    },
+    "l2psBatchSeats": {
+      "activationHeight": 0
+    },
+    "l2psSettlement": {
+      "activationHeight": 0
+    },
+    "l2psSettlementBinding": {
+      "activationHeight": 0
+    },
+    "l2psSubnetCap": {
+      "activationHeight": 0
+    },
+    "gasFeeSeparation": {
+      "activationHeight": 0,
+      "treasuryAddress": "0x2c026d3e915f0943b917254a77b9e8cd4966b9b5b1a66322d63d3b3899f13d45"
+    },
+    "web2ProofBinding": {
+      "activationHeight": 0
+    },
+    "tlsnProofEnforcement": {
+      "activationHeight": 0
+    },
+    "l2psGate": {
+      "activationHeight": null
+    },
+    "tlsnDisabled": {
+      "activationHeight": null
+    },
+    "tlsnVerified": {
+      "activationHeight": 0,
+      "notaryKeys": [
+        {
+          "id": "demos-notary-1",
+          "alg": "k256",
+          "hex": "03af40a69bfdcd26f8f715184b948f483273bbd878c8566fe82cc292490e81c7a4"
         },
-        "gasFeeSeparation": {
-            "activationHeight": null,
-            "treasuryAddress": "0xf7a1c3417e39563ca8f63f2e9a9ba08890888695768e95e22026e6f942addf23"
+        {
+          "id": "demos-notary-standby",
+          "alg": "k256",
+          "hex": "037e72d20f348789c3c57ce045ad9f7f8e17b9bc435df185f6444aec3ae27ed0a0"
         }
+      ],
+      "verifierWasmSha256": "5ed9774dd485266227b633504beba4cb3bed47c26af01b817ed128ce8517e455",
+      "maxPresentationBytes": 65536,
+      "freshnessWindowSec": 3600,
+      "futureSkewSec": 60
     },
-    "balances": [
-        [
-            "0x1628e929d5105bbc2c53e386f9e3b6393b3e630b63757409025cacae95bc45c9",
-            "230000000000000000"
-        ],
-        [
-            "0x6c7c089b60f1a077ea63a6bdd4c7e24cda47ed38e2cde5c9140e00ac2d14d700",
-            "160000000000000000"
-        ],
-        [
-            "0x0e896c3d82ccb723cfee6ef514e6828e98b4ef1267bbdfd8f1baaf31000e22c6",
-            "30000000000000000"
-        ],
-        [
-            "0x404aaf4c9b6875552a21987e2d841a822529b346b6b0820f9107daa758cd1aa6",
-            "100000000000000000"
-        ],
-        [
-            "0xa90b8c4df9127fc14e6745edae4aae5675f5c047a7c071b2a0c8fde0784d65f8",
-            "300000000000000000"
-        ],
-        [
-            "0x2ad5030c32f3b5e4b4a5de68254dbb889046fd012c3dc3a1f58bf1ce26620e21",
-            "140000000000000000"
-        ],
-        [
-            "0x11dced2f2ce8ebd2f1eac8ff28da1680445a4464839ff9b096ff93227c2378d2",
-            "40000000000000000"
-        ]
+    "xmProofBinding": {
+      "activationHeight": 0
+    },
+    "storageFeeSettlement": {
+      "activationHeight": 0
+    },
+    "referenceBlockRoom10": {
+      "activationHeight": 0
+    },
+    "keylessWeb2Identity": {
+      "activationHeight": 0
+    },
+    "peerlistFloor": {
+      "activationHeight": 0
+    },
+    "zkProofBudget": {
+      "activationHeight": 0
+    },
+    "tlsnProofBudget": {
+      "activationHeight": 0
+    },
+    "executedTxsOnly": {
+      "activationHeight": 0
+    },
+    "zkEnrollmentBinding": {
+      "activationHeight": 0
+    },
+    "identityQuorum": {
+      "activationHeight": 0
+    },
+    "zkCanonicalSignals": {
+      "activationHeight": 0
+    },
+    "atomicWork": {
+      "activationHeight": null
+    },
+    "canonicalSigners": {
+      "activationHeight": null
+    },
+    "networkGovernance": {
+      "activationHeight": null
+    },
+    "telegramBotKeys": {
+      "activationHeight": 0,
+      "bots": [
+        "0x84c1260444ec40bb6b9644380e621f91b13bc937257806389ca1b13f13d970ad",
+        "0x06e1c786fc5f6182c6828dd1adbf24ac26320cfb721ed33d1b63f3afd215c697",
+        "0xc7f0af3241f2939f9c22dd528458ed923ea8fafdc47b47e5a2b7423c7c135f33",
+        "0xa733dff4a7b24af1146d59134fcf7658d20af424a8d7a03734bb72a03c7d6404"
+      ]
+    },
+    "tlsnRefusalAccounting": {
+      "activationHeight": 0
+    }
+  },
+  "snapshot": {
+    "manifestSha256": "1d6a2956445cdc7d79734573850ad4a13c13aa7a5d85b2431d73f9f7e5d71728"
+  },
+  "balances": [
+    [
+      "0x1628e929d5105bbc2c53e386f9e3b6393b3e630b63757409025cacae95bc45c9",
+      "230000000000000000"
     ],
-    "timestamp": "1692734616",
-    "status": "confirmed",
-    "validators": [
-        {
-            "address": "0xc8bc5866fecf583bc1232f04fa54fd2c5a6f7c15b91c517ac60f468cdc0b8c82",
-            "status": "2",
-            "connection_url": "https://node2.demos.sh",
-            "staked_amount": "1000000000000000000",
-            "first_seen": 0,
-            "valid_at": 0
-        },
-        {
-            "address": "0x24c664d9ef529f798e979357c6a7a01088226eefe05cfdb77fb42841f771e156",
-            "status": "2",
-            "connection_url": "https://node3.demos.sh",
-            "staked_amount": "1000000000000000000",
-            "first_seen": 0,
-            "valid_at": 0
-        },
-        {
-            "address": "0x62f54cefb244538498b18687dbbb7faeb607b9ea51e8d9bcb952fd038b89ece9",
-            "status": "2",
-            "connection_url": null,
-            "staked_amount": "1000000000000000000",
-            "first_seen": 0,
-            "valid_at": 0
-        },
-        {
-            "address": "0xe6313748a6bbd8e0ebdb578ca0df5f050711819c8dba291930969f72a7f5cdac",
-            "status": "2",
-            "connection_url": null,
-            "staked_amount": "1000000000000000000",
-            "first_seen": 0,
-            "valid_at": 0
-        }
+    [
+      "0x6c7c089b60f1a077ea63a6bdd4c7e24cda47ed38e2cde5c9140e00ac2d14d700",
+      "160000000000000000"
+    ],
+    [
+      "0x0e896c3d82ccb723cfee6ef514e6828e98b4ef1267bbdfd8f1baaf31000e22c6",
+      "30000000000000000"
+    ],
+    [
+      "0x404aaf4c9b6875552a21987e2d841a822529b346b6b0820f9107daa758cd1aa6",
+      "100000000000000000"
+    ],
+    [
+      "0xa90b8c4df9127fc14e6745edae4aae5675f5c047a7c071b2a0c8fde0784d65f8",
+      "300000000000000000"
+    ],
+    [
+      "0x2ad5030c32f3b5e4b4a5de68254dbb889046fd012c3dc3a1f58bf1ce26620e21",
+      "140000000000000000"
+    ],
+    [
+      "0x11dced2f2ce8ebd2f1eac8ff28da1680445a4464839ff9b096ff93227c2378d2",
+      "40000000000000000"
+    ],
+    [
+      "0x2c026d3e915f0943b917254a77b9e8cd4966b9b5b1a66322d63d3b3899f13d45",
+      "0"
     ]
+  ],
+  "timestamp": "1798131600",
+  "status": "confirmed",
+  "validators": [
+    {
+      "address": "0x2294f976c596c081134bfcfb88b163104f92c0d03c24725f2d1d2f8c71a8243f",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "4jCLdgAGA5ra1wGcrNrqqCby5fVEpW8PvvdXCNJWErjP",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "5zLanNQUc4MEZEFY3Ep6Aigg5HjLgDoEoYkfaH5cFwq1t7LAe3i1ikZJFBfmwSKRgowqj7HmNCBsfBmTB1oVFFa"
+    },
+    {
+      "address": "0x546e328193d550d5fa70c16a1a261e67bc8a45305f68a8f77ce578d2ea03a701",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "6129TwyaWtTrC29T1mwDeLUQV99hVu1jiXR8yhqMBoZf",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "37ZS6eaWkCabiz2uRoJyKB9Pjwtdv5ckEfnuturwShgzzewY3vySpaZqEb8itwnbPfUWqmsz2Mr1gexHEjPFnqtK"
+    },
+    {
+      "address": "0xb2b4f3d83e6b90a01796efd55ffb2e094d2a847656ad80fef552ed7f994b81a3",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "HUDgv4CzV1qrMgGpotUckVRmLaTwxrem4L4abveXXyKV",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "5fyZNGBaWbvegaxamSR3i39i4HBMhAVNkVFoFZ5LKc4UzQJq9JjcfqPVz1ZCV2EuKwsJKftHcoJYzUqjgiK88YrD"
+    },
+    {
+      "address": "0xdf57f37303510822e84f6d46b687def3b8e4b3db5d229bb88380c759d8a6d2c9",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "3ntMQwVdE1yKrQpuCQZXUwoqb4eVpifbm4wckp67i3va",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "25ZDzAoiakUv78oDWpq68ierQ9vmQhh8bZB8sMxCPz8TSgvpuLvk3GdZbEn9ou3j24RG4g89wL5H62JsJB1yy5Ak"
+    },
+    {
+      "address": "0x11798b111bacf7a26fef9d81d69e9007e1c59131fadde7eb22f3a96e8df04a75",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "3zqQpfYSXJJBfck7smF9nqhRBfCaDrNQ9wTw1t1XQYQj",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "5xrZqpWyytSFMnuMSwmLHpRjonBzHMsLtvBDiXGQEq5RYBFQbFph2W41thVUsDgHrAEkSKASyWbUs1WuvPosJn1f"
+    },
+    {
+      "address": "0x0d87b2216538deedcdd23c1349cb5447a70bad3579bf9b5c7c2900bcf2e4738f",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "9FaJVP5xXW725mweA7reLGHr8VXQznnZyB19NRT3wS61",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "qSDeM85Fh2PAgK9PGBeuCNrUd8bFE4ySCkm2WTs3w2nMnf2mUKjvXK52dohmj4HQ2tVxjyjn2ceTxa2AngQgZ9C"
+    },
+    {
+      "address": "0xd71c5772c8785dfec6dc91c2b6cc39c1bd8555d5ec577178cdcd9e13cde4c31b",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "HXm39YweyGmtz2QXihupNqkZWZihF7pYuH5qwk34Th8B",
+      "nft_owner": "uWgHabk4xKePexbvac1ff4yLBwsTWiyUhCtc2Ji51sT",
+      "nft_proof_tx": "3oebhpjJ1vmMJ9xiFyKPMkwBMZrY2kZ2N16yBuYLu41XjhvFWSrMkcYmZCQfo3FtDsYufNpiio9idYyaB6wJFhUD"
+    },
+    {
+      "address": "0x9927e5aa5c45d2d32a46b6f4eca89ae72c9e9440c6b80d3fe61b6a5a4127a167",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "23V7N8E6y987Q7saG5RjjT4bYJcAFLnzKfr5Z3ETm8Bx",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "38WeYP2hqv628S6E2YydcGu4jow5zvTzyJA6VsD2FLNi1rP9u14QPrxSobKCZy4uM8DkHzLYG1TYMLtqYzhdAmVS"
+    },
+    {
+      "address": "0x6327461ff19aa2279b7493eac8b4d967d8a4508f8d8b98a25eaa416a6ca3038d",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "2ETGpqGifwHkoTBofV44V1BHYm7gknkVsAnWiH39PSjY",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "28ieSNvQXk9hzefyE9KWjrNAjpEPRidXSHcn9mG8QaJZCcuUkg6sPHMmr5DPbjw8j5aVy5qDvBoyvx3MQ76TfVQr"
+    },
+    {
+      "address": "0xf92d905c336ee2b9eb13356bace0e24919e06e73cd1b631614eb9fcff6278665",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "2bK5cHu1kbFwd9n5d6QTHdz3Goj8naiSUKrC2wnopqTC",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "46KJGbt5VwswLtLvhjnPazW7Ahpw4zeP7d4WAaGAR5QBCeCytnRvtCQM1mSkEgta4y6a6xENrtPTfbw9yraf8Awm"
+    }
+  ]
 }

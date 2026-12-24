@@ -276,12 +276,13 @@ describe("RateLimiter trusted internal requests", () => {
         const req = new Request("http://localhost/")
         await rateLimiter.refreshValidatorKeys()
 
-        expect(rateLimiter.isTrustedInternalRequest(req, "172.25.0.4")).toBe(true)
-        expect(mockGetPeer).toHaveBeenCalledWith("0xpeer")
-
         const previous = process.env.DEMOS_REQUIRE_VALIDATORS
-        process.env.DEMOS_REQUIRE_VALIDATORS = "true"
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
         try {
+            expect(rateLimiter.isTrustedInternalRequest(req, "172.25.0.4")).toBe(true)
+            expect(mockGetPeer).toHaveBeenCalledWith("0xpeer")
+
+            delete process.env.DEMOS_REQUIRE_VALIDATORS
             expect(rateLimiter.isTrustedInternalRequest(req, "172.25.0.4")).toBe(false)
         } finally {
             if (previous === undefined) delete process.env.DEMOS_REQUIRE_VALIDATORS

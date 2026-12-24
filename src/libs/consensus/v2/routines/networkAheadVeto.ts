@@ -2,6 +2,7 @@ import { Peer, PeerManager } from "src/libs/peer"
 import { getSharedState } from "src/utilities/sharedState"
 import { getStakedSet } from "src/libs/consensus/stakedSet"
 import log from "src/utilities/logger"
+import { validatorsRequired } from "@/config/requireValidators"
 
 let vetoActive = false
 
@@ -193,7 +194,7 @@ export async function getAheadValidatorPeers(): Promise<Peer[]> {
         // validator set to filter against, ANY peer claiming a higher block
         // can veto forging or abort a round before voting. Surface it rather
         // than falling back silently.
-        if (process.env.DEMOS_REQUIRE_VALIDATORS === "true") {
+        if (validatorsRequired()) {
             throw new Error(
                 "[networkAheadVeto] no active validators AND DEMOS_REQUIRE_VALIDATORS=true; refusing to operate",
             )
