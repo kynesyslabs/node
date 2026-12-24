@@ -134,7 +134,25 @@ async function heldAllowlistedMints(connection: Connection, owner: PublicKey): P
     return mints
 }
 
+/**
+ * Sends everything written to stdout to stderr from here on, and returns a
+ * writer for the real stdout. The node logger (the allowlist's "loaded N
+ * eligible mints" line among others) writes to stdout, and the seeds file
+ * must hold the JSON document alone.
+ */
+export function reserveStdout(): (text: string) => void {
+    const write = process.stdout.write.bind(process.stdout)
+    process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write
+    console.log = console.error
+    console.info = console.error
+    console.debug = console.error
+    return text => void write(text)
+}
+
 async function main(): Promise<void> {
+    const emit = reserveStdout()
+    const document = (validators: SeedRow[], mnemonics: Record<string, string>) =>
+        emit(`${JSON.stringify({ validators, mnemonics }, null, 2)}\n`)
     const keyFile = flag("key")
     if (!keyFile) throw new Error(`usage: genesis-seeds --key <key file> [--account <n>] (${ACCEPTED_SECRET_FORMATS})`)
     const account = flag("account")
@@ -177,7 +195,7 @@ async function main(): Promise<void> {
     } catch (e) {
         if (validators.length > 0) {
             console.error(`stopped after ${validators.length} of ${chosen.length} seats; the finished ones follow on stdout`)
-            console.log(JSON.stringify({ validators, mnemonics }, null, 2))
+            document(validators, mnemonics)
         }
         throw e
     }
@@ -185,7 +203,7 @@ async function main(): Promise<void> {
     // block 0 never read Solana, so a bad proof must be caught here or there.
     const refused = await verifySeededNfts(validators, "seeds")
     console.error("stdout holds the seed nodes' signing mnemonics")
-    console.log(JSON.stringify({ validators, mnemonics }, null, 2))
+    document(validators, mnemonics)
     const refusal = seedsRefusal(refused)
     if (refusal !== null) throw new Error(refusal)
 }
