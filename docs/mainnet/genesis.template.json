@@ -333,6 +333,39 @@
       "nft_mint": "HXm39YweyGmtz2QXihupNqkZWZihF7pYuH5qwk34Th8B",
       "nft_owner": "uWgHabk4xKePexbvac1ff4yLBwsTWiyUhCtc2Ji51sT",
       "nft_proof_tx": "3oebhpjJ1vmMJ9xiFyKPMkwBMZrY2kZ2N16yBuYLu41XjhvFWSrMkcYmZCQfo3FtDsYufNpiio9idYyaB6wJFhUD"
+    },
+    {
+      "address": "0x9927e5aa5c45d2d32a46b6f4eca89ae72c9e9440c6b80d3fe61b6a5a4127a167",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "23V7N8E6y987Q7saG5RjjT4bYJcAFLnzKfr5Z3ETm8Bx",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "38WeYP2hqv628S6E2YydcGu4jow5zvTzyJA6VsD2FLNi1rP9u14QPrxSobKCZy4uM8DkHzLYG1TYMLtqYzhdAmVS"
+    },
+    {
+      "address": "0x6327461ff19aa2279b7493eac8b4d967d8a4508f8d8b98a25eaa416a6ca3038d",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "2ETGpqGifwHkoTBofV44V1BHYm7gknkVsAnWiH39PSjY",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "28ieSNvQXk9hzefyE9KWjrNAjpEPRidXSHcn9mG8QaJZCcuUkg6sPHMmr5DPbjw8j5aVy5qDvBoyvx3MQ76TfVQr"
+    },
+    {
+      "address": "0xf92d905c336ee2b9eb13356bace0e24919e06e73cd1b631614eb9fcff6278665",
+      "status": "2",
+      "connection_url": null,
+      "staked_amount": "0",
+      "first_seen": 0,
+      "valid_at": 0,
+      "nft_mint": "2bK5cHu1kbFwd9n5d6QTHdz3Goj8naiSUKrC2wnopqTC",
+      "nft_owner": "EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj",
+      "nft_proof_tx": "46KJGbt5VwswLtLvhjnPazW7Ahpw4zeP7d4WAaGAR5QBCeCytnRvtCQM1mSkEgta4y6a6xENrtPTfbw9yraf8Awm"
     }
   ]
 }
