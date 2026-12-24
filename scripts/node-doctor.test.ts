@@ -436,7 +436,7 @@ printf 200
                 .map(s => JSON.parse(s))
             const { output, urls } = history(" , , ")
             expect(urls.sort()).toEqual([...defaults].sort())
-            expect(output).toStartWith("PASS Solana seat-proof history: 3 hosts with seat-proof history")
+            expect(output).toStartWith("PASS Solana seat-proof history: 4 hosts with seat-proof history")
             expect(output).toContain(defaults.map(url => new URL(url).hostname + " (available)").join(", "))
             expect(output).toEndWith("0 0")
         })

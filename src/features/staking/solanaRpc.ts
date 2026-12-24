@@ -14,13 +14,14 @@ export const PUBLIC_SOLANA_RPC = "https://api.mainnet-beta.solana.com"
 
 /**
  * Free endpoints that need no key, used when VALIDATOR_SOLANA_RPCS is empty:
- * three hosts run by three different providers, so the owner check (which
- * goes by the majority of hosts) outvotes one that answers wrongly.
+ * four hosts, so the owner check (which goes by the majority of hosts)
+ * outvotes one that answers wrongly.
  */
 export const DEFAULT_PUBLIC_SOLANA_RPCS: readonly string[] = [
     PUBLIC_SOLANA_RPC,
+    "https://api.mainnet.solana.com",
+    "https://solana-mainnet.gateway.tatum.io",
     "https://solana-rpc.publicnode.com",
-    "https://solana.api.pocket.network",
 ]
 
 /** Per-endpoint timeout for one Solana read. */
