@@ -10,7 +10,7 @@
   },
   "files": {
     "gcr_main.jsonl": {
-      "sha256": "78955109cd7f27aaf281404de11ca30dc4da9efe91968453b3c7172c08db5c51",
+      "sha256": "9b9d58c64f7aea500429cf58c997c7d5d4ad402dc725395fb2bc7318578df784",
       "rows": 14381,
       "balance_sum": "0"
     },
@@ -61,6 +61,17 @@
   "transforms_applied": {
     "nonces_reset_to_zero": true,
     "assigned_txs_emptied": true,
-    "test_identity_commitments_dropped": 0
+    "test_identity_commitments_dropped": 0,
+    "balances_zeroed": true,
+    "validators_from_launch_list": true,
+    "points_zeroed_from_list": true
+  },
+  "carryover": {
+    "source_manifest_sha256": "07816def35a3451c3659c2dbb0d2890f2bd732a814a47fffd49d4700796c0345",
+    "zero_points": {
+      "list_sha256": "d47eee26110fffe0d1fd0845ba5b16f8b4996f3f8d7a43673bffae474750708a",
+      "accounts": 1949,
+      "points_removed": 18913
+    }
   }
 }
