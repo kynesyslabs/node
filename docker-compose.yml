@@ -99,6 +99,8 @@ services:
       # only be one whose prover is gone.
       NS_NOTARIZATION__TIMEOUT: "300"
       NS_CONCURRENCY: ${TLSNOTARY_CONCURRENCY:-2}
+      # Log level of the notary: WARN hides its per-connection lines.
+      NS_LOG__LEVEL: ${TLSNOTARY_LOG_LEVEL:-WARN}
     # A 16 KiB session peaks near 1 GiB (tlsnotary/notary-service): the cap
     # keeps sessions from taking the host's memory from the node.
     mem_limit: 3g
