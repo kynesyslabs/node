@@ -480,16 +480,26 @@ describe("computeMergedPeerlist", () => {
         expect(merged).not.toContain(STALE_PEER)
     })
 
-    it("returns the unfiltered quorum set when no validators exist", async () => {
-        validatorAddresses = []
-        await contributePeerlist(101, "c1", [obs(NON_VALIDATOR)])
-        const merged = await merge(SOLO)
-        expect(merged).toContain(NON_VALIDATOR)
+    it("returns the unfiltered quorum set when no validators exist and they are not required", async () => {
+        const previous = process.env.DEMOS_REQUIRE_VALIDATORS
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
+        try {
+            validatorAddresses = []
+            await contributePeerlist(101, "c1", [obs(NON_VALIDATOR)])
+            const merged = await merge(SOLO)
+            expect(merged).toContain(NON_VALIDATOR)
+        } finally {
+            if (previous === undefined) {
+                delete process.env.DEMOS_REQUIRE_VALIDATORS
+            } else {
+                process.env.DEMOS_REQUIRE_VALIDATORS = previous
+            }
+        }
     })
 
-    it("refuses the unfiltered fallback when DEMOS_REQUIRE_VALIDATORS=true", async () => {
+    it("refuses the unfiltered fallback unless DEMOS_REQUIRE_VALIDATORS=false", async () => {
         const previous = process.env.DEMOS_REQUIRE_VALIDATORS
-        process.env.DEMOS_REQUIRE_VALIDATORS = "true"
+        delete process.env.DEMOS_REQUIRE_VALIDATORS
         try {
             validatorAddresses = []
             await contributePeerlist(101, "c1", [obs(NON_VALIDATOR)])
@@ -544,16 +554,26 @@ describe("contributePeerlist", () => {
     })
 
     it("caps entries per contributor", async () => {
-        validatorAddresses = []
-        const flood = Array.from(
-            { length: MERGE_PEERLIST_MAX_ENTRIES_PER_PEER + 50 },
-            (_, i) => obs(i.toString(16).padStart(64, "0")),
-        )
-        await contributePeerlist(101, "c1", flood)
-        const merged = await merge(SOLO)
-        expect(merged.length).toBeLessThanOrEqual(
-            MERGE_PEERLIST_MAX_ENTRIES_PER_PEER,
-        )
+        const previous = process.env.DEMOS_REQUIRE_VALIDATORS
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
+        try {
+            validatorAddresses = []
+            const flood = Array.from(
+                { length: MERGE_PEERLIST_MAX_ENTRIES_PER_PEER + 50 },
+                (_, i) => obs(i.toString(16).padStart(64, "0")),
+            )
+            await contributePeerlist(101, "c1", flood)
+            const merged = await merge(SOLO)
+            expect(merged.length).toBeLessThanOrEqual(
+                MERGE_PEERLIST_MAX_ENTRIES_PER_PEER,
+            )
+        } finally {
+            if (previous === undefined) {
+                delete process.env.DEMOS_REQUIRE_VALIDATORS
+            } else {
+                process.env.DEMOS_REQUIRE_VALIDATORS = previous
+            }
+        }
     })
 
     it("replaces a contributor's previous report instead of accumulating", async () => {

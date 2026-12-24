@@ -5,7 +5,7 @@
  * node talks to, never who the members are.
  */
 
-import { beforeEach, describe, expect, it, jest } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
 import { PINNED_SHARD_IDENTITIES } from "src/utilities/constants"
 
 const V = (n: number) => "0x" + n.toString(16).padStart(2, "0").repeat(32)
@@ -204,9 +204,17 @@ describe("getBoundPool", () => {
 })
 
 describe("a chain that defines no pool", () => {
+    const savedRequire = process.env.DEMOS_REQUIRE_VALIDATORS
+
     beforeEach(() => {
         committedPeerlist = []
         validatorAddresses = []
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
+    })
+
+    afterEach(() => {
+        if (savedRequire === undefined) delete process.env.DEMOS_REQUIRE_VALIDATORS
+        else process.env.DEMOS_REQUIRE_VALIDATORS = savedRequire
     })
 
     it("still answers getEligiblePool from the local peer view before the fork", async () => {

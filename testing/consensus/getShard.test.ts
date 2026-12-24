@@ -256,8 +256,8 @@ describe("getShard — validator-set filter", () => {
     // Case (c): empty validators table, DEMOS_REQUIRE_VALIDATORS unset
     //           → warning logged, shard falls back to all online peers.
     // -----------------------------------------------------------------------
-    it("(c) empty validators table without DEMOS_REQUIRE_VALIDATORS — fallback to all online peers", async () => {
-        delete process.env.DEMOS_REQUIRE_VALIDATORS
+    it("(c) empty validators table with DEMOS_REQUIRE_VALIDATORS=false — fallback to all online peers", async () => {
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
 
         const peers = [makePeer("0xP1"), makePeer("0xP2")]
         mockState.onlinePeers = peers
@@ -283,8 +283,8 @@ describe("getShard — validator-set filter", () => {
     // Case (d): empty validators + DEMOS_REQUIRE_VALIDATORS=true
     //           → throws Error containing "refusing to operate".
     // -----------------------------------------------------------------------
-    it("(d) empty validators with DEMOS_REQUIRE_VALIDATORS=true — throws 'refusing to operate'", async () => {
-        process.env.DEMOS_REQUIRE_VALIDATORS = "true"
+    it("(d) empty validators with DEMOS_REQUIRE_VALIDATORS unset — throws 'refusing to operate'", async () => {
+        delete process.env.DEMOS_REQUIRE_VALIDATORS
 
         mockState.onlinePeers = [makePeer("0xANY")]
         mockState.validators = []
@@ -300,7 +300,7 @@ describe("getShard — validator-set filter", () => {
     //           produces when no row has status="2"). Verifies fallback path.
     // -----------------------------------------------------------------------
     it("(e) getGCRValidatorsAtBlock returns empty (all non-active statuses) — fallback path", async () => {
-        delete process.env.DEMOS_REQUIRE_VALIDATORS
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
 
         // Simulate: the DB had rows with status "3" and "0" but the query
         // filtered them to zero results (as the real implementation does).

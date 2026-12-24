@@ -91,6 +91,10 @@ describe("a chain with validators", () => {
 })
 
 describe("a chain with no validator rows", () => {
+    beforeEach(() => {
+        process.env.DEMOS_REQUIRE_VALIDATORS = "false"
+    })
+
     it("admits a peer this node knows, and itself, like shard selection's local view", async () => {
         expect(await isMergePeerEligible(KNOWN)).toBe(true)
         expect(await isMergePeerEligible(SELF)).toBe(true)
