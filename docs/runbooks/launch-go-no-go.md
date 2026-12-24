@@ -128,9 +128,9 @@ bun scripts/launch-go-no-go.ts --plan \
 One `PASS`/`FAIL` line per check: genesis forks, treasury, notary keys, chain id, shard size,
 genesis values (no template `FILL` left), genesis file (a node would load it), bot allowlist, block 0 validator set, launch
 validators against the quorum, validator table (an entry with operator,
-provider and region for each), provider cap, voting power per provider,
-region share, stake share, pinned identities, plus the advisory line "owner
-and operator concentration" (`NOTE` when it lists anyone, never `FAIL`).
+provider and region for each), stake share, pinned identities, plus the
+advisory lines "owner and operator concentration", "provider concentration"
+and "region share" (`NOTE` when they list anyone, never `FAIL`).
 Exit 0 when all pass, 1
 otherwise, 2 when any of the genesis, snapshot and operators inputs is
 missing. Filling the genesis is in `docs/mainnet/genesis.md`, the table in

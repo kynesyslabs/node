@@ -386,7 +386,7 @@ describe("validator table", () => {
         expect(note.details.join("\n")).toContain("operator big-op can hold 4 of the 10 first-committee votes")
     })
 
-    it("fails four validators on one provider, whatever the spelling", () => {
+    it("reports, without failing, four validators on one provider, whatever the spelling", () => {
         const spellings = ["AWS", "aws", " Aws ", "aws"]
         const checks = launchPlanChecks({
             botAllowlist: [],
@@ -398,8 +398,10 @@ describe("validator table", () => {
             expectedTreasury: TREASURY,
             expectedNotaryKeys: NOTARY_KEYS,
         })
-        expect(failing(checks)).toEqual(["provider cap", "voting power per provider"])
-        expect(checks.find(c => c.name === "provider cap").details.join("\n")).toContain("provider aws runs 4 of 10")
+        expect(failing(checks)).toEqual([])
+        const notes = checks.find(c => c.name === "provider concentration").details.join("\n")
+        expect(notes).toContain("provider aws runs 4 of 10")
+        expect(notes).toContain("provider aws can hold 4 of the 10 first-committee votes")
     })
 
     it("fails a row without a region or without an entry", () => {
@@ -542,9 +544,9 @@ describe("validator concentration", () => {
         expect(concentration(plan(ops, { genesis: g }))).not.toContain("no owner")
     })
 
-    it("fails a region hosting a third of the launch validators, and passes one below a third", () => {
+    it("reports, without failing, a region hosting a third of the launch validators", () => {
         const fourOfTen = plan(table(10, i => ({ region: i < 4 ? "eu-central" : `region-${i}` })))
-        expect(failing(fourOfTen)).toEqual(["region share"])
+        expect(failing(fourOfTen)).toEqual([])
         expect(fourOfTen.find(c => c.name === "region share").details.join("\n")).toContain(
             "region eu-central hosts 4 of 10 launch validators, a third or more of the set",
         )
@@ -557,7 +559,9 @@ describe("validator concentration", () => {
                 { owner: `owner-${i}`, operator: `op-${i}`, provider: `cloud-${i}`, region: i < 3 ? "eu-central" : `region-${i}` },
             ]),
         )
-        expect(failing(plan(nine, { genesis: g, blockZero: blockZero(9) }))).toEqual(["region share"])
+        const nineChecks = plan(nine, { genesis: g, blockZero: blockZero(9) })
+        expect(failing(nineChecks)).toEqual([])
+        expect(nineChecks.find(c => c.name === "region share").details.join("\n")).toContain("region eu-central hosts 3 of 9")
     })
 
     it("reports, without failing, an owner holding a third of block 0's stake", () => {
@@ -569,15 +573,13 @@ describe("validator concentration", () => {
         expect(concentration(checks)).toContain("owner whale holds 9000 of the 16000 block 0 stake (56.25%), a third or more")
     })
 
-    it("fails a provider or region at exactly a third of the stake", () => {
+    it("reports, without failing, a provider or region at exactly a third of the stake", () => {
         const stakes = ["1000", "1000", ...Array.from({ length: 8 }, () => "500")]
         const checks = plan(table(10, i => (i < 2 ? { region: "us-east" } : { region: `region-${i}` })), {
             blockZero: stakedBlockZero(stakes),
         })
-        expect(failing(checks)).toEqual(["stake share"])
-        expect(checks.find(c => c.name === "stake share").details.join("\n")).toContain(
-            "region us-east holds 2000 of the 6000 block 0 stake (33.33%), a third or more",
-        )
+        expect(failing(checks)).toEqual([])
+        expect(concentration(checks)).toContain("region us-east holds 2000 of the 6000 block 0 stake (33.33%), a third or more")
         expect(failing(plan(table(10), { blockZero: stakedBlockZero(Array.from({ length: 10 }, () => "1000")) }))).toEqual([])
     })
 

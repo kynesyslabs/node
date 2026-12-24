@@ -152,10 +152,10 @@ treasury against `--expected-treasury`, the `tlsnVerified` notary keys
 against `--expected-notary-keys`, chain id,
 shard size, genesis values (no template `FILL` left), whether a node
 would load the file, bot allowlist, block 0 validator set,
-launch validators against the quorum, the validator table, the provider
-cap, voting power per provider, region share, stake share, pinned
-identities, and the advisory owner and operator concentration line, which
-never fails) and exits 0 only when all pass.
+launch validators against the quorum, the validator table, stake share,
+pinned identities, and the advisory owner and operator concentration,
+provider concentration and region share lines, which never fail) and
+exits 0 only when all pass.
 
 Then print the values to publish:
 

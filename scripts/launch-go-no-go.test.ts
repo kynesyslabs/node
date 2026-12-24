@@ -314,14 +314,14 @@ describe("decideGoNoGo", () => {
         expect(d.warnings.join("\n")).toContain("operator big-op can hold 4 of the 10 first-committee votes")
     })
 
-    it("is NO-GO when a cloud provider holds more than a third", () => {
+    it("reports, without refusing, a cloud provider holding more than a third", () => {
         const launch = launchSet(10)
         const operators = Object.fromEntries(
             launch.map((v, i) => [v, { operator: `op-${i}`, provider: i < 4 ? "cloud-x" : `cloud-${i}` }]),
         )
         const d = decideGoNoGo(input({ operators }))
-        expect(d.go).toBe(false)
-        expect(d.reasons.join("\n")).toContain("provider cloud-x runs 4 of 10")
+        expect(d.go).toBe(true)
+        expect(d.warnings.join("\n")).toContain("provider cloud-x runs 4 of 10")
     })
 
     it("allows exactly shardSize - q seats per operator and provider", () => {
@@ -336,7 +336,7 @@ describe("decideGoNoGo", () => {
         expect(d.go).toBe(true)
     })
 
-    it("caps 9 validators at 2 per group, since losing 3 leaves 6 of the 7 needed", () => {
+    it("bounds 9 validators at 2 per group, since losing 3 leaves 6 of the 7 needed", () => {
         const launch = launchSet(9)
         const operators = Object.fromEntries(
             launch.map((v, i) => [v, { operator: `op-${i % 3}`, provider: `cloud-${i % 3}` }]),
@@ -345,8 +345,8 @@ describe("decideGoNoGo", () => {
             const d = decideGoNoGo({ shardSize, launchValidators: launch, probes: launch.map(v => online(v)), operators })
             expect(d.quorum).toBe(7)
             expect(d.groupCap).toBe(2)
-            expect(d.go).toBe(false)
-            expect(d.reasons.join("\n")).toContain("provider cloud-0 runs 3 of 9")
+            expect(d.reasons.join("\n")).not.toContain("cloud-0")
+            expect(d.warnings.join("\n")).toContain("provider cloud-0 runs 3 of 9")
             expect(d.warnings.join("\n")).toContain("operator op-0 runs 3 of 9")
         }
     })
@@ -371,9 +371,8 @@ describe("decideGoNoGo", () => {
         const spellings = ["AWS", "aws", " Aws ", "aws"]
         launch.slice(0, 4).forEach((v, i) => (operators[v] = { operator: `solo-${i}`, provider: spellings[i] }))
         const d = decideGoNoGo(input({ operators }))
-        expect(d.go).toBe(false)
         expect(d.providerCounts.aws).toBe(4)
-        expect(d.reasons.join("\n")).toContain("provider aws runs 4 of 10")
+        expect(d.warnings.join("\n")).toContain("provider aws runs 4 of 10")
 
         const ops = spread(launch)
         launch.slice(0, 4).forEach((v, i) => (ops[v] = { operator: ["Acme", "acme ", "ACME", "acme"][i], provider: `c-${i}` }))
@@ -393,15 +392,15 @@ describe("decideGoNoGo", () => {
         expect(d.reasons.join("\n")).toContain(`pinned committee identity: ${pinned}`)
     })
 
-    it("applies the provider cap to the launch set even when the big provider is offline", () => {
+    it("reports provider concentration over the launch set even when the big provider is offline", () => {
         const launch = launchSet(10)
         const operators = spread(launch)
         for (const v of launch.slice(6)) operators[v] = { operator: `op-${v.slice(-1)}`, provider: "big-cloud" }
         const probes = launch.map((v, i) => (i < 7 ? online(v) : online(v, { reachable: false })))
         const d = decideGoNoGo(input({ probes, operators }))
         expect(d.counted).toHaveLength(7)
-        expect(d.go).toBe(false)
-        expect(d.reasons.join("\n")).toContain("provider big-cloud runs 4 of 10")
+        expect(d.reasons.join("\n")).not.toContain("big-cloud")
+        expect(d.warnings.join("\n")).toContain("provider big-cloud runs 4 of 10")
     })
 
     it("is NO-GO without an operator map or with an unmapped validator", () => {
