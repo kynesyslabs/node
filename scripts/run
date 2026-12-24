@@ -887,11 +887,13 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 	export PG_USER=demosuser
 	export PG_PASSWORD="${PG_DB_PASSWORD}"
 
-	# The node no longer migrates at boot, so a database we just emptied (--clean,
-	# or the wipe after the restore export below) gets its schema here, once
-	# per wipe. Nothing is created on any other run; see
+	# The node no longer migrates at boot, so an empty database gets its schema
+	# here: after a wipe (--clean, or the restore export below), or on the first
+	# start of a new install. With "if-empty" a database that has tables, or
+	# that cannot be checked, is left alone; see
 	# docs/runbooks/database-migrations.md
 	function create_schema() {
+		local if_empty="${1:-}"
 		if ! wait_for_database_ready "$PG_PORT"; then
 			echo "❌ Failed to connect to PostgreSQL database"
 			exit 1
@@ -902,10 +904,12 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 		# Bounded (connect, query, and `timeout` inside the container for a server
 		# that accepts and then stops answering): a hang must not stall the launcher.
 		if ! tables="$(docker exec -e PGCONNECT_TIMEOUT=10 -e PGOPTIONS="-c statement_timeout=20000" postgres_"${PG_PORT}" timeout 30 psql -U demosuser -d demos -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema()")" || [[ ! "${tables}" =~ ^[0-9]+$ ]]; then
+			[[ -n "${if_empty}" ]] && { echo "⚠️  Could not check whether the database is empty; not running migration:run"; return 0; }
 			echo "❌ Could not check that the database is empty (or the check timed out after 30s); not running migration:run"
 			exit 1
 		fi
 		if [[ "${tables}" -ne 0 ]]; then
+			[[ -n "${if_empty}" ]] && return 0
 			echo "❌ The database still has ${tables} table(s) in the public schema, so the wipe did not take effect"
 			echo "   Not running migration:run. Back up and migrate by hand: docs/runbooks/database-migrations.md"
 			exit 1
@@ -925,6 +929,8 @@ if [[ "${EXTERNAL_DB}" = false ]]; then
 
 	if [[ "${CLEAN}" == "true" ]] && [[ "${RESTORE}" != "true" ]]; then
 		create_schema
+	elif [[ "${RESTORE}" != "true" ]]; then
+		create_schema if-empty
 	fi
 
 	if [[ "${RESTORE}" == "true" ]]; then

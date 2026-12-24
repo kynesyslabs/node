@@ -358,6 +358,21 @@ check "docker-run --clean: empty database -> migrates once" ok 1 "$W/scripts/doc
 start_case; seed_volumes
 check "docker-run up -d (no --clean) on a populated database -> never migrates" ok 0 "$W/scripts/docker-run" up -d
 
+# A new instance starts on an empty database: `up` creates the schema itself
+start_case
+check "docker-run up -d (no --clean) on an empty database -> migrates once" ok 1 "$W/scripts/docker-run" up -d
+
+start_case
+check "docker-run up -d postgres (node not started) on an empty database -> never migrates" ok 0 "$W/scripts/docker-run" up -d postgres
+
+start_case; export STUB_FAIL_PSQL=1
+check "docker-run up -d (no --clean): emptiness cannot be checked -> starts without migrating" ok 0 "$W/scripts/docker-run" up -d
+
+start_case
+check "docker-run up --build -d on an empty database -> builds the image, then migrates once" ok 1 "$W/scripts/docker-run" up --build -d
+grep -nE 'docker compose .* (build node|run .*migration:run)' "$ST/calls.log" | sed -E 's/.* build node.*/build/; s/.*migration:run.*/migrate/' | tr '\n' ' ' \
+    | grep -q '^build migrate ' || { FAIL=$((FAIL + 1)); echo "FAIL - docker-run up --build: the image was not built before migration:run"; }
+
 # --clean migrates on the existing local image, so --build / --pull (which only
 # reach the final `up`) must be refused before anything is wiped
 for flag in --build --pull --pull=always; do
@@ -480,6 +495,10 @@ grep -nE 'docker compose .* (down|up)( |$)|bun .*migration:run' "$ST/calls.log" 
 
 start_case; seed_datadir
 check "run (plain start) on a populated database -> never migrates" ok 0 "$W/scripts/run" -t -m
+
+# A new install starts on an empty database: the plain start creates the schema
+start_case; mkdir -p "$W/postgres_5332"; : >"$W/postgres_5332/docker-compose.yml"
+check "run (plain start) on an empty database -> migrates once" ok 1 "$W/scripts/run" -t -m
 
 start_case; seed_datadir; export STUB_FAIL_RM=1
 check "run -b true (restore): data dir removal fails -> stops before migrate" fail 0 "$W/scripts/run" -b true -t -m
