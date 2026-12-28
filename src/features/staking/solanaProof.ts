@@ -518,12 +518,71 @@ async function inspectProof(
 /** What the shared owner read keeps of an answer. */
 type Holding = { slot: number; holds: boolean }
 
+const ASSOCIATED_TOKEN_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
+/** SPL Token and Token-2022: a wallet's associated account differs per program. */
+const TOKEN_PROGRAMS = [
+    new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+    new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"),
+]
+
+/** The accounts a wallet keeps `mint` in by default, one per token program. */
+export function associatedTokenAccounts(owner: PublicKey, mint: PublicKey): PublicKey[] {
+    return TOKEN_PROGRAMS.map(
+        program =>
+            PublicKey.findProgramAddressSync(
+                [owner.toBuffer(), program.toBuffer(), mint.toBuffer()],
+                ASSOCIATED_TOKEN_PROGRAM,
+            )[0],
+    )
+}
+
 /**
- * Whether `expectedOwner` holds the single-supply NFT `mintKey` on one
- * endpoint: reads the mint's bounded largest-accounts list, then reads the
- * sole holding token account and checks its mint, owner and amount.
+ * Whether `ownerKey` holds the single-supply NFT `mintKey` on one endpoint.
+ * The wallet's associated token accounts are read first: public endpoints
+ * serve plain account reads, while most refuse or throttle the indexed ones
+ * (getTokenAccountsByOwner, getTokenLargestAccounts). An NFT found there is
+ * held; one not found there may sit in another account of the wallet, so
+ * only an indexed read may say it is gone.
  */
 async function readHoldingOnEndpoint(
+    connection: Connection,
+    mintKey: PublicKey,
+    ownerKey: PublicKey,
+): Promise<Holding> {
+    const mint = mintKey.toBase58()
+    const owner = ownerKey.toBase58()
+    const isHolding = (value: ParsedAccountResponse["value"]): boolean => {
+        const account = parseTokenAccount({ value })
+        return account !== null && account.mint === mint && account.owner === owner && account.amount === "1"
+    }
+    const associated = await connection.getMultipleParsedAccounts(
+        associatedTokenAccounts(ownerKey, mintKey),
+        { commitment: "finalized" },
+    )
+    if (typeof associated?.context?.slot !== "number") {
+        throw new Error("getMultipleParsedAccounts returned no slot")
+    }
+    if (associated.value.some(isHolding)) return { slot: associated.context.slot, holds: true }
+
+    let owned: Awaited<ReturnType<Connection["getParsedTokenAccountsByOwner"]>>
+    try {
+        owned = await connection.getParsedTokenAccountsByOwner(ownerKey, { mint: mintKey }, "finalized")
+    } catch {
+        // Not served here, or too many accounts for the reply cap
+        return readHoldingFromLargest(connection, mintKey, mint, owner)
+    }
+    if (typeof owned?.context?.slot !== "number" || !Array.isArray(owned.value)) {
+        throw new Error("getParsedTokenAccountsByOwner returned no slot or account list")
+    }
+    return { slot: owned.context.slot, holds: owned.value.some(entry => isHolding(entry.account)) }
+}
+
+/**
+ * The same answer from the mint's side: reads its bounded largest-accounts
+ * list, then the sole holding token account, and checks that account's mint,
+ * owner and amount.
+ */
+async function readHoldingFromLargest(
     connection: Connection,
     mintKey: PublicKey,
     expectedMint: string,
@@ -668,15 +727,13 @@ export async function verifyCurrentOwner(
     let poll: SolanaPoll<Holding>
     try {
         poll = await sharedSolanaRead(key, async () => {
-            const asked = await askEverySolana("getTokenLargestAccounts", async connection => {
-                const mintKey = new PublicKey(mint)
-                const expectedOwner = new PublicKey(owner).toBase58()
-                return readHoldingOnEndpoint(connection, mintKey, mintKey.toBase58(), expectedOwner)
-            }, options.lane, SOLANA_ACCOUNT_MAX_BYTES)
+            const asked = await askEverySolana("NFT owner read", async connection =>
+                readHoldingOnEndpoint(connection, new PublicKey(mint), new PublicKey(owner)),
+            options.lane, SOLANA_ACCOUNT_MAX_BYTES)
             // Nothing answered: a transport failure, not shared past this read.
             if (asked.answers.length === 0) {
                 throw new SolanaUnreachableError(
-                    `getTokenLargestAccounts: ${asked.failures.join("; ")}`,
+                    `NFT owner read: ${asked.failures.join("; ")}`,
                 )
             }
             return asked
@@ -696,14 +753,16 @@ type MintAccountState = { supply: string; decimals: number }
 
 const TOKEN_PROGRAM_NAMES = new Set(["spl-token", "spl-token-2022"])
 
-function parsedSplData(res: ParsedAccountResponse): ParsedAccountData | null {
+type AccountValue = Pick<ParsedAccountResponse, "value">
+
+function parsedSplData(res: AccountValue): ParsedAccountData | null {
     const data = res?.value?.data
     if (!data || typeof data !== "object" || Array.isArray(data) || Buffer.isBuffer(data) || data instanceof Uint8Array) return null
     const parsed = data as ParsedAccountData
     return TOKEN_PROGRAM_NAMES.has(parsed.program) ? parsed : null
 }
 
-function parseTokenAccount(res: ParsedAccountResponse): TokenAccountState | null {
+function parseTokenAccount(res: AccountValue): TokenAccountState | null {
     const data = parsedSplData(res)
     if (!data || data.parsed?.type !== "account") return null
     const info = data.parsed.info as { mint?: unknown; owner?: unknown; tokenAmount?: { amount?: unknown } } | undefined

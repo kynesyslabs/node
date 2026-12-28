@@ -84,6 +84,14 @@ beforeAll(() => {
         const value = signature in known ? known[signature] : null
         return (typeof value === "function" ? await value() : value) as never
     } as never)
+    // No associated account and no owner index here: these cases drive the
+    // largest-accounts read, the last one an endpoint is asked
+    spyOn(Connection.prototype, "getMultipleParsedAccounts").mockImplementation(
+        (async () => ({ context: { slot: 7 }, value: [null, null] })) as never,
+    )
+    spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockImplementation(
+        (async () => { throw new Error("not served") }) as never,
+    )
     spyOn(Connection.prototype, "getTokenLargestAccounts").mockImplementation(async function (
         this: Connection,
         mint: PublicKey,
