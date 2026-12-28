@@ -143,7 +143,9 @@ beforeAll(async () => {
             }
             const call = JSON.parse(body) as { id: unknown; method: string; params: unknown[] }
             const key = `${call.method}:${String(call.params[0])}`
-            const result = key in replies ? replies[key] : replies[String(call.params[0])] ?? null
+            // The wallet has no associated account unless a case says so
+            const unset = call.method === "getMultipleAccounts" ? { context: { slot: 300 }, value: [null, null] } : null
+            const result = key in replies ? replies[key] : replies[String(call.params[0])] ?? unset
             res.writeHead(200, { "Content-Type": "application/json" })
             res.end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result }))
         })

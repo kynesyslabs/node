@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals"
+import { PublicKey } from "@solana/web3.js"
 
 jest.mock("@/utilities/logger", () => ({
     __esModule: true,
@@ -55,6 +56,7 @@ jest.mock("@/features/staking/solanaRpc", () => ({
 }))
 
 import {
+    associatedTokenAccounts,
     CACHE_CAP,
     keepOutage,
     OWNER_SLOT_MAX_LEAD,
@@ -135,6 +137,8 @@ const tokenAccountInfo = (slot = 7, owner = OWNER, amount = "1", mint = MINT) =>
 
 const connection = {
     getParsedTransaction: jest.fn<(sig: string) => Promise<unknown>>(),
+    getMultipleParsedAccounts: jest.fn<(keys: PublicKey[]) => Promise<unknown>>(),
+    getParsedTokenAccountsByOwner: jest.fn<() => Promise<unknown>>(),
     getTokenLargestAccounts: jest.fn<() => Promise<unknown>>(),
     getParsedAccountInfo: jest.fn<() => Promise<unknown>>(),
 }
@@ -146,6 +150,9 @@ beforeEach(() => {
     reads.length = 0
     resetSolanaProofCacheForTesting()
     connection.getParsedTransaction.mockResolvedValue(parsedTx())
+    // No associated account and no owner index unless a case sets them
+    connection.getMultipleParsedAccounts.mockResolvedValue({ context: { slot: 7 }, value: [null, null] })
+    connection.getParsedTokenAccountsByOwner.mockRejectedValue(new Error("not served"))
     ownerEndpoints = () => [connection]
 })
 
@@ -249,6 +256,64 @@ describe("verifyNftProof", () => {
         const r = await verifyNftProof({ mint: "0OIl", owner: OWNER, proofTx: SIG }, VALIDATOR, STAKE_TS)
         expect(r.status).toBe("invalid")
         expect(connection.getParsedTransaction).not.toHaveBeenCalled()
+    })
+})
+
+describe("verifyCurrentOwner on the wallet's own accounts", () => {
+    const account = (owner = OWNER, amount = "1", mint = MINT) => tokenAccountInfo(7, owner, amount, mint).value
+    const associated = (slot: number, ...value: unknown[]) => ({ context: { slot }, value })
+    const owned = (slot: number, ...accounts: unknown[]) => ({
+        context: { slot },
+        value: accounts.map(a => ({ pubkey: HOLDER_ATA, account: a })),
+    })
+
+    it("derives the wallet's associated account of a real mainnet NFT", () => {
+        const derived = associatedTokenAccounts(
+            new PublicKey("EdoCpYZcaXakjFzxWjxFn17r9Knh2EWWvHF516ADEBbj"),
+            new PublicKey("4jCLdgAGA5ra1wGcrNrqqCby5fVEpW8PvvdXCNJWErjP"),
+        ).map(k => k.toBase58())
+        expect(derived).toEqual([
+            "AdpBXXYsGBHo6V3GaZkyxTKoX1SNb6Xw1NEziGoznYcR",
+            "6HoYJXMfFyAqjDNU6bxUjvTNtPboqK9HZjtjy6mk2bZY",
+        ])
+    })
+
+    it.each([
+        ["SPL Token", [account(), null]],
+        ["Token-2022", [null, account()]],
+    ])("is valid from the %s associated account alone, without an indexed read", async (_label, value) => {
+        connection.getMultipleParsedAccounts.mockResolvedValue(associated(8, ...value))
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 8 })
+        expect(connection.getParsedTokenAccountsByOwner).not.toHaveBeenCalled()
+        expect(connection.getTokenLargestAccounts).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ["was handed to another wallet", account(BUYER)],
+        ["is empty", account(OWNER, "0")],
+        ["holds another mint", account(OWNER, "1", BUYER)],
+    ])("does not count an associated account that %s", async (_label, value) => {
+        connection.getMultipleParsedAccounts.mockResolvedValue(associated(8, value, null))
+        connection.getParsedTokenAccountsByOwner.mockResolvedValue(owned(9))
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("invalid")
+    })
+
+    it("finds the NFT in another account of the wallet", async () => {
+        connection.getParsedTokenAccountsByOwner.mockResolvedValue(owned(9, account(OWNER, "0"), account()))
+        expect(await verifyCurrentOwner(MINT, OWNER)).toEqual({ status: "valid", slot: 9 })
+        expect(connection.getTokenLargestAccounts).not.toHaveBeenCalled()
+    })
+
+    it("does not call the NFT gone when no indexed read answers", async () => {
+        connection.getTokenLargestAccounts.mockRejectedValue(new Error("429"))
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
+    })
+
+    it("asks an endpoint nothing more when its account read fails", async () => {
+        connection.getMultipleParsedAccounts.mockRejectedValue(new Error("down"))
+        expect((await verifyCurrentOwner(MINT, OWNER)).status).toBe("unreachable")
+        expect(connection.getParsedTokenAccountsByOwner).not.toHaveBeenCalled()
+        expect(connection.getTokenLargestAccounts).not.toHaveBeenCalled()
     })
 })
 
@@ -501,6 +566,13 @@ describe("verifyCurrentOwner across endpoints", () => {
     const holds: StubAnswer = { context: { slot: 7 }, holds: true }
     const empty: StubAnswer = { context: { slot: 6 }, holds: false }
     const endpoint = (answer: StubAnswer) => ({
+        getMultipleParsedAccounts: jest.fn(async () => {
+            if (answer instanceof Error) throw answer
+            return { context: answer.context, value: [null, null] }
+        }),
+        getParsedTokenAccountsByOwner: jest.fn(async () => {
+            throw new Error("not served")
+        }),
         getTokenLargestAccounts: jest.fn(async () => {
             if (answer instanceof Error) throw answer
             return answer.holds ? largestHeld(answer.context.slot) : largestEmpty(answer.context.slot)

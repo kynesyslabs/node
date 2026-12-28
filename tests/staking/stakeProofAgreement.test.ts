@@ -21,6 +21,7 @@ jest.mock("@/features/staking/nftAllowlist", () => ({
 }))
 
 import { Connection, PublicKey } from "@solana/web3.js"
+import { leaveOwnerReadToLargestAccounts } from "@/features/staking/testSupport/ownerReads"
 import { verifySeededNfts } from "@/features/staking/seedNft"
 import {
     proofSupersedes,
@@ -126,6 +127,7 @@ beforeAll(() => {
         const known = stubs[new URL(this.rpcEndpoint).host] ?? {}
         return answer(signature in known ? known[signature] : null) as never
     } as never)
+    leaveOwnerReadToLargestAccounts(jest.spyOn.bind(jest))
     jest.spyOn(Connection.prototype, "getTokenLargestAccounts").mockImplementation(
         (async () => LARGEST_HOLDS) as never,
     )

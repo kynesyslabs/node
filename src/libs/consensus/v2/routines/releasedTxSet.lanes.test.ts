@@ -6,6 +6,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test"
 import { Connection, PublicKey } from "@solana/web3.js"
+import { leaveOwnerReadToLargestAccounts } from "@/features/staking/testSupport/ownerReads"
 import type { Transaction } from "@kynesyslabs/demosdk/types"
 
 const quietLog = {
@@ -202,7 +203,8 @@ async function tick(ms: number): Promise<void> {
         return
     }
     timers.advanceTimersByTime(ms)
-    for (let i = 0; i < 20; i++) await Promise.resolve()
+    // Enough turns for one endpoint's whole chain of owner reads to settle
+    for (let i = 0; i < 60; i++) await Promise.resolve()
 }
 
 beforeAll(() => {
@@ -218,6 +220,7 @@ beforeAll(() => {
         const value = signature in known ? known[signature] : null
         return (typeof value === "function" ? await value() : value) as never
     } as never)
+    leaveOwnerReadToLargestAccounts(spyOn)
     spyOn(Connection.prototype, "getTokenLargestAccounts").mockImplementation(async function (
         this: Connection,
         mint: PublicKey,

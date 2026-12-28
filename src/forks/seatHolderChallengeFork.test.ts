@@ -10,6 +10,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import { readFileSync } from "node:fs"
 import { Connection, PublicKey } from "@solana/web3.js"
+import { leaveOwnerReadToLargestAccounts } from "@/features/staking/testSupport/ownerReads"
 
 import { Config } from "src/config"
 import { setNftAllowlistForTesting } from "@/features/staking/nftAllowlist"
@@ -161,6 +162,7 @@ let currentTip = 99
 let txSpy: ReturnType<typeof spyOn>
 let acctSpy: ReturnType<typeof spyOn>
 let ownerSpy: ReturnType<typeof spyOn>
+let restoreOwnerReads: () => void
 let tipSpy: ReturnType<typeof spyOn>
 let statusSpy: ReturnType<typeof spyOn>
 let byMintSpy: ReturnType<typeof spyOn>
@@ -207,6 +209,7 @@ beforeAll(() => {
         }
         return (addr in acctData ? acctData[addr] : { context: { slot: 300 }, value: null }) as never
     } as never)
+    restoreOwnerReads = leaveOwnerReadToLargestAccounts(spyOn)
     ownerSpy = spyOn(Connection.prototype, "getTokenLargestAccounts").mockResolvedValue(
         LARGEST_OWNER as never,
     )
@@ -222,6 +225,7 @@ afterAll(() => {
     txSpy.mockRestore()
     acctSpy.mockRestore()
     ownerSpy.mockRestore()
+    restoreOwnerReads()
     tipSpy.mockRestore()
     statusSpy.mockRestore()
     byMintSpy.mockRestore()

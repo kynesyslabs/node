@@ -9,6 +9,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, setSystemTime, spyOn } from "bun:test"
 import "src/utilities/logger"
 import { Connection, PublicKey } from "@solana/web3.js"
+import { leaveOwnerReadToLargestAccounts } from "@/features/staking/testSupport/ownerReads"
 
 import { Config } from "src/config"
 import { setNftAllowlistForTesting } from "@/features/staking/nftAllowlist"
@@ -162,6 +163,7 @@ const txReads: string[] = []
 let txSpy: ReturnType<typeof spyOn>
 let acctSpy: ReturnType<typeof spyOn>
 let ownerSpy: ReturnType<typeof spyOn>
+let restoreOwnerReads: () => void
 let gcrSpy: ReturnType<typeof spyOn>
 let tipSpy: ReturnType<typeof spyOn>
 
@@ -202,6 +204,7 @@ beforeAll(() => {
         if (value instanceof Error) throw value
         return value as never
     } as never)
+    restoreOwnerReads = leaveOwnerReadToLargestAccounts(spyOn)
     ownerSpy = spyOn(Connection.prototype, "getTokenLargestAccounts").mockImplementation(
         async () => LARGEST_OWNER as never,
     )
@@ -213,6 +216,7 @@ afterAll(() => {
     txSpy.mockRestore()
     acctSpy.mockRestore()
     ownerSpy.mockRestore()
+    restoreOwnerReads()
     gcrSpy.mockRestore()
     tipSpy.mockRestore()
     for (const name of ENV_KEYS) {
