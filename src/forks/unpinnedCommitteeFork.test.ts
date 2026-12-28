@@ -43,7 +43,7 @@ describe("unpinnedCommittee fork config", () => {
     })
 
     it("stays inactive on the testnet genesis, which does not mention it", () => {
-        loadForkConfigFromGenesis(JSON.parse(readFileSync("data/genesis.json", "utf8")))
+        loadForkConfigFromGenesis(JSON.parse(readFileSync("testing/genesis/fixtures/testnet-genesis.json", "utf8")))
         expect(isForkActive("unpinnedCommittee", 1_000_000)).toBe(false)
     })
 

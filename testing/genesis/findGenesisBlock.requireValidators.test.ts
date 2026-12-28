@@ -4,7 +4,7 @@
  * getShard and peerlistMerge read); test network ids are unchanged. The same
  * holds on a restart, where block 0's chain id is checked as well.
  *
- * Chain is mocked and the genesis file is a temporary copy of data/genesis.json
+ * Chain is mocked and the genesis file is a temporary copy of the testnet genesis
  * with the chain id replaced, so nothing touches a database.
  */
 
@@ -60,7 +60,7 @@ function genesisWith(chainId: number): Record<string, unknown> {
     const forks: Record<string, unknown> = {}
     for (const name of Object.keys(DEFAULT_FORK_CONFIG)) forks[name] = { activationHeight: null }
     forks.gasFeeSeparation = { activationHeight: null, treasuryAddress: `0x${"7".repeat(64)}` }
-    const base = JSON.parse(readFileSync("data/genesis.json", "utf8"))
+    const base = JSON.parse(readFileSync("testing/genesis/fixtures/testnet-genesis.json", "utf8"))
     return { ...base, properties: { id: chainId, shardSize: 10 }, forks }
 }
 
