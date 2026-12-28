@@ -18,3 +18,13 @@ export const GATEWAY_KEYS: Readonly<Record<number, readonly string[]>> = {
         "e491d31f80bca909536be105ca7b3d65d78db172201d6f233f5cfd0b4306242e",
     ],
 }
+
+/**
+ * Public RPC URL of the gateway each network's user calls go through, by
+ * chain id. The node and the validator commands use it for their own user
+ * calls, which another validator refuses when sent to it directly.
+ */
+export const GATEWAY_URLS: Readonly<Record<number, string>> = {
+    // Mainnet
+    8587492: "https://omnipoint.demos.network/rpc",
+}

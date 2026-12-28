@@ -101,7 +101,8 @@ transaction fee. The mint must be on the node's allowlist
 - `EXPOSED_URL` is set in `.env`. The stake records it as your validator's
 connection URL and refuses to run without a valid one. `--rpc` only picks
 the node the transaction is submitted through; without it the script takes
-the first entry of `demos_peerlist.json`.
+the first entry of `demos_peerlist.json`, or, when that entry runs a network
+whose user calls go through an OmniPoint gateway (mainnet), that gateway.
 
 Seat states, as `getValidatorInfo` reports them:
 
@@ -130,6 +131,8 @@ The node serves the page at `/staking` on its RPC port while it holds no
 seat. Once seated the page answers 404. The page builds the transaction your
 wallet signs, so open it only over a connection nobody can tamper with: the
 ssh tunnel below, or https served by your own proxy in front of the node.
+The page asks the network's gateway about seats, so it answers 503 while the
+gateway is unreachable.
 On a plain http address anyone on the path can swap the page and ask your
 wallet to sign something else, whichever wallet you use.
 
@@ -154,6 +157,8 @@ Then open `http://localhost:53550/staking`. Replace `53550` with the node's
 password and nothing else is needed. For a Docker node the port is published
 on the host, so the same tunnel works. Leave the ssh session open until the
 page prints the stake command.
+For a Docker node, run the printed command inside the node container:
+`docker exec <node container> bun run validator:stake --nft-proof <signature>`.
 
 ### B. Command line with a key file
 

@@ -48,6 +48,11 @@ describe("resolveAnchorRpc", () => {
         expect(resolveAnchorRpc(() => "not json", "http://me:53550")).toBe("http://me:53550")
     })
 
+    it("takes the network's gateway ahead of the peerlist", () => {
+        const list = peers({ b: "http://anchor:53550" })
+        expect(resolveAnchorRpc(list, "http://me:53550", "https://gateway/rpc")).toBe("https://gateway/rpc")
+    })
+
     it("is null with no peers and no exposed URL", () => {
         expect(resolveAnchorRpc(peers({}), "")).toBeNull()
         expect(resolveAnchorRpc(peers({ a: 42 }), " ")).toBeNull()
@@ -83,6 +88,17 @@ describe("nodeHoldsSeat", () => {
         anchor.validatorInfo.mockReset()
         return m
     }
+
+    it("asks once for requests that arrive together, and again after a failure", async () => {
+        const { nodeHoldsSeat } = await load()
+        anchor.validatorInfo.mockRejectedValueOnce(new Error("down"))
+        const failed = await Promise.allSettled([nodeHoldsSeat(ME), nodeHoldsSeat(ME)])
+        expect(failed.map(r => r.status)).toEqual(["rejected", "rejected"])
+        expect(anchor.validatorInfo).toHaveBeenCalledTimes(1)
+        anchor.validatorInfo.mockResolvedValue(null)
+        expect(await nodeHoldsSeat(ME)).toBe(false)
+        expect(anchor.validatorInfo).toHaveBeenCalledTimes(2)
+    })
 
     it("caches a row with a status, and an explicit null, as definite answers", async () => {
         const { nodeHoldsSeat, resetAnchorCacheForTesting } = await load()

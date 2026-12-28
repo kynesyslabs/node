@@ -45,6 +45,23 @@ const UNGATED_NODE_CALLS: ReadonlySet<string> = new Set([
  */
 const UNGATED_GET_PATHS: ReadonlySet<string> = new Set(["/publickey", "/genesisBlock"])
 
+/**
+ * The staking page and its two POST routes (validationHandlers.ts). An
+ * operator opens them on a node that has no seat yet, often through a port
+ * Docker publishes, where the request does not arrive from loopback. They
+ * answer 404 once the node is seated and have their own hourly budget.
+ */
+const UNGATED_STAKING_ROUTES: ReadonlySet<string> = new Set([
+    "GET /staking",
+    "POST /staking/rpc",
+    "POST /staking/submit",
+])
+
+/** Whether a request is for the staking page of a node without a seat. */
+export function isStakingPageRoute(method: string, pathname: string): boolean {
+    return UNGATED_STAKING_ROUTES.has(`${method.toUpperCase()} ${pathname}`)
+}
+
 /** Whether an RPC request is a peer, sync or sudo call the gate lets through. */
 export function isUngatedRpc(payload: { method: string; params: unknown[] }): boolean {
     if (UNGATED_METHODS.has(payload.method)) return true
