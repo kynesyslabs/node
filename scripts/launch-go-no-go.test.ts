@@ -943,14 +943,15 @@ describe("checkLaunch", () => {
             }
         })
 
-        it("knows every treasury the repository's genesis files name", () => {
+        it("knows every treasury the repository's test genesis files name", () => {
             const root = path.resolve(import.meta.dir, "..")
             const found = new Set<string>()
             for (const dir of ["testing", "docs", "data"]) {
                 const glob = new Bun.Glob("**/*.json")
                 if (!fs.existsSync(path.join(root, dir))) continue
                 for (const file of glob.scanSync({ cwd: path.join(root, dir) })) {
-                    if (dir === "docs" && file === "mainnet/genesis.template.json") continue
+                    const mainnet = ["docs/mainnet/genesis.template.json", "data/genesis.json"]
+                    if (mainnet.includes(path.posix.join(dir, file))) continue
                     const text = fs.readFileSync(path.join(root, dir, file), "utf8")
                     for (const m of text.matchAll(/"treasuryAddress"\s*:\s*"(0x[0-9a-fA-F]{64})"/g)) {
                         found.add(m[1].toLowerCase())

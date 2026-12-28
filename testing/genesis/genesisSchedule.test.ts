@@ -28,19 +28,9 @@ import { validatorsRequired } from "@/config/requireValidators"
 const PIN = "ab".repeat(32)
 const TREASURY = `0x${"7".repeat(64)}`
 
-function shippedGenesis(): Record<string, any> {
-    return JSON.parse(readFileSync("data/genesis.json", "utf8"))
-}
-
-/**
- * The shipped genesis with the testnet's chain id (1, which
- * NON_MAINNET_CHAIN_IDS lists as a test network), so these cases do not
- * depend on the chain id data/genesis.json carries.
- */
+/** The genesis the public testnet started from, chain id 1. */
 function testnetGenesis(): Record<string, any> {
-    const g = shippedGenesis()
-    g.properties = { ...g.properties, id: 1 }
-    return g
+    return JSON.parse(readFileSync("testing/genesis/fixtures/testnet-genesis.json", "utf8"))
 }
 
 /** A mainnet-shaped genesis that declares every fork this build knows. */
@@ -130,15 +120,23 @@ describe("genesisScheduleProblems", () => {
         ).toEqual([])
     })
 
-    // data/genesis.json is the test network's genesis: its chain id is one
-    // NON_MAINNET_CHAIN_IDS lists, so it may declare only some forks and a
-    // node boots from it with this build's defaults for the rest.
-    it("accepts the shipped data/genesis.json as a test network genesis", () => {
-        const shipped = shippedGenesis()
-        expect(chainIdOf(shipped)).toBe(1)
-        expect(isMainnetChainId(chainIdOf(shipped))).toBe(false)
+    // The testnet's chain id is one NON_MAINNET_CHAIN_IDS lists, so its file
+    // may declare only some forks and a node boots from it with this build's
+    // defaults for the rest.
+    it("accepts the testnet genesis as a test network genesis", () => {
+        const testnet = testnetGenesis()
+        expect(chainIdOf(testnet)).toBe(1)
+        expect(isMainnetChainId(chainIdOf(testnet))).toBe(false)
         expect(
-            genesisScheduleProblems({ fileGenesisData: shipped, pin: "", blockPin: "" }),
+            genesisScheduleProblems({ fileGenesisData: testnet, pin: "", blockPin: "" }),
+        ).toEqual([])
+    })
+
+    it("accepts the shipped data/genesis.json, the mainnet's, as a pinned mainnet genesis", () => {
+        const shipped = JSON.parse(readFileSync("data/genesis.json", "utf8"))
+        expect(isMainnetChainId(chainIdOf(shipped))).toBe(true)
+        expect(
+            genesisScheduleProblems({ fileGenesisData: shipped, pin: PIN, blockPin: PIN }),
         ).toEqual([])
     })
 })

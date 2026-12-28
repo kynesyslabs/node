@@ -108,7 +108,7 @@ describe("token staking fork config", () => {
     })
 
     it("keeps staking open on the testnet genesis, which declares neither, with the schedule digest it had", () => {
-        const testnet = readJson("data/genesis.json")
+        const testnet = readJson("testing/genesis/fixtures/testnet-genesis.json")
         expect(testnet.forks.tokenStakingGate).toBeUndefined()
         expect(testnet.forks.tokenStaking).toBeUndefined()
 

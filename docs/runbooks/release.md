@@ -522,11 +522,10 @@ this restart is a fallback there.
     trusted notary keys (1 to 8 compressed secp256k1 keys), the sha256 of
     the verifier wasm, and the presentation size, freshness and clock-skew
     limits. They are part of the fork schedule digest, so a peer that pins
-    other keys is a schedule mismatch. In the mainnet template the notary
-    keys and the wasm sha256 are still `FILL` placeholders, and
-    `launch-go-no-go` stays NO-GO until the notary key ceremony fills the
-    keys and the release owner fills the wasm sha256. It also refuses the
-    known devnet and test notary keys.
+    other keys is a schedule mismatch. The mainnet template carries
+    the keys of the notary key ceremony and the sha256 of the shipped wasm;
+    `launch-go-no-go` is NO-GO while either is unset, and refuses the known
+    devnet and test notary keys.
   - L2PS settlement (`l2psSettlement`): an L2PS transfer changes L1
     balances only through an `l2psBatch` of up to 9 transfers with a PLONK
     proof that every validator checks before it applies the same balance
