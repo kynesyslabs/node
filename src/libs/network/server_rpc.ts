@@ -23,7 +23,7 @@ import {
     isDirectLoopback,
     verifyGatewayRequest,
 } from "./gateway/gatewayAuth"
-import { GATEWAY_REQUIRED, isUngatedGet, isUngatedRpc } from "./gateway/gatewayPolicy"
+import { GATEWAY_REQUIRED, isStakingPageRoute, isUngatedGet, isUngatedRpc } from "./gateway/gatewayPolicy"
 import {
     audienceKey,
     BODY_BOUND_GCR_ROUTINES,
@@ -147,6 +147,7 @@ export async function serverRpcBun() {
             !verdict &&
             gateEnabled() &&
             !isUngatedGet(url.pathname) &&
+            !isStakingPageRoute(req.method, url.pathname) &&
             !isDirectLoopback(req, server.server?.requestIP(req)?.address)
         ) {
             return jsonResponse({ result: 403, response: GATEWAY_REQUIRED }, 403)

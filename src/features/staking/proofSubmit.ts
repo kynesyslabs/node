@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs"
 
 import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { gatewayUrl } from "src/libs/network/gateway/gatewayNetwork"
 import log from "src/utilities/logger"
 import { getSharedState } from "src/utilities/sharedState"
 import { withSolana } from "./solanaRpc"
@@ -12,14 +13,17 @@ const SEAT_HOLDING_STATUSES = new Set(["2", "3"])
 const SEAT_CACHE_MS = 10_000
 
 /**
- * The Demos RPC asked about seats: the first peerlist entry that is not this
- * node, else this node's own exposed URL. This node's own database may be
+ * The Demos RPC asked about seats: the network's gateway where it has one,
+ * since validators there refuse a direct seat query; else the first peerlist
+ * entry that is not this node, else this node's own exposed URL. This node's own database may be
  * behind the chain head, so it is never read directly.
  */
 export function resolveAnchorRpc(
     peerlistText: () => string = () => readFileSync(getSharedState.peerListFile, "utf8"),
     ownUrl: string = getSharedState.exposedUrl,
+    gateway: string | null = gatewayUrl(),
 ): string | null {
+    if (gateway !== null) return gateway
     const own = ownUrl.trim().replace(/\/+$/, "")
     let peers: unknown = null
     try {
@@ -52,9 +56,12 @@ async function anchorClient(): Promise<Demos> {
 }
 
 let seatCache: { at: number; address: string; holds: boolean } | null = null
+/** The seat query under way, shared by requests that arrive while it runs. */
+let seatQuery: { address: string; holds: Promise<boolean> } | null = null
 
 export function resetAnchorCacheForTesting(): void {
     seatCache = null
+    seatQuery = null
 }
 
 /**
@@ -73,6 +80,17 @@ export async function nodeHoldsSeat(ownAddress: string): Promise<boolean> {
     ) {
         return seatCache.holds
     }
+    if (seatQuery?.address === address) return seatQuery.holds
+    const query = { address, holds: querySeat(ownAddress, address) }
+    seatQuery = query
+    try {
+        return await query.holds
+    } finally {
+        if (seatQuery === query) seatQuery = null
+    }
+}
+
+async function querySeat(ownAddress: string, address: string): Promise<boolean> {
     const demos = await anchorClient()
     let info: unknown
     try {

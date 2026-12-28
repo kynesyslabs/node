@@ -10,6 +10,8 @@ import {
     expectRefused,
     useFakeSdk,
 } from "./fixtures/canonicalPhraseTestKit"
+import { GATEWAY_URLS } from "../src/libs/network/gateway/gatewayKeys"
+import { defaultRpc } from "./validator"
 
 const SCRIPT = join(import.meta.dir, "validator.ts")
 
@@ -17,6 +19,28 @@ it("runs the validator CLI and dormant-mode checks in consensus CI", () => {
     const suite = readFileSync(join(import.meta.dir, "test-consensus.sh"), "utf8")
     expect(suite).toContain("scripts/validator.test.ts")
     expect(suite).toContain("docs/runbooks/dormant-mode.test.ts")
+})
+
+describe("defaultRpc", () => {
+    const PEER = "http://peer:54550"
+    const answering = (body: unknown) =>
+        (async () => new Response(JSON.stringify(body))) as unknown as typeof fetch
+
+    it("uses the gateway of the network the peer runs", async () => {
+        expect(await defaultRpc(PEER, answering({ result: 200, response: { chainId: 8587492 } }))).toBe(
+            GATEWAY_URLS[8587492],
+        )
+    })
+
+    it("keeps the peer on a network without a gateway, or when it does not say", async () => {
+        expect(await defaultRpc(PEER, answering({ result: 200, response: { chainId: 1337 } }))).toBe(PEER)
+        expect(await defaultRpc(PEER, answering({ result: 403, response: "no" }))).toBe(PEER)
+        expect(await defaultRpc(PEER, answering(null))).toBe(PEER)
+        const down = (async () => {
+            throw new Error("ECONNREFUSED")
+        }) as unknown as typeof fetch
+        expect(await defaultRpc(PEER, down)).toBe(PEER)
+    })
 })
 
 describe("validator.ts peer list handling", () => {

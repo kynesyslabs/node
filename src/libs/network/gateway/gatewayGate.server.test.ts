@@ -179,6 +179,21 @@ describe("gateway gate on the HTTP server", () => {
         expect((await get("/publickey")).status).not.toBe(403)
     })
 
+    it("keeps the staking page routes open to an operator behind a Docker port", async () => {
+        expect((await get("/staking", "172.18.0.1")).status).not.toBe(403)
+        for (const [path, status] of [["/staking/submit", false], ["/staking/other", true]] as const) {
+            const res = await send(
+                new Request(`http://node${path}`, {
+                    method: "POST",
+                    body: "{}",
+                    headers: { "Content-Type": "application/json", "Content-Length": "2" },
+                }),
+                "172.18.0.1",
+            )
+            expect(res.status === 403).toBe(status)
+        }
+    })
+
     it("serves a GET a listed gateway signed for that route only", async () => {
         const signed = gatewayHeaders(targetHash("GET", new URL("http://node/info")))
         // Past the gate /info needs a database this test does not have.

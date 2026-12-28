@@ -14,6 +14,7 @@ import { demToOs } from "@kynesyslabs/demosdk/utils"
 import * as dotenv from "dotenv"
 
 import { parseNodeUrl } from "../src/config/nodeUrl"
+import { GATEWAY_URLS } from "../src/libs/network/gateway/gatewayKeys"
 import { MEMO_PROGRAM_IDS, PROOF_MEMO_PREFIX } from "../src/features/staking/proofBytes"
 import { PUBLIC_SOLANA_RPC, proveNft } from "./solana-proof"
 import { ACCEPTED_SECRET_FORMATS, loadSolanaSigner, type SolanaSigner } from "./solana-signer"
@@ -31,6 +32,7 @@ const DEFAULT_IDENTITY_FILE = ".demos_identity"
 
 const CONFIRM_TIMEOUT_MS = 20_000
 const CONFIRM_POLL_INTERVAL_MS = 3_000
+const CHAIN_IDENTITY_TIMEOUT_MS = 10_000
 
 // Global context: parsed flags shared across every sub-command.
 interface ValidatorContext {
@@ -125,6 +127,34 @@ function firstPeerlistRpc(): string {
         return url
     }
     exitWith(`${PEERLIST_FILE} has no usable entries. Pass --rpc <url>.`)
+}
+
+/**
+ * The RPC used without --rpc: the gateway of the network the first peerlist
+ * entry runs, since validators there refuse user calls sent to them, else
+ * that entry. The peer is asked for its chain id, so a peerlist of a devnet
+ * is never sent to another network's gateway.
+ */
+export async function defaultRpc(
+    peer: string,
+    fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+    try {
+        const res = await fetchImpl(peer, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                method: "nodeCall",
+                params: [{ message: "getChainIdentity", data: {}, muid: "1" }],
+            }),
+            signal: AbortSignal.timeout(CHAIN_IDENTITY_TIMEOUT_MS),
+        })
+        const reply = (await res.json()) as { response?: { chainId?: unknown } } | null
+        const chainId = reply?.response?.chainId
+        return (typeof chainId === "number" && GATEWAY_URLS[chainId]) || peer
+    } catch {
+        return peer
+    }
 }
 
 /**
@@ -617,7 +647,7 @@ async function main(): Promise<void> {
 
     globalThis.validatorCtx = {
         identity: pickIdentity(flags.identity),
-        rpc: flags.rpc ?? firstPeerlistRpc(),
+        rpc: flags.rpc ?? (await defaultRpc(firstPeerlistRpc())),
         solanaRpc: solanaRpc || PUBLIC_SOLANA_RPC,
         flags,
     }

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test"
 
-import { isUngatedGet, isUngatedRpc } from "./gatewayPolicy"
+import {
+    STAKING_PAGE_PATH,
+    STAKING_RELAY_PATH,
+    STAKING_SUBMIT_PATH,
+} from "src/features/staking/validationHandlers"
+import { isStakingPageRoute, isUngatedGet, isUngatedRpc } from "./gatewayPolicy"
 
 const nodeCall = (message: unknown) => ({ method: "nodeCall", params: [{ message }] })
 const gcr = (method: unknown) => ({ method: "gcr_routine", params: [{ method }] })
@@ -42,6 +47,21 @@ describe("gateway policy", () => {
         }
         for (const path of ["/", "/info", "/genesis", "/peerlist", "/healthz", "/storage-program/x", "/publickey/x"]) {
             expect(isUngatedGet(path)).toBe(false)
+        }
+    })
+
+    it("lets through the staking page routes, each by its own method only", () => {
+        expect(isStakingPageRoute("GET", STAKING_PAGE_PATH)).toBe(true)
+        expect(isStakingPageRoute("POST", STAKING_RELAY_PATH)).toBe(true)
+        expect(isStakingPageRoute("POST", STAKING_SUBMIT_PATH)).toBe(true)
+        for (const [method, path] of [
+            ["POST", STAKING_PAGE_PATH],
+            ["GET", STAKING_SUBMIT_PATH],
+            ["POST", "/staking/x"],
+            ["GET", "/staking/"],
+            ["POST", "/"],
+        ]) {
+            expect(isStakingPageRoute(method, path)).toBe(false)
         }
     })
 })
