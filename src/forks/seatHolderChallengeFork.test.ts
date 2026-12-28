@@ -10,6 +10,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import { readFileSync } from "node:fs"
 import { Connection, PublicKey } from "@solana/web3.js"
+import { leaveOwnerReadToLargestAccounts } from "@/features/staking/testSupport/ownerReads"
 
 import { Config } from "src/config"
 import { setNftAllowlistForTesting } from "@/features/staking/nftAllowlist"
@@ -161,8 +162,7 @@ let currentTip = 99
 let txSpy: ReturnType<typeof spyOn>
 let acctSpy: ReturnType<typeof spyOn>
 let ownerSpy: ReturnType<typeof spyOn>
-let associatedSpy: ReturnType<typeof spyOn>
-let byOwnerSpy: ReturnType<typeof spyOn>
+let restoreOwnerReads: () => void
 let tipSpy: ReturnType<typeof spyOn>
 let statusSpy: ReturnType<typeof spyOn>
 let byMintSpy: ReturnType<typeof spyOn>
@@ -209,14 +209,7 @@ beforeAll(() => {
         }
         return (addr in acctData ? acctData[addr] : { context: { slot: 300 }, value: null }) as never
     } as never)
-    // No associated account and no owner index here: these cases drive the
-    // largest-accounts read, the last one an endpoint is asked
-    associatedSpy = spyOn(Connection.prototype, "getMultipleParsedAccounts").mockImplementation(
-        (async () => ({ context: { slot: 7 }, value: [null, null] })) as never,
-    )
-    byOwnerSpy = spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockImplementation(
-        (async () => { throw new Error("not served") }) as never,
-    )
+    restoreOwnerReads = leaveOwnerReadToLargestAccounts(spyOn)
     ownerSpy = spyOn(Connection.prototype, "getTokenLargestAccounts").mockResolvedValue(
         LARGEST_OWNER as never,
     )
@@ -232,8 +225,7 @@ afterAll(() => {
     txSpy.mockRestore()
     acctSpy.mockRestore()
     ownerSpy.mockRestore()
-    associatedSpy.mockRestore()
-    byOwnerSpy.mockRestore()
+    restoreOwnerReads()
     tipSpy.mockRestore()
     statusSpy.mockRestore()
     byMintSpy.mockRestore()
