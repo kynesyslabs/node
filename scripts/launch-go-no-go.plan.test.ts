@@ -19,6 +19,7 @@ import {
     mainnetGenesisReasons,
     validatorTable,
 } from "./launch-go-no-go"
+import { genesisValues, snapshotManifestSha256 } from "./genesis-hash"
 import { notaryKeyHex, tlsnVerifiedPayload } from "src/libs/blockchain/testSupport/tlsnVerifiedFixtures"
 import { NFT_ALLOWLIST_PATH } from "src/features/staking/nftAllowlist"
 
@@ -29,12 +30,19 @@ const id = (i: number) => "0x" + (i + 1).toString(16).padStart(64, "0")
 const MINTS: string[] = JSON.parse(readFileSync(NFT_ALLOWLIST_PATH, "utf8")).mints
 const NFT_OWNER = "35MxXW1w6WodorZqZxoZVpXaukNo2n6q2T8zwgamPL3e"
 const PROOF_TX = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
-const isFill = (v: unknown) => typeof v === "string" && v.startsWith("FILL")
+const FILL = "FILL: decided by the owners"
+const readShipped = () => JSON.parse(readFileSync(join(ROOT, "data/genesis.json"), "utf8"))
+/** The template's tlsnVerified entry before the key ceremony. */
+function unfilledTlsnVerified() {
+    const entry = readTemplate().forks.tlsnVerified
+    for (const k of entry.notaryKeys) k.hex = FILL
+    return entry
+}
 const TREASURY = "0x" + "ab".repeat(32)
 /** The notary keys tlsnVerifiedPayload() lists, as --expected-notary-keys names them. */
 const NOTARY_KEYS = `demos-notary-1:${notaryKeyHex(0x11)},demos-notary-standby:${notaryKeyHex(0x22)}`
 
-/** The template with every FILL field given a value, as the owners would. */
+/** The template with the owners' decisions replaced by test values. */
 function filledTemplate(validators = 10) {
     const g = readTemplate()
     g.properties.name = "DEMOS-MAINNET-TEST"
@@ -110,24 +118,33 @@ describe("mainnet genesis template", () => {
         expect(Object.keys(readTemplate().forks).sort()).toEqual([...KNOWN_FORKS].sort())
     })
 
-    it("leaves the owners' decisions as FILL values the node refuses to load", async () => {
-        const g = readTemplate()
-        for (const v of [
-            ...g.forks.tlsnVerified.notaryKeys.map((k: { hex: string }) => k.hex),
-            g.forks.tlsnVerified.verifierWasmSha256,
-            ...g.forks.telegramBotKeys.bots,
-            g.timestamp,
-        ]) {
-            expect(isFill(v)).toBe(true)
-        }
-        await expect(launchGenesisExpectations(g)).rejects.toThrow()
+    it("is the genesis the mainnet launched from, the start time aside", () => {
+        const { timestamp: _template, ...template } = readTemplate()
+        const { timestamp: _shipped, ...shipped } = readShipped()
+        expect(template).toEqual(shipped)
     })
 
-    it("pins no identity beyond the allocation holders, the launch validators, the treasury and the award key", () => {
+    it("is refused by the node with any owner decision put back to FILL", async () => {
+        const decisions: Array<(g: any) => void> = [
+            g => { g.forks.tlsnVerified.notaryKeys[0].hex = FILL },
+            g => { g.forks.tlsnVerified.verifierWasmSha256 = FILL },
+            g => { g.forks.telegramBotKeys.bots = [FILL] },
+            g => { g.forks.gasFeeSeparation.treasuryAddress = FILL },
+        ]
+        for (const unset of decisions) {
+            const g = readTemplate()
+            unset(g)
+            expect(mainnetGenesisReasons(g).join("\n")).toContain("template FILL values")
+            await expect(launchGenesisExpectations(g)).rejects.toThrow()
+        }
+    })
+
+    it("pins no identity beyond the allocation holders, the launch validators, the treasury, the award key and the Telegram bots", () => {
         const g = readTemplate()
         const known = new Set([
             g.properties.sudoPubkey,
             g.forks.gasFeeSeparation.treasuryAddress,
+            ...g.forks.telegramBotKeys.bots,
             ...g.balances.map(([a]: [string, string]) => a),
             ...g.validators.map((v: { address: string }) => v.address),
         ])
@@ -162,15 +179,15 @@ describe("mainnet genesis template", () => {
         expect(e.genesisFileBlockHash).toMatch(/^[0-9a-f]{64}$/)
     })
 
-    it("lists a primary and a standby notary key, secp256k1, for the ceremony to fill", () => {
+    it("lists a primary and a standby notary key, secp256k1, as the ceremony made them", () => {
         const keys = readTemplate().forks.tlsnVerified.notaryKeys
         expect(keys.map((k: { id: string }) => k.id)).toEqual(["demos-notary-1", "demos-notary-standby"])
         expect(keys.every((k: { alg: string }) => k.alg === "k256")).toBe(true)
     })
 
-    it("refuses the template's placeholder notary keys, and passes once the ceremony keys are in", async () => {
+    it("refuses unset notary keys, and passes once the ceremony keys are in", async () => {
         const g = filledTemplate()
-        g.forks.tlsnVerified = readTemplate().forks.tlsnVerified
+        g.forks.tlsnVerified = unfilledTlsnVerified()
         const reasons = mainnetGenesisReasons(g).join("\n")
         expect(reasons).toContain("fork tlsnVerified is scheduled with placeholder or unset notary keys")
         expect(reasons).toContain("genesis.forks.tlsnVerified.notaryKeys[0].hex")
@@ -183,7 +200,7 @@ describe("mainnet genesis template", () => {
 
     it("shows unset notary keys on the genesis forks line of --plan", () => {
         const g = filledTemplate()
-        g.forks.tlsnVerified = readTemplate().forks.tlsnVerified
+        g.forks.tlsnVerified = unfilledTlsnVerified()
         const checks = launchPlanChecks({ botAllowlist: [], genesis: g, blockZero: blockZero(10), shardSize: 10, operators: table(10), genesisFileProblems: [], expectedTreasury: TREASURY, expectedNotaryKeys: NOTARY_KEYS })
         expect(failing(checks)).toContain("genesis forks")
         expect(checks.find(c => c.name === "genesis forks")?.details.join("\n")).toContain("placeholder or unset notary keys")
@@ -235,7 +252,8 @@ describe("mainnetGenesisReasons", () => {
         const reasons = mainnetGenesisReasons(g).join("\n")
         expect(reasons).toContain("genesis.properties.name")
         expect(reasons).toContain("genesis.properties.currency")
-        expect(mainnetGenesisReasons(readTemplate()).join("\n")).toContain("template FILL values")
+        expect(reasons).toContain("template FILL values")
+        expect(mainnetGenesisReasons(readTemplate())).toEqual([])
     })
 
     it("ignores nft_exempt while NFT validator gating is unscheduled, which is NO-GO itself", () => {
@@ -622,4 +640,17 @@ describe("command line --plan", () => {
         expect(r.code).toBe(2)
         expect(r.err).toContain("--plan needs --genesis, --snapshot and --operators")
     }, 60_000)
+})
+
+describe("the shipped data/genesis.json", () => {
+    it("builds the block 0 the mainnet runs on, with the shipped snapshot", () => {
+        // The values operators pin. The file can never change under a live
+        // chain: a node with another one refuses the network's block 0.
+        const g = readShipped()
+        expect(mainnetGenesisReasons(g)).toEqual([])
+        const values = genesisValues(g, snapshotManifestSha256(join(ROOT, "data/snapshot")))
+        expect(values.problems).toEqual([])
+        expect(values.genesisDataHash).toBe("d3a4b7aae29c6e35bdb58fed1f25ea03acb0c1d4d86caf6f7cc3958fdd4047c3")
+        expect(values.genesisBlockHash).toBe("596c9acd862a88b9655358ceb3f08ee475a71c7456cbc539e2c6d723c4d3a727")
+    })
 })

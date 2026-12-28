@@ -124,7 +124,9 @@ describe("notary-key-ceremony.sh", () => {
             return JSON.parse(fs.readFileSync(path.join(out, `${id}.notary-key.json`), "utf8"))
         })
         const template = JSON.parse(fs.readFileSync(TEMPLATE, "utf8"))
+        // The template carries the launch keys; a new network starts from unset ones
         const fork = template.forks.tlsnVerified
+        for (const k of fork.notaryKeys) k.hex = "FILL: public key from the notary key ceremony"
         expect(tlsnNotaryReasons(fork).join("\n")).toContain("placeholder or unset notary keys")
 
         expect(fork.notaryKeys.map((k: { id: string }) => k.id)).toEqual(entries.map(e => e.id))

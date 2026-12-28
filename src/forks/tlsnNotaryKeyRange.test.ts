@@ -91,8 +91,7 @@ afterEach(() => {
 
 describe("notary keys without a range (every existing fork file)", () => {
     it("load as {id, alg, hex} only, so the schedule digest is the one the base computed", () => {
-        // The devnet genesis is the one checked-in genesis that loads (the
-        // mainnet template holds FILL placeholders); neither carries a range.
+        // Neither the devnet genesis nor the mainnet template carries a range
         loadForkConfigFromGenesis(devnetGenesis)
         const config = getSharedState.forkConfig
         expect(config.tlsnVerified.notaryKeys).toHaveLength(2)

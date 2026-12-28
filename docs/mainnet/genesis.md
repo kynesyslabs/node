@@ -7,16 +7,18 @@ status: active
 
 # Mainnet genesis file
 
-`docs/mainnet/genesis.template.json` is the mainnet genesis with every
-value the code fixes already set and every owner decision left as a
-`FILL: ...` string. A node refuses to boot on a file that still holds a
-`FILL` value in a fork height or fork payload, `sudoPubkey` or `balances`
-(and, with the genesis pinned, the timestamp), before it writes block 0.
-The plan check below reports each of them, so an unfilled template can
-never boot by accident.
+The mainnet launched on 2026-12-24 from `data/genesis.json`, the file the
+image ships. It can never change under the running chain: a node with another
+one refuses the network's block 0. Its hashes, which operators pin, are
+checked by `scripts/launch-go-no-go.plan.test.ts`.
 
-The template sets the mainnet chain id, `8587492`, and no identity and no
-allocation. Those are decided by the genesis owners and filled in once.
+`docs/mainnet/genesis.template.json` is the same file with an earlier start
+time. The rest of this page describes how it was made and how to make the
+genesis of a new network: keep the values the code fixes and replace every
+owner decision. A node refuses to boot on a file that holds a `FILL` value in
+a fork height or fork payload, `sudoPubkey` or `balances` (and, with the
+genesis pinned, the timestamp), before it writes block 0. The plan check
+below reports each of them.
 
 ## What is already fixed
 
@@ -52,7 +54,7 @@ allocation. Those are decided by the genesis owners and filled in once.
 | `forks.canonicalTxAmounts` | `activationHeight: 0` | once `osDenomination` applies, a transaction's `amount`, its three fees, its balance and validatorStake edit amounts and an escrow edit's `data.amount` must already be canonical OS decimal strings (or the number 0); a DEM number hashes like its OS string but applies as written, so without it one hash and signature cover bodies that apply different amounts |
 | `forks.phaseReplySigning` | `activationHeight: 0` | a member acts on its secretary's answer to a phase report (a refusal, a seed or committee mismatch, a newer round's timestamp) only when the secretary signed it over the member's nonce; unsigned, anyone on the path between them can end the member's attempt |
 | `forks.l2psBatchSeats` | `activationHeight: 0` | a settlement batch pays the L1 fee it ships, and a block seats only batches that can settle: a copy of an earlier batch's transfers stays pooled, and a batch whose transfers the chain already settled is dropped from the pool; without it, copies of one settled record fill the per-block settlement cap for free |
-| `forks.telegramBotKeys` | `activationHeight: 0`, `bots`: the Telegram identity bot's ed25519 public key (FILL in the template) | a Telegram attestation links an account only when one of the listed bot keys signed it, and never when the account it links signed it as the bot; go/no-go refuses the entry while `bots` is empty or a FILL |
+| `forks.telegramBotKeys` | `activationHeight: 0`, `bots`: the Telegram identity bot's ed25519 public key | a Telegram attestation links an account only when one of the listed bot keys signed it, and never when the account it links signed it as the bot; go/no-go refuses the entry while `bots` is empty or a FILL |
 | `forks.storageAclCap` | `activationHeight: 0` | a Storage Program ACL keeps its shape, fits 8 KiB and 128 entries, and lists addresses in lowercase hex, on create and on `updateAcl` |
 | `forks.tlsnRefusalAccounting` | `activationHeight: 0` | TLSNotary transitions refused during block preparation fail through apply with fee and nonce charged under `nonceIntegrity`, and `tlsn_store` transactions failing argument validation receive no `tlsnProofBudget` slot |
 | `forks.executedTxsOnly` | `activationHeight: 0` | a pooled transaction whose reference block has left the window, or whose nonce another transaction used first, is dropped without a record instead of being written into a block as failed; its status goes from `pending` to `unknown`. A node whose build does not know the fork refuses to boot on this genesis |
