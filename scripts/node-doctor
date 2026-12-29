@@ -676,6 +676,23 @@ def domain_key(host):
         raise ValueError()
     return str(ipaddress.IPv4Address(address + sum(n << (24 - 8*i) for i, n in enumerate(parts))))
 
+def is_loopback_host(host):
+    # Spellings the node container cannot reach the host through: localhost and
+    # any *.localhost name, the IPv4 unspecified/loopback blocks (0.0.0.0,
+    # 127.0.0.0/8), and the IPv6 unspecified/loopback addresses including their
+    # IPv4-mapped forms. host already carries brackets for IPv6 literals, e.g.
+    # "[::1]", "[::]" or "[::ffff:7f00:1]".
+    if host in ("localhost", "0.0.0.0") or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(
+            host[1:-1] if host.startswith("[") and host.endswith("]") else host)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return address.is_loopback or address.is_unspecified or (
+        mapped is not None and (mapped.is_loopback or mapped.is_unspecified))
+
 def endpoints():
     seen = set()
     for url in dict.fromkeys(urls):
@@ -717,7 +734,7 @@ def endpoints():
         elif host is None or "\\" in url or any(ord(c) < 32 for c in url):
             yield host or "unknown-host", None, "unknown"
         else:
-            if sys.argv[1] == "compose" and (host in ("localhost", "[::1]") or re.fullmatch(r"127(?:\.[0-9]+){3}", host)):
+            if sys.argv[1] == "compose" and is_loopback_host(host):
                 yield host, None, "loopback"
             else:
                 yield host, url, None
