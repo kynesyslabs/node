@@ -42,6 +42,8 @@ jobs:
       # Stub-based: docker-run seeds the state volume's identity only when it
       # has none and stops on a different one
       - run: bash scripts/docker-run-identity.test.sh
+      # Stub-based: ./run update stops, waits and rolls back when it must
+      - run: bash scripts/update-node.test.sh
       - run: bun run test:consensus
       # The sidecar's tests on its own gossipsub, relaying over loopback, under
       # the Node the image pins (Dockerfile NODE_VERSION): the runner's own Node

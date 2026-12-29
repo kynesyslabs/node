@@ -1323,6 +1323,55 @@ check_published_notary() {
 	fi
 }
 
+# A validator must see the real address of each peer. Rootless Docker rewrites
+# every source to one private gateway address, and so does a host that proxies
+# published ports; the second shows only in a running node's connections.
+check_peer_addresses() {
+	local security name port sources
+	if ! command -v docker &>/dev/null; then
+		prod_line PASS "peer addresses" "docker is not installed, so nothing rewrites the address of a peer"
+		return
+	fi
+	if ! security=$(docker info --format '{{.SecurityOptions}}' 2>/dev/null); then
+		prod_line WARN "peer addresses" "docker info failed: check that Docker is not rootless (docker info | grep -i rootless prints nothing)"
+		return
+	fi
+	if [[ "${security}" == *rootless* ]]; then
+		prod_line FAIL "peer addresses" "Docker is rootless: every peer arrives from one gateway address. Run the node on the regular Docker Engine (INSTALL.md)"
+		return
+	fi
+	while IFS=$'\t' read -r name port; do
+		[[ -n "${port}" ]] || continue
+		sources=$(docker exec "${name}" cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | shared_private_source "${port}")
+		if [[ -n "${sources}" ]]; then
+			prod_line FAIL "peer addresses" "${name}: all ${sources#* } peer connections come from ${sources% *}, a private address. Publish the port without a proxy that hides the source (INSTALL.md)"
+			return
+		fi
+	done < <(docker ps --format '{{.Names}}' 2>/dev/null | while read -r name; do
+		printf '%s\t%s\n' "${name}" "$(docker exec "${name}" printenv OMNI_PORT 2>/dev/null)"
+	done)
+	prod_line PASS "peer addresses" "Docker is not rootless and no running node sees all its peers behind one private address"
+}
+
+# Reads /proc/net/tcp and tcp6; prints "<address> <count>" when 3 or more
+# inbound connections to the port are all from one private IPv4 address.
+shared_private_source() { # $1 port
+	awk -v port="$(printf '%04X' "$1")" '
+		function hex(h) { return (index("0123456789ABCDEF", substr(h, 1, 1)) - 1) * 16 + index("0123456789ABCDEF", substr(h, 2, 1)) - 1 }
+		$4 == "01" && $2 ~ ":" port "$" {
+			split($3, r, ":"); a = substr(r[1], length(r[1]) - 7)
+			if (length(r[1]) == 32 && substr(r[1], 1, 24) != "0000000000000000FFFF0000") other = 1
+			n++; seen[a] = 1
+		}
+		END {
+			for (a in seen) { kinds++; ip = a }
+			if (other || n < 3 || kinds != 1) exit
+			o1 = hex(substr(ip, 7, 2)); o2 = hex(substr(ip, 5, 2))
+			if (o1 == 10 || (o1 == 172 && o2 >= 16 && o2 <= 31) || (o1 == 192 && o2 == 168))
+				printf "%d.%d.%d.%d %d\n", o1, o2, hex(substr(ip, 3, 2)), hex(substr(ip, 1, 2)), n
+		}'
+}
+
 run_production_checks() {
 	load_node_env || return 1
 	echo "Mainnet validator host checks (node settings from ${NODE_ENV_SOURCE}, parameter sheet ${PARAMETER_SHEET}):"
@@ -1341,6 +1390,7 @@ run_production_checks() {
 	check_identity_file_mode
 	check_proxy_trust
 	check_published_notary
+	check_peer_addresses
 	check_unset DEMOS_ALLOW_UNPINNED_GENESIS "mainnet validators always pin the genesis"
 	check_unset DEMOS_DISABLE_FORK_MACHINERY "rehearsal-only, it ignores the genesis fork schedule"
 	check_unset DEMOS_IDENTITY_TAKEOVER "set it for the one takeover start only (docs/runbooks/validator-key.md)"
@@ -1379,6 +1429,7 @@ OPTIONS:
                     schedule), the identity file mode (600 or stricter),
                     who the node counts as the client behind a proxy
                     (TRUSTED_PROXIES, XFF_MODE, published RPC port),
+                    whether Docker hides peers behind one address (rootless),
                     Solana seat-proof history (one POST per Solana RPC host),
                     the GitHub token (one request to api.github.com),
                     debug assertions and one-start switches left set; one

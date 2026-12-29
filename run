@@ -19,6 +19,11 @@
 #   ./run --docker --devnet --reset [--no-rebuild]
 #                                  -> same, targeting the devnet stack
 #
+#   ./run update [--port <p>] [--now]
+#                                  -> update a validator started with --docker: build,
+#                                     wait for a safe moment, restart, check, roll back
+#                                     on failure (scripts/update-node)
+#
 # Typing --reset is already explicit consent; no second "type 'wipe'"
 # prompt. (Calling scripts/wipe-and-reboot.sh directly still prompts.)
 #
@@ -28,6 +33,11 @@
 # scripts/wipe-and-reboot.sh when --reset is set).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+if [[ "${1:-}" == "update" ]]; then
+    shift
+    exec "$SCRIPT_DIR/scripts/update-node" "$@"
+fi
 
 WANT_RESET=0
 for a in "$@"; do

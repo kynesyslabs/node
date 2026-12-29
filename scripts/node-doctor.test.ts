@@ -316,6 +316,43 @@ describe("node-doctor checks against fake commands", () => {
         })
     })
 
+    describe("node-doctor --production peer addresses", () => {
+        const GATEWAY = "010011AC" // 172.17.0.1
+        const PUBLIC = "08080808"
+        /** A docker with these security options and one node holding these peer connections. */
+        function fakeDocker(security: string, peers: string[]): void {
+            const rows = peers.map((ip, i) => `${i}: 020011AC:D517 ${ip}:C350 01 0:0`).join("\n")
+            fs.writeFileSync(
+                path.join(bin, "docker"),
+                `#!${BASH}\ncase "$*" in\ninfo*) echo '${security}' ;;\nps*) echo demos-node ;;\n*printenv*) echo 54551 ;;\n*/proc/net/tcp*) echo '${rows}' ;;\nesac\n`,
+            )
+            fs.chmodSync(path.join(bin, "docker"), 0o755)
+            fs.symlinkSync(Bun.which("awk") as string, path.join(bin, "awk"))
+        }
+
+        it("fails rootless Docker", () => {
+            fakeDocker("[name=seccomp,profile=builtin name=rootless name=cgroupns]", [])
+            const result = runCheck("check_peer_addresses")
+            expect(result.line).toStartWith("FAIL peer addresses: Docker is rootless")
+            expect(result.fails).toBe(1)
+        })
+
+        it("fails a node whose peers all arrive from one private address", () => {
+            fakeDocker("[name=seccomp,profile=builtin]", [GATEWAY, GATEWAY, `0000000000000000FFFF0000${GATEWAY}`])
+            const result = runCheck("check_peer_addresses")
+            expect(result.line).toStartWith("FAIL peer addresses: demos-node: all 3 peer connections come from 172.17.0.1")
+            expect(result.fails).toBe(1)
+        })
+
+        it("passes when peers keep their own addresses", () => {
+            for (const peers of [[GATEWAY, GATEWAY, PUBLIC], [PUBLIC, PUBLIC, PUBLIC], [GATEWAY]]) {
+                fakeDocker("[name=seccomp,profile=builtin]", peers)
+                expect(runCheck("check_peer_addresses").line).toStartWith("PASS peer addresses")
+                fs.rmSync(path.join(bin, "awk"))
+            }
+        })
+    })
+
     describe("node-doctor --production clock sync", () => {
         it("passes when timedatectl reports NTPSynchronized=yes", () => {
             fakeCommand("timedatectl", "yes")

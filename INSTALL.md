@@ -88,6 +88,8 @@ Use the regular Docker Engine, not rootless mode, for a validator. Rootless Dock
 docker info | grep -i rootless   # must print nothing
 ```
 
+`./scripts/node-doctor --production` fails on rootless Docker too, and on a running node whose peers all arrive from one private address.
+
 If you have to run rootless on a release up to `v1.0.0-rc.35`, raise the connection limit for that gateway address, or the node starts refusing peers once the network has more than 10: add `OMNI_MAX_CONNECTIONS_PER_IP: "200"` to the `environment:` of the `node` service in `docker-compose.yml`. Later releases need no change.
 
 ### Docker daemon baseline
