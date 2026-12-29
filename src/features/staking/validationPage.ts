@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import log from "src/utilities/logger"
 import { getSharedState } from "src/utilities/sharedState"
 import type { BunServer } from "@/libs/network/bunServer"
-import { isAllowlistedMint } from "./nftAllowlist"
+import { getNftAllowlist, isAllowlistedMint } from "./nftAllowlist"
 import { HourlyBudget, STAKING_PAGE_RPC_PER_HOUR } from "./pageBudget"
 import { normalizeDemosAddress } from "./proofBytes"
 import { mintHolder, nodeHoldsSeat, sendProofToSolana } from "./proofSubmit"
@@ -53,6 +53,7 @@ export function registerStakingValidationRoutes(server: BunServer): void {
         nodeHoldsSeat: () => nodeHoldsSeat(ownAddress()),
         mintHolder,
         isAllowlistedMint,
+        allowlistedMints: () => [...getNftAllowlist()],
         recordProof: sendProofToSolana,
     })
     server.get(STAKING_PAGE_PATH, req => handlers.page(req))

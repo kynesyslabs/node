@@ -45,6 +45,8 @@ export interface ValidationDeps {
     /** The address whose seat `mint` backs now, asked of the anchor, or null. Throws AnchorUnreachableError. */
     mintHolder: (mint: string) => Promise<string | null>
     isAllowlistedMint: (mint: string) => boolean
+    /** Every mint that may back a seat; the page offers no others. */
+    allowlistedMints: () => string[]
     /** Sends the wallet-signed proof to Solana. */
     recordProof: (bytes: Uint8Array) => Promise<RecordedProof>
     fetch?: typeof fetch
@@ -119,6 +121,7 @@ export function createValidationHandlers(deps: ValidationDeps): ValidationHandle
                 demosAddress: deps.ownAddress(),
                 rpcUrl: STAKING_RELAY_PATH,
                 submitUrl: STAKING_SUBMIT_PATH,
+                allowlistedMints: deps.allowlistedMints(),
             })
             return new Response(html, {
                 status: 200,

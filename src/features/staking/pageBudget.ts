@@ -70,6 +70,8 @@ export interface PageConfig {
     demosAddress: string
     rpcUrl: string
     submitUrl: string
+    /** Every mint that may back a seat. */
+    allowlistedMints: string[]
 }
 
 /** Puts the node's config into the page as a JSON script block the page reads at load. */

@@ -49,6 +49,24 @@ export function isPublicAddress(address: string): boolean {
     return !blocked.check(bare, family === 6 ? "ipv6" : "ipv4")
 }
 
+const privateRanges = new net.BlockList()
+for (const [addr, prefix] of [
+    ["10.0.0.0", 8],
+    ["127.0.0.0", 8],
+    ["172.16.0.0", 12],
+    ["192.168.0.0", 16],
+] as Array<[string, number]>) privateRanges.addSubnet(addr, prefix, "ipv4")
+privateRanges.addAddress("::1", "ipv6")
+privateRanges.addSubnet("fc00::", 7, "ipv6")
+privateRanges.addSubnet("fe80::", 10, "ipv6")
+
+/** True for a loopback, private or link-local IP literal, IPv4-mapped forms included. */
+export function isPrivateAddress(address: string): boolean {
+    const family = net.isIP(address)
+    if (family === 0) return false
+    return privateRanges.check(address, family === 6 ? "ipv6" : "ipv4")
+}
+
 export class DisallowedAddressError extends Error {
     readonly code = "EDISALLOWEDADDR"
     constructor(host: string) {

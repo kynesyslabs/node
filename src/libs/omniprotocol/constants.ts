@@ -262,6 +262,14 @@ export const DEFAULT_RATE_LIMIT_CLEANUP_INTERVAL_MS = 10_000
 export const RATE_LIMIT_BLOCK_DURATION_MS = 60_000
 
 /**
+ * Lowest per-IP connection limit applied to a private or loopback source
+ * address. Rootless Docker and Docker's userland proxy hand every inbound
+ * socket to the node with the bridge gateway as its source, so all peers of
+ * the network count as one address there.
+ */
+export const OMNI_MIN_CONNECTIONS_PER_PRIVATE_IP = 256
+
+/**
  * Requests one client (an IPv4 address or an IPv6 /64) may make in a day,
  * the HTTP RPC's daily POST quota. Proven validators are not counted.
  */

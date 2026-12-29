@@ -82,6 +82,14 @@ sudo usermod -aG docker $USER
 newgrp docker
 ```
 
+Use the regular Docker Engine, not rootless mode, for a validator. Rootless Docker hides the address of every peer behind one gateway address, so per-address limits count the whole network as one client. Check with:
+
+```bash
+docker info | grep -i rootless   # must print nothing
+```
+
+If you have to run rootless on a release up to `v1.0.0-rc.35`, raise the connection limit for that gateway address, or the node starts refusing peers once the network has more than 10: add `OMNI_MAX_CONNECTIONS_PER_IP: "200"` to the `environment:` of the `node` service in `docker-compose.yml`. Later releases need no change.
+
 ### Docker daemon baseline
 
 Docker Engine 29+ stores images and build cache through containerd, under `/var/lib/containerd`, and keeps up to ~60% of that disk as build cache before it collects anything. On a node that rebuilds the image regularly this fills the root filesystem within months. Set the baseline below in `/etc/docker/daemon.json` before the first build, then `sudo systemctl restart docker`:

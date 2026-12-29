@@ -255,6 +255,7 @@
     select.disabled = true;
     select.innerHTML = '<option value="">loading…</option>';
     tokenAccounts = new Map();
+    const allowlisted = new Set(config.allowlistedMints);
     try {
       const owner = new PublicKey(active.address);
       const found = [];
@@ -262,7 +263,7 @@
         const res = await connection().getParsedTokenAccountsByOwner(owner, { programId });
         for (const { pubkey, account } of res.value) {
           const info = account.data.parsed.info;
-          if (info.tokenAmount.decimals === 0 && info.tokenAmount.amount === "1") {
+          if (info.tokenAmount.decimals === 0 && info.tokenAmount.amount === "1" && allowlisted.has(info.mint)) {
             tokenAccounts.set(info.mint, { account: pubkey, programId });
             found.push(info.mint);
           }
@@ -270,7 +271,7 @@
       }
       select.innerHTML = found.length
         ? '<option value="">pick a mint</option>' + found.map(m => `<option value="${m}">${m}</option>`).join("")
-        : '<option value="">no NFTs (amount 1, 0 decimals) in this wallet</option>';
+        : '<option value="">no approved Node NFT in this wallet</option>';
       select.disabled = found.length === 0;
       if (found.length === 1) {
         select.value = found[0];
@@ -397,7 +398,9 @@
       const { account, programId } = await resolveTokenAccount(owner, mint);
 
       set("signStatus", "Building the transaction…");
-      const { blockhash, lastValidBlockHeight } = await connection().getLatestBlockhash("finalized");
+      // "confirmed", not "finalized": a finalized blockhash is already about
+      // 13 s old, and QR-signing wallets need all of its lifetime.
+      const { blockhash, lastValidBlockHeight } = await connection().getLatestBlockhash("confirmed");
       const tx = new Transaction({ feePayer: owner, blockhash, lastValidBlockHeight });
       tx.add(transferCheckedSelf(account, mint, owner, programId), memo(owner, MEMO_PREFIX + demos));
 

@@ -14,12 +14,14 @@ import {
 } from "./types"
 import {
     RATE_LIMIT_BLOCK_DURATION_MS,
+    OMNI_MIN_CONNECTIONS_PER_PRIVATE_IP,
     DEFAULT_MANUAL_BLOCK_DURATION_MS,
     OMNI_DAILY_MAX_TRACKED_CLIENTS,
     OMNI_DAILY_REQUESTS_PER_CLIENT,
     OMNI_DAILY_WINDOW_MS,
 } from "../constants"
 import { rateLimitSubject } from "@/libs/network/middleware/rateLimitSubject"
+import { isPrivateAddress } from "@/utilities/outboundAddress"
 
 export class RateLimiter {
     private static instance: RateLimiter | null = null
@@ -39,6 +41,14 @@ export class RateLimiter {
         }
     }
 
+    /** Connections one source address may hold; see OMNI_MIN_CONNECTIONS_PER_PRIVATE_IP. */
+    private connectionLimit(ipAddress: string): number {
+        const limit = this.config.maxConnectionsPerIP
+        return isPrivateAddress(ipAddress)
+            ? Math.max(limit, OMNI_MIN_CONNECTIONS_PER_PRIVATE_IP)
+            : limit
+    }
+
     /**
      * Check if a connection from an IP is allowed
      */
@@ -49,6 +59,7 @@ export class RateLimiter {
 
         const entry = this.getOrCreateEntry(ipAddress, RateLimitType.IP)
         const now = Date.now()
+        const limit = this.connectionLimit(ipAddress)
 
         // Update last access
         entry.lastAccess = now
@@ -59,7 +70,7 @@ export class RateLimiter {
                 allowed: false,
                 reason: `[${callerName}] IP temporarily blocked. ${entry.rejectionReason}`,
                 currentCount: entry.connections,
-                limit: this.config.maxConnectionsPerIP,
+                limit,
                 resetIn: entry.blockExpiry - now,
             }
         }
@@ -71,18 +82,18 @@ export class RateLimiter {
         }
 
         // Check connection limit
-        if (entry.connections >= this.config.maxConnectionsPerIP) {
+        if (entry.connections >= limit) {
             // Block IP for duration
             entry.blocked = true
             entry.blockExpiry = now + RATE_LIMIT_BLOCK_DURATION_MS
-            entry.rejectionReason = `(max ${this.config.maxConnectionsPerIP} connections per IP)`
+            entry.rejectionReason = `(max ${limit} connections per IP)`
             entry.connectionLimitBlock = true
 
             return {
                 allowed: false,
-                reason: `[${callerName}] too many connections from IP (max ${this.config.maxConnectionsPerIP})`,
+                reason: `[${callerName}] too many connections from IP (max ${limit})`,
                 currentCount: entry.connections,
-                limit: this.config.maxConnectionsPerIP,
+                limit,
                 resetIn: RATE_LIMIT_BLOCK_DURATION_MS,
             }
         }
@@ -90,7 +101,7 @@ export class RateLimiter {
         return {
             allowed: true,
             currentCount: entry.connections,
-            limit: this.config.maxConnectionsPerIP,
+            limit,
         }
     }
 
@@ -134,7 +145,7 @@ export class RateLimiter {
         if (
             entry?.blocked &&
             entry.connectionLimitBlock &&
-            entry.connections < this.config.maxConnectionsPerIP
+            entry.connections < this.connectionLimit(ipAddress)
         ) {
             entry.blocked = false
             entry.blockExpiry = undefined

@@ -25,6 +25,14 @@ groups:
         annotations:
           summary: Block signatures are below quorum
           description: "{{ $labels.instance }} observed {{ $value }} signatures, below the genesis committee quorum."
+      - alert: SignerMarginThin
+        expr: avg_over_time(demos_watch_block_signers[10m]) < demos_watch_signature_threshold + 2
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Blocks are close to losing quorum
+          description: "{{ $labels.instance }} observed {{ $value }} signatures per block on average over 10 minutes, fewer than two above the quorum. Several validators are missing votes; the chain halts once one committee draws too many of them. Find them before that: docs/runbooks/chain-halt-recovery.md."
       - alert: ValidatorNotSigning
         expr: demos_watch_validator_signed_in_window == 0
         for: 10m
