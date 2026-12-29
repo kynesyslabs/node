@@ -52,7 +52,10 @@ Public updates follow the launch-week communication plan.
 
 ## Detect
 
-1. **Alerts.** `CommitteeMembersOffline` first: about a minute after a
+1. **Alerts.** `SignerMarginThin` comes before a halt: signatures per block
+   averaged fewer than two above the quorum over 10 minutes. The chain still
+   moves, so find the validators that miss votes while it does (step 5).
+   In a halt, `CommitteeMembersOffline` first: about a minute after a
    committee falls below its quorum, it fires once per unreachable member,
    with the member's identity and the held-up height, from every live
    validator. Then `HeightStalled` firing on every validator at once (no new
@@ -94,6 +97,29 @@ Public updates follow the launch-week communication plan.
    host down, a refused boot (the log names the reason), `SigningHalted`, or
    `ConsensusAbstaining` (another fork schedule:
    [fork-schedule-policy.md](fork-schedule-policy.md)).
+5. **Online but not voting.** A validator can be up, in sync and `ready` and
+   still miss votes, because it refuses other validators' connections. On
+   the validators that miss votes, count the refusals:
+
+   ```bash
+   docker logs --since 10m <node container> 2>&1 | grep -cE 'Rate limit exceeded for [0-9.]+'
+   docker info | grep -i rootless
+   ```
+
+   Refusals for `172.x` addresses together with rootless Docker mean that
+   Docker shows every peer as one address. Update the node to a build that
+   contains node#1440 (private addresses may hold 256 connections). A restart
+   alone brings the votes back only for a while.
+
+### Halt of 2026-12-29
+
+The beta stopped at block 37964 from 07:11 to 08:02 UTC. Four validators on
+rootless Docker counted all peers as one address and hit the limit of 10
+connections once the network outgrew it at 02:05 UTC. Signatures per block
+fell from about 10 to 8.6, and the chain stopped when all four were drawn
+into the committee of block 37965. Restarting the four resumed it on the same
+chain. Every health check was green the whole time, which is why
+`SignerMarginThin` watches the signatures themselves.
 
 ## Tier 1: restart the same chain
 
