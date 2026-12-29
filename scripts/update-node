@@ -196,6 +196,8 @@ main() {
             *) EXTRA+=("$1"); shift ;;
         esac
     done
+    # A dropped SSH session must not stop an update halfway through the restart.
+    trap '' HUP
     exec 9<"$ROOT/run"
     flock -n 9 || die "another update runs in this folder"
 

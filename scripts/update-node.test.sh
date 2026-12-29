@@ -64,7 +64,7 @@ setup() {
 #!/usr/bin/env bash
 echo "run $*" >>"$ST/calls"
 case " $* " in
-*" build "*) [[ -e "$ST/build_fails" ]] && exit 1; echo new >"$ST/img_local" ;;
+*" build "*) [[ -e "$ST/hang_up" ]] && kill -HUP "$PPID"; [[ -e "$ST/build_fails" ]] && exit 1; echo new >"$ST/img_local" ;;
 *migration:show*) cat "$ST/migrations" ;;
 *" -d "*) cp "$ST/img_local" "$ST/img_running" ;;
 esac
@@ -100,6 +100,9 @@ check "updates and finds the instance by itself" state 0 new new
 check "  restarts with the port of the running node" called "run --docker --port 54550 -d"
 check "  is on the new commit" at "$NEW"
 check "  says it signs" says "signs blocks"
+
+setup; : >"$ST/hang_up"; update
+check "finishes when the SSH session drops" state 0 new new
 
 setup; update --port 54550 --no-tlsn
 check "hands other flags to the launcher" called "run --docker --port 54550 --no-tlsn -d"
