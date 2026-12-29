@@ -143,7 +143,9 @@ export async function mintHolder(mint: string): Promise<string | null> {
 export async function sendProofToSolana(bytes: Uint8Array): Promise<RecordedProof> {
     try {
         const signature = await withSolana("sendRawTransaction(proof)", connection =>
-            connection.sendRawTransaction(bytes),
+            // The page signs over a confirmed blockhash, which a preflight at the
+            // default finalized commitment does not know yet.
+            connection.sendRawTransaction(bytes, { preflightCommitment: "confirmed" }),
         "pool")
         log.info(`[STAKING PAGE] proof sent to Solana as ${signature}`)
         return { accepted: true, message: "proof sent to Solana" }

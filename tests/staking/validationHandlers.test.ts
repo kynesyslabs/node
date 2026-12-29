@@ -58,6 +58,7 @@ function deps(over: Partial<ValidationDeps> = {}): Deps {
         nodeHoldsSeat: jest.fn(async () => false),
         mintHolder: jest.fn(async () => null),
         isAllowlistedMint: () => true,
+        allowlistedMints: () => [mint.toBase58()],
         recordProof: jest.fn(async () => ({ accepted: true, message: "ok" })),
         fetch: jest.fn(async () => new Response("{\"jsonrpc\":\"2.0\",\"result\":42,\"id\":1}", { status: 200 })),
         ...over,
@@ -74,7 +75,7 @@ describe("staking page", () => {
         expect(res.headers.get("content-type")).toMatch(/text\/html/)
         const html = await res.text()
         const cfg = JSON.parse(html.match(/<script id="node-config" type="application\/json">(.*?)<\/script>/)![1])
-        expect(cfg).toEqual({ demosAddress: OWN, rpcUrl: STAKING_RELAY_PATH, submitUrl: STAKING_SUBMIT_PATH })
+        expect(cfg).toEqual({ demosAddress: OWN, rpcUrl: STAKING_RELAY_PATH, submitUrl: STAKING_SUBMIT_PATH, allowlistedMints: [mint.toBase58()] })
         expect(html).toContain("page")
     })
 
