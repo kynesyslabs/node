@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# Update a validator that was installed with ./run --docker, with one command.
+#
+#   ./run update                 update the node of this folder
+#   ./run update --port 54550    name the instance when the host runs several
+#   ./run update --now           skip the wait for a safe moment (network halted,
+#                                or the team asked for it)
+#
+# Any other argument goes to ./run --docker unchanged: repeat the flags you
+# start the node with, for example --proxy or --no-tlsn.
+#
+# Nothing here runs on its own: the operator starts every update.
+#
+# What it does:
+#   1. takes the new commits of the current branch (fast-forward only)
+#   2. builds the new image while the old node keeps running
+#   3. stops there if the update needs a database migration
+#   4. waits until the network can spare this node: enough signatures in the
+#      latest blocks, and few enough other validators down or restarting
+#   5. restarts, then waits until the node is ready and signs blocks again
+#   6. goes back to the previous version if it does not
+#
+# Exit status: 0 updated or already up to date, 1 not updated (the old version
+# still runs), 2 bad usage, 3 the new version failed and the old one was started.
+
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+POLL_S="${UPDATE_POLL_S:-10}"
+SAFE_TRIES="${UPDATE_SAFE_TRIES:-180}"   # 30 minutes
+START_TRIES="${UPDATE_START_TRIES:-60}"  # 10 minutes
+JITTER_S="${UPDATE_JITTER_S:-45}"
+MIN_DISK_GB="${UPDATE_MIN_DISK_GB:-15}"
+ROLLBACK_IMAGE=""
+
+say() { echo "[update] $*"; }
+die() { echo "[update] ERROR: $1" >&2; exit "${2:-1}"; }
+
+launch() { "$ROOT/run" --docker ${PORT_ARGS[@]+"${PORT_ARGS[@]}"} ${EXTRA[@]+"${EXTRA[@]}"} "$@" </dev/null; }
+sql() { docker exec -i "$POSTGRES" sh -c 'PGCONNECT_TIMEOUT=10 PGOPTIONS="-c statement_timeout=20000" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qtA' <<<"$1" 2>/dev/null; }
+node_env() { docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NODE" 2>/dev/null | sed -n "s/^$1=//p" | head -1; }
+is_number() { [[ "$1" =~ ^[0-9]+$ ]]; }
+
+find_node() {
+    if [[ -n "$PORT" && "$PORT" != 53550 ]]; then
+        NODE="demos-node_$PORT"
+    elif [[ -n "$PORT" ]]; then
+        NODE="demos-node"
+    else
+        local names
+        names="$(docker ps -a --filter "label=com.docker.compose.service=node" \
+            --filter "label=com.docker.compose.project.working_dir=$ROOT" --format '{{.Names}}')" \
+            || die "docker does not answer"
+        [[ -n "$names" ]] || die "no node was started from $ROOT; run this in the folder you start the node in"
+        [[ "$(wc -l <<<"$names")" -eq 1 ]] || die "several nodes run from this folder, add --port: $(tr '\n' ' ' <<<"$names")" 2
+        NODE="$names"
+    fi
+    local dir
+    dir="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$NODE" 2>/dev/null)" \
+        || die "there is no container $NODE"
+    [[ "$dir" == "$ROOT" ]] || die "$NODE was started from $dir, not from $ROOT"
+    [[ "$(docker inspect -f '{{.Config.Image}}' "$NODE")" == "demos-node:local" ]] \
+        || die "$NODE runs a released image; update it as described in INSTALL.md, \"Run a released image\""
+
+    local suffix="${NODE#demos-node}"
+    POSTGRES="demos-postgres$suffix"
+    PORT_ARGS=()
+    [[ "$suffix" =~ ^_[0-9]+$ ]] && PORT_ARGS=(--port "${suffix#_}")
+    RPC_PORT="$(node_env RPC_PORT)"
+    EXPOSED="$(node_env EXPOSED_URL)"
+    EXPOSED="${EXPOSED%/}"
+    OLD_COMMIT="$(node_env GIT_COMMIT)"
+    OLD_IMAGE="$(docker inspect -f '{{.Image}}' "$NODE")"
+}
+
+pull_code() {
+    cd "$ROOT" || exit 1
+    git symbolic-ref -q HEAD >/dev/null || die "this checkout is on a tag, not on a branch"
+    [[ -z "$(git status --porcelain --untracked-files=no)" ]] || {
+        git status --short --untracked-files=no >&2
+        die "the files above were changed by hand; undo that or ask the team, nothing was updated"
+    }
+    git fetch -q || die "could not reach the repository"
+    git merge -q --ff-only '@{upstream}' || die "the branch cannot be fast-forwarded; ask the team"
+    NEW_COMMIT="$(git rev-parse HEAD)"
+}
+
+build_image() {
+    local free log="$ROOT/logs/update-build.log"
+    free="$(df -P -k "$ROOT" | awk 'NR == 2 { print int($4 / 1048576) }')"
+    [[ "$free" -ge "$MIN_DISK_GB" ]] || die "only $free GB of disk is free, the build needs $MIN_DISK_GB"
+    ROLLBACK_IMAGE="demos-node:rollback${NODE#demos-node}"
+    docker tag "$OLD_IMAGE" "$ROLLBACK_IMAGE" || die "could not keep the old image"
+    mkdir -p "$ROOT/logs"
+    say "building ${NEW_COMMIT:0:9}, this can take up to 30 minutes; the node keeps running"
+    launch build >"$log" 2>&1 || { tail -n 15 "$log" >&2; restore_tag; die "the build failed, full log in $log"; }
+}
+
+# Until the restart the old image must stay the one a plain `up` starts.
+restore_tag() { docker tag "$ROLLBACK_IMAGE" demos-node:local; }
+
+check_migrations() {
+    local out
+    out="$(launch run --rm --no-deps --name "demos-migrate${NODE#demos-node}" node bun run migration:show 2>&1)"
+    if grep -qF '[ ]' <<<"$out"; then
+        restore_tag
+        grep -F '[ ]' <<<"$out" >&2
+        die "this update changes the database. Follow the announcement and docs/runbooks/database-migrations.md; the old version still runs"
+    fi
+    grep -qF '[X]' <<<"$out" || { restore_tag; tail -n 5 <<<"$out" >&2; die "could not read the migrations, the old version still runs"; }
+}
+
+is_up() { curl -s -m 6 "$1/health" 2>/dev/null | grep -qE '"ready": ?true'; }
+
+# Sets WHY when the network cannot spare this node now.
+safe_to_restart() {
+    local row size low quorum allowed url down=0 dir
+    row="$(sql "SELECT max(n), min(n) FILTER (WHERE r <= 10) FROM (
+        SELECT (SELECT count(*) FROM json_object_keys(validation_data->'signatures')) n,
+               row_number() OVER (ORDER BY number DESC) r
+        FROM blocks ORDER BY number DESC LIMIT 100) b")"
+    size="${row%%|*}"; low="${row##*|}"
+    is_number "$size" && is_number "$low" && [[ "$size" -gt 0 ]] || { WHY="cannot read the latest blocks"; return 1; }
+    quorum=$(( size * 2 / 3 + 1 ))
+    if [[ "$size" -gt 4 && "$low" -le "$quorum" ]]; then
+        WHY="a recent block has only $low of $size signatures"
+        return 1
+    fi
+    # A committee survives size - quorum missing members: this node, the others
+    # already down, and one more to spare.
+    allowed=$(( size - quorum - 2 ))
+    [[ "$allowed" -ge 0 ]] || allowed=0
+    dir="$(mktemp -d)"
+    while read -r url; do
+        [[ -z "$url" || "${url%/}" == "$EXPOSED" ]] && continue
+        { is_up "${url%/}" || : >"$dir/$(tr -c 'A-Za-z0-9\n' _ <<<"$url")"; } &
+    done < <(sql "SELECT connection_url FROM validators WHERE status = '2'")
+    wait
+    down="$(find "$dir" -type f | wc -l)"
+    rm -rf "$dir"
+    [[ "$down" -le "$allowed" ]] || { WHY="$down other validators are down or restarting"; return 1; }
+}
+
+wait_until_safe() {
+    [[ "$NOW" == true ]] && { say "--now: not checking the network"; return; }
+    local i last=""
+    # Operators who start together should not restart together.
+    sleep "$(( RANDOM % (JITTER_S + 1) ))"
+    for (( i = 0; i < SAFE_TRIES; i++ )); do
+        safe_to_restart && return
+        [[ "$WHY" == "$last" ]] || say "waiting: $WHY"
+        last="$WHY"
+        sleep "$POLL_S"
+    done
+    restore_tag
+    die "no safe moment to restart ($WHY). The old version still runs; ask the team, or use --now if they tell you to"
+}
+
+own_key() { sql "SELECT address FROM validators WHERE status = '2' AND rtrim(connection_url, '/') = '${EXPOSED//\'/}' LIMIT 1"; }
+
+# Ready, and for a validator with a seat also signing blocks made after the restart.
+wait_until_working() {
+    local i signed
+    for (( i = 0; i < START_TRIES; i++ )); do
+        sleep "$POLL_S"
+        docker exec "$NODE" curl -s -m 6 "http://127.0.0.1:$RPC_PORT/health" 2>/dev/null | grep -qE '"ready": ?true' || continue
+        [[ -n "$KEY" ]] || return 0
+        signed="$(sql "SELECT count(*) FROM blocks WHERE number > $HEAD + 2 AND (validation_data->'signatures')->>'$KEY' IS NOT NULL")"
+        is_number "$signed" && [[ "$signed" -ge 2 ]] && return 0
+    done
+    return 1
+}
+
+roll_back() {
+    say "the new version did not come back in time, starting the previous one"
+    docker logs --tail 200 "$NODE" >"$ROOT/logs/update-failed.log" 2>&1
+    restore_tag
+    # The compose file has to match the image. The next update moves forward again.
+    git reset -q --keep "$OLD_COMMIT" 2>/dev/null || say "could not return the files to ${OLD_COMMIT:0:9}, starting the old image with the new files"
+    launch -d >/dev/null 2>&1
+    HEAD="$(sql "SELECT max(number) FROM blocks")"; is_number "$HEAD" || HEAD=0
+    if wait_until_working; then
+        die "the update failed and the previous version runs again. Send logs/update-failed.log to the team" 3
+    fi
+    die "the update failed and the previous version did not come back either. Contact the team now, with logs/update-failed.log" 3
+}
+
+main() {
+    PORT=""; NOW=false; EXTRA=(); WHY=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --port) [[ "${2:-}" =~ ^[0-9]+$ ]] || die "--port needs a number" 2; PORT="$2"; shift 2 ;;
+            --now) NOW=true; shift ;;
+            --help|-h) awk 'NR >= 2 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
+            --reset|--clean|--rebuild|--yes-delete-volumes|--devnet|--db) die "$1 does not belong to an update" 2 ;;
+            *) EXTRA+=("$1"); shift ;;
+        esac
+    done
+    exec 9<"$ROOT/run"
+    flock -n 9 || die "another update runs in this folder"
+
+    find_node
+    pull_code
+    if [[ "$OLD_COMMIT" == "$NEW_COMMIT" && "$(docker inspect -f '{{.State.Running}}' "$NODE")" == true ]]; then
+        say "already up to date (${NEW_COMMIT:0:9})"
+        exit 0
+    fi
+    say "${OLD_COMMIT:0:9} -> ${NEW_COMMIT:0:9}"
+    build_image
+    check_migrations
+    KEY="$(own_key)"
+    [[ "$KEY" =~ ^0x[0-9a-f]+$ ]] || { KEY=""; say "this node has no active seat, so only its health is checked"; }
+    wait_until_safe
+    HEAD="$(sql "SELECT max(number) FROM blocks")"; is_number "$HEAD" || HEAD=0
+    say "restarting"
+    launch -d >"$ROOT/logs/update-start.log" 2>&1 || { tail -n 10 "$ROOT/logs/update-start.log" >&2; roll_back; }
+    wait_until_working || roll_back
+    say "done: ${NEW_COMMIT:0:9} runs${KEY:+ and signs blocks}"
+}
+
+# One call on the last line: bash has read the whole file before the update replaces it.
+main "$@"; exit
