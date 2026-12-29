@@ -42,7 +42,7 @@ inspect)
     *working_dir*) cat "$ST/dir" ;;
     *Config.Image*) cat "$ST/image_name" ;;
     *Running*) echo true ;;
-    *Env*) printf 'RPC_PORT=54550\nEXPOSED_URL=http://me:54550/\nGIT_COMMIT=%s\n' "$(cat "$ST/commit")" ;;
+    *Env*) printf 'RPC_PORT=54550\nEXPOSED_URL=https://me:54550/\nGIT_COMMIT=%s\n' "$(cat "$ST/commit")" ;;
     *.Image*) echo sha256:old ;;
     esac ;;
 esac
@@ -81,7 +81,7 @@ EOF
     echo demos-node_54550 >"$ST/names"; echo demos-node:local >"$ST/image_name"
     echo old >"$ST/img_running"; echo old >"$ST/img_local"
     echo "10|10" >"$ST/signatures"; echo "$KEY" >"$ST/key"; echo 2 >"$ST/signed"
-    printf 'http://me:54550\nhttp://p1:1\nhttp://p2:1\nhttp://p3:1\n' >"$ST/peers"
+    printf 'https://me:54550\nhttps://p1:1\nhttps://p2:1\nhttps://p3:1\n' >"$ST/peers"
     : >"$ST/dead"; echo "[X] 1 First" >"$ST/migrations"; : >"$ST/calls"
 }
 update() { OUT="$(PATH="$TMP/bin:$PATH" "$(cat "$ST/dir")/scripts/update-node" "$@" 2>&1)"; RC=$?; }
@@ -123,14 +123,14 @@ check "waits while blocks are at the quorum" state 1 old old
 setup; echo "10|8" >"$ST/signatures"; update
 check "one signature above the quorum is enough" state 0 new new
 
-setup; echo http://p1:1 >"$ST/dead"; update
+setup; echo https://p1:1 >"$ST/dead"; update
 check "one other validator down is fine" state 0 new new
-setup; printf 'http://p1:1\nhttp://p2:1\n' >"$ST/dead"; update
+setup; printf 'https://p1:1\nhttps://p2:1\n' >"$ST/dead"; update
 check "two others down: waits" state 1 old old
 check "  and says why" says "2 other validators are down"
-setup; echo http://me:54550 >"$ST/dead"; echo http://p1:1 >>"$ST/dead"; update
+setup; echo https://me:54550 >"$ST/dead"; echo https://p1:1 >>"$ST/dead"; update
 check "does not count itself as another validator" state 0 new new
-setup; printf 'http://p1:1\nhttp://p2:1\n' >"$ST/dead"; update --now
+setup; printf 'https://p1:1\nhttps://p2:1\n' >"$ST/dead"; update --now
 check "--now skips the check" state 0 new new
 setup; : >"$ST/signatures"; update
 check "an unreadable database stops before the restart" state 1 old old
