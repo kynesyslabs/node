@@ -213,8 +213,13 @@ Do it on **one** validator first, then the rest. Never on all at once.
    - `bun run migration:show` lists every migration as `[X]`.
    - In Postgres: `SELECT name FROM migrations ORDER BY id DESC LIMIT 3;`
      (TypeORM's default table name) shows the new migration.
-   - Start the node. `curl -sS http://localhost:53550/health | jq .status`
-     is `ok` (see `health-endpoint.md`).
+   - Start the node and confirm it is **ready**, not just live:
+     `curl -sS -o /dev/null -w '%{http_code}\n' http://localhost:53550/health`
+     prints `200`, and
+     `curl -sS http://localhost:53550/health | jq '{status, ready}'` is
+     `{"status": "ok", "ready": true}`. A node still booting or syncing answers
+     `503` even when `status` is `ok`, so `jq .status` alone can pass during
+     catch-up (see `health-endpoint.md`).
    - Blocks are produced: run `SELECT max(number) FROM blocks;` twice, a
      minute apart, and compare with the other validators. The value rises,
      and no `HeightStalled` alert fires (see `mainnet-monitoring.md`).
