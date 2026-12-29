@@ -3,6 +3,8 @@
 // must apply the attestation, while a forged proof and a replay of the same
 // nullifier are refused. Confirm checks only the signature; the proof is
 // checked when the transaction is broadcast and again when its block applies.
+// The node enrols a commitment only from an account with a linked identity for
+// ZK_PROVIDER, so the first wallet must already hold one.
 import { randomBytes } from "node:crypto"
 import { Demos } from "@kynesyslabs/demosdk/websdk"
 import { uint8ArrayToHex, zK } from "@kynesyslabs/demosdk/encryption"
@@ -80,7 +82,6 @@ export async function runZkIdentityE2e() {
   const provider = process.env.ZK_PROVIDER ?? "github"
   const identity = new zK.identity.ZKIdentity(`${provider}:loadgen-${tag}`)
   const commitment = identity.getCommitment()
-  const context = `loadgen:${tag}`
   const checks: Record<string, boolean> = {}
 
   // 1. Commitment enters the tree on every node, with one root everywhere.
@@ -110,7 +111,7 @@ export async function runZkIdentityE2e() {
   if (inTree.ok) {
     const started = Date.now()
     try {
-      attestation = await identity.createAttestationTransaction(httpBase(rpcUrls[0]!), context)
+      attestation = await identity.createAttestationTransaction(httpBase(rpcUrls[0]!))
     } catch (error) {
       proveError = error instanceof Error ? error.message : String(error)
     }
@@ -119,13 +120,19 @@ export async function runZkIdentityE2e() {
   checks.sdk_proved = attestation !== null
   checks.sdk_verified = attestation !== null && (await zK.identity.ZKIdentity.verifyAttestation(attestation))
 
-  // 3. The proof bound to another context must be refused. Public signals are
+  // 3. Another context is refused before the proof is read, and a changed
+  // nullifier by the proof itself. Public signals are
   // [nullifier, context, merkle_root].
+  let otherContext: any = null
   let forged: any = null
   if (attestation) {
-    const signals = [...attestation.public_signals]
-    signals[1] = (BigInt(signals[1]) + 1n).toString()
-    forged = await submitIdentity(demos, owner, { method: "zk_attestationadd", context: "zk", payload: [{ ...attestation, public_signals: signals }] }, true)
+    const signals: string[] = attestation.public_signals
+    const send = (payload: unknown) =>
+      submitIdentity(demos, owner, { method: "zk_attestationadd", context: "zk", payload: [payload] }, true)
+    otherContext = await send({ ...attestation, public_signals: [signals[0], (BigInt(signals[1]!) + 1n).toString(), signals[2]] })
+    checks.other_context_refused = refusedFor(otherContext, /must prove under the context/i)
+    const nullifier = (BigInt(signals[0]!) + 1n).toString()
+    forged = await send({ ...attestation, nullifier_hash: nullifier, public_signals: [nullifier, signals[1], signals[2]] })
     checks.forged_proof_refused = refusedFor(forged, /proof failed/i)
   }
 
@@ -159,6 +166,7 @@ export async function runZkIdentityE2e() {
     "same_root_on_every_node",
     "sdk_proved",
     "sdk_verified",
+    "other_context_refused",
     "forged_proof_refused",
     "attestation_accepted",
     "nullifier_used_on_every_node",
@@ -171,11 +179,11 @@ export async function runZkIdentityE2e() {
     rpcUrls,
     owner,
     commitment,
-    context,
     checks,
     timings: { commitmentToTreeMs: inTree.ms, proveMs, attestationToNullifierMs: applied.ms },
     proveError,
     commit: { validity: brief(commit.validity), broadcast: brief(commit.broadcast) },
+    otherContext: otherContext && { validity: brief(otherContext.validity), broadcast: brief(otherContext.broadcast) },
     forged: forged && { validity: brief(forged.validity), broadcast: brief(forged.broadcast) },
     attest: attest && { validity: brief(attest.validity), broadcast: brief(attest.broadcast) },
     replay: replay && { validity: brief(replay.validity), broadcast: brief(replay.broadcast) },
