@@ -37,7 +37,7 @@ jest.mock("@/features/staking/solanaRpc", () => {
         resolveSolanaEndpoints: () => configured,
         endpointHostKey: actual.endpointHostKey,
         SOLANA_RPC_TIMEOUT_MS: actual.SOLANA_RPC_TIMEOUT_MS,
-        // Real, over the same endpoints, with only getFirstAvailableBlock stubbed below.
+        // Real, over the same endpoints, with only getTransaction stubbed below.
         solanaFullHistoryWarning: actual.solanaFullHistoryWarning,
     }
 })
@@ -49,8 +49,13 @@ function endpoints(...urls: string[]): void {
     probes.splice(0, probes.length, ...urls.map(url => ({ url: new URL(url).host, ok: true })))
 }
 
-/** getFirstAvailableBlock by endpoint URL; an endpoint not named here answers 0 (full history). */
-let firstBlock: Record<string, () => Promise<number>> = {}
+// Mirrors the pinned seat-NFT probe in solanaRpc.ts / scripts/node-doctor.
+const OLDEST_SIGNATURE =
+    "2iZWLe41z2pdLeRrx3rCnW5d9aTW9TQwRNxzA1RvnyomCALAujfLCFp7KL2rYhLT8TfThwGWJ3pWxUJmA3MS4LSm"
+const OLDEST_TX = { slot: 370485348, meta: {}, transaction: { signatures: [OLDEST_SIGNATURE] } }
+
+/** getTransaction(oldest seat NFT) by endpoint URL; an endpoint not named here returns it (full history). */
+let history: Record<string, () => Promise<unknown>> = {}
 
 const warned = () => warning.mock.calls.map(call => String(call[0])).join("\n")
 
@@ -63,10 +68,10 @@ describe("ensureNftGatingReady", () => {
         jest.clearAllMocks()
         scheduled = true
         loadNftAllowlist.mockImplementation(() => undefined)
-        firstBlock = {}
-        jest.spyOn(Connection.prototype, "getFirstAvailableBlock").mockImplementation(function (this: Connection) {
-            return (firstBlock[this.rpcEndpoint] ?? (() => Promise.resolve(0)))()
-        })
+        history = {}
+        jest.spyOn(Connection.prototype, "getTransaction").mockImplementation((function (this: Connection) {
+            return (history[this.rpcEndpoint] ?? (() => Promise.resolve(OLDEST_TX)))()
+        }) as never)
         // The built-in public endpoints.
         endpoints("https://api.mainnet-beta.solana.com", "https://solana-rpc.publicnode.com", "https://solana.api.pocket.network")
     })
@@ -136,12 +141,12 @@ describe("ensureNftGatingReady", () => {
         expect(warned()).toContain("admits no stake that takes a seat and no validatorChallenge")
     })
 
-    const NAMED = "not known to keep full history (first available block above 0, or no answer): "
+    const NAMED = "not known to keep full history (did not return the oldest seat-NFT transaction, or no answer): "
 
     it("warns, naming the host, when an endpoint is not known to keep full transaction history", async () => {
         endpoints("https://rpc-one.example", "https://rpc-two.example/?api-key=secret", "https://rpc-three.example")
-        firstBlock["https://rpc-two.example/?api-key=secret"] = () => Promise.resolve(380_000_000)
-        firstBlock["https://rpc-three.example"] = () => Promise.resolve(380_000_000)
+        history["https://rpc-two.example/?api-key=secret"] = () => Promise.resolve(null)
+        history["https://rpc-three.example"] = () => Promise.resolve(null)
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
         expect(warned()).toContain("[BOOT] stakes that rebind an older seat's NFT and challenges against older seats may not be admitted")
         expect(warned()).toContain("Set VALIDATOR_SOLANA_RPCS to such endpoints only")
@@ -154,16 +159,16 @@ describe("ensureNftGatingReady", () => {
 
     it("does not warn about history when one pruned endpoint sits beside two full-history hosts (it abstains)", async () => {
         endpoints("https://rpc-one.example", "https://rpc-two.example", "https://rpc-three.example")
-        firstBlock["https://rpc-three.example"] = () => Promise.resolve(380_000_000)
+        history["https://rpc-three.example"] = () => Promise.resolve(null)
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(Connection.prototype.getFirstAvailableBlock).toHaveBeenCalledTimes(3)
+        expect(Connection.prototype.getTransaction).toHaveBeenCalledTimes(3)
         expect(warning).not.toHaveBeenCalled()
     })
 
     it("does not warn about history when every endpoint keeps it, on two hosts", async () => {
         endpoints("https://rpc-one.example", "https://rpc-two.example")
         await expect(ensureNftGatingReady()).resolves.toBeUndefined()
-        expect(Connection.prototype.getFirstAvailableBlock).toHaveBeenCalledTimes(2)
+        expect(Connection.prototype.getTransaction).toHaveBeenCalledTimes(2)
         expect(warned()).not.toContain("full transaction history")
     })
 
@@ -182,8 +187,8 @@ describe("ensureNftGatingReady", () => {
                 "https://rpc-two.example",
                 "https://rpc-three.example",
             )
-            firstBlock["https://rpc-two.example"] = () => Promise.reject(new Error("403"))
-            firstBlock["https://rpc-three.example"] = () => new Promise<number>(() => {})
+            history["https://rpc-two.example"] = () => Promise.reject(new Error("403"))
+            history["https://rpc-three.example"] = () => new Promise(() => {})
             const started = ensureNftGatingReady()
             for (let i = 0; i < 5; i++) await Promise.resolve()
             jest.advanceTimersByTime(SOLANA_RPC_TIMEOUT_MS)
