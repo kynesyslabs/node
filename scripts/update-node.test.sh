@@ -25,6 +25,10 @@ ps) cat "$ST/names" ;;
 tag) [[ "$2" == demos-node:rollback* ]] && cp "$ST/img_rollback" "$ST/img_local" || cp "$ST/img_running" "$ST/img_rollback" ;;
 logs) echo log ;;
 exec)
+    case "$*" in
+    */publickey) cat "$ST/publickey"; exit ;;
+    */peerlist) cat "$ST/peerlist"; exit ;;
+    esac
     if [[ "$*" == *curl* ]]; then
         [[ -e "$ST/broken" && "$(cat "$ST/img_running")" == new ]] && echo '{"ready":false}' || echo '{"ready":true}'
         exit
@@ -32,8 +36,8 @@ exec)
     q="$(cat)"
     case "$q" in
     *"max(n)"*) cat "$ST/signatures" ;;
-    *"SELECT connection_url"*) cat "$ST/peers" ;;
-    *"SELECT address"*) cat "$ST/key" ;;
+    *json_array_elements*) echo "$q" >"$ST/peer_query"; cat "$ST/peers" ;;
+    *EXISTS*) cat "$ST/key" ;;
     *"max(number)"*) echo 100 ;;
     *"SELECT count"*) cat "$ST/signed" ;;
     esac ;;
@@ -41,8 +45,8 @@ inspect)
     case "$3" in
     *working_dir*) cat "$ST/dir" ;;
     *Config.Image*) cat "$ST/image_name" ;;
-    *Running*) echo true ;;
-    *Env*) printf 'RPC_PORT=54550\nEXPOSED_URL=https://me:54550/\nGIT_COMMIT=%s\n' "$(cat "$ST/commit")" ;;
+    *Running*) cat "$ST/is_running" ;;
+    *Env*) printf 'RPC_PORT=54550\nGIT_COMMIT=%s\n' "$(cat "$ST/commit")" ;;
     *.Image*) echo sha256:old ;;
     esac ;;
 esac
@@ -81,7 +85,8 @@ EOF
     echo demos-node_54550 >"$ST/names"; echo demos-node:local >"$ST/image_name"
     echo old >"$ST/img_running"; echo old >"$ST/img_local"
     echo "10|10" >"$ST/signatures"; echo "$KEY" >"$ST/key"; echo 2 >"$ST/signed"
-    printf 'https://me:54550\nhttps://p1:1\nhttps://p2:1\nhttps://p3:1\n' >"$ST/peers"
+    printf 'validators:\nhttps://p1:1\nhttps://p2:1\nhttps://p3:1\n' >"$ST/peers"
+    echo "\"$KEY\"" >"$ST/publickey"; echo "[{\"note\":\"it's\"}]" >"$ST/peerlist"; echo true >"$ST/is_running"
     : >"$ST/dead"; echo "[X] 1 First" >"$ST/migrations"; : >"$ST/calls"
 }
 update() { OUT="$(PATH="$TMP/bin:$PATH" "$(cat "$ST/dir")/scripts/update-node" "$@" 2>&1)"; RC=$?; }
@@ -131,8 +136,16 @@ check "one other validator down is fine" state 0 new new
 setup; printf 'https://p1:1\nhttps://p2:1\n' >"$ST/dead"; update
 check "two others down: waits" state 1 old old
 check "  and says why" says "2 other validators are down"
-setup; echo https://me:54550 >"$ST/dead"; echo https://p1:1 >>"$ST/dead"; update
-check "does not count itself as another validator" state 0 new new
+check "  leaves itself out" grep -qF "address <> '$KEY'" "$ST/peer_query"
+check "  quotes the peer list" grep -qF "it''s" "$ST/peer_query"
+setup; printf 'validators:\nmissing-0x1\nmissing-0x2\n' >"$ST/peers"; printf 'missing-0x1\nmissing-0x2\n' >"$ST/dead"; update
+check "validators missing from the peer list count as down" state 1 old old
+setup; : >"$ST/peers"; update
+check "unreadable validators stop before the restart" state 1 old old
+setup; : >"$ST/peerlist"; update
+check "a node that does not answer stops before the restart" state 1 old old
+setup; echo false >"$ST/is_running"; : >"$ST/peerlist"; : >"$ST/signatures"; update
+check "a stopped node is updated without waiting" state 0 new new
 setup; printf 'https://p1:1\nhttps://p2:1\n' >"$ST/dead"; update --now
 check "--now skips the check" state 0 new new
 setup; : >"$ST/signatures"; update
@@ -145,8 +158,11 @@ rm "$ST/broken"; update
 check "  and the next update works" state 0 new new
 setup; echo 0 >"$ST/signed"; update
 check "a version that does not sign is rolled back" state 3 old old
-setup; : >"$ST/key"; echo 0 >"$ST/signed"; update
+setup; echo none >"$ST/key"; echo 0 >"$ST/signed"; update
 check "a node without a seat needs only its health" state 0 new new
+check "  and says so" says "no validator seat"
+setup; : >"$ST/key"; update
+check "an unreadable seat is not taken for no seat" state 3 old old
 
 setup; echo x >>"$ST/node/run"; update
 check "refuses files changed by hand" state 1 old old

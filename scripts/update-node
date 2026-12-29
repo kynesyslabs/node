@@ -39,6 +39,9 @@ die() { echo "[update] ERROR: $1" >&2; exit "${2:-1}"; }
 launch() { "$ROOT/run" --docker ${PORT_ARGS[@]+"${PORT_ARGS[@]}"} ${EXTRA[@]+"${EXTRA[@]}"} "$@" </dev/null; }
 sql() { docker exec -i "$POSTGRES" sh -c 'PGCONNECT_TIMEOUT=10 PGOPTIONS="-c statement_timeout=20000" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qtA' <<<"$1" 2>/dev/null; }
 node_env() { docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NODE" 2>/dev/null | sed -n "s/^$1=//p" | head -1; }
+# The node answers these two only on its own host.
+node_get() { docker exec "$NODE" curl -s -m 6 "http://127.0.0.1:$RPC_PORT/$1" 2>/dev/null; }
+is_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$NODE" 2>/dev/null)" == true ]]; }
 is_number() { [[ "$1" =~ ^[0-9]+$ ]]; }
 
 find_node() {
@@ -67,8 +70,6 @@ find_node() {
     PORT_ARGS=()
     [[ "$suffix" =~ ^_[0-9]+$ ]] && PORT_ARGS=(--port "${suffix#_}")
     RPC_PORT="$(node_env RPC_PORT)"
-    EXPOSED="$(node_env EXPOSED_URL)"
-    EXPOSED="${EXPOSED%/}"
     OLD_COMMIT="$(node_env GIT_COMMIT)"
     OLD_IMAGE="$(docker inspect -f '{{.Image}}' "$NODE")"
 }
@@ -114,7 +115,7 @@ is_up() { curl -s -m 6 "$1/health" 2>/dev/null | grep -qE '"ready": ?true'; }
 
 # Sets WHY when the network cannot spare this node now.
 safe_to_restart() {
-    local row size low quorum allowed url down=0 dir
+    local row size low quorum allowed url own peers others down=0 dir
     row="$(sql "SELECT max(n), min(n) FILTER (WHERE r <= 10) FROM (
         SELECT (SELECT count(*) FROM json_object_keys(validation_data->'signatures')) n,
                row_number() OVER (ORDER BY number DESC) r
@@ -130,11 +131,21 @@ safe_to_restart() {
     # already down, and one more to spare.
     allowed=$(( size - quorum - 2 ))
     [[ "$allowed" -ge 0 ]] || allowed=0
+    # Genesis validators have no address in the table, so addresses come from the
+    # node's peer list. An active validator that is not in the list counts as down.
+    own="$(node_get publickey | tr -d '"')"
+    peers="$(node_get peerlist)"
+    [[ "$own" =~ ^0x[0-9a-f]+$ && "$peers" == "["* ]] || { WHY="this node does not answer"; return 1; }
+    others="$(sql "SELECT 'validators:' UNION ALL SELECT * FROM (
+        SELECT coalesce(p->'connection'->>'string', 'missing-' || v.address)
+        FROM validators v LEFT JOIN json_array_elements('${peers//\'/\'\'}'::json) p ON p->>'identity' = v.address
+        WHERE v.status = '2' AND v.address <> '$own') o")"
+    [[ "$others" == "validators:"* ]] || { WHY="cannot read the validators"; return 1; }
     dir="$(mktemp -d)"
     while read -r url; do
-        [[ -z "$url" || "${url%/}" == "$EXPOSED" ]] && continue
+        [[ -z "$url" || "$url" == "validators:" ]] && continue
         { is_up "${url%/}" || : >"$dir/$(tr -c 'A-Za-z0-9\n' _ <<<"$url")"; } &
-    done < <(sql "SELECT connection_url FROM validators WHERE status = '2'")
+    done <<<"$others"
     wait
     down="$(find "$dir" -type f | wc -l)"
     rm -rf "$dir"
@@ -143,6 +154,7 @@ safe_to_restart() {
 
 wait_until_safe() {
     [[ "$NOW" == true ]] && { say "--now: not checking the network"; return; }
+    is_running || { say "the node is stopped, so there is nothing to wait for"; return; }
     local i last=""
     # Operators who start together should not restart together.
     sleep "$(( RANDOM % (JITTER_S + 1) ))"
@@ -156,15 +168,27 @@ wait_until_safe() {
     die "no safe moment to restart ($WHY). The old version still runs; ask the team, or use --now if they tell you to"
 }
 
-own_key() { sql "SELECT address FROM validators WHERE status = '2' AND rtrim(connection_url, '/') = '${EXPOSED//\'/}' LIMIT 1"; }
+# Prints the node's key when it holds an active seat, "none" when it does not,
+# and nothing when that cannot be read.
+seat_key() {
+    local own
+    own="$(node_get publickey | tr -d '"')"
+    [[ "$own" =~ ^0x[0-9a-f]+$ ]] || return 0
+    sql "SELECT CASE WHEN EXISTS (SELECT 1 FROM validators WHERE status = '2' AND address = '$own') THEN '$own' ELSE 'none' END"
+}
 
 # Ready, and for a validator with a seat also signing blocks made after the restart.
 wait_until_working() {
     local i signed
+    KEY=""
     for (( i = 0; i < START_TRIES; i++ )); do
         sleep "$POLL_S"
-        docker exec "$NODE" curl -s -m 6 "http://127.0.0.1:$RPC_PORT/health" 2>/dev/null | grep -qE '"ready": ?true' || continue
-        [[ -n "$KEY" ]] || return 0
+        node_get health | grep -qE '"ready": ?true' || continue
+        [[ -n "$KEY" ]] || KEY="$(seat_key)"
+        [[ "$KEY" == none ]] && return 0
+        [[ -n "$KEY" ]] || continue
+        # The head is unknown when the database was stopped before the update.
+        is_number "$HEAD" || { HEAD="$(sql "SELECT max(number) FROM blocks")"; continue; }
         signed="$(sql "SELECT count(*) FROM blocks WHERE number > $HEAD + 2 AND (validation_data->'signatures')->>'$KEY' IS NOT NULL")"
         is_number "$signed" && [[ "$signed" -ge 2 ]] && return 0
     done
@@ -178,7 +202,7 @@ roll_back() {
     # The compose file has to match the image. The next update moves forward again.
     git reset -q --keep "$OLD_COMMIT" 2>/dev/null || say "could not return the files to ${OLD_COMMIT:0:9}, starting the old image with the new files"
     launch -d >/dev/null 2>&1
-    HEAD="$(sql "SELECT max(number) FROM blocks")"; is_number "$HEAD" || HEAD=0
+    HEAD="$(sql "SELECT max(number) FROM blocks")"
     if wait_until_working; then
         die "the update failed and the previous version runs again. Send logs/update-failed.log to the team" 3
     fi
@@ -203,21 +227,20 @@ main() {
 
     find_node
     pull_code
-    if [[ "$OLD_COMMIT" == "$NEW_COMMIT" && "$(docker inspect -f '{{.State.Running}}' "$NODE")" == true ]]; then
+    if [[ "$OLD_COMMIT" == "$NEW_COMMIT" && "$OLD_COMMIT" != "" ]] && is_running; then
         say "already up to date (${NEW_COMMIT:0:9})"
         exit 0
     fi
     say "${OLD_COMMIT:0:9} -> ${NEW_COMMIT:0:9}"
     build_image
     check_migrations
-    KEY="$(own_key)"
-    [[ "$KEY" =~ ^0x[0-9a-f]+$ ]] || { KEY=""; say "this node has no active seat, so only its health is checked"; }
     wait_until_safe
-    HEAD="$(sql "SELECT max(number) FROM blocks")"; is_number "$HEAD" || HEAD=0
+    HEAD="$(sql "SELECT max(number) FROM blocks")"
     say "restarting"
     launch -d >"$ROOT/logs/update-start.log" 2>&1 || { tail -n 10 "$ROOT/logs/update-start.log" >&2; roll_back; }
     wait_until_working || roll_back
-    say "done: ${NEW_COMMIT:0:9} runs${KEY:+ and signs blocks}"
+    [[ "$KEY" == none ]] && say "done: ${NEW_COMMIT:0:9} runs; this node has no validator seat" \
+        || say "done: ${NEW_COMMIT:0:9} runs and signs blocks"
 }
 
 # One call on the last line: bash has read the whole file before the update replaces it.
