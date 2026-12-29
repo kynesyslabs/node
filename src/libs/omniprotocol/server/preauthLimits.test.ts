@@ -12,6 +12,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test"
 import { EventEmitter } from "events"
 
+import { OMNI_MIN_CONNECTIONS_PER_PRIVATE_IP } from "../constants"
+
 const noopLog = {
     debug: () => {},
     info: () => {},
@@ -259,6 +261,20 @@ describe("OmniProtocolServer pre-auth limits", () => {
         for (let i = 0; i < 10; i++) current.open(ip)
         const live = current.pending().filter((c: FakePeerConnection) => c.socket.remoteAddress === ip)
         expect(live.length).toBe(MAX_PER_IP)
+    })
+
+    it("keeps accepting peers that Docker relays from its private gateway address", () => {
+        for (const ip of ["172.18.0.1", "::ffff:172.21.0.1", "127.0.0.1"]) {
+            current = makeServer(1000)
+            for (let i = 0; i < 20; i++) expect(current.open(ip).destroyed).toBe(false)
+        }
+    })
+
+    it("still caps a private address", () => {
+        current = makeServer(1000)
+        const ip = "172.18.0.1"
+        for (let i = 0; i < OMNI_MIN_CONNECTIONS_PER_PRIVATE_IP; i++) current.open(ip)
+        expect(current.open(ip).destroyed).toBe(true)
     })
 
     it("does not give an IP inbound slots when outbound connections to it close", async () => {
