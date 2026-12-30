@@ -326,23 +326,41 @@ export function endpointHostKey(url: string): string | null {
  * abstains, so at least two hosts must keep full history). And nothing bounds how old that
  * proof is: a seat, once taken, is held without end, and a genesis or
  * snapshot seat's proof is checked with no age bound (verifySeededNfts in
- * seedNft.ts). So an endpoint is not flagged when its first available block
- * is 0; that does not show it serves older transactions (nor does a higher
- * value rule out an archive behind it). Every endpoint is asked at once, each within
+ * seedNft.ts), though a seat proof cannot predate the first seat NFT, so
+ * history back to October 2025 is enough. getFirstAvailableBlock's value does
+ * not show whether old transactions are served, so an endpoint keeps history
+ * here when it still returns the oldest seat-NFT transaction — the same probe
+ * scripts/node-doctor runs, so the node and the doctor apply one test. Every
+ * endpoint is asked at once, each within
  * SOLANA_RPC_TIMEOUT_MS; an error, a timeout or a URL that cannot be asked
  * counts as flagged, so no endpoint makes this throw.
  */
+// The oldest transaction of any seat NFT in nft-allowlist.json (slot 370485348,
+// October 2025). An endpoint keeps enough history for seat proofs when it still
+// returns this transaction. Keep in sync with the same pinned probe in
+// scripts/node-doctor (the Solana seat-proof-history check).
+const SEAT_NFT_OLDEST_SIGNATURE =
+    "2iZWLe41z2pdLeRrx3rCnW5d9aTW9TQwRNxzA1RvnyomCALAujfLCFp7KL2rYhLT8TfThwGWJ3pWxUJmA3MS4LSm"
+const SEAT_NFT_OLDEST_SLOT = 370485348
+
 export async function solanaFullHistoryWarning(): Promise<string | null> {
     const endpoints = resolveSolanaEndpoints()
     const full = await Promise.all(
         endpoints.map(async url => {
             try {
-                const first = await withTimeout(
-                    connectionFor(url).getFirstAvailableBlock(),
+                const tx = await withTimeout(
+                    connectionFor(url).getTransaction(SEAT_NFT_OLDEST_SIGNATURE, {
+                        maxSupportedTransactionVersion: 0,
+                    }),
                     SOLANA_RPC_TIMEOUT_MS,
-                    "getFirstAvailableBlock",
+                    "getTransaction",
                 )
-                return first === 0
+                return (
+                    tx !== null &&
+                    tx.slot === SEAT_NFT_OLDEST_SLOT &&
+                    tx.meta !== null &&
+                    tx.transaction.signatures[0] === SEAT_NFT_OLDEST_SIGNATURE
+                )
             } catch {
                 return false
             }
@@ -358,7 +376,7 @@ export async function solanaFullHistoryWarning(): Promise<string | null> {
         "endpoints only (it replaces the public defaults); SOLANA_RPC and HELIUS_API_KEY, if " +
         "set, are added to that list" +
         (lacking.length > 0
-            ? `; not known to keep full history (first available block above 0, or no answer): ${lacking.join(", ")}`
+            ? `; not known to keep full history (did not return the oldest seat-NFT transaction, or no answer): ${lacking.join(", ")}`
             : "; the endpoints that keep it are on fewer than two hosts")
     )
 }
