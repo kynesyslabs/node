@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Added
+- `/health` and the `node_metadata` metric report the exact build commit.
 - Alert `ValidatorSigningPartially`: a validator that still signs but stays below 70% of the median validator's signatures for 30 minutes.
 
 ### Changed
