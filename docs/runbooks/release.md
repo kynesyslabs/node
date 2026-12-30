@@ -195,6 +195,12 @@ docker compose up -d --wait postgres &&
 docker compose run --rm --no-deps --name "demos-migrate$SUFFIX" node bun run migration:show
 ```
 
+The leading `node-doctor --production` gates this chain: its Solana
+seat-proof-history check FAILs (exit 1), stopping the `&&` chain, unless at
+least two Solana RPC hosts keep full transaction history. The three public
+defaults do not, so set `VALIDATOR_SOLANA_RPCS` to full-history endpoints
+first — see [../mainnet/parameters.env](../mainnet/parameters.env).
+
 `migration:show` is read-only; each `[ ]` line is a pending migration. If it
 lists one, back up the database first ([database-migrations.md](database-migrations.md),
 step 1). On a first install there is nothing to back up. Then, only if the
