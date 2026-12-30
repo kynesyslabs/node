@@ -437,7 +437,12 @@ export async function withSolana<T>(
 ): Promise<T> {
     return limited(what, async () => {
         const attempts = resolveSolanaEndpoints().map(url =>
-            withTimeout(read(connectionFor(url)), SOLANA_RPC_TIMEOUT_MS, what).catch((e: unknown) => {
+            // Build the connection inside the promise: connectionFor(url) throws
+            // synchronously for a URL web3.js refuses (e.g. an upper-case scheme),
+            // and outside a promise that throw escapes the per-endpoint catch below
+            // and rejects every read. Deferring it turns one bad URL into one
+            // failed attempt, so the other endpoints still answer.
+            withTimeout(Promise.resolve().then(() => read(connectionFor(url))), SOLANA_RPC_TIMEOUT_MS, what).catch((e: unknown) => {
                 const message = `${describeEndpoint(url)}: ${describeError(e)}`
                 log.warning(`[SOLANA] ${what} failed at ${message}`)
                 throw e instanceof SolanaAbsentError ? new SolanaAbsentError(message) : new Error(message)
@@ -480,7 +485,10 @@ export async function askEverySolana<T>(
         const endpoints = resolveSolanaEndpoints()
         const settled = await Promise.allSettled(
             endpoints.map(url =>
-                withTimeout(read(maxBytes === undefined ? connectionFor(url) : cappedConnectionFor(url, maxBytes)), SOLANA_RPC_TIMEOUT_MS, what),
+                // Build the connection inside the promise so a URL web3.js refuses
+                // throws into this endpoint's own rejected result (collected in
+                // failures below) instead of rejecting the whole allSettled map.
+                withTimeout(Promise.resolve().then(() => read(maxBytes === undefined ? connectionFor(url) : cappedConnectionFor(url, maxBytes))), SOLANA_RPC_TIMEOUT_MS, what),
             ),
         )
         const answers: T[] = []
