@@ -34,7 +34,7 @@ read the body of a 503.
 
 | Status | `/health/live` | When |
 |---|---|---|
-| `ok` | 200 | All subsystems ready, boot complete, mainLoop alive |
+| `ok` | 200 | No subsystem failed and the node is not dormant; mainLoop alive. `status` does not track boot or sync — a booting or unsynced node can report `ok` while `/health` still answers 503, so use `ready` for readiness |
 | `degraded` | 200 | At least one optional subsystem failed (L2PS, MCP, TLSNotary) but core flow intact |
 | `dormant` | 200 | Peer list was empty at boot — signaling/MCP/TLSN/mainLoop were skipped on purpose. Adds `X-Demos-Dormant: true` response header |
 | `failing` | 503 | Chain DB unreachable, mempool count failing, OR mainLoop dead while not in dormant mode |
