@@ -125,6 +125,44 @@ tests:
       exp_annotations:
         summary: Validator has no signatures in the observed window
         description: Validator silent has no signatures in the complete recent window observed by watcher:9465.
+- name: ValidatorSigningPartially fires for sustained lost votes only
+  interval: 1m
+  input_series:
+  - series: demos_watch_validator_signed_in_window{job="demos-network-watcher",instance="watcher:9465",validator="a"}
+    values: 9+0x120
+  - series: demos_watch_validator_signed_in_window{job="demos-network-watcher",instance="watcher:9465",validator="b"}
+    values: 9+0x120
+  - series: demos_watch_validator_signed_in_window{job="demos-network-watcher",instance="watcher:9465",validator="c"}
+    values: 9+0x120
+  - series: demos_watch_validator_signed_in_window{job="demos-network-watcher",instance="watcher:9465",validator="boundary"}
+    values: 7+0x120
+  - series: demos_watch_validator_signed_in_window{job="demos-network-watcher",instance="watcher:9465",validator="partial"}
+    values: 9+0x30 3+0x90
+  - series: demos_watch_validator_signed_in_window{job="demos-network-watcher",instance="watcher:9465",validator="silent"}
+    values: 9+0x30 0+0x90
+  - series: demos_watch_validator_signed_in_window{job="demos-network-watcher",instance="watcher:9465",validator="restarted"}
+    values: 9+0x30 0+0x15 9+0x75
+  alert_rule_test:
+  - eval_time: 45m
+    alertname: ValidatorSigningPartially
+    exp_alerts: []
+  - eval_time: 1h50m
+    alertname: ValidatorSigningPartially
+    exp_alerts:
+    - exp_labels:
+        job: demos-network-watcher
+        instance: watcher:9465
+        validator: partial
+        severity: warning
+      exp_annotations:
+        summary: Validator signs only part of its blocks
+        description: Validator partial signed 33.33% of what a typical validator signed over 30 minutes, observed by watcher:9465. Its node answers but loses votes; several such validators can halt the chain.
+  - eval_time: 55m
+    alertname: ValidatorSigningPartially
+    exp_alerts: []
+  - eval_time: 1h5m
+    alertname: ValidatorSigningPartially
+    exp_alerts: []
 - name: RpcEndpointDown duration and healthy boundary
   interval: 1m
   input_series:

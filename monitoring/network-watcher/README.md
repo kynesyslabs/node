@@ -80,6 +80,11 @@ holds only the precommits present when quorum was reached, so a validator whose
 precommit usually arrives late can show zero signatures in the window while it signs
 every block. `ValidatorNotSigning` is an investigation signal, not proof of failure.
 
+`ValidatorSigningPartially` fires when a validator still signs, but for 30 minutes stays below
+70% of the median validator's signatures (each a 30-minute average). It compares validators
+with each other, so it stays quiet when most of them lose votes at once; `SignerMarginThin`
+or `SignerCountLow` covers that.
+
 The actual producer quorum is `floor(2 * shardSize / 3) + 1`
 (`src/libs/consensus/v2/quorum.ts:10-11,19-26`), using genesis committee size, not
 validator pool size. Public GET `/genesis` supplies `properties.shardSize`, cached after
