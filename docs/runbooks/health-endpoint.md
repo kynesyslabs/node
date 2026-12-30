@@ -49,6 +49,7 @@ read the body of a 503.
   // PR #797 contract (preserved, do not break)
   "version": "1.0.0",
   "version_name": "...",
+  "commit": "<mainbeta>17141a31...", // exact build; null if the image was built without it
   "accepting": true,
   "mempool_size": 42,
   "uptime_s": 1234,

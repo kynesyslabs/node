@@ -349,6 +349,8 @@ export async function serverRpcBun() {
         const body = {
             version: getSharedState.version,
             version_name: getSharedState.version_name,
+            // /version is refused behind the gateway gate, so probes read the build here.
+            commit: getSharedState.commitHash,
             accepting,
             mempool_size: mempoolSize,
             uptime_s: getSharedState.getUptimeSeconds(),

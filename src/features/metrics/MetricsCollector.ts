@@ -289,7 +289,7 @@ export class MetricsCollector {
         ms.createGauge(
             "node_metadata",
             "Node metadata with version and identity labels",
-            ["version", "version_name", "identity"],
+            ["version", "version_name", "commit", "identity"],
         )
 
         log.debug("[METRICS COLLECTOR] Additional metrics registered")
@@ -828,6 +828,7 @@ export class MetricsCollector {
                 const info = (await response.json()) as {
                     version?: string
                     version_name?: string
+                    commitHash?: string | null
                     identity?: string
                 }
 
@@ -835,6 +836,7 @@ export class MetricsCollector {
                 this.metricsService.setGauge("node_metadata", 1, {
                     version: info.version || "unknown",
                     version_name: info.version_name || "unknown",
+                    commit: info.commitHash || "unknown",
                     identity: info.identity
                         ? `${info.identity.slice(0, 10)}...${info.identity.slice(-6)}`
                         : "unknown",

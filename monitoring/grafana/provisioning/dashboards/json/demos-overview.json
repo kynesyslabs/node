@@ -102,7 +102,7 @@
                         "uid": "prometheus"
                     },
                     "expr": "demos_node_metadata",
-                    "legendFormat": "v{{version}} · {{version_name}}",
+                    "legendFormat": "v{{version}} · {{commit}}",
                     "refId": "A"
                 }
             ],

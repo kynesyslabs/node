@@ -20,6 +20,7 @@ function resetState() {
     Object.assign(sharedState, {
         version: "test",
         version_name: "test",
+        commitHash: "<main>0123abcd",
         syncStatus: true,
         inSyncLoop: false,
         dormantMode: false,
@@ -131,6 +132,12 @@ describe("/health readiness", () => {
         const { code, body } = await probe("/health")
         expect(code).toBe(200)
         expect(body.ready).toBe(true)
+    })
+
+    it("names the exact build, and null when the image does not know it", async () => {
+        expect((await probe("/health")).body.commit).toBe("<main>0123abcd")
+        sharedState.commitHash = null
+        expect((await probe("/health")).body.commit).toBeNull()
     })
 
     it("is 503 while the node is dormant", async () => {
